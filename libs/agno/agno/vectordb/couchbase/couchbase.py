@@ -16,6 +16,7 @@ from agno.vectordb.base import (
     is_rate_limit_error,
     raise_embedding_failures,
 )
+from agno.vectordb.filter_validation import validate_metadata_keys
 
 try:
     from acouchbase.bucket import AsyncBucket
@@ -1495,6 +1496,10 @@ class CouchbaseSearch(VectorDb):
             if not metadata:
                 log_info("No metadata provided for deletion")
                 return False
+
+            # Validate keys before interpolating them into the N1QL WHERE clause: the key is
+            # caller data both in `filters.{key}` and in the `$value_{key}` parameter name (see #8823).
+            validate_metadata_keys(metadata)
 
             # Build WHERE clause for metadata matching
             where_conditions = []
