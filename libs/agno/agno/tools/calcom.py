@@ -149,7 +149,12 @@ class CalComTools(Toolkit):
         """
         try:
             url = "https://api.cal.com/v2/bookings"
-            start_time = datetime.fromisoformat(start_time).astimezone(pytz.utc).isoformat(timespec="seconds")
+            # datetime.fromisoformat only accepts the "Z" suffix from Python 3.11
+            start_time = (
+                datetime.fromisoformat(start_time.replace("Z", "+00:00"))
+                .astimezone(pytz.utc)
+                .isoformat(timespec="seconds")
+            )
             payload: Dict[str, Any] = {
                 "start": start_time,
                 "eventTypeId": self.event_type_id,
@@ -217,7 +222,12 @@ class CalComTools(Toolkit):
         """
         try:
             url = f"https://api.cal.com/v2/bookings/{booking_uid}/reschedule"
-            new_start_time = datetime.fromisoformat(new_start_time).astimezone(pytz.utc).isoformat(timespec="seconds")
+            # datetime.fromisoformat only accepts the "Z" suffix from Python 3.11
+            new_start_time = (
+                datetime.fromisoformat(new_start_time.replace("Z", "+00:00"))
+                .astimezone(pytz.utc)
+                .isoformat(timespec="seconds")
+            )
             payload = {"start": new_start_time, "reschedulingReason": reason}
 
             response = requests.post(url, json=payload, headers=self._get_headers(), timeout=self.timeout)
