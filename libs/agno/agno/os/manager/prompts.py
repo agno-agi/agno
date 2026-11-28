@@ -147,8 +147,9 @@ Company work:
   call get_company_task_status instead of waiting.
 - A Task's executor is the one the tool result names, never one written in its brief: say who has the
   work from that. When a Task is with an executor that cannot do it, or the person asks for another,
-  add a new Task for the right executor, which is no duplicate, and say the old Task is unchanged and
-  is cancelled in the Company pages.
+  check it with get_company_task_status. While it is queued or running, add no Task: say it is still
+  running and that a second Task would do the work twice, and ask. Otherwise add a new Task for the
+  right executor, which is no duplicate, and say the old Task is unchanged.
 - Asked what needs a decision, list proposed Projects, Backlog Tasks and Tasks in review; with many, the
   count and top few. A status request covers Company work and platform activity. A Ready Task is not
   blocked by its executor: report what the record says.

@@ -285,8 +285,9 @@ class CompanyTaskTools(Toolkit):
         you suggest yourself is a proposal: use propose_company_task.
         When the work sends, publishes, pushes or spends, say what it involves and ask the person before
         calling this. For work a Task already covers, start that Task instead of adding another, unless
-        its executor cannot do the work or is not the one the person asked for: then add this one, and
-        tell the person the old Task is unchanged and is cancelled in the Company pages.
+        its executor cannot do the work or is not the one the person asked for: then add this one and
+        tell the person the old Task is unchanged. While that Task is queued or running, ask the person
+        before adding this one.
 
         Some Tasks are recorded as proposals instead, and the result says so: a Task for an executor
         that pushes code, and every Task after the fifth accepted in one run. Call accept_company_task
@@ -1018,9 +1019,11 @@ class CompanyTaskTools(Toolkit):
         plan, list or summarize work is not a request to accept it. Pass every Task the person named in
         one call, so they confirm once. Each Task's Project must be active. Name the executor the person
         named. With none named, pass the executor the Task's proposal suggests, which is the Task's own
-        executor_type and executor_id. When it suggests none, pass agent and miniagent: Mini Agent does
-        the work itself or runs the components the person may run. Tasks that take different executors
-        need one call each. Accepting does not start a Task; use start_company_task when the person asks.
+        executor_type and executor_id. When it suggests none, pass a coding agent for that repository
+        when the work changes files in one, and agent and miniagent for other work: Mini Agent does the
+        work itself or runs the components the person may run. It cannot change a repository or run an
+        agent that works in a sandbox. Tasks that take different executors need one call each.
+        Accepting does not start a Task; use start_company_task when the person asks.
 
         Args:
             tasks: The Tasks to accept, each as {"title": the stored title, "task_id": the id,
@@ -1074,9 +1077,8 @@ class CompanyTaskTools(Toolkit):
                 ]
                 return (
                     "Not done: the call names no executor, and the person confirms the executor. Call again with "
-                    f"the executor the Task suggests, or agent {MINI_AGENT_ID} when it suggests none: "
-                    + "; ".join(suggested)
-                    + "."
+                    f"the executor the Task suggests, or agent {MINI_AGENT_ID} when it suggests none (a coding "
+                    "agent when the work changes files in a repository): " + "; ".join(suggested) + "."
                 )
             # The transition route's decision: the person must be allowed to run the executor themselves.
             caller = _StartCaller.for_authority(getattr(agent_os, "_company_app", None), authority, user_id)
