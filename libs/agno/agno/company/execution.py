@@ -684,12 +684,13 @@ def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
     withdraws a queued attempt, and the reason of that is a note. A return to Backlog withdraws the
     acceptance, and the work that is accepted next starts without the earlier replies. A run that failed
     or was cancelled also moves the Task to review, with ended_run on that entry: it acted on no reply,
-    so the replies are kept for the next attempt.
+    so the replies are kept for the next attempt. A change of executor starts the work again from the
+    brief: the replies before it answered another executor's results.
     """
     replies: List[str] = []
     for entry in task.get("transitions") or []:
         origin, target = entry.get("from"), entry.get("target")
-        if target == "backlog" or (target == "in_review" and not entry.get("ended_run")):
+        if target == "backlog" or entry.get("worker_changed") or (target == "in_review" and not entry.get("ended_run")):
             replies = []
         elif target == "ready" and (origin == "in_review" or (origin == "in_progress" and entry.get("ended_run"))):
             if entry.get("reason"):

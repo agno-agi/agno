@@ -40,7 +40,8 @@ class Repository:
     branch: Optional[str] = None
 
     def __post_init__(self) -> None:
-        validate_repository({"url": self.url, "branch": self.branch})
+        # A clone URL ending in .git or a slash is the same repository: it is kept in one form.
+        object.__setattr__(self, "url", validate_repository({"url": self.url, "branch": self.branch})["url"])
 
     @property
     def slug(self) -> str:
@@ -53,6 +54,8 @@ def validate_repository(value: Any) -> Dict[str, Optional[str]]:
     if not isinstance(value, dict) or "url" not in value or not set(value) <= {"url", "branch"}:
         raise ValueError("repository takes a url and, optionally, a branch")
     url, branch = value["url"], value.get("branch")
+    if isinstance(url, str):
+        url = url.rstrip("/").removesuffix(".git")
     if (
         not isinstance(url, str)
         or not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", url)
@@ -75,7 +78,7 @@ def validate_repository(value: Any) -> Dict[str, Optional[str]]:
         or any(not part or part.startswith(".") or part.endswith(".lock") for part in branch.split("/"))
     ):
         raise ValueError("repository.branch must be a valid Git branch name")
-    return dict(value)
+    return {"url": url, "branch": branch}
 
 
 def validate_repositories(value: Any) -> List[Dict[str, Optional[str]]]:
@@ -171,6 +174,48 @@ def _git_environment(token: Optional[str]) -> Dict[str, str]:
         env[f"GIT_CONFIG_KEY_{index}"] = key
         env[f"GIT_CONFIG_VALUE_{index}"] = value
     return env
+
+
+# What git runs when it needs a user name and password for github.com: the sandbox's token, read from the
+# environment at that moment. A token that can write is asked for first, since the agent also pushes.
+_CREDENTIAL_KEY = "credential.https://github.com.helper"
+_CREDENTIAL_HELPER = (
+    '!f() { test "$1" = get || exit 0; t="${GH_TOKEN:-${GITHUB_TOKEN:-$GITHUB_READ_TOKEN}}"; '
+    'test -n "$t" && echo username=x-access-token && echo "password=$t"; }; f'
+)
+
+
+def git_sign_in(home: Path) -> None:
+    """Let the agent's own git reach GitHub with the sandbox's token: clone a private repository, fetch, push.
+
+    One line in the git configuration of the harness home tells git to ask the environment for the token
+    each time it needs one. The token is written nowhere: not in this file, a remote URL or a clone. It
+    works on any image that has git, for each of the token names, and beside a helper the image sets up
+    itself. Never raises: an agent without it is where it was before.
+    """
+    if not _token(os.environ):
+        return
+    config = home / ".gitconfig"
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        found = subprocess.run(
+            ["git", "config", "--file", str(config), "--get-all", _CREDENTIAL_KEY],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=_REPORT_SECONDS,
+        )
+        if _CREDENTIAL_HELPER in found.stdout.splitlines():
+            return
+        subprocess.run(
+            ["git", "config", "--file", str(config), "--add", _CREDENTIAL_KEY, _CREDENTIAL_HELPER],
+            env=env,
+            capture_output=True,
+            timeout=_REPORT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
 
 
 class _GitFailed(Exception):
@@ -338,21 +383,22 @@ async def _aprepare(
 
 
 def without_credentials(url: str) -> str:
-    """A remote URL with any user name, password or token removed."""
+    """A remote URL with any user name, password or token removed. Never raises."""
     try:
         parts = urlsplit(url)
+        if not parts.scheme or not parts.hostname:
+            return url
+        host = parts.hostname + (f":{parts.port}" if parts.port else "")
+        return urlunsplit((parts.scheme, host, parts.path, "", ""))
     except ValueError:
-        return ""
-    if not parts.scheme or not parts.hostname:
-        return url
-    host = parts.hostname + (f":{parts.port}" if parts.port else "")
-    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+        # A remote that is no URL, such as ssh://git@host:owner/name: what follows the last @ holds no secret.
+        return url.rsplit("@", 1)[-1] if "://" in url else url
 
 
 def _workspace_repositories(workspace: Path) -> List[Dict[str, str]]:
     """The git repositories in the workspace as a turn left them: folder, remote, branch and commit.
 
-    Looks at the workspace's own folders and the folders inside them.
+    Looks at the workspace, its own folders and the folders inside them.
     """
     env = _git_environment(None)
     found: List[Dict[str, str]] = []
@@ -360,7 +406,8 @@ def _workspace_repositories(workspace: Path) -> List[Dict[str, str]]:
         first = sorted(item for item in workspace.iterdir() if item.is_dir() and not item.is_symlink())
     except OSError:
         return found
-    candidates: List[Path] = []
+    # The workspace itself is a clone when the agent cloned into the folder it started in.
+    candidates: List[Path] = [workspace] if (workspace / ".git").exists() else []
     for folder in first:
         if (folder / ".git").exists():
             candidates.append(folder)
@@ -419,7 +466,8 @@ def agent_note(state: Mapping[str, Any], workspace: str = "/workspace") -> str:
         )
     lines.append(
         f"Clone any other repository the work needs under {workspace} with git: a repository, a branch or a "
-        "pull request. Make a change on a new branch. Use a git worktree only for two pieces of work side by "
+        "pull request. Before you work in a repository, read its AGENTS.md or CLAUDE.md when it has one. "
+        "Make a change on a new branch. Use a git worktree only for two pieces of work side by "
         "side: every file here counts toward the sandbox's memory, and a worktree is a second copy of them."
     )
     return " ".join(lines)

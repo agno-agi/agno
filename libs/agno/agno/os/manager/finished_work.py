@@ -484,12 +484,18 @@ class FinishedWorkReports:
         A run names the conversation that asked for it, and only the conversation's stored list says
         the conversation did. An end the conversation was already shown is not reported again: the
         entry holds the state last shown to the model, in a turn of the person or an earlier finished-work report.
+        A run this conversation stopped is not reported to it either: the person asked for that end here.
         """
         state = (session.get("session_data") or {}).get("session_state")
         listed = state.get(LINKED_WORK_KEY) if isinstance(state, dict) else None
         for entry in listed if isinstance(listed, list) else []:
             if isinstance(entry, dict) and entry.get("kind") == work.get("kind") and entry.get("id") == work.get("id"):
                 shown, status = str(entry.get("shown") or ""), str(work.get("status"))
+                stopped = entry.get("stopped")
+                if status == "CANCELLED" and (
+                    work.get("run_id") in stopped if isinstance(stopped, list) else bool(stopped)
+                ):
+                    return None
                 if work.get("kind") == "task":
                     # A Task's shown state ends with its latest run and how that run ended.
                     seen = shown.endswith(f":{work.get('run_id')}:{status}")

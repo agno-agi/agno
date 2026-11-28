@@ -29,6 +29,7 @@ from agno.db.base import AsyncBaseDb
 from agno.db.schemas.scheduler import REQUESTED_FROM_METADATA_KEY
 from agno.os.manager import linked_work
 from agno.os.manager.linked_work import (
+    _RUN_ENDED,
     _RUN_LIVE,
     _UNREAD,
     RUN_STATUS_MEANING,
@@ -52,6 +53,9 @@ from agno.utils.log import logger
 RESULT_LENGTH = 6000
 
 _KINDS = ("agent", "team", "workflow")
+# How long stop_background_run waits to see the run end, so its reply can say it stopped.
+_STOP_WAIT_SECONDS = 5.0
+_STOP_POLL_SECONDS = 0.25
 _ASYNC_ONLY = "Starting a background run needs an asynchronous run. Run the component in the turn instead."
 
 # The most of a sandbox checkout's diff the read tool returns in one call, and the most changed files it
@@ -101,61 +105,92 @@ def _git_layout(checkout: Path, workspace: Path) -> Optional[Tuple[Path, Path]]:
     """The git directory and the shared git directory of a clone or a worktree in a restored workspace.
 
     A clone holds both in its .git folder. A worktree's .git is a file naming its own directory inside
-    the clone it belongs to, which holds the objects and the branches. Both must lie in the workspace.
+    the clone it belongs to, which holds the objects and the branches. Both must lie in the workspace,
+    and nothing outside it is opened to find out.
     """
     dot = checkout / ".git"
     if dot.is_symlink():
         return None
     if dot.is_dir():
         return dot, dot
+    root = workspace.resolve()
     try:
-        text = dot.read_text(errors="replace").strip()
+        with dot.open(errors="replace") as stream:
+            text = stream.read(4096).strip()
         if not text.startswith("gitdir:"):
             return None
         named = text[len("gitdir:") :].strip()
         # The file names a path inside the sandbox, where the workspace is /workspace.
-        gitdir = workspace / named[len("/workspace/") :] if named.startswith("/workspace/") else checkout / named
-        shared = gitdir / (gitdir / "commondir").read_text().strip()
-        gitdir, shared = gitdir.resolve(), shared.resolve()
+        gitdir = (
+            workspace / named[len("/workspace/") :] if named.startswith("/workspace/") else checkout / named
+        ).resolve()
+        if not gitdir.is_relative_to(root) or not gitdir.is_dir():
+            return None
+        with (gitdir / "commondir").open(errors="replace") as stream:
+            shared = (gitdir / stream.read(4096).strip()).resolve()
     except (OSError, ValueError):
         return None
-    inside = all(item.is_relative_to(workspace.resolve()) and item.is_dir() for item in (gitdir, shared))
-    return (gitdir, shared) if inside else None
+    return (gitdir, shared) if shared.is_relative_to(root) and shared.is_dir() else None
+
+
+# The most of one of git's logs that is read.
+_LOG_BYTES = 4 * 1024 * 1024
+# What git writes in its log when a commit is made in this clone, and not taken from somewhere else.
+_COMMITS = ("commit", "cherry-pick", "revert", "am")
+_COMMIT_STEPS = ("(pick)", "(continue)", "(squash)", "(fixup)", "(reword)", "(edit)", "(amend)", "Merge made by")
+
+
+def _log_records(log: Path, inside: Path) -> List[Tuple[str, bool]]:
+    """Each record of one of git's logs, oldest first: the commit it moved to, and whether that commit was made here."""
+    records: List[Tuple[str, bool]] = []
+    try:
+        if not log.resolve().is_relative_to(inside.resolve()):
+            return records
+        with log.open(errors="replace") as stream:
+            lines = stream.read(_LOG_BYTES).splitlines()
+    except OSError:
+        return records
+    for line in lines:
+        moved, _, message = line.partition("\t")
+        fields = moved.split()
+        if len(fields) < 2 or len(fields[1]) != 40 or any(c not in "0123456789abcdef" for c in fields[1]):
+            continue
+        made = message.startswith(_COMMITS) or any(step in message for step in _COMMIT_STEPS)
+        records.append((fields[1], made))
+    return records
 
 
 def _started_from(gitdir: Path, shared: Path) -> Tuple[Optional[str], Optional[str]]:
-    """The branch a saved clone is on, and the commit that branch started from in this sandbox.
+    """The branch a saved clone is on, and the commit the agent's work on it started from.
 
-    git records where each branch was created and where the clone began. The first record of the
-    current branch is the commit the agent's work on it started from; a clone on no branch has only
-    the record of where it began.
+    git keeps a log of every commit a branch and a clone moved to, with how: cloned, checked out, pulled,
+    or committed here. The work started from the last commit the branch was moved to that the agent did
+    not make itself. On a branch made after the agent had already committed, that is where the clone
+    was before those commits; on a pull request's branch it is the pull request's own last commit.
     """
     try:
         head = (gitdir / "HEAD").read_text(errors="replace").strip()
     except OSError:
         return None, None
     branch = head[len("ref: refs/heads/") :] if head.startswith("ref: refs/heads/") else None
-    logs = [gitdir / "logs" / "HEAD"]
-    if branch:
-        logs.insert(0, shared / "logs" / "refs" / "heads" / branch)
+    logs = [_log_records(shared / "logs" / "refs" / "heads" / branch, shared)] if branch else []
+    logs.append(_log_records(gitdir / "logs" / "HEAD", gitdir))
+    if shared != gitdir:
+        logs.append(_log_records(shared / "logs" / "HEAD", shared))
+    made_here = {commit for log in logs for commit, made in log if made}
     for log in logs:
-        try:
-            if not log.resolve().is_relative_to(shared.resolve()) and not log.resolve().is_relative_to(
-                gitdir.resolve()
-            ):
-                continue
-            with log.open(errors="replace") as stream:
-                fields = stream.readline().split()
-        except OSError:
-            continue
-        if len(fields) > 1 and len(fields[1]) == 40 and all(c in "0123456789abcdef" for c in fields[1]):
-            return branch, fields[1]
-    return branch, None
+        for commit, _ in reversed(log):
+            if commit not in made_here:
+                return branch, commit
+    # Every commit on record was made here: the oldest is the nearest to where the work began.
+    oldest = next((log[0][0] for log in reversed(logs) if log), None)
+    return branch, oldest
 
 
 def _saved_repositories(workspace: Path) -> List[Path]:
-    """The clones and worktrees in a restored workspace: its own folders and the folders inside them."""
-    found: List[Path] = []
+    """The clones and worktrees in a restored workspace: the workspace itself when the agent cloned into
+    the folder it started in, its own folders and the folders inside them."""
+    found: List[Path] = [workspace] if (workspace / ".git").exists() else []
     try:
         first = sorted(item for item in workspace.iterdir() if item.is_dir() and not item.is_symlink())
     except OSError:
@@ -363,7 +398,7 @@ def _requested_from(run_context: Any, team: Any) -> Dict[str, str]:
 
 
 class BackgroundRunTools(StudioRunnerTools):
-    """StudioRunnerTools for Super Agent, with start_background_run and check_background_run.
+    """StudioRunnerTools for Super Agent, with start_background_run, check_background_run and stop_background_run.
 
     With sandbox_changes on, read_sandbox_changes is added: only an AgentOS with a sandbox has a
     checkout to read.
@@ -380,6 +415,8 @@ class BackgroundRunTools(StudioRunnerTools):
         self.register(self.astart_background_run, name="start_background_run")
         self.register(self.check_background_run)
         self.register(self.acheck_background_run, name="check_background_run")
+        self.register(self.stop_background_run)
+        self.register(self.astop_background_run, name="stop_background_run")
         if sandbox_changes:
             self.register(self.read_sandbox_changes)
             self.register(self.aread_sandbox_changes, name="read_sandbox_changes")
@@ -402,18 +439,20 @@ class BackgroundRunTools(StudioRunnerTools):
         fallback = getattr(agent_os, "db", None)
         return list(stores) if stores else ([fallback] if fallback is not None else [])
 
-    def _person(self, run_context: Any, app: Any) -> Tuple[Any, Optional[str]]:
+    def _person(
+        self, run_context: Any, app: Any, operation: str = "start background runs"
+    ) -> Tuple[Any, Optional[str]]:
         """The chatting person's authority and identity. Raises PermissionError for every other caller."""
         from agno.os.auth import _authorization_enforced
         from agno.os.manager.company_tasks import _user_isolation
         from agno.tools.company import _authority, _identity, _require_human_creation
 
-        _require_human_creation(run_context, "start background runs")
+        _require_human_creation(run_context, operation)
         authority, user_id = _authority(run_context), _identity(run_context)
         agent_os = self._agent_os()
         enforced = bool(getattr(agent_os, "authorization", None)) or _authorization_enforced(app)
         if (authority is None and enforced) or (_user_isolation(agent_os) and not user_id):
-            raise PermissionError("A signed-in person is required to start background runs")
+            raise PermissionError(f"A signed-in person is required to {operation}")
         return authority, user_id
 
     def _resolve(self, component_type: str, component_id: str, actor: Optional[str]) -> Any:
@@ -844,6 +883,9 @@ class BackgroundRunTools(StudioRunnerTools):
             payload = json.loads(self._run_payload(f"{kind}_id", component_id, run_output))
             payload["status"] = status
         payload["meaning"] = RUN_STATUS_MEANING.get(status, status.lower())
+        if status == "CANCELLED" and entry.get("stopped"):
+            # The person asked for this here. It is not a failure.
+            payload["meaning"] = "stopped on the person's request"
         content = payload.get("content")
         if isinstance(content, str):
             # The part of the whole result this call returns.
@@ -939,6 +981,105 @@ class BackgroundRunTools(StudioRunnerTools):
         except Exception as exc:
             logger.exception("Failed to read a background run")
             return json.dumps({"error": f"Cannot read the run: {str(exc) or type(exc).__name__}"})
+
+    # ------------------------------------------------------------------
+    # Stop
+    # ------------------------------------------------------------------
+
+    @requires_permission()
+    def stop_background_run(self, run_id: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Stop a run this conversation started in the background.
+
+        Args:
+            run_id (str): The run id from the start_background_run receipt.
+        """
+        return json.dumps({"error": "Stopping a background run needs an asynchronous run."})
+
+    @requires_permission()
+    async def astop_background_run(self, run_id: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Stop a run this conversation started in the background. It does not pause: the person's
+        request is the decision.
+
+        Call it when the person asks to stop or cancel a background run, also one you started by
+        mistake. The run ends at its next step, cancelled, and that is the person's doing, not a
+        failure: say it was stopped. A run that has already ended is left as it is. For a Company
+        Task use cancel_company_task instead.
+
+        Args:
+            run_id (str): The run id from the start_background_run receipt.
+
+        Returns:
+            str: JSON object with 'stopped', the component id, 'run_id', 'status' and a 'note', or an
+                'error' saying why it was not stopped.
+        """
+        from agno.os.utils import enter_run_route
+
+        run_context = _agno_run_context
+        entry = run_entry(run_context, run_id)
+        if entry is None:
+            return json.dumps(
+                {"error": f"Run {run_id} was not started from this conversation. Only runs started here are stopped."}
+            )
+        app = self._app()
+        if app is None:
+            return json.dumps({"error": "Stopping a background run needs a running AgentOS."})
+        kind, component_id = entry.get("component_type"), entry.get("component_id")
+        try:
+            authority, _ = self._person(run_context, app, "stop background runs")
+            if authority is not None:
+                await authority.arequire(f"{kind}s", "run", component_id)
+            row = stored_run(entry, await self._aget_run(entry), run_context)
+            if row is None or row is _UNREAD:
+                return json.dumps({"error": f"Run {run_id} is not a run you started in this conversation."})
+            status = run_state(entry, row)
+            payload: Dict[str, Any] = {f"{kind}_id": component_id, "run_id": run_id}
+            if status in _RUN_ENDED:
+                read_run(run_context, entry, status)
+                words = RUN_STATUS_MEANING.get(status, status.lower())
+                return json.dumps(
+                    {**payload, "stopped": False, "status": status, "note": f"It had already ended: {words}."}
+                )
+            response = await enter_run_route(
+                app,
+                authority,
+                "POST",
+                f"/{kind}s/{quote(str(component_id), safe='')}/runs/{quote(run_id, safe='')}/cancel",
+                # The run's own session and its owner, as the start recorded them.
+                owner=row.get("user_id"),
+                session_id=row.get("session_id"),
+            )
+            if response.status_code >= 300:
+                try:
+                    detail = response.json().get("detail")
+                except ValueError:
+                    detail = None
+                return json.dumps({"error": f"Not stopped: {detail or 'the run refused to stop'}"})
+            # This conversation asked for the end, so it is not reported back to it as finished work.
+            entry["stopped"] = True
+            waited = 0.0
+            while waited < _STOP_WAIT_SECONDS:
+                row = stored_run(entry, await self._aget_run(entry), run_context)
+                status = run_state(entry, row) if isinstance(row, dict) else status
+                if status in _RUN_ENDED:
+                    break
+                await asyncio.sleep(_STOP_POLL_SECONDS)
+                waited += _STOP_POLL_SECONDS
+            if status in _RUN_ENDED:
+                read_run(run_context, entry, status)
+            if status == "CANCELLED":
+                note = "Stopped on the person's request."
+            elif status in _RUN_ENDED:
+                note = f"It ended before the stop reached it: {RUN_STATUS_MEANING.get(status, status.lower())}."
+            else:
+                note = "Told to stop. It ends at its next step: its state is read with check_background_run."
+            return json.dumps(
+                {**payload, "stopped": status not in ("COMPLETED", "ERROR"), "status": status, "note": note}
+            )
+        except PermissionError as exc:
+            return json.dumps({"error": f"Not stopped: {exc}"})
+        except Exception as exc:
+            logger.exception("Failed to stop a background run")
+            return json.dumps({"error": f"Not stopped: {str(exc) or type(exc).__name__}"})
 
     # ------------------------------------------------------------------
     # Sandbox changes
@@ -1081,13 +1222,25 @@ class BackgroundRunTools(StudioRunnerTools):
         # The part of the whole diff this result holds.
         start = changes["diff_offset"]
         end = start + len(diff)
+        # What is said of the other repositories comes from what each of them was found to be.
         others = [entry for entry in entries if entry is not selected]
-        if others and files:
+        changed = [entry for entry in others if entry.get("changed")]
+        unread = [entry for entry in others if "error" in entry]
+        if changed:
+            names = ", ".join(f"{entry['path']} ({entry['changed']} files)" for entry in changed)
+            notes.append(
+                f"This is {selected['path']}. Other repositories in the sandbox changed too: {names}. Call again "
+                "with repository set to one of them to read it."
+            )
+        elif others and files and not unread:
             notes.append(
                 f"Only {selected['path']} changed: the other repositories in the sandbox are as they were cloned."
             )
-        elif others:
+        elif others and not unread:
             notes.append(f"No repository in the sandbox changed. This is {selected['path']}.")
+        if unread:
+            names = ", ".join(f"{entry['path']} ({entry['error']})" for entry in unread)
+            notes.append(f"Not compared: {names}")
         # A sandbox is kept for the whole session, and base_commit moves only when the agent changes branch.
         # So after an earlier run the diff is the session's, and says nothing of which run changed what.
         if not files and earlier:

@@ -644,6 +644,7 @@ class _SandboxStore:
                 # Finished elsewhere while this turn was active: retire its compute and release the session.
                 record.update(
                     phase="stopping",
+                    stop_unsaved=False,
                     stop_status="CANCELLED" if str(run["status"]).upper() == "CANCELLED" else "ERROR",
                     stop_reason="Service run was finished elsewhere",
                 )
@@ -1087,7 +1088,7 @@ class _SandboxStore:
                     record["retryable_failure"] = {"run_id": lease.run_id, "queue_attempt": lease.queue_attempt}
             # A stopped turn never publishes its staged checkpoint.
             _retire(record, record.get("staged_checkpoint"))
-            record.update(phase="idle", result=None, staged_checkpoint=None, warm_until=None)
+            record.update(phase="idle", result=None, staged_checkpoint=None, warm_until=None, stop_unsaved=False)
             connection.execute(
                 update(self.bindings)
                 .where(self._key(lease.session_id))
@@ -1365,7 +1366,9 @@ class _SandboxStore:
                 return RunPersistOutcome.UPDATED
             # Take over an interrupted stop without rewriting the status it already committed to.
             if record["phase"] != "stopping":
-                record.update(phase="stopping", stop_status=status, stop_reason=reason, stop_retryable=False)
+                record.update(
+                    phase="stopping", stop_unsaved=False, stop_status=status, stop_reason=reason, stop_retryable=False
+                )
             if record.get("computer") is None:
                 record["computer_stopped"] = True
             now: datetime = connection.execute(select(func.clock_timestamp())).scalar_one()

@@ -283,7 +283,7 @@ def _config(agent: "BaseExternalAgent", output_schema: Any) -> Dict[str, Any]:
     from agno.sandbox.repository import ready_repositories
 
     ready = [asdict(item) for item in ready_repositories(agent.repository, agent.repositories)]
-    # One repository travels under the key every runtime version reads.
+    # One repository travels under the key the runtime has always read; several travel as a list.
     if len(ready) == 1:
         config["repository"] = ready[0]
     elif ready:

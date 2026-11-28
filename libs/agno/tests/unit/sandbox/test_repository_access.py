@@ -131,3 +131,10 @@ def test_what_a_person_is_told_when_a_turns_files_were_not_saved():
         "they were before this turn. Anything already pushed or sent elsewhere is unaffected."
     )
     assert "starts from a new sandbox: this was the conversation's first turn." in unsaved_note(reason, True)
+
+
+def test_a_listed_clone_url_ending_in_dot_git_is_asked_about_by_its_name(monkeypatch, github):
+    listed = Repository("https://github.com/acme/platform.git")
+    lines = logged(monkeypatch, [agent("claude-1", {"GH_TOKEN": "good"}, repository=listed)])
+    assert lines[1] == ("info", "Coding agent claude-1: acme/platform can be cloned and pushed to.")
+    assert ("acme/platform", "upload-pack", "good") in github
