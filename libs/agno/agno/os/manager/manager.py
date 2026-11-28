@@ -120,8 +120,16 @@ class _ManagerInstructions:
         The second value is True when the stored query returned a full page. Drafts and permissions are
         filtered after the query, so a full page can hide published components behind it.
         """
+        from agno.company.sandbox import _is_sandboxed
+
         actor = getattr(run_context, "user_id", None)
         stored, _ = self.runner._list_db_component_rows(kind, limit=_CATALOG_LIMIT + 1, user_id=actor)
+        # An agent that works in a sandbox on a repository is the only kind that changes one.
+        coding = {
+            agent.id: agent.repository.url
+            for agent in (self.runner._iter_agents(for_dispatch=True) if kind == "agent" else [])
+            if _is_sandboxed(agent) and agent.repository is not None
+        }
         rows: List[Dict[str, Any]] = []
         seen: set = set()
         for row in [*self.runner._admitted_code_components(kind), *stored]:
@@ -129,7 +137,8 @@ class _ManagerInstructions:
             if component_id in seen or component_id in RESERVED_MANAGER_IDS or row.get("status") == "draft":
                 continue
             seen.add(component_id)
-            rows.append({**row, "kind": kind})
+            label = f"coding agent for {coding[component_id]}" if component_id in coding else kind
+            rows.append({**row, "kind": kind, "label": label})
         return rows, len(stored) > _CATALOG_LIMIT
 
     @staticmethod
@@ -142,7 +151,7 @@ class _ManagerInstructions:
         for row in rows[:_CATALOG_LIMIT]:
             description = (row.get("description") or "").strip().split("\n")[0][:120]
             name = row.get("name") or row["id"]
-            lines.append(f"- {name} ({row['kind']}, id {row['id']})" + (f": {description}" if description else ""))
+            lines.append(f"- {name} ({row['label']}, id {row['id']})" + (f": {description}" if description else ""))
         if more or len(rows) > _CATALOG_LIMIT:
             lines.append("More exist: call list_agents, list_teams or list_workflows.")
         return ["Components you can run:\n" + "\n".join(lines)] if lines else []
