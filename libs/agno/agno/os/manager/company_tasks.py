@@ -309,7 +309,7 @@ class CompanyTaskTools(Toolkit):
             executor_type: agent, team or workflow: the component the person named, or a coding agent
                 for work that changes files in a repository. Null with a null executor_id runs it on
                 Mini Agent, which does the work itself or runs the components the person may run. It
-                cannot change a repository or run a coding agent.
+                cannot change a repository or run an agent that works in a sandbox.
             executor_id: ID of that component; null when the person named none and the work changes no
                 repository.
             context: What the run is given beside the brief; null attaches nothing. With start true the
