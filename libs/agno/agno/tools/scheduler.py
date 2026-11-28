@@ -23,7 +23,7 @@ import json
 import posixpath
 import time
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 from urllib.parse import unquote, urlsplit
 
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE, Schedule, match_run_endpoint
@@ -515,6 +515,7 @@ class SchedulerTools(Toolkit):
         include_teams: Optional[Sequence[Any]] = None,
         include_workflows: Optional[Sequence[Any]] = None,
         db_resolver: Optional[Callable[[], Any]] = None,
+        user_isolation: Union[bool, Callable[[], bool]] = False,
         **kwargs: Any,
     ):
         # With a resolver and no db yet, the manager is built lazily on first
@@ -529,6 +530,7 @@ class SchedulerTools(Toolkit):
         # resolver-backed one tracks the resolver.
         self._manager_pinned = self._manager is not None
         self.user_id = user_id
+        self._user_isolation = user_isolation
         self.default_endpoint = default_endpoint
         self.default_method = default_method
         self.default_timezone = default_timezone
@@ -586,10 +588,16 @@ class SchedulerTools(Toolkit):
             return self.user_id
         return run_context.user_id if run_context is not None else None
 
+    @property
+    def _isolated(self) -> bool:
+        return self._user_isolation() if callable(self._user_isolation) else self._user_isolation
+
     def _not_found(
         self, schedule_id: str, run_context: Optional[RunContext], missing: str = "Schedule not found"
     ) -> str:
-        """The answer when the asker owns no schedule with this ID: whose it is, when it exists."""
+        """Describe an owner-scoped miss, respecting the deployment's isolation setting."""
+        if self._isolated:
+            return json.dumps({"error": f"{missing}: {schedule_id}"})
         try:
             stored = self.manager.get(schedule_id)
         except Exception:
@@ -604,6 +612,8 @@ class SchedulerTools(Toolkit):
         self, schedule_id: str, run_context: Optional[RunContext], missing: str = "Schedule not found"
     ) -> str:
         """Async version of _not_found."""
+        if self._isolated:
+            return json.dumps({"error": f"{missing}: {schedule_id}"})
         try:
             stored = await self.manager.aget(schedule_id)
         except Exception:
@@ -1017,7 +1027,10 @@ class SchedulerTools(Toolkit):
             str: JSON string with the list of runs.
         """
         try:
-            runs = self.manager.get_runs(schedule_id, limit=limit, user_id=self._owner(run_context))
+            owner = self._owner(run_context)
+            if self._isolated and self.manager.get(schedule_id, user_id=owner) is None:
+                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+            runs = self.manager.get_runs(schedule_id, limit=limit, user_id=owner)
             result = [
                 {
                     "id": r.id,
@@ -1412,7 +1425,10 @@ class SchedulerTools(Toolkit):
             str: JSON string with the list of runs.
         """
         try:
-            runs = await self.manager.aget_runs(schedule_id, limit=limit, user_id=self._owner(run_context))
+            owner = self._owner(run_context)
+            if self._isolated and await self.manager.aget(schedule_id, user_id=owner) is None:
+                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+            runs = await self.manager.aget_runs(schedule_id, limit=limit, user_id=owner)
             result = [
                 {
                     "id": r.id,

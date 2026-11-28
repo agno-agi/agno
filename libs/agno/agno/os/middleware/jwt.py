@@ -797,13 +797,18 @@ class AuthMiddleware(BaseHTTPMiddleware):
         self.admin_scope = admin_scope or AgentOSScope.ADMIN.value
         self.user_isolation = user_isolation
 
-    def _set_scope_mappings(self, scope_mappings: Optional[Dict[str, List[str]]]) -> None:
+    @staticmethod
+    def _route_scope_mappings(scope_mappings: Optional[Dict[str, List[str]]]) -> Dict[str, List[str]]:
         """Merge standalone middleware overrides with the default route scopes."""
         mappings = get_default_scope_mappings()
         if scope_mappings is not None:
             # A mapping written for a route's old path overrides the default for its current path.
             mappings = without_renamed_defaults(mappings, scope_mappings)
             mappings.update(scope_mappings)
+        return mappings
+
+    def _set_scope_mappings(self, scope_mappings: Optional[Dict[str, List[str]]]) -> None:
+        mappings = self._route_scope_mappings(scope_mappings)
         self.scope_mappings = mappings if self.authorization else (scope_mappings or {})
         # Service-account ACLs apply even when JWT authorization is disabled.
         self.service_account_scope_mappings = mappings

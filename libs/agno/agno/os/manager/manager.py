@@ -365,6 +365,16 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     if workspace is not None:
         _raise_if_source_tool_names_taken(config.tools)
 
+    # The served app may acquire a JWT middleware after the builder is constructed.
+    os_ref = ref(agent_os)
+    configured_isolation = agent_os._user_isolation_enabled()
+
+    def schedule_user_isolation() -> bool:
+        from agno.os.utils import resolve_ws_deployment_scope_config
+
+        app = getattr(os_ref(), "_manager_app", None)
+        return configured_isolation or (app is not None and resolve_ws_deployment_scope_config(app)[1])
+
     builder = Agent(
         id=BUILDER_ID,
         metadata={"_agno": {"internal": True, "id": BUILDER_ID}},
@@ -381,6 +391,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
                 create_workflows=True,
                 versions=True,
                 schedules=True,
+                user_isolation=schedule_user_isolation,
                 default_num_history_runs=5,
                 # Create, edit and publish keep version history. Archive and delete
                 # operations remove access or data, so they require confirmation.

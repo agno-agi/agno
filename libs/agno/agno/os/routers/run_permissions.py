@@ -87,6 +87,7 @@ async def _require_endpoint_permission(
         principal_id=getattr(request.state, "user_id", None),
         scopes=scopes_left_for_the_provider(request, caller_scopes),
         claims=getattr(request.state, "claims", None) or {},
+        roles=getattr(request.state, "roles", None),
         resource_type=resource_type,
         resource_id=resource_id,
         action="run",

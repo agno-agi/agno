@@ -22,11 +22,13 @@ ROUTINE_WRITER = [*MEMBER, "routines:write"]
 
 
 class System:
-    def __init__(self, tmp_path, isolation=False, authorization=True, stored_admin=None):
+    def __init__(self, tmp_path, isolation=False, authorization=True, stored_admin=None, roles=None):
         self.db = SqliteDb(db_file=str(tmp_path / "schedule-control.db"))
         options = {"user_isolation": isolation}
         if authorization:
             options["authorization"] = Authorization(verification_keys=[SECRET], algorithm="HS256")
+        for name, permissions in (roles or {}).items():
+            options["authorization"].define_role(name, permissions)
         if stored_admin:
             # An administrator by a stored role: the role store holds the admin scope, and no token carries it.
             options["authorization"].define_role("owner", ["agent_os:admin"])
@@ -56,8 +58,10 @@ class System:
         assert created.status_code == 201, created.text
         return goal_id, created.json()["id"]
 
-    def persons_schedule(self, user="sam", name="nightly"):
+    def persons_schedule(self, user="sam", name="nightly", metadata=None):
         body = dict(name=name, cron_expr="0 2 * * *", endpoint="/agents/reader/runs", payload={"message": "Run"})
+        if metadata is not None:
+            body["payload"]["metadata"] = metadata
         created = self.client.post("/schedules", json=body, headers=headers(MEMBER, user=user))
         assert created.status_code == 201, created.text
         return created.json()["id"]
@@ -189,14 +193,22 @@ def test_a_company_schedule_with_no_goal_is_stopped_by_an_administrator(system):
     assert system.db.get_schedule("orphan") is None
 
 
-def test_another_persons_schedule_is_not_reported_missing(isolated):
+def test_chat_hides_other_users_schedules_under_isolation(isolated):
     schedule_id = isolated.persons_schedule(user="sam")
-
-    refused = isolated.call("pause_schedule", member("lee"), schedule=schedule_id)
-    assert refused.startswith("Not done") and "belongs to user sam" in refused and "not yours" in refused, refused
-    assert "administrator" in refused and isolated.enabled(schedule_id) is True
-    # A name is looked up only among the schedules the person may see.
-    assert "no schedule has the ID or the name" in isolated.call("pause_schedule", member("lee"), schedule="nightly")
+    lee = member("lee")
+    assert isolated.client.get(f"/schedules/{schedule_id}", headers=headers(MEMBER, user="lee")).status_code == 404
+    for tool, key in (
+        ("pause_schedule", "schedule"),
+        ("resume_schedule", "schedule"),
+        ("delete_schedule", "schedule_id"),
+    ):
+        extra = {"name": "guessed name"} if tool == "delete_schedule" else {}
+        hidden = isolated.call(tool, lee, **{key: schedule_id}, **extra)
+        missing = isolated.call(tool, lee, **{key: "missing-id"}, **extra)
+        assert hidden.replace(schedule_id, "missing-id") == missing
+        assert "no schedule has the ID or the name" in hidden
+    assert "no schedule has the ID or the name" in isolated.call("pause_schedule", lee, schedule="nightly")
+    assert isolated.enabled(schedule_id) is True
 
     assert isolated.call("pause_schedule", member("sam"), schedule="nightly").startswith("Paused schedule 'nightly'")
     assert isolated.call("resume_schedule", admin(), schedule=schedule_id).startswith("Resumed")
@@ -370,6 +382,8 @@ def test_delete_pauses_for_confirmation_and_the_sync_tools_change_nothing(system
     tools = ScheduleControlTools(system.os)
     functions = tools.get_async_functions()
     assert functions["delete_schedule"].requires_confirmation is True
+    functions["delete_schedule"].process_entrypoint()
+    assert "name" in functions["delete_schedule"].parameters["properties"]["schedule_id"]["description"]
     assert not functions["pause_schedule"].requires_confirmation
 
     assert "asynchronous run" in tools.pause_schedule(schedule_id, _agno_run_context=admin())
@@ -432,3 +446,179 @@ def test_platform_builder_says_a_schedule_is_another_users_and_not_missing(syste
     assert theirs["error_type"] == "not_owner" and "belongs to user sam" in theirs["error"], theirs
     assert system.db.get_schedule(schedule_id)["enabled"] is True
     assert "not found" in answer("no-such-schedule")["error"]
+
+
+def test_member_can_use_spoken_names_for_personal_schedules_and_company_routines(isolated):
+    personal = isolated.persons_schedule(name="weekly-digest")
+    _, routine = isolated.routine(name="daily-check")
+    assert isolated.call("pause_schedule", member(), schedule="weekly digest").startswith("Paused")
+    assert not isolated.enabled(personal)
+    assert isolated.call("resume_schedule", member(), schedule="Weekly Digest").startswith("Resumed")
+    assert isolated.enabled(personal)
+    assert isolated.call("pause_schedule", member(), schedule=f" {personal} ").startswith("Paused")
+    assert isolated.call("delete_schedule", member(), schedule_id="weekly digest", name="weekly digest").startswith(
+        "Deleted"
+    )
+    assert isolated.db.get_schedule(personal) is None
+    another = isolated.persons_schedule(name="weekly-digest")
+    assert isolated.call("delete_schedule", member(), schedule_id=another, name="Weekly Digest").startswith("Deleted")
+    assert isolated.call("pause_schedule", context(ROUTINE_WRITER), schedule="daily check").startswith("Paused Routine")
+    assert not isolated.enabled(routine)
+
+
+def test_literal_spacing_selects_one_schedule_and_ambiguous_spoken_names_change_neither(system):
+    first = system.persons_schedule(name="daily  report")
+    second = system.persons_schedule(name="daily report")
+    assert system.call("pause_schedule", member(), schedule="daily  report").startswith("Paused")
+    assert not system.enabled(first) and system.enabled(second)
+    refused = system.call("delete_schedule", member(), schedule_id=second, name="daily  report")
+    assert refused.startswith("Not done") and system.enabled(second)
+    ambiguous = system.call("delete_schedule", member(), schedule_id="daily-report", name="daily-report")
+    assert ambiguous.startswith("Not done") and first in ambiguous and second in ambiguous
+    assert not system.enabled(first) and system.enabled(second)
+    assert system.call("delete_schedule", member(), schedule_id="daily  report", name="daily  report").startswith(
+        "Deleted"
+    )
+    assert system.db.get_schedule(first) is None and system.enabled(second)
+
+
+def test_personal_goal_metadata_is_application_data(system):
+    personal = system.persons_schedule(name="notes", metadata={"goal_id": 42})
+    other = system.persons_schedule(name="weekly-report")
+    assert system.call("pause_schedule", member(), schedule="weekly report").startswith("Paused")
+    assert not system.enabled(other)
+    assert system.call("pause_schedule", member(), schedule="notes").startswith("Paused schedule 'notes'")
+    assert not system.enabled(personal)
+
+
+@pytest.mark.parametrize("manual_layer", [False, True])
+def test_http_and_chat_apply_custom_schedule_and_routine_route_permissions(system, manual_layer):
+    from agno.os.middleware.jwt import AuthMiddleware
+
+    app = system.os._manager_app
+    extra_scope = "operations:approve"
+    routes = {
+        "POST /schedules/*/disable": ["schedules:write", extra_scope],
+        "POST /schedules/*/enable": ["schedules:write", extra_scope],
+        "DELETE /schedules/*": ["schedules:delete", extra_scope],
+        "POST /company/routines/*/pause": ["routines:write", "schedules:write", extra_scope],
+        "POST /company/routines/*/resume": ["routines:write", "schedules:write", extra_scope],
+    }
+    if manual_layer:
+        app.add_middleware(AuthMiddleware, verification_keys=[SECRET], algorithm="HS256", scope_mappings=routes)
+    else:
+        app.state.scope_mappings.update(routes)
+    personal = system.persons_schedule()
+    _, routine = system.routine()
+    writer = context(ROUTINE_WRITER, user="sam")
+    approved = context([*ROUTINE_WRITER, extra_scope], user="sam")
+    for path, tool, identifier, key in [
+        (f"/schedules/{personal}/disable", "pause_schedule", personal, "schedule"),
+        (f"/company/routines/{routine}/pause", "pause_schedule", routine, "schedule"),
+        (f"/schedules/{personal}/enable", "resume_schedule", personal, "schedule"),
+        (f"/company/routines/{routine}/resume", "resume_schedule", routine, "schedule"),
+        (f"/schedules/{personal}", "delete_schedule", personal, "schedule_id"),
+    ]:
+        before = system.enabled(identifier)
+        method = "DELETE" if tool == "delete_schedule" else "POST"
+        assert system.client.request(method, path, headers=headers(ROUTINE_WRITER, user="sam")).status_code == 403
+        reply = system.call(tool, writer, **{key: identifier})
+        assert reply.startswith("Not done") and extra_scope in reply
+        assert system.enabled(identifier) == before
+        assert not system.call(tool, approved, **{key: identifier}).startswith("Not done")
+        assert (
+            system.enabled(identifier)
+            == {"pause_schedule": False, "resume_schedule": True, "delete_schedule": None}[tool]
+        )
+
+
+def test_custom_route_permission_can_replace_the_default(system):
+    schedule_id = system.persons_schedule()
+    system.os._manager_app.state.scope_mappings["POST /schedules/*/disable"] = ["operations:stop"]
+    actor = context(["operations:stop"], user="sam")
+    assert system.call("pause_schedule", actor, schedule=schedule_id).startswith("Paused")
+    assert not system.enabled(schedule_id)
+
+
+def test_slack_role_can_resume_only_a_schedule_whose_target_it_can_run(tmp_path):
+    pytest.importorskip("slack_bolt")
+    from agno.os.interfaces.slack.security import principal_authorization
+    from agno.run import RunContext
+    from agno.scheduler import ScheduleManager
+
+    roles = {"scheduler": ["schedules:write"], "reader-runner": ["agents:reader:run"]}
+    built = System(tmp_path, isolation=True, roles=roles)
+    try:
+        own = ScheduleManager(built.db).create("weekly", "0 2 * * *", "/agents/reader/runs", user_id="sam")
+
+        def slack_user(roles):
+            auth = principal_authorization(built.os._manager_app, "sam", roles)
+            return RunContext(run_id="r", session_id="s", user_id="sam", authorization=auth)
+
+        scheduler = slack_user(["scheduler"])
+        assert built.call("pause_schedule", scheduler, schedule=own.id).startswith("Paused")
+        assert "agents:run" in built.call("resume_schedule", scheduler, schedule=own.id)
+        assert not built.enabled(own.id)
+        assert built.call("resume_schedule", slack_user(["scheduler", "reader-runner"]), schedule=own.id).startswith(
+            "Resumed"
+        )
+        assert built.enabled(own.id)
+    finally:
+        built.db.close()
+
+
+@pytest.mark.parametrize("auth_mode", ["off", "agent_os", "manual"])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_platform_builder_keeps_hidden_and_missing_schedules_indistinguishable(tmp_path, asynchronous, auth_mode):
+    from agno.os import OSManager
+    from agno.os.middleware.jwt import AuthMiddleware
+    from agno.run import RunContext
+    from agno.scheduler import ScheduleManager
+    from agno.tools.studio import StudioTools
+    from tests.unit.os.test_manager import OfflineModel
+
+    db = SqliteDb(db_file=str(tmp_path / "builder.db"))
+    try:
+        os = AgentOS(
+            db=db,
+            user_isolation=auth_mode != "manual",
+            authorization=Authorization(verification_keys=[SECRET], algorithm="HS256")
+            if auth_mode == "agent_os"
+            else False,
+            manager=OSManager(model=OfflineModel(), access_docs=False),
+            telemetry=False,
+        )
+        app = os.get_app()
+        os._manager_app = app
+        if auth_mode == "manual":
+            app.add_middleware(
+                AuthMiddleware, verification_keys=[SECRET], algorithm="HS256", authorization=True, user_isolation=True
+            )
+        schedule = ScheduleManager(db).create("nightly", "0 2 * * *", "/agents/reader/runs", user_id="sam")
+        studio = next(tool for tool in os._manager.builder.tools if isinstance(tool, StudioTools))
+        functions = studio.get_async_functions() if asynchronous else studio.get_functions()
+        lee = member("lee") if auth_mode != "off" else RunContext(run_id="r", session_id="s", user_id="lee")
+
+        chat = ScheduleControlTools(os)
+        refused = asyncio.run(chat.apause_schedule(schedule.id, _agno_run_context=lee))
+        assert "no schedule has the ID or the name" in refused
+
+        def answer(name, identifier):
+            result = functions[name].entrypoint(schedule_id=identifier, run_context=lee)
+            return json.loads(asyncio.run(result) if asynchronous else result)
+
+        for name in (
+            "get_schedule",
+            "disable_schedule",
+            "enable_schedule",
+            "delete_schedule",
+            "trigger_schedule",
+            "get_schedule_runs",
+        ):
+            hidden = answer(name, schedule.id)
+            assert "not found" in hidden["error"]
+            assert hidden["error"].replace(schedule.id, "missing-id") == answer(name, "missing-id")["error"]
+            assert "error_type" not in hidden
+            assert db.get_schedule(schedule.id)["enabled"] is True
+    finally:
+        db.close()
