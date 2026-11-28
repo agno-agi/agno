@@ -20,6 +20,7 @@ is why the server declines instead of obeying:
     no_history        the session exists but has no stored history yet
     not_enabled       compaction is not configured on this agent
     summary_failed    the summarizer returned nothing
+    not_supported     the agent keeps its conversation outside AgentOS (a coding agent)
 
 A UI branches on "compacted" and shows "message" verbatim.
 

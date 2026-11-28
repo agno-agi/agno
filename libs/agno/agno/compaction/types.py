@@ -39,6 +39,9 @@ class CompactionStatus(str, Enum):
     NOT_WORTH_IT = "not_worth_it"
     # The summarizer returned nothing.
     SUMMARY_FAILED = "summary_failed"
+    # The agent keeps its conversation outside Agno (a coding agent, an agent on another AgentOS),
+    # so there is no stored history here to fold.
+    NOT_SUPPORTED = "not_supported"
 
 
 @dataclass
