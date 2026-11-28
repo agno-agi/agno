@@ -123,11 +123,11 @@ def _require_capability(agent: Any, method: str, feature: str) -> None:
 
 
 def _compaction_not_supported(agent: Any) -> Dict[str, Any]:
-    """The compact route's answer for an agent whose conversation AgentOS does not hold.
+    """The compact route's answer for an agent that is not an Agent.
 
-    Compaction folds the history Agno stores for an Agent. A coding agent or other external agent
-    keeps its conversation in its own session (inside the sandbox, when it has one), and a remote
-    agent keeps it on another AgentOS, so there is nothing here to fold.
+    Compaction is built for Agent. A coding agent (Claude Code, Codex) keeps the conversation the
+    model sees in its own session and shortens it itself. The other external agents and a remote
+    agent have no compaction to call from this route.
     """
     from agno.compaction.types import CompactionResult, CompactionStatus
 
@@ -138,7 +138,7 @@ def _compaction_not_supported(agent: Any) -> Dict[str, Any]:
             "so there is nothing to compact from AgentOS."
         )
     else:
-        message = f"{name} keeps its conversation outside AgentOS, so it cannot be compacted from here."
+        message = f"{name} cannot be compacted from AgentOS."
     return CompactionResult(status=CompactionStatus.NOT_SUPPORTED, message=message).to_dict()
 
 
@@ -2012,9 +2012,9 @@ def get_agent_router(
             "safe cut point\n"
             "- ``no_history`` - the session exists but has no stored history yet\n"
             "- ``not_enabled`` - compaction is not configured on this agent\n"
-            "- ``not_supported`` - the agent keeps its conversation outside AgentOS (a coding agent "
-            "such as Claude Code or Codex, another external agent, or a remote agent), so it cannot "
-            "be compacted from here\n"
+            "- ``not_supported`` - this agent cannot be compacted from AgentOS: a coding agent such "
+            "as Claude Code or Codex (it compacts its own conversation), another external agent, or "
+            "a remote agent\n"
             "- ``summary_failed`` - the summarizer returned nothing"
         ),
         responses={
@@ -2100,8 +2100,8 @@ def get_agent_router(
             component_id=agent_id,
             session_id=session_id,
         )
-        # Only an Agent's history is stored by Agno and can be folded. Any other agent gets an
-        # answer in the route's usual shape, so the caller shows a reason, not an error.
+        # Only an Agent can be compacted from this route. Any other agent gets an answer in the
+        # route's usual shape, so the caller shows a reason, not an error.
         if not isinstance(agent, Agent):
             return _compaction_not_supported(agent)
 

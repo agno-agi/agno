@@ -37,7 +37,7 @@ would leave the context bigger. Branch on `compacted`, and show `message` verbat
 | `no_history` | the session exists but has no stored history yet |
 | `not_enabled` | compaction is not configured on this agent |
 | `summary_failed` | the summarizer returned nothing |
-| `not_supported` | the agent keeps its conversation outside AgentOS (a coding agent, another external agent, a remote agent) |
+| `not_supported` | this agent cannot be compacted from AgentOS (a coding agent, another external agent, a remote agent) |
 
 ## Files
 - `compaction_os.py` - An AgentOS serving two agents:
