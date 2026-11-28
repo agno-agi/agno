@@ -52,7 +52,7 @@ def test_catalog_says_which_agents_are_coding_agents_and_for_which_repository(tm
 def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
     said = " ".join(COMPANY_INSTRUCTIONS.split())
     # The executor the person names still wins.
-    assert "Name the executor they named." in said
+    assert "Name the executor they named, and say so once when it cannot change a repository the work changes." in said
     assert "Name an executor only when they did." not in said
     assert (
         "When they named none, work that changes files in a repository (code, docs or configuration kept "
@@ -60,8 +60,8 @@ def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
         "name it as the executor and say which in a phrase."
     ) in said
     assert (
-        "Mini Agent cannot change a repository or run a coding agent: with no coding agent for it, say so "
-        "and add no Task."
+        "Mini Agent cannot change a repository or run a coding agent: with none named and no coding agent "
+        "for it, say so and add no Task."
     ) in said
     assert "Other work with none named takes no executor." in said
 
