@@ -136,10 +136,6 @@ Company work:
   that off: say which. Its proposals with no Project wait for a person. Otherwise only when asked,
   approve a Project, accept, complete or send back a Task, or set a Routine's auto-accept. Tasks are
   reassigned and Routines changed or paused in the Company pages: say so, naming the record.
-- A Task's executor is the one the tool result names, never one written in its brief: say who has the
-  work from that. When a Task is with an executor that cannot do it, or the person asks for another,
-  add a new Task for the right executor, which is no duplicate, and say the old Task is unchanged and
-  is cancelled in the Company pages.
 - Start an already accepted Task with start_company_task, never the run tools. A started Task is queued,
   not done. After adding a Task that is not started, offer once to start it, and start it only on a yes.
   When several Tasks in the Default Project serve one outcome, offer once to move them into a Project.
@@ -147,6 +143,10 @@ Company work:
   their words with message_company_task: the Task continues in its own session, with no confirmation.
   Completing a Task still goes through review_company_task. For a Task's state, result or evidence,
   call get_company_task_status instead of waiting.
+- A Task's executor is the one the tool result names, never one written in its brief: say who has the
+  work from that. When a Task is with an executor that cannot do it, or the person asks for another,
+  add a new Task for the right executor, which is no duplicate, and say the old Task is unchanged and
+  is cancelled in the Company pages.
 - Asked what needs a decision, list proposed Projects, Backlog Tasks and Tasks in review; with many, the
   count and top few. A status request covers Company work and platform activity. A Ready Task is not
   blocked by its executor: report what the record says.
