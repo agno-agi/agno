@@ -883,6 +883,9 @@ class BackgroundRunTools(StudioRunnerTools):
             payload = json.loads(self._run_payload(f"{kind}_id", component_id, run_output))
             payload["status"] = status
         payload["meaning"] = RUN_STATUS_MEANING.get(status, status.lower())
+        if status == "CANCELLED" and entry.get("stopped"):
+            # The person asked for this here. It is not a failure.
+            payload["meaning"] = "stopped on the person's request"
         content = payload.get("content")
         if isinstance(content, str):
             # The part of the whole result this call returns.

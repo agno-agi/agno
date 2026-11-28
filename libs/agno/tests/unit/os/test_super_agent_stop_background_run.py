@@ -58,6 +58,8 @@ def test_a_background_run_is_stopped_on_request(system):  # noqa: F811
         assert is_cancelled(run_id)
         await finish(system, run_id=run_id)
         assert system.row(run_id)["status"] == "CANCELLED"
+        checked = await system.check(run_context, run_id)
+        assert (checked["status"], checked["meaning"]) == ("CANCELLED", "stopped on the person's request")
         if stopped["status"] == "CANCELLED":
             # A queued run ends at once.
             assert stopped["note"] == "Stopped on the person's request."
