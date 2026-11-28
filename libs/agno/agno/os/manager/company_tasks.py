@@ -285,7 +285,8 @@ class CompanyTaskTools(Toolkit):
         you suggest yourself is a proposal: use propose_company_task.
         When the work sends, publishes, pushes or spends, say what it involves and ask the person before
         calling this. For work a Task already covers, start that Task instead of adding another, unless
-        its executor cannot do the work or is not the one the person asked for.
+        its executor cannot do the work or is not the one the person asked for: then add this one, and
+        tell the person the old Task is unchanged and is cancelled in the Company pages.
 
         Some Tasks are recorded as proposals instead, and the result says so: a Task for an executor
         that pushes code, and every Task after the fifth accepted in one run. Call accept_company_task
