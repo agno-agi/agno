@@ -2826,9 +2826,12 @@ class AgentOS:
         middleware_kwargs["excluded_route_paths"] = excluded_route_paths
 
         class _AppAuthMiddleware(AuthMiddleware):
+            @staticmethod
+            def _route_scope_mappings(scope_mappings: Optional[Dict[str, List[str]]]) -> Dict[str, List[str]]:
+                return fastapi_app.state.scope_mappings
+
             def _set_scope_mappings(self, scope_mappings: Optional[Dict[str, List[str]]]) -> None:
-                self.scope_mappings = fastapi_app.state.scope_mappings
-                self.service_account_scope_mappings = self.scope_mappings
+                self.scope_mappings = self.service_account_scope_mappings = self._route_scope_mappings(scope_mappings)
 
         fastapi_app.add_middleware(_AppAuthMiddleware, **middleware_kwargs)
 

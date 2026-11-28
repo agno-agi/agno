@@ -490,15 +490,19 @@ def _person_request(app: Any, authority: Any, user_id: Any, method: str, path: s
     """An API request from a person in chat, as the API's middleware would describe it."""
     from starlette.requests import Request
 
+    from agno.os.utils import resolve_ws_deployment_scope_config
+
+    _, user_isolation = resolve_ws_deployment_scope_config(app)
     context = authority.context if authority is not None else None
     state = {
         "user_id": user_id,
         "authenticated": authority is not None,
         "authorization_enabled": authority is not None,
         "scopes": list(context.scopes or []) if context is not None else [],
+        "roles": context.roles if context is not None else None,
         "claims": dict(context.claims or {}) if context is not None else {},
         "admin_scope": context.admin_scope if context is not None else None,
-        "user_isolation_enabled": bool(getattr(app.state, "user_isolation_enabled", False)),
+        "user_isolation_enabled": user_isolation,
         "is_internal_service": False,
     }
     return Request(
