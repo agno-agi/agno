@@ -457,25 +457,42 @@ def check_token(token: Optional[str]) -> Tuple[Optional[bool], str]:
     return (False, "") if status == 401 else (None, "")
 
 
+def _git_advertised(slug: str, service: str, token: Optional[str]) -> int:
+    """The status GitHub gives git for the first request of a clone (upload-pack) or a push (receive-pack).
+
+    It is the request git itself starts with, so the answer is what a clone or a push would get, for every
+    kind of token, and nothing is changed by asking. The repository API reports the account's rights, which
+    a fine-grained token may not have.
+    """
+    import urllib.error
+    import urllib.request
+
+    headers = {"User-Agent": "git/agno"}
+    if token:
+        headers["Authorization"] = "Basic " + base64.b64encode(("x-access-token:" + token).encode()).decode()
+    url = f"https://github.com/{slug}.git/info/refs?service=git-{service}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as response:  # noqa: S310
+            return int(response.status)
+    except urllib.error.HTTPError as error:
+        return int(error.code)
+
+
 def check_access(repository: Repository, token: Optional[str]) -> RepositoryAccess:
-    """Ask GitHub whether the token can read the repository and push to it. Never raises."""
+    """Ask GitHub whether the token can clone the repository and push to it. Never raises."""
     slug = repository.slug
     try:
-        status, body = _github_get("/repos/" + slug, token)
-        if status == 401 and token:
-            # A rejected token also hides a public repository.
-            status, body = _github_get("/repos/" + slug, None)
-            if status == 200:
-                return RepositoryAccess(slug, True, False, "GitHub rejected the token; the repository is public")
+        status = _git_advertised(slug, "upload-pack", token)
+        if status != 200 and token:
+            # A token that does not reach the repository also hides a public one.
+            if _git_advertised(slug, "upload-pack", None) == 200:
+                return RepositoryAccess(slug, True, False, "the repository is public; the token does not reach it")
+        if status != 200:
+            return RepositoryAccess(slug, False, False, "private or missing")
+        push = bool(token) and _git_advertised(slug, "receive-pack", token) == 200
     except (OSError, ValueError) as error:
         return RepositoryAccess(slug, None, False, f"GitHub could not be asked: {type(error).__name__}")
-    if status == 200:
-        return RepositoryAccess(slug, True, bool((body.get("permissions") or {}).get("push")))
-    if status in (401, 403, 404):
-        return RepositoryAccess(
-            slug, False, False, "private or missing" if status == 404 else f"GitHub answered {status}"
-        )
-    return RepositoryAccess(slug, None, False, f"GitHub answered {status}")
+    return RepositoryAccess(slug, True, push)
 
 
 async def acheck_access(repository: Repository, token: Optional[str]) -> RepositoryAccess:

@@ -21,22 +21,26 @@ def agent(agent_id, env=None, **kwargs):
 
 @pytest.fixture
 def github(monkeypatch):
-    """GitHub as these tests need it: who a token is, and what it may do with each repository."""
+    """GitHub as these tests need it: who a token is, and what git is told for a clone and for a push."""
     asked = []
 
-    def get(path, token):
+    def user(path, token):
         asked.append((path, token))
-        if path == "/user":
-            return (200, {"login": "octo"}) if token == "good" else (401, {})
-        if token not in (None, "good"):
-            return 401, {}
-        if path == "/repos/acme/platform":
-            return 200, {"permissions": {"push": token == "good"}}
-        if path == "/repos/acme/website":
-            return 200, {"permissions": {"push": False}}
-        return 404, {}
+        return (200, {"login": "octo"}) if token == "good" else (401, {})
 
-    monkeypatch.setattr(repository, "_github_get", get)
+    def advertised(slug, service, token):
+        asked.append((slug, service, token))
+        if token not in (None, "good"):
+            return 401
+        if slug == "acme/platform":
+            return 200 if service == "upload-pack" or token == "good" else 401
+        if slug == "acme/website":
+            # A token that reads and may not write: the push is refused, whatever the account may do.
+            return 200 if service == "upload-pack" else 403
+        return 404 if token else 401
+
+    monkeypatch.setattr(repository, "_github_get", user)
+    monkeypatch.setattr(repository, "_git_advertised", advertised)
     return asked
 
 
@@ -105,14 +109,16 @@ def test_agents_that_share_a_token_and_a_list_are_reported_once(monkeypatch, git
         ("info", "Coding agents claude-1, codex-1: GitHub token accepted (account octo)."),
         ("info", "Coding agents claude-1, codex-1: acme/platform can be cloned and pushed to."),
     ]
-    assert len(github) == 2
+    # One question about the token, one for the clone and one for the push.
+    assert len(github) == 3
 
 
 def test_github_being_unreachable_fails_nothing(monkeypatch):
-    def down(path, token):
+    def down(*args):
         raise OSError("no route")
 
     monkeypatch.setattr(repository, "_github_get", down)
+    monkeypatch.setattr(repository, "_git_advertised", down)
     lines = logged(monkeypatch, [agent("claude-1", {"GH_TOKEN": "good"}, repository=PLATFORM)])
     assert [level for level, _ in lines] == ["debug", "debug"]
 
