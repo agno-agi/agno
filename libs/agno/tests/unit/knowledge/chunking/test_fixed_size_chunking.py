@@ -43,3 +43,30 @@ def test_repeated_whitespace_collapses_without_flattening_lines():
 
     assert len(chunks) == 1
     assert chunks[0].content == "Steps:\n- Open a ticket\n\t- Attach the receipt"
+
+
+def test_word_boundary_retreat_within_overlap_does_not_emit_char_shifted_duplicates():
+    """Regression test for #12016: retreat within overlap must not advance by 1 char."""
+    content = "intro paragraph about the project. " + ("x" * 5000) + " ending notes here."
+    strategy = FixedSizeChunking(chunk_size=1000, overlap=200)
+    doc = Document(name="long_unbroken", content=content)
+
+    chunks = strategy.chunk(doc)
+
+    assert chunks[0].content == "intro paragraph about the project."
+    assert not chunks[1].content.startswith("ntro paragraph")
+    assert len(chunks) < 10
+
+
+def test_minimal_word_boundary_retreat_within_overlap():
+    """Minimal repro for #12016: chunk_size=10, overlap=3 does not emit 'lo', 'o'."""
+    strategy = FixedSizeChunking(chunk_size=10, overlap=3)
+    doc = Document(name="minimal_retreat", content="hello " + ("x" * 50))
+
+    chunks = strategy.chunk(doc)
+    contents = [c.content for c in chunks]
+
+    assert "lo" not in contents
+    assert "o" not in contents
+    assert "".join(contents[:1]) == "hello"
+    assert any(c.startswith(" xxxxxxxxx") for c in contents)

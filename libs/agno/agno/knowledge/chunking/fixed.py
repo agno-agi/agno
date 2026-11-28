@@ -52,8 +52,7 @@ class FixedSizeChunking(ChunkingStrategy):
             # Stop once a chunk reaches the end of the content
             if end >= content_length:
                 break
-            # Ensure start always advances by at least 1 to prevent infinite loops
-            # when overlap is large relative to chunk_size
-            new_start = max(start + 1, end - self.overlap)
-            start = new_start
+            # Advance to end when overlap would not move start past the current position
+            new_start = end - self.overlap
+            start = new_start if new_start > start else end
         return chunked_documents
