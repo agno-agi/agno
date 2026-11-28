@@ -50,10 +50,11 @@ def test_catalog_says_which_agents_are_coding_agents_and_what_each_has_ready(tmp
     else:
         os.manager.run("hello")
     assert catalog(model.system[0]) == [
-        "- Claude 1 (coding agent in a sandbox with acme/platform (main) ready, clones any other repository, id claude-1)",
+        # No branch is named for this one: the repository's own default branch is cloned.
+        "- Claude 1 (coding agent in a sandbox with acme/platform ready, clones any other repository, id claude-1)",
         "- Claude 2 (coding agent in a sandbox, clones any repository, id claude-2)",
         "- Claude 3 (coding agent on the API host, id claude-3): Local helper.",
-        "- Codex 1 (coding agent in a sandbox with acme/platform (main), acme/website (dev) ready, clones any other "
+        "- Codex 1 (coding agent in a sandbox with acme/platform, acme/website (dev) ready, clones any other "
         "repository, id codex-1)",
         "- Notes (agent, id notes)",
     ]

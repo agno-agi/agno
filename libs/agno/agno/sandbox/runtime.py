@@ -452,7 +452,7 @@ async def _execute(directory: Path, request: Dict[str, Any], waits: Optional[set
     prepared = [entry for entry in state["repositories"] if entry.get("commit") and entry.get("url")]
     if prepared:
         # The commit the first ready repository was cloned at.
-        result["repository"] = {key: prepared[0][key] for key in ("url", "branch", "commit")}
+        result["repository"] = {key: prepared[0][key] for key in ("url", "branch", "commit") if key in prepared[0]}
     # Every repository in the workspace as the turn left it, cloned for the agent or by it.
     found = await _aworkspace_repositories(workspace)
     if found:

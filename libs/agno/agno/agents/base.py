@@ -259,8 +259,9 @@ class BaseExternalAgent:
     strict_persistence: bool = False
     # Run the whole harness process in a computer from this sandbox each turn, e.g. DockerSandbox(image).
     sandbox: Optional["Sandbox"] = field(default=None, repr=False)
-    # Repositories cloned and ready in every new sandbox of this agent, each at one branch. The agent
-    # clones anything else the work needs with git; the list does not limit it. Unused without a sandbox.
+    # Repositories cloned and ready in every new sandbox of this agent, each at the branch named or, with
+    # none named, at its own default branch. The agent clones anything else the work needs with git; the
+    # list does not limit it. Unused without a sandbox.
     repository: Optional["Repository"] = None
     repositories: Optional[List["Repository"]] = None
 

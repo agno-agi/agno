@@ -106,7 +106,7 @@ def _coding_agent_label(agent: Any) -> str:
     ready = ready_repositories(agent.repository, agent.repositories)
     if not ready:
         return "coding agent in a sandbox, clones any repository"
-    listed = ", ".join(f"{item.slug} ({item.branch})" for item in ready[:5])
+    listed = ", ".join(item.slug + (f" ({item.branch})" if item.branch else "") for item in ready[:5])
     more = f" and {len(ready) - 5} more" if len(ready) > 5 else ""
     return f"coding agent in a sandbox with {listed}{more} ready, clones any other repository"
 

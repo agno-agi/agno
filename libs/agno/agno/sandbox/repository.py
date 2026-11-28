@@ -31,10 +31,13 @@ _REPORT_SECONDS = 10
 
 @dataclass(frozen=True)
 class Repository:
-    """A GitHub repository cloned into each new sandbox of an agent, at one branch."""
+    """A GitHub repository cloned into each new sandbox of an agent, at one branch.
+
+    With no branch named, the clone is of the repository's own default branch.
+    """
 
     url: str
-    branch: str = "main"
+    branch: Optional[str] = None
 
     def __post_init__(self) -> None:
         validate_repository({"url": self.url, "branch": self.branch})
@@ -45,17 +48,20 @@ class Repository:
         return "/".join(self.url.split("/")[-2:])
 
 
-def validate_repository(value: Any) -> Dict[str, str]:
+def validate_repository(value: Any) -> Dict[str, Optional[str]]:
     """Validate repository configuration without Git or network access."""
-    if not isinstance(value, dict) or set(value) != {"url", "branch"}:
-        raise ValueError("repository requires exactly url and branch")
-    url, branch = value["url"], value["branch"]
+    if not isinstance(value, dict) or "url" not in value or not set(value) <= {"url", "branch"}:
+        raise ValueError("repository takes a url and, optionally, a branch")
+    url, branch = value["url"], value.get("branch")
     if (
         not isinstance(url, str)
         or not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", url)
         or any(part in (".", "..") for part in url.split("/")[-2:])
     ):
         raise ValueError("repository.url must be a GitHub HTTPS repository without credentials")
+    # No branch named: the repository's own default branch.
+    if branch is None:
+        return {"url": url, "branch": None}
     # git check-ref-format --branch rules, without requiring Git on the service host.
     if (
         not isinstance(branch, str)
@@ -72,12 +78,12 @@ def validate_repository(value: Any) -> Dict[str, str]:
     return dict(value)
 
 
-def validate_repositories(value: Any) -> List[Dict[str, str]]:
+def validate_repositories(value: Any) -> List[Dict[str, Optional[str]]]:
     """Validate a list of repositories; one URL is listed once."""
     if not isinstance(value, list):
         raise ValueError("repositories must be a list of repositories with url and branch")
     found = [validate_repository(item) for item in value]
-    if len({item["url"].lower() for item in found}) != len(found):
+    if len({str(item["url"]).lower() for item in found}) != len(found):
         raise ValueError("repositories lists one repository twice")
     return found
 
@@ -95,7 +101,9 @@ def ready_repositories(repository: Any, repositories: Any) -> List[Repository]:
     return found
 
 
-def validate_repository_override(metadata: Any, repository: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
+def validate_repository_override(
+    metadata: Any, repository: Optional[Mapping[str, Optional[str]]]
+) -> Optional[Dict[str, str]]:
     """Validate an optional first-turn commit or branch for the agent's first ready repository."""
     if metadata is None:
         return None
@@ -120,7 +128,7 @@ class RepositoryPreparationError(SandboxError):
     """A retryable preparation failure before any model or tools have run."""
 
 
-def directory_names(repositories: Sequence[Mapping[str, str]]) -> List[str]:
+def directory_names(repositories: Sequence[Mapping[str, Any]]) -> List[str]:
     """The folder under the workspace each repository is cloned to: its name, or owner-name when
     two listed repositories share a name or the name is hidden."""
     names = [item["url"].split("/")[-1] for item in repositories]
@@ -187,10 +195,14 @@ def _git(cwd: Path, env: Dict[str, str], *args: str, seconds: int = _GIT_SECONDS
 
 
 def _clone(
-    repository: Mapping[str, str], target: Path, staging: Path, override: Optional[Dict[str, str]]
-) -> Tuple[str, str]:
-    """Clone one branch, one commit deep, to target. Returns the branch and the commit it is at."""
-    branch = (override or {}).get("branch", repository["branch"])
+    repository: Mapping[str, Optional[str]], target: Path, staging: Path, override: Optional[Dict[str, str]]
+) -> Tuple[Optional[str], str]:
+    """Clone one branch, one commit deep, to target. Returns the branch it is on and the commit it is at.
+
+    With no branch named, git clones the repository's own default branch.
+    """
+    branch = (override or {}).get("branch", repository.get("branch"))
+    url = str(repository["url"])
     commit = (override or {}).get("commit")
     token = _token(os.environ)
     # A token that GitHub rejects also fails a public repository, which needs none.
@@ -200,22 +212,15 @@ def _clone(
             shutil.rmtree(staging)
         try:
             if commit is None:
-                _git(
-                    staging.parent,
-                    env,
-                    "clone",
-                    "--quiet",
-                    "--depth=1",
-                    "--branch",
-                    branch,
-                    repository["url"],
-                    staging.name,
-                )
+                named = ["--branch", branch] if branch else []
+                _git(staging.parent, env, "clone", "--quiet", "--depth=1", *named, url, staging.name)
+                if not branch:
+                    branch = _git(staging, env, "symbolic-ref", "--quiet", "--short", "HEAD")
             else:
                 # A commit is fetched by its id: the branch it was on may be gone.
                 staging.mkdir(parents=True)
                 _git(staging, env, "init", "--quiet")
-                _git(staging, env, "remote", "add", "origin", repository["url"])
+                _git(staging, env, "remote", "add", "origin", url)
                 _git(staging, env, "fetch", "--quiet", "--depth=1", "origin", commit)
                 _git(staging, env, "checkout", "--quiet", "--detach", commit)
             # A clone of one branch fetches only that branch afterwards. The agent works in this clone as
@@ -246,7 +251,7 @@ def _legacy(workspace: Path, native: Path) -> Optional[Dict[str, Any]]:
 
 
 def _prepare(
-    repositories: Sequence[Mapping[str, str]],
+    repositories: Sequence[Mapping[str, Any]],
     workspace: Path,
     native: Path,
     *,
@@ -280,14 +285,18 @@ def _prepare(
             if repository["url"] in known:
                 continue
             target = workspace / name
-            entry: Dict[str, Any] = {"url": repository["url"], "branch": repository["branch"], "path": str(target)}
+            entry: Dict[str, Any] = {"url": repository["url"], "path": str(target)}
+            if repository.get("branch"):
+                entry["branch"] = repository["branch"]
             if target.exists():
                 entry["error"] = f"{target} already exists"
             else:
                 try:
                     workspace.mkdir(parents=True, exist_ok=True)
                     branch, commit = _clone(repository, target, staging, override if index == 0 else None)
-                    entry.update(branch=branch, commit=commit)
+                    entry["commit"] = commit
+                    if branch:
+                        entry["branch"] = branch
                 except _GitFailed as error:
                     entry["error"] = str(error)
                 except OSError as error:
@@ -315,7 +324,7 @@ def _prepare(
 
 
 async def _aprepare(
-    repositories: Sequence[Mapping[str, str]],
+    repositories: Sequence[Mapping[str, Any]],
     workspace: Path,
     native: Path,
     *,
@@ -394,7 +403,11 @@ def agent_note(state: Mapping[str, Any], workspace: str = "/workspace") -> str:
     failed = [entry for entry in entries if entry.get("error") and entry.get("url")]
     lines = ["You work in a sandbox of your own."]
     if ready:
-        listed = "; ".join(f"{entry['path']} is {entry['url']} on branch {entry.get('branch')}" for entry in ready)
+        listed = "; ".join(
+            f"{entry['path']} is {entry['url']}"
+            + (f" on branch {entry['branch']}" if entry.get("branch") else f" at commit {entry['commit'][:12]}")
+            for entry in ready
+        )
         lines.append(
             f"Cloned and ready, one commit deep: {listed}. Fetch more history or another branch when you need it."
         )

@@ -124,7 +124,7 @@ Use deployment storage accessible to every coordinator replica for checkpoint by
 sandboxed Codex agent. ClaudeAgent uses the same field, and `repositories=[...]` takes several.
 A sandbox starts empty and the agent clones what the work needs with git. The listed
 repositories are cloned for it first, each at one branch and one commit deep, under
-`/workspace/<name>`. With one listed the harness starts inside it; with none or several it
+`/workspace/<name>`. With no branch named, a repository is cloned at its own default branch. With one listed the harness starts inside it; with none or several it
 starts in `/workspace`. The list does not limit the agent: it clones any other repository
 its GitHub token reaches. A listed repository that cannot be cloned is noted to the agent
 and the turn goes on. Later turns retain commits and uncommitted files, even after

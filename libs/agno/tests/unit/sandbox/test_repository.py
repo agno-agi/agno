@@ -106,7 +106,7 @@ def test_branch_rules_match_git(branch):
 
 def test_config_validation_has_no_subprocess(monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("configuration invoked Git"))
-    assert Repository(SPEC["url"]).branch == "main"
+    assert Repository(SPEC["url"]).branch is None and Repository(**SPEC).branch == "main"
     for value in ({**SPEC, "token": "secret"}, {"url": SPEC["url"], "commit": "a" * 40}):
         with pytest.raises(ValueError):
             repository.validate_repository(value)
@@ -527,3 +527,30 @@ async def test_a_session_whose_repository_is_no_longer_listed_still_runs(tmp_pat
     for config in ({}, {"repository": {**SPEC, "branch": "other"}}):
         await runtime._execute(directory, {**request, "config": config})
     assert len(started) == 2
+
+
+def test_with_no_branch_named_the_repository_default_branch_is_cloned(tmp_path, local_repository):
+    source, sha, _, git = local_repository
+    # The repository's default branch is not called main.
+    git("branch", "-m", "trunk")
+    listed = {"url": SPEC["url"]}
+    assert repository.validate_repository(listed) == {"url": SPEC["url"], "branch": None}
+    assert Repository(SPEC["url"]).branch is None
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    state = repository._prepare([listed], workspace, native)
+    target = workspace / "application"
+    assert state["repositories"] == [{"url": SPEC["url"], "path": str(target), "commit": sha, "branch": "trunk"}]
+    assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=target) == "trunk"
+    assert f"{target} is {SPEC['url']} on branch trunk" in repository.agent_note(state)
+    # A branch that is named is still the one cloned, and one that does not exist is noted, not guessed.
+    other = repository._prepare([{**SPEC, "branch": "main"}], tmp_path / "other", tmp_path / "other-native")
+    assert "commit" not in other["repositories"][0] and other["repositories"][0]["error"]
+
+
+def test_an_agent_sends_no_branch_when_none_is_named():
+    from agno.agents.claude import ClaudeAgent
+    from agno.sandbox._harness import _execution
+    from agno.sandbox.docker import DockerSandbox
+
+    agent = ClaudeAgent(sandbox=DockerSandbox(image="fixture"), repository=Repository(SPEC["url"]))
+    assert _execution(agent, "inspect", {})["config"]["repository"] == {"url": SPEC["url"], "branch": None}
