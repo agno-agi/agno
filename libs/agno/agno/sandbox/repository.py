@@ -419,7 +419,8 @@ def agent_note(state: Mapping[str, Any], workspace: str = "/workspace") -> str:
         )
     lines.append(
         f"Clone any other repository the work needs under {workspace} with git: a repository, a branch or a "
-        "pull request. Make a change on a new branch. Use a git worktree only for two pieces of work side by "
+        "pull request. Before you work in a repository, read its AGENTS.md or CLAUDE.md when it has one. "
+        "Make a change on a new branch. Use a git worktree only for two pieces of work side by "
         "side: every file here counts toward the sandbox's memory, and a worktree is a second copy of them."
     )
     return " ".join(lines)

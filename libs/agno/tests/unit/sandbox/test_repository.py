@@ -267,6 +267,8 @@ def test_no_repository_starts_in_an_empty_workspace(tmp_path):
     note = repository.agent_note({"cwd": str(workspace), "repositories": []})
     assert "No repository is cloned yet." in note
     assert "Clone any other repository the work needs under /workspace" in note
+    # Only the folder a harness starts in has its rules given to it, so the agent is told to read the others.
+    assert "Before you work in a repository, read its AGENTS.md or CLAUDE.md when it has one." in note
 
 
 def test_several_repositories_are_cloned_side_by_side_and_one_that_fails_is_noted(tmp_path, local_repository):
