@@ -555,6 +555,7 @@ class SandboxCoordinator:
                             record["computer"] = asdict(orphan)
                     record.update(
                         phase="stopping",
+                        stop_unsaved=False,
                         stop_status="CANCELLED",
                         stop_reason="Run cancelled",
                         computer_stopped=record.get("computer") is None,
@@ -580,6 +581,7 @@ class SandboxCoordinator:
                     held = ", ".join(sorted(name for name, key in NATIVE_SESSION_KEYS.items() if key in native))
                     record.update(
                         phase="stopping",
+                        stop_unsaved=False,
                         stop_status="ERROR",
                         stop_reason=f"This session's conversation belongs to {held}; it cannot continue with {sdk}",
                         computer_stopped=record.get("computer") is None,
@@ -846,7 +848,13 @@ class SandboxCoordinator:
 
             async def missing(record: Dict[str, Any]) -> Dict[str, Any]:
                 # No retry can bring the object back; stop the turn instead of failing every attempt.
-                record.update(phase="stopping", stop_status="ERROR", stop_reason=_CHECKPOINT_MISSING, restoring=None)
+                record.update(
+                    phase="stopping",
+                    stop_unsaved=False,
+                    stop_status="ERROR",
+                    stop_reason=_CHECKPOINT_MISSING,
+                    restoring=None,
+                )
                 return record
 
             return await self.store._aoperation(lease, missing)

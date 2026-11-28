@@ -90,6 +90,11 @@ _ping = {"status": "Healthy", "since": int(time.time())}
 # Control directory, claim and lifecycle
 
 
+# The capture child's exit status when the files cannot be saved as they stand: over a limit, or of a kind
+# an archive does not hold.
+_CONTENT_EXIT = 3
+
+
 class _Refused(PermissionError):
     """A refusal by this server's own checks, which the provider acts on by its code.
 
@@ -591,11 +596,18 @@ def _export(request: Dict[str, Any]) -> Dict[str, Any]:
                 _, error = _finish(child, job)
             finally:
                 os.close(descriptor)
+            if child.returncode == _CONTENT_EXIT:
+                # The files as they stand cannot be saved. The provider is told so by code, and gives the
+                # turn its answer with this one line as the reason.
+                lines = [line.strip() for line in error.decode(errors="replace").splitlines() if line.strip()]
+                said = "".join(c for c in (lines[-1] if lines else "") if c.isprintable())[:300]
+                raise _Refused("content", said or "the sandbox's files cannot be saved as they are")
             if child.returncode:
                 raise ValueError("Checkpoint capture failed: " + error.decode(errors="replace")[-1500:])
             size = target.stat().st_size
             if size > _MAX_TRANSFER:
-                raise ValueError("Checkpoint capture exceeds the transfer limit")
+                gib = _MAX_TRANSFER / (1024 * 1024 * 1024)
+                raise _Refused("content", f"the sandbox's files are over the limit of {gib:g} GiB that can be saved")
         except BaseException:
             target.unlink(missing_ok=True)
             raise
@@ -978,7 +990,7 @@ def _guarded_exec(arguments: List[str]) -> None:
 
 def _checkpoint_capture() -> None:
     """Run as UID 1000: write one validated checkpoint archive of the managed roots to stdout."""
-    from agno.sandbox.checkpoint import CheckpointArchive, CheckpointLimits
+    from agno.sandbox.checkpoint import CheckpointArchive, CheckpointContentError, CheckpointLimits
 
     job = json.loads(sys.stdin.buffer.read())
     roots = {name: Path(path) for name, path in job["roots"].items()}
@@ -986,7 +998,12 @@ def _checkpoint_capture() -> None:
     archive = CheckpointArchive(CheckpointLimits(**job["limits"]))
     with tempfile.TemporaryDirectory(prefix="agno-capture-") as directory:
         output = Path(directory) / "checkpoint.tar"
-        archive.capture(roots, output, state=job["state"], exclude=job["exclude"])
+        try:
+            archive.capture(roots, output, state=job["state"], exclude=job["exclude"])
+        except CheckpointContentError as error:
+            # Its own exit status says the files cannot be saved as they stand, with the reason on one line.
+            sys.stderr.write(str(error) + "\n")
+            sys.exit(_CONTENT_EXIT)
         with output.open("rb") as stream:
             shutil.copyfileobj(stream, sys.stdout.buffer)
         sys.stdout.buffer.flush()

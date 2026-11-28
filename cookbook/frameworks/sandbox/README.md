@@ -139,21 +139,25 @@ Set `REPOSITORY_URL`, optionally `REPOSITORY_BRANCH`, `ENGINEER_SESSION_ID`,
 .venv/bin/python cookbook/frameworks/sandbox/repository_workspace.py
 ```
 
-Public GitHub repositories need no token. For a private repository, set
-`env={"GITHUB_READ_TOKEN": ...}` on the sandbox using a short-lived, single-repository
-read token. It is read only from the sandbox environment; the host environment is not
-forwarded automatically. `GITHUB_TOKEN` is refused once a repository is configured. Git
-receives authentication through its child environment, with redirects and interactive
-prompting disabled, and never stores the token in the checkout or checkpoint. Model/tools
-running inside the sandbox can access its environment; never put a publishing credential
-there.
+Public GitHub repositories need no token. For a private repository, or for the agent to
+push, set a token in the sandbox's `env`: `GH_TOKEN`, `GITHUB_TOKEN` or `GITHUB_READ_TOKEN`.
+One is enough. It is read only from the sandbox environment; the host environment is not
+forwarded automatically. The clone step gives git the token through its child environment,
+with redirects and interactive prompting disabled, and never stores it in the clone or the
+checkpoint. The agent's own git is given the same token for github.com by a credential
+helper that reads it from the environment each time git asks, so it is written nowhere
+either. Model and tools running inside the sandbox can read its environment: give the
+token only the repositories and rights you mean the agent to have.
 
-The completed run exposes `{url, branch, commit}` at
-`run.metadata["sandbox"]["repository"]`, alongside its checkpoint and resumed status.
-Git preparation has a 120-second timeout per command; a preparation failure is retryable
-and removes the partial checkout before the model starts. Run attachments are staged under
-`.agno/uploads/` inside the checkout; the checkout's `.git/info/exclude` keeps them out of
-`git status` and `git add`.
+The completed run exposes three things at `run.metadata["sandbox"]`, alongside its
+checkpoint and resumed status: `repository`, the `{url, branch, commit}` the first listed
+repository was cloned at; `repositories`, every repository in the workspace as the turn
+left it (folder, remote, branch and last commit), cloned for the agent or by it; and
+`repositories_not_cloned`, each listed repository that could not be cloned, with the
+reason. A clone that fails does not fail the run: the agent is told, and clones it itself
+when the work needs it. Each git command of the clone step has a 300-second limit. Run
+attachments are staged under `.agno/uploads/` in the folder the agent starts in; inside a
+clone, `.git/info/exclude` keeps them out of `git status` and `git add`.
 
 Sandboxed agents require PostgreSQL and an explicit checkpoint store. Redis is optional
 for AgentOS durable queue deployments; it adds live streams and resume from any replica
@@ -174,19 +178,18 @@ result = engineer.run(
 # Alternatively: metadata={"repository": {"branch": "release"}}
 ```
 
-The URL always comes from `agent.repository`; a metadata override containing `url`
-is refused, even when it matches. Supply exactly one of `commit` or `branch`.
-AgentOS middleware can provide the same value through `request.state.metadata`;
-the durable queue carries it to the runtime. Once `native/repository.json` exists,
-valid overrides are ignored: the saved pin and engineer's changes win. Invalid
-overrides still fail validation without network access.
+The override applies to the agent's first listed repository. Its URL always comes from
+the agent; a metadata override containing `url` is refused, even when it matches. Supply
+exactly one of `commit` or `branch`. AgentOS middleware can provide the same value through
+`request.state.metadata`; the durable queue carries it to the runtime. After the session's
+first turn, valid overrides are ignored: the clone the session has and the agent's changes
+win. Invalid overrides still fail validation without network access.
 
-The published pin has `url`, `branch`, and `commit`. For a commit override, `branch`
-remains the agent's configured branch; for a branch override, it is the effective
-branch. In the latter case the marker also retains `configured_branch` internally
-so changing the agent's configuration mid-session is still refused.
+The published `repository` has `url`, `branch`, and `commit`. For a commit override,
+`branch` remains the agent's configured branch when one is named; for a branch override, it
+is the branch that was cloned.
 
 Other inbound metadata is retained in the service run record. The `sandbox`,
 `warnings`, `attempts`, `retryable`, and `error_type` keys are reserved for execution
-and recovery results. Preparation deadlines and missing restored repository state
-are retryable before the harness starts; timeouts after it starts remain terminal.
+and recovery results. A turn interrupted while its repositories are being cloned is
+retryable, since the harness has not started; timeouts after it starts remain terminal.

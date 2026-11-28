@@ -7,7 +7,6 @@ Try: Repeat with --executor claude. Use --config-only to inspect setup without m
 """
 
 import argparse
-import json
 import os
 import time
 from pathlib import Path
@@ -132,7 +131,6 @@ def run(executor: str) -> None:
             time.sleep(1)
         assert task["status"] == "in_review", task.get("result")
         print(task["result"]["content"])
-        print(json.dumps(task["metadata"]["checkout"], indent=2))
         print("Task awaits human review")
 
 

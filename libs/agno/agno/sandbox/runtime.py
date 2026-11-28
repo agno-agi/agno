@@ -428,6 +428,7 @@ async def _execute(directory: Path, request: Dict[str, Any], waits: Optional[set
         _aprepare,
         _aworkspace_repositories,
         agent_note,
+        git_sign_in,
         validate_repository_override,
     )
 
@@ -444,6 +445,7 @@ async def _execute(directory: Path, request: Dict[str, Any], waits: Optional[set
         # harness has started, so the worker's execution deadline is safe to retry.
         raise RepositoryPreparationError("Repository preparation interrupted before model execution") from None
     request = {**request, "_sandbox_cwd": state["cwd"], "_sandbox_note": agent_note(state, str(workspace))}
+    await asyncio.to_thread(git_sign_in, native)
     result = (
         await _execute_harness(directory, request, waits)
         if waits is not None
@@ -453,8 +455,12 @@ async def _execute(directory: Path, request: Dict[str, Any], waits: Optional[set
     if prepared:
         # The commit the first ready repository was cloned at.
         result["repository"] = {key: prepared[0][key] for key in ("url", "branch", "commit") if key in prepared[0]}
-    # Every repository in the workspace as the turn left it, cloned for the agent or by it.
-    found = await _aworkspace_repositories(workspace)
+    # Every repository in the workspace as the turn left it, cloned for the agent or by it. The turn is
+    # over and its answer is in hand: nothing this report meets may lose it.
+    try:
+        found = await _aworkspace_repositories(workspace)
+    except Exception:
+        found = []
     if found:
         result["repositories"] = found
     failed = [

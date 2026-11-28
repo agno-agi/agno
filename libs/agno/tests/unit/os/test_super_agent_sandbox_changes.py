@@ -845,3 +845,98 @@ def test_a_sandbox_with_no_repository_says_so(reader, saved, mode):
     assert reader.read(run_context, mode, agent_id="engineer") == {
         "error": "The saved sandbox holds no git repository: the agent cloned none, or removed it."
     }
+
+
+@modes
+def test_a_branch_made_after_the_agent_committed_still_shows_what_it_changed(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, _ = cloned(saved, "website")
+    base = git(target, "rev-parse", "HEAD")
+    # Commit on the cloned branch first, name the branch after, then commit again.
+    (target / "README.md").write_text("# website\n\nFirst change.\n")
+    git(target, "commit", "--quiet", "-am", "first")
+    git(target, "checkout", "--quiet", "-b", "fix/late-branch")
+    (target / "notes.txt").write_text("second change\n")
+    git(target, "add", "--all")
+    git(target, "commit", "--quiet", "-m", "second")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert (result["branch"], result["base_commit"]) == ("fix/late-branch", base)
+    assert {entry["path"] for entry in result["changed_files"]} == {"README.md", "notes.txt"}
+    assert "+First change." in result["diff"] and "+second change" in result["diff"]
+
+
+@modes
+def test_an_amended_commit_and_a_return_to_the_branch_keep_the_same_start(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, _ = cloned(saved, "website")
+    base = git(target, "rev-parse", "HEAD")
+    git(target, "checkout", "--quiet", "-b", "fix")
+    (target / "README.md").write_text("# website\n\nChanged.\n")
+    git(target, "commit", "--quiet", "-am", "change")
+    git(target, "commit", "--quiet", "--amend", "-m", "change, reworded")
+    git(target, "checkout", "--quiet", "main")
+    git(target, "checkout", "--quiet", "fix")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert result["base_commit"] == base and "+Changed." in result["diff"]
+
+
+@modes
+def test_naming_one_repository_does_not_say_the_others_are_unchanged(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    for name in ("api", "docs", "website"):
+        target, _ = cloned(saved, name)
+        if name != "docs":
+            (target / "README.md").write_text(f"# {name}\n\nChanged {name}.\n")
+    unpinned(saved, reader, run_context)
+    api = reader.read(run_context, mode, agent_id="engineer", repository="api")
+    assert "+Changed api." in api["diff"]
+    assert api["note"] == (
+        "This is api. Other repositories in the sandbox changed too: website (1 files). Call again with "
+        "repository set to one of them to read it."
+    )
+    # A repository that did not change is not said to stand for the whole sandbox either.
+    docs = reader.read(run_context, mode, agent_id="engineer", repository="docs")
+    assert docs["changed_files"] == [] and "api (1 files), website (1 files)" in docs["note"]
+    assert "No repository in the sandbox changed" not in docs["note"]
+
+
+@modes
+def test_a_clone_made_in_the_workspace_itself_is_read(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    upstream = saved.root / "upstream" / "website"
+    upstream.mkdir(parents=True)
+    (upstream / "README.md").write_text("# website\n")
+    git(upstream, "init", "--quiet", "--initial-branch=main")
+    git(upstream, "add", "--all")
+    git(upstream, "commit", "--quiet", "-m", "base")
+    workspace = saved.root / "live" / "workspace"
+    # git clone <url> . in the empty folder the agent started in.
+    git(workspace, "clone", "--quiet", str(upstream), ".")
+    (workspace / "README.md").write_text("# website\n\nChanged at the root.\n")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result, result
+    assert result["path"] == "." and "+Changed at the root." in result["diff"]
+
+
+@modes
+def test_a_remote_that_is_no_url_does_not_stop_the_read(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, _ = cloned(saved, "website", origin="ssh://git@github.com:acme/website.git")
+    (target / "README.md").write_text("# website\n\nChanged.\n")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result and "+Changed." in result["diff"]
+    assert result["repository"] == "github.com:acme/website.git"

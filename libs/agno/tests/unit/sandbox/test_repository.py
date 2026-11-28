@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import os
 import shutil
 import subprocess
 
@@ -556,3 +557,118 @@ def test_an_agent_sends_no_branch_when_none_is_named():
 
     agent = ClaudeAgent(sandbox=DockerSandbox(image="fixture"), repository=Repository(SPEC["url"]))
     assert _execution(agent, "inspect", {})["config"]["repository"] == {"url": SPEC["url"], "branch": None}
+
+
+# ----------------------------------------------------------------- found in review
+
+
+def test_a_clone_url_ending_in_dot_git_is_the_same_repository():
+    plain = Repository("https://github.com/example/application")
+    for url in ("https://github.com/example/application.git", "https://github.com/example/application/"):
+        listed = Repository(url)
+        assert listed == plain and listed.slug == "example/application"
+        assert repository.validate_repository({"url": url})["url"] == plain.url
+    assert repository.directory_names([{"url": plain.url}]) == ["application"]
+    assert repository.ready_repositories(plain, [Repository(plain.url + ".git")]) == [plain]
+
+
+@pytest.mark.parametrize(
+    "remote, shown",
+    [
+        ("https://x-access-token:secret@github.com/acme/web.git", "https://github.com/acme/web.git"),
+        ("git@github.com:acme/web.git", "git@github.com:acme/web.git"),
+        # git accepts this; a URL parser does not. It must not raise, and what is shown holds no user name.
+        ("ssh://git@github.com:acme/web.git", "github.com:acme/web.git"),
+        ("https://user:secret@[bad/acme", "[bad/acme"),
+    ],
+)
+def test_credentials_are_removed_from_any_remote_and_nothing_raises(remote, shown):
+    assert repository.without_credentials(remote) == shown
+    assert "secret" not in repository.without_credentials(remote)
+
+
+def test_a_clone_made_in_the_workspace_itself_is_reported(tmp_path, local_repository):
+    source, sha, _, git = local_repository
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    git("clone", "--quiet", "file://" + str(source), ".", cwd=workspace)
+    assert repository._workspace_repositories(workspace) == [
+        {"path": str(workspace), "commit": sha, "branch": "main", "url": "file://" + str(source)}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_report_that_fails_after_the_turn_does_not_lose_the_turn(tmp_path, monkeypatch):
+    from agno.sandbox import runtime
+
+    directory = tmp_path / "runtime/jobs/first"
+    directory.mkdir(parents=True)
+    monkeypatch.setenv("AGNO_SANDBOX_WORKSPACE", str(tmp_path / "workspace"))
+
+    async def harness(directory, request, *rest):
+        return {"type": "execution_finished", "run": {"content": "the answer"}}
+
+    async def broken(workspace):
+        raise RuntimeError("the report met something it did not expect")
+
+    monkeypatch.setattr(runtime, "_execute_harness", harness)
+    monkeypatch.setattr(repository, "_aworkspace_repositories", broken)
+    request = dict(sdk="fixture", input="inspect", agent_id="a", session_id="s", run_id="r", config={})
+    result = await runtime._execute(directory, request)
+    assert result["run"]["content"] == "the answer" and "repositories" not in result
+
+
+def credential(home, extra_env):
+    """What git is given for github.com with this home, as the agent's own git would ask."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    done = subprocess.run(
+        ["git", "credential", "fill"],
+        input="protocol=https\nhost=github.com\n\n",
+        env={**env, **extra_env},
+        capture_output=True,
+        text=True,
+    )
+    return dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+
+
+@pytest.mark.parametrize("variable", ["GH_TOKEN", "GITHUB_TOKEN", "GITHUB_READ_TOKEN"])
+def test_the_agents_own_git_is_given_the_sandbox_token(tmp_path, monkeypatch, variable):
+    for name in repository.TOKEN_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    home = tmp_path / "native"
+    monkeypatch.setenv(variable, "a-token")
+    repository.git_sign_in(home)
+    repository.git_sign_in(home)
+    config = (home / ".gitconfig").read_text()
+    # One line, set once, and the token is not in it.
+    assert config.count("helper") == 1 and "a-token" not in config
+    assert credential(home, {variable: "a-token"}) == {
+        "protocol": "https",
+        "host": "github.com",
+        "username": "x-access-token",
+        "password": "a-token",
+    }
+    # It answers for github.com only, and with the token of the moment.
+    assert credential(home, {variable: "a-newer-token"})["password"] == "a-newer-token"
+    other = subprocess.run(
+        ["git", "credential", "fill"],
+        input="protocol=https\nhost=example.com\n\n",
+        env={"PATH": os.environ["PATH"], "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"},
+        capture_output=True,
+        text=True,
+    )
+    assert "a-token" not in other.stdout
+
+
+def test_a_token_that_can_write_is_asked_for_before_one_that_only_reads(tmp_path, monkeypatch):
+    home = tmp_path / "native"
+    monkeypatch.setenv("GITHUB_READ_TOKEN", "read-only")
+    repository.git_sign_in(home)
+    assert credential(home, {"GITHUB_READ_TOKEN": "read-only", "GH_TOKEN": "can-write"})["password"] == "can-write"
+
+
+def test_with_no_token_git_is_left_as_it_is(tmp_path, monkeypatch):
+    for name in repository.TOKEN_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    repository.git_sign_in(tmp_path / "native")
+    assert not (tmp_path / "native" / ".gitconfig").exists()

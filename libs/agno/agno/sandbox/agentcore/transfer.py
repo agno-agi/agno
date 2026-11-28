@@ -18,6 +18,7 @@ from agno.sandbox.checkpoint import (
     _MANIFEST,
     _ROOTS,
     CheckpointArchive,
+    CheckpointContentError,
     CheckpointRef,
     CheckpointStore,
     _archive_bytes,
@@ -127,16 +128,22 @@ class AgentCoreCheckpointTransfer:
         self._check_exclusions(exclude)
         name = uuid4().hex
         try:
-            exported = await self.provider._invoke_for(
-                handle,
-                "export",
-                idempotent=False,
-                slow=True,
-                name=name,
-                state=dict(state),
-                exclude=list(exclude),
-                limits=asdict(self.archive.limits),
-            )
+            try:
+                exported = await self.provider._invoke_for(
+                    handle,
+                    "export",
+                    idempotent=False,
+                    slow=True,
+                    name=name,
+                    state=dict(state),
+                    exclude=list(exclude),
+                    limits=asdict(self.archive.limits),
+                )
+            except _Refusal as error:
+                if error.code != "content":
+                    raise
+                # The computer says its files cannot be saved as they stand: capturing again fails the same way.
+                raise CheckpointContentError(str(error).rsplit("_Refused: ", 1)[-1]) from None
             with tempfile.TemporaryDirectory(prefix=".capture-", dir=self.scratch) as directory:
                 path = Path(directory) / "checkpoint.tar"
                 await self._pull(handle, name, int(exported["size"]), path)

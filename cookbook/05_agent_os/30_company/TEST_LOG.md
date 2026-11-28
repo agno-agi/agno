@@ -1305,3 +1305,13 @@ The Goal `team/growth` cannot be named in a tree path, so its pages were read th
 The first wording let a Task be added without a look at the Projects, so the branch adds "Before adding a Task, list the Projects and put it in the one it serves" to the prompt and to the `project_id` argument of `propose_company_task`. Two more runs were made while `propose_company_task` refused a `goal_id` sent with no Project; that refusal was then removed, so a Task in the Default Project may carry a Goal through the tool as it does through the API. Those two runs gave the same result on all five requests (2 of 2). One run of R6 and R13 after the removal, on a new empty database: R6 reused "3.3 migration guide" and R13 landed in the Default Project with no Goal. Not covered: R3 with a Goal that fits the target (the seed has none), every other request of the original thirteen, authorization on, and SQLite.
 
 ---
+
+### 09_sandboxed_engineers.py
+
+**Status:** PASS
+
+**Description:** Ran `PYTHONPATH=libs/agno .venv/bin/python cookbook/05_agent_os/30_company/09_sandboxed_engineers.py --executor codex --config-only` on November 28, 2026, after the Task checkout pin was removed. The example no longer prints `task["metadata"]["checkout"]`, which a Task no longer has.
+
+**Result:** Configuration check passed without model calls. The full run, with a model and a sandbox, was not repeated.
+
+---

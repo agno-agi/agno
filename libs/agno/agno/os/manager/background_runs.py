@@ -101,61 +101,92 @@ def _git_layout(checkout: Path, workspace: Path) -> Optional[Tuple[Path, Path]]:
     """The git directory and the shared git directory of a clone or a worktree in a restored workspace.
 
     A clone holds both in its .git folder. A worktree's .git is a file naming its own directory inside
-    the clone it belongs to, which holds the objects and the branches. Both must lie in the workspace.
+    the clone it belongs to, which holds the objects and the branches. Both must lie in the workspace,
+    and nothing outside it is opened to find out.
     """
     dot = checkout / ".git"
     if dot.is_symlink():
         return None
     if dot.is_dir():
         return dot, dot
+    root = workspace.resolve()
     try:
-        text = dot.read_text(errors="replace").strip()
+        with dot.open(errors="replace") as stream:
+            text = stream.read(4096).strip()
         if not text.startswith("gitdir:"):
             return None
         named = text[len("gitdir:") :].strip()
         # The file names a path inside the sandbox, where the workspace is /workspace.
-        gitdir = workspace / named[len("/workspace/") :] if named.startswith("/workspace/") else checkout / named
-        shared = gitdir / (gitdir / "commondir").read_text().strip()
-        gitdir, shared = gitdir.resolve(), shared.resolve()
+        gitdir = (
+            workspace / named[len("/workspace/") :] if named.startswith("/workspace/") else checkout / named
+        ).resolve()
+        if not gitdir.is_relative_to(root) or not gitdir.is_dir():
+            return None
+        with (gitdir / "commondir").open(errors="replace") as stream:
+            shared = (gitdir / stream.read(4096).strip()).resolve()
     except (OSError, ValueError):
         return None
-    inside = all(item.is_relative_to(workspace.resolve()) and item.is_dir() for item in (gitdir, shared))
-    return (gitdir, shared) if inside else None
+    return (gitdir, shared) if shared.is_relative_to(root) and shared.is_dir() else None
+
+
+# The most of one of git's logs that is read.
+_LOG_BYTES = 4 * 1024 * 1024
+# What git writes in its log when a commit is made in this clone, and not taken from somewhere else.
+_COMMITS = ("commit", "cherry-pick", "revert", "am")
+_COMMIT_STEPS = ("(pick)", "(continue)", "(squash)", "(fixup)", "(reword)", "(edit)", "(amend)", "Merge made by")
+
+
+def _log_records(log: Path, inside: Path) -> List[Tuple[str, bool]]:
+    """Each record of one of git's logs, oldest first: the commit it moved to, and whether that commit was made here."""
+    records: List[Tuple[str, bool]] = []
+    try:
+        if not log.resolve().is_relative_to(inside.resolve()):
+            return records
+        with log.open(errors="replace") as stream:
+            lines = stream.read(_LOG_BYTES).splitlines()
+    except OSError:
+        return records
+    for line in lines:
+        moved, _, message = line.partition("\t")
+        fields = moved.split()
+        if len(fields) < 2 or len(fields[1]) != 40 or any(c not in "0123456789abcdef" for c in fields[1]):
+            continue
+        made = message.startswith(_COMMITS) or any(step in message for step in _COMMIT_STEPS)
+        records.append((fields[1], made))
+    return records
 
 
 def _started_from(gitdir: Path, shared: Path) -> Tuple[Optional[str], Optional[str]]:
-    """The branch a saved clone is on, and the commit that branch started from in this sandbox.
+    """The branch a saved clone is on, and the commit the agent's work on it started from.
 
-    git records where each branch was created and where the clone began. The first record of the
-    current branch is the commit the agent's work on it started from; a clone on no branch has only
-    the record of where it began.
+    git keeps a log of every commit a branch and a clone moved to, with how: cloned, checked out, pulled,
+    or committed here. The work started from the last commit the branch was moved to that the agent did
+    not make itself. On a branch made after the agent had already committed, that is where the clone
+    was before those commits; on a pull request's branch it is the pull request's own last commit.
     """
     try:
         head = (gitdir / "HEAD").read_text(errors="replace").strip()
     except OSError:
         return None, None
     branch = head[len("ref: refs/heads/") :] if head.startswith("ref: refs/heads/") else None
-    logs = [gitdir / "logs" / "HEAD"]
-    if branch:
-        logs.insert(0, shared / "logs" / "refs" / "heads" / branch)
+    logs = [_log_records(shared / "logs" / "refs" / "heads" / branch, shared)] if branch else []
+    logs.append(_log_records(gitdir / "logs" / "HEAD", gitdir))
+    if shared != gitdir:
+        logs.append(_log_records(shared / "logs" / "HEAD", shared))
+    made_here = {commit for log in logs for commit, made in log if made}
     for log in logs:
-        try:
-            if not log.resolve().is_relative_to(shared.resolve()) and not log.resolve().is_relative_to(
-                gitdir.resolve()
-            ):
-                continue
-            with log.open(errors="replace") as stream:
-                fields = stream.readline().split()
-        except OSError:
-            continue
-        if len(fields) > 1 and len(fields[1]) == 40 and all(c in "0123456789abcdef" for c in fields[1]):
-            return branch, fields[1]
-    return branch, None
+        for commit, _ in reversed(log):
+            if commit not in made_here:
+                return branch, commit
+    # Every commit on record was made here: the oldest is the nearest to where the work began.
+    oldest = next((log[0][0] for log in reversed(logs) if log), None)
+    return branch, oldest
 
 
 def _saved_repositories(workspace: Path) -> List[Path]:
-    """The clones and worktrees in a restored workspace: its own folders and the folders inside them."""
-    found: List[Path] = []
+    """The clones and worktrees in a restored workspace: the workspace itself when the agent cloned into
+    the folder it started in, its own folders and the folders inside them."""
+    found: List[Path] = [workspace] if (workspace / ".git").exists() else []
     try:
         first = sorted(item for item in workspace.iterdir() if item.is_dir() and not item.is_symlink())
     except OSError:
@@ -1081,13 +1112,25 @@ class BackgroundRunTools(StudioRunnerTools):
         # The part of the whole diff this result holds.
         start = changes["diff_offset"]
         end = start + len(diff)
+        # What is said of the other repositories comes from what each of them was found to be.
         others = [entry for entry in entries if entry is not selected]
-        if others and files:
+        changed = [entry for entry in others if entry.get("changed")]
+        unread = [entry for entry in others if "error" in entry]
+        if changed:
+            names = ", ".join(f"{entry['path']} ({entry['changed']} files)" for entry in changed)
+            notes.append(
+                f"This is {selected['path']}. Other repositories in the sandbox changed too: {names}. Call again "
+                "with repository set to one of them to read it."
+            )
+        elif others and files and not unread:
             notes.append(
                 f"Only {selected['path']} changed: the other repositories in the sandbox are as they were cloned."
             )
-        elif others:
+        elif others and not unread:
             notes.append(f"No repository in the sandbox changed. This is {selected['path']}.")
+        if unread:
+            names = ", ".join(f"{entry['path']} ({entry['error']})" for entry in unread)
+            notes.append(f"Not compared: {names}")
         # A sandbox is kept for the whole session, and base_commit moves only when the agent changes branch.
         # So after an earlier run the diff is the session's, and says nothing of which run changed what.
         if not files and earlier:
