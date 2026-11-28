@@ -2469,7 +2469,9 @@ def test_super_agent_is_told_to_read_the_company_rules_before_it_records_or_appr
     # The usual page is named, and a company that keeps its rules elsewhere is still read.
     assert "wiki/how-we-work.md, or list wiki/ when there is no such page" in rule
     # A rule is not stretched, and one about who does the work does not overrule the executor the person named.
-    assert "A rule covers only what it says: never stretch it to other work or another case." in rule
+    assert "A rule covers the case it was plainly written for." in rule
+    assert "When it is unclear whether it covers this case, it does not: do what was asked, add no step or" in rule
+    assert "asked whether a rule stops it, say none does" in rule
     assert "a rule about who does, approves or reviews work never holds or refuses a step" in rule
     assert "applies when the person names none: the executor the person names does the work" in rule
     assert "say so once and ask, then do what the person says, and never reroute or split the work yourself" in rule
@@ -2486,8 +2488,29 @@ def test_super_agent_asks_before_work_that_pushes_whatever_starts_it():
     said = " ".join(MANAGER_INSTRUCTIONS.split())
     assert "or work that sends, publishes, pushes or spends, say what it involves and ask first" in said
     assert "That holds for a run and a background run as for a Task." in said
+    # One ask: where a tool pauses for the person's confirmation, nothing is asked in words as well.
+    assert "A tool that pauses for the person's confirmation is that ask" in said
+    assert "with no question in words" in said
     # The wiki exists only with Company, so the rules are not mentioned without it.
     assert "wiki" not in MANAGER_INSTRUCTIONS
+
+
+@pytest.mark.parametrize("reports", [True, False])
+def test_super_agent_says_work_will_be_reported_only_where_reports_are_on(db, reports):
+    from agno.os.manager.prompts import FINISHED_WORK_REPORTS_INSTRUCTIONS, MANAGER_INSTRUCTIONS
+
+    os = AgentOS(db=db, manager=OSManager(model=OfflineModel(), report_finished_work=reports), telemetry=False)
+    assert (FINISHED_WORK_REPORTS_INSTRUCTIONS in os.manager.instructions.base) is reports
+    told = " ".join(FINISHED_WORK_REPORTS_INSTRUCTIONS.split())
+    assert "Asked to be told when work finishes, say it will be reported here, never that you cannot." in told
+    said = " ".join(MANAGER_INSTRUCTIONS.split())
+    # What it cannot do is said beside what it can: a Routine works on a schedule and messages nobody.
+    assert "You cannot act later" not in said and "Never say you cannot do something you do." in said
+    assert (
+        "offer a Routine first, and say in the same sentence that it does the work on a schedule and messages nobody"
+        in said
+    )
+    assert "You cannot message a person later, or send email or Slack messages: say so plainly" in said
 
 
 def test_super_agent_builds_a_named_component_without_asking_again():

@@ -30,6 +30,7 @@ from agno.os.manager.background_runs import RESULT_LENGTH, BackgroundRunTools
 from agno.os.manager.linked_work import _HEADER, LINKED_WORK_KEY, LinkedWork, link_run
 from agno.os.manager.prompts import BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS as NOT_SHOWN
 from agno.os.manager.prompts import BACKGROUND_RUNS_SHOWN_INSTRUCTIONS as SHOWN
+from agno.os.manager.prompts import FINISHED_WORK_REPORTS_INSTRUCTIONS as REPORTS
 from agno.os.manager.prompts import MANAGER_INSTRUCTIONS
 from agno.os.utils import _trusted_run_metadata, stamp_component_version
 from agno.registry import Registry
@@ -1223,6 +1224,8 @@ def test_the_prompt_describes_the_block_only_to_a_model_that_is_sent_it(plain):
     shown, hidden = scenario(steps)
     assert SHOWN in shown and NOT_SHOWN not in shown
     assert NOT_SHOWN in hidden and SHOWN not in hidden and _HEADER not in hidden
+    # A model that is not sent the block gets no finished-work report, so it is not told one will come.
+    assert REPORTS in shown and REPORTS not in hidden
 
 
 @modes
