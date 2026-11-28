@@ -17,6 +17,7 @@ from agno.os.manager.prompts import (
     COMPANY_FILES_INSTRUCTIONS,
     COMPANY_INSTRUCTIONS,
     DOCS_INSTRUCTIONS,
+    FINISHED_WORK_REPORTS_INSTRUCTIONS,
     FOCUSED_EXECUTION_INSTRUCTIONS,
     GITHUB_INSTRUCTIONS,
     LINKED_WORK_INSTRUCTIONS,
@@ -77,6 +78,7 @@ _CATALOG_LIMIT = 20
 _SAID_WITH_THE_BLOCK = (
     LINKED_WORK_INSTRUCTIONS,
     BACKGROUND_RUNS_SHOWN_INSTRUCTIONS,
+    FINISHED_WORK_REPORTS_INSTRUCTIONS,
     PERSON_INSTRUCTIONS,
     RULES_PAGES_INSTRUCTIONS,
 )
@@ -455,6 +457,9 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     instructions.append(PERSON_INSTRUCTIONS)
     # What Super Agent is told about its background runs depends on whether its model is sent the block.
     instructions.extend([BACKGROUND_RUNS_SHOWN_INSTRUCTIONS, BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS])
+    # A report reads the linked-work block, so a model that is not sent the block gets no report.
+    if config.report_finished_work:
+        instructions.append(FINISHED_WORK_REPORTS_INSTRUCTIONS)
     if has_sandbox:
         instructions.append(SANDBOX_CHANGES_INSTRUCTIONS)
     if config.access_docs:
