@@ -119,7 +119,7 @@ def _is_json(text: str) -> bool:
 def unsaved_note(reason: str, first_turn: bool) -> str:
     """What a person is told when a completed turn's files could not be saved."""
     before = (
-        "an empty sandbox: this was the conversation's first turn"
+        "a new sandbox: this was the conversation's first turn"
         if first_turn
         else "the files, and the agent's memory of the work, as they were before this turn"
     )

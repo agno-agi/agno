@@ -130,4 +130,4 @@ def test_what_a_person_is_told_when_a_turns_files_were_not_saved():
         "The next message in this conversation starts from the files, and the agent's memory of the work, as "
         "they were before this turn. Anything already pushed or sent elsewhere is unaffected."
     )
-    assert "starts from an empty sandbox: this was the conversation's first turn." in unsaved_note(reason, True)
+    assert "starts from a new sandbox: this was the conversation's first turn." in unsaved_note(reason, True)
