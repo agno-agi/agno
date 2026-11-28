@@ -8,10 +8,13 @@ import inspect
 import time
 from collections import deque
 from copy import copy
+from dataclasses import dataclass
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
     AsyncIterator,
+    Callable,
     Dict,
     Iterator,
     List,
@@ -4933,7 +4936,7 @@ def _persist_team_run_in_session(
     run_response: TeamRunOutput,
     session: TeamSession,
     run_context: Optional[RunContext] = None,
-) -> None:
+) -> bool:
     """Persist mid-run state for a team without the terminal-only steps
     (timer stop, approval update). Same write path as ``_cleanup_and_store``
     minus those finalization side effects.
@@ -4983,7 +4986,7 @@ def _persist_team_run_in_session(
     _persist_member_runs_for_team_run(
         team=team, session=session, team_run_id=storage_copy.run_id, team_run=run_response
     )
-    save_run(
+    return save_run(
         team,
         run=storage_copy,
         session_id=session.session_id,
@@ -4997,7 +5000,7 @@ async def _apersist_team_run_in_session(
     run_response: TeamRunOutput,
     session: TeamSession,
     run_context: Optional[RunContext] = None,
-) -> None:
+) -> bool:
     """Async variant of :func:`_persist_team_run_in_session`."""
     import copy
 
@@ -5046,7 +5049,7 @@ async def _apersist_team_run_in_session(
     await _apersist_member_runs_for_team_run(
         team=team, session=session, team_run_id=storage_copy.run_id, team_run=run_response
     )
-    await asave_run(
+    return await asave_run(
         team,
         run=storage_copy,
         session_id=session.session_id,
@@ -5085,59 +5088,130 @@ def _sync_team_run_response_with_model_response(
     run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
 
 
-def _previous_checkpoint_owner(
+def _checkpoint_source(
     run: TeamRunOutput, session: TeamSession, *, fork: bool, regenerate: bool, replace_original: Optional[bool]
-) -> Optional[str]:
-    # A fork can read the source snapshot freely unless regeneration also rewrites its status.
-    if (fork or regenerate) and not (regenerate and replace_original is not False):
+) -> Optional[Dict[str, Any]]:
+    from agno.run._checkpoint_owner import INTERRUPTED_REPLY
+
+    if is_worker_managed(run.run_id or "") or (
+        (fork or regenerate) and not (regenerate and replace_original is not False)
+    ):
         return None
-    if run.checkpoint_owner:
-        return run.checkpoint_owner
-    # A caller may supply a run object that predates the stored checkpoint.
-    stored = session.get_run(run.run_id) if run.run_id else None
-    return stored.checkpoint_owner if isinstance(stored, TeamRunOutput) else None
+    # An explicit response can predate the checkpoint. Compare the observed state in storage
+    # before touching requirements, event streams, tools or the model.
+    for candidate in (run, session.get_run(run.run_id) if run.run_id else None):
+        if not isinstance(candidate, TeamRunOutput):
+            continue
+        if candidate.checkpoint_owner:
+            return {
+                "status": RunStatus.running.value,
+                "checkpoint_owner": candidate.checkpoint_owner,
+                "queue_attempt": None,
+            }
+        if candidate.status == RunStatus.error and candidate.content == INTERRUPTED_REPLY:
+            return {
+                "status": RunStatus.error.value,
+                "content": INTERRUPTED_REPLY,
+                "checkpoint_owner": None,
+                "queue_attempt": None,
+            }
+    return None
 
 
-@contextlib.contextmanager
-def _checkpoint_transfer(team: "Team", run: TeamRunOutput, run_context: RunContext, previous: str) -> Iterator[Any]:
-    """Prepare the same conditional ownership change for synchronous and asynchronous databases."""
-    from functools import partial
+@dataclass
+class _CheckpointClaim:
+    update: Callable[..., Any]
+    previous: Dict[str, Any]
+    owner: str
+    started: bool = False
+    released: bool = False
 
-    from agno.run._checkpoint_owner import checkpoint_owner, checkpoint_owner_exited
+    def acquire(self) -> Any:
+        fields: Dict[str, Any] = {"status": RunStatus.running.value, "checkpoint_owner": self.owner}
+        if "content" in self.previous:
+            fields["content"] = None
+        return self.update(expected=self.previous, fields=fields)
 
-    if not checkpoint_owner_exited(previous):
-        raise RunNotContinuableError(f"Cannot continue run {run.run_id}: its checkpoint owner may still be running")
-    owner = checkpoint_owner()
+    def restore(self) -> Any:
+        # A new continuation by the same worker gets a different token. Late cleanup
+        # can restore only this attempt, and only while its row is still running.
+        return self.update(
+            expected={"status": RunStatus.running.value, "checkpoint_owner": self.owner, "queue_attempt": None},
+            fields=self.previous,
+        )
+
+    @contextlib.contextmanager
+    def preparing(self) -> Iterator[None]:
+        try:
+            yield
+        except Exception:
+            if not self.started:
+                self.restore()
+            raise
+
+    async def arestore(self) -> None:
+        if not self.started and not self.released:
+            result = self.restore()
+            self.released = bool(await result if inspect.isawaitable(result) else result)
+
+
+def _new_claim(
+    team: "Team", run: TeamRunOutput, context: RunContext, source: Dict[str, Any], owner: Optional[str]
+) -> _CheckpointClaim:
     update = getattr(team.db, "update_run_if_matches", None)
     if owner is None or not callable(update):
         raise RunNotContinuableError(f"Cannot claim checkpoint ownership for run {run.run_id}")
+    return _CheckpointClaim(
+        partial(update, run_id=run.run_id, session_id=context.session_id, user_id=context.user_id),
+        source,
+        f"{owner.partition('/')[0]}/{uuid4().hex}",
+    )
+
+
+def _claim_checkpoint(
+    team: "Team", run: TeamRunOutput, context: RunContext, source: Dict[str, Any]
+) -> _CheckpointClaim:
+    from agno.run._checkpoint_owner import checkpoint_owner, checkpoint_owner_exited
+
+    if source["checkpoint_owner"] and not checkpoint_owner_exited(source["checkpoint_owner"], team.db):
+        raise RunNotContinuableError(f"Cannot continue run {run.run_id}: its checkpoint owner may still be running")
     try:
-        yield partial(
-            update,
-            run_id=run.run_id,
-            session_id=run_context.session_id,
-            user_id=run_context.user_id,
-            expected={"status": RunStatus.running.value, "checkpoint_owner": previous, "queue_attempt": None},
-            fields={"checkpoint_owner": owner},
-        )
-    except RunNotContinuableError:
-        raise
+        claim = _new_claim(team, run, context, source, checkpoint_owner(team.db))
+        matched = claim.acquire()
     except Exception as exc:
         raise RunNotContinuableError(f"Cannot claim checkpoint ownership for run {run.run_id}") from exc
-    run_context._checkpoint_owner = owner
+    if not matched:
+        raise RunNotContinuableError(f"Cannot continue run {run.run_id}: its checkpoint changed")
+    context._checkpoint_owner = claim.owner
+    return claim
 
 
-def _claim_checkpoint(team: "Team", run: TeamRunOutput, run_context: RunContext, previous: str) -> None:
-    with _checkpoint_transfer(team, run, run_context, previous) as update:
-        if not update():
-            raise RunNotContinuableError(f"Cannot continue run {run.run_id}: its checkpoint changed")
+async def _aclaim_checkpoint(
+    team: "Team", run: TeamRunOutput, context: RunContext, source: Dict[str, Any]
+) -> _CheckpointClaim:
+    from agno.run._checkpoint_owner import acheckpoint_owner, acheckpoint_owner_exited
+
+    if source["checkpoint_owner"] and not await acheckpoint_owner_exited(source["checkpoint_owner"], team.db):
+        raise RunNotContinuableError(f"Cannot continue run {run.run_id}: its checkpoint owner may still be running")
+    try:
+        claim = _new_claim(team, run, context, source, await acheckpoint_owner(team.db))
+        result = claim.acquire()
+        matched = await result if inspect.isawaitable(result) else result
+    except Exception as exc:
+        raise RunNotContinuableError(f"Cannot claim checkpoint ownership for run {run.run_id}") from exc
+    if not matched:
+        raise RunNotContinuableError(f"Cannot continue run {run.run_id}: its checkpoint changed")
+    context._checkpoint_owner = claim.owner
+    return claim
 
 
-async def _aclaim_checkpoint(team: "Team", run: TeamRunOutput, run_context: RunContext, previous: str) -> None:
-    with _checkpoint_transfer(team, run, run_context, previous) as update:
-        result = update()
-        if not (await result if inspect.isawaitable(result) else result):
-            raise RunNotContinuableError(f"Cannot continue run {run.run_id}: its checkpoint changed")
+def _claimed_response(run: TeamRunOutput, claim: _CheckpointClaim) -> TeamRunOutput:
+    run = copy(run)
+    run.status = RunStatus.running
+    run.checkpoint_owner = None  # Terminal writes release the owner. Checkpoints take it from RunContext.
+    if "content" in claim.previous:
+        run.content = None
+    return run
 
 
 def checkpoint_team_run(
@@ -5155,8 +5229,7 @@ def checkpoint_team_run(
         return False
     try:
         run_response, session, run_context = checkpoint_snapshot(run_response, session, run_context, initial_messages)
-        _persist_team_run_in_session(team, run_response, session, run_context)
-        return True
+        return _persist_team_run_in_session(team, run_response, session, run_context)
     except Exception as exc:
         log_warning(f"Could not save a checkpoint for run {run_response.run_id}: {exc}")
         return False
@@ -5177,8 +5250,7 @@ async def acheckpoint_team_run(
         return False
     try:
         run_response, session, run_context = checkpoint_snapshot(run_response, session, run_context, initial_messages)
-        await _apersist_team_run_in_session(team, run_response, session, run_context)
-        return True
+        return await _apersist_team_run_in_session(team, run_response, session, run_context)
     except Exception as exc:
         log_warning(f"Could not save a checkpoint for run {run_response.run_id}: {exc}")
         return False
@@ -7583,6 +7655,13 @@ async def afork_session_dispatch(
 
 
 def continue_run_dispatch(
+    team: "Team", run_response: Optional[TeamRunOutput] = None, **kwargs: Any
+) -> Union[TeamRunOutput, Iterator[Union[TeamRunOutputEvent, RunOutputEvent, TeamRunOutput]]]:
+    with contextlib.ExitStack() as setup:
+        return _prepare_continue_run(team, run_response, claim_cleanup=setup, **kwargs)
+
+
+def _prepare_continue_run(
     team: "Team",
     run_response: Optional[TeamRunOutput] = None,
     *,
@@ -7606,6 +7685,7 @@ def continue_run_dispatch(
     metadata: Optional[Dict[str, Any]] = None,
     debug_mode: Optional[bool] = None,
     yield_run_output: bool = False,
+    claim_cleanup: contextlib.ExitStack,
     **kwargs: Any,
 ) -> Union[TeamRunOutput, Iterator[Union[TeamRunOutputEvent, RunOutputEvent, TeamRunOutput]]]:
     """Continue a paused team run (sync).
@@ -7762,13 +7842,14 @@ def continue_run_dispatch(
     if not fork and run_response.status == RunStatus.completed:
         fork = True
 
-    previous_owner = _previous_checkpoint_owner(
+    checkpoint_source = _checkpoint_source(
         run_response, team_session, fork=fork, regenerate=regenerate, replace_original=replace_original
     )
-    if previous_owner:
-        _claim_checkpoint(team, run_response, run_context, previous_owner)
-        run_response = copy(run_response)
-        run_response.checkpoint_owner = None  # The terminal write releases the claim.
+    claim = None
+    if checkpoint_source:
+        claim = _claim_checkpoint(team, run_response, run_context, checkpoint_source)
+        claim_cleanup.enter_context(claim.preparing())
+        run_response = _claimed_response(run_response, claim)
 
     # Apply modifiers BEFORE the requirements machinery. If we forked, the
     # rest of the dispatch operates on the new run with cloned members.
@@ -7841,6 +7922,8 @@ def continue_run_dispatch(
                 **kwargs,
             )
         else:
+            if claim:
+                claim.started = True
             return _continue_run(
                 team,
                 run_response=run_response,
@@ -7962,6 +8045,8 @@ def continue_run_dispatch(
         else:
             member_event_stream = None
             try:
+                if claim:
+                    claim.started = True
                 member_results = _route_requirements_to_members(
                     team,
                     run_response=run_response,
@@ -8068,6 +8153,8 @@ def continue_run_dispatch(
         )
 
         # Handle tool call updates (execute confirmed tools, etc.)
+        if claim:
+            claim.started = True
         _handle_team_tool_call_updates(team, run_response=run_response, run_messages=run_messages, tools=_tools)
 
         # Reset run state for continuation
@@ -8162,6 +8249,8 @@ def continue_run_dispatch(
                 **kwargs,
             )
         else:
+            if claim:
+                claim.started = True
             return _continue_run(
                 team,
                 run_response=run_response,
@@ -9006,28 +9095,29 @@ async def _acontinue_run_background_stream(
         RunStatus.completed,
         RunStatus.cancelled,
     )
-    previous_owner = (
-        _previous_checkpoint_owner(
+    checkpoint_source = (
+        _checkpoint_source(
             persist_run, team_session, fork=fork, regenerate=regenerate, replace_original=replace_original
         )
         if isinstance(persist_run, TeamRunOutput)
         else None
     )
-    if previous_owner and persist_run is not None:
+    claim = None
+    if checkpoint_source and persist_run is not None:
         # Claim before publishing any transition or registering the event stream.
-        await _aclaim_checkpoint(team, persist_run, run_context, previous_owner)
-        persist_run = copy(persist_run)
-        persist_run.checkpoint_owner = run_context._checkpoint_owner
-        run_response = copy(persist_run)
-        run_response.checkpoint_owner = None
+        claim = await _aclaim_checkpoint(team, persist_run, run_context, checkpoint_source)
+        run_response = _claimed_response(persist_run, claim)
+        persist_run = copy(run_response)
+        persist_run.checkpoint_owner = claim.owner
     # A claimed checkpoint is already RUNNING while the producer waits for a slot.
-    if persist_run is not None and take_over_in_place and not previous_owner:
+    if persist_run is not None and take_over_in_place and not checkpoint_source:
         persist_run.status = RunStatus.pending
         storage_run = await abuild_offloaded_storage_copy(team, persist_run, session_id) or persist_run
         team_session.upsert_run(run_response=storage_run)
         # v3 substrate: persist the changed run through the O(1) per-run save.
         await asave_run(team, run=storage_run, session_id=session_id, user_id=user_id)
-    await asave_session(team, session=team_session)
+    if claim is None:
+        await asave_session(team, session=team_session)
 
     # Pre-register only an in-place takeover. Forks and auto-forks are keyed by
     # a new run id downstream; fabricating PENDING under the source key would
@@ -9035,9 +9125,11 @@ async def _acontinue_run_background_stream(
     if take_over_in_place:
         with contextlib.suppress(Exception):
             # Fail-open: a Redis blip must not strand an accepted run.
-            await get_event_stream().register_run(_run_id, RunStatus.running if previous_owner else RunStatus.pending)
+            await get_event_stream().register_run(
+                _run_id, RunStatus.running if checkpoint_source else RunStatus.pending
+            )
 
-    if take_over_in_place and not previous_owner:
+    if take_over_in_place and not checkpoint_source:
         log_info(f"Background continue-run stream {_run_id} persisted with PENDING status")
 
     # 2. Create queue for forwarding SSE strings to the caller
@@ -9080,7 +9172,7 @@ async def _acontinue_run_background_stream(
 
             # Transition to RUNNING now that a slot is held (atomic helper).
             # persist_run covers the run-ID-only continue (loaded above).
-            if persist_run is not None and take_over_in_place:
+            if persist_run is not None and take_over_in_place and claim is None:
                 persist_run.status = RunStatus.running
                 await apersist_run_transition(team, "team", session_id, persist_run, user_id=user_id)
             if take_over_in_place:
@@ -9090,7 +9182,7 @@ async def _acontinue_run_background_stream(
 
             async for event in _acontinue_run_stream(
                 team,
-                checkpoint_claimed=bool(previous_owner),
+                claim=claim,
                 run_response=run_response,
                 run_context=run_context,
                 requirements=requirements,
@@ -9181,6 +9273,9 @@ async def _acontinue_run_background_stream(
             await acleanup_run(_run_id)
         except Exception as e:
             producer_error = e
+            if claim and not claim.started:
+                # Setup can fail before the inner generator runs, including while waiting for its slot.
+                await claim.arestore()
             refused = isinstance(e, RunNotContinuableError)
             if refused:
                 # A refusal is an answer, not a crash: restore the status this
@@ -9191,7 +9286,7 @@ async def _acontinue_run_background_stream(
                     restore_status = (
                         status_before_takeover if status_before_takeover is not None else prior_object_status
                     )
-                    if take_over_in_place and persist_run is not None and restore_status is not None:
+                    if claim is None and take_over_in_place and persist_run is not None and restore_status is not None:
                         # Read before mutating: with cache_session, persist_run
                         # can be the same object as the cached session entry.
                         fresh_session = cast(
@@ -9235,7 +9330,7 @@ async def _acontinue_run_background_stream(
                 # PENDING/RUNNING. Forks and concurrent terminal writers keep
                 # the source run unchanged.
                 try:
-                    if take_over_in_place and persist_run is not None:
+                    if claim is None and take_over_in_place and persist_run is not None:
                         fresh_session = cast(
                             Optional[TeamSession],
                             await _aread_session(team, session_id=session_id, user_id=user_id),
@@ -9533,7 +9628,7 @@ def acontinue_run_dispatch(  # type: ignore
     if opts.stream:
         return _acontinue_run_stream(
             team,
-            checkpoint_claimed=False,
+            claim=None,
             run_response=run_response,
             run_context=run_context,
             requirements=requirements,
@@ -9609,8 +9704,8 @@ async def _acontinue_run(
     # bound requirements, and the member-level ones consumed by the dispatch —
     # re-binding the same payload against what is left refuses a run the retry
     # was meant to rescue.
-    checkpoint_claimed = False
-    previous_owner: Optional[str] = None
+    claim: Optional[_CheckpointClaim] = None
+    checkpoint_source: Optional[Dict[str, Any]] = None
     registered = False
     requirements_applied = False
     # Member results survive retries for the same reason: routing consumed the
@@ -9684,15 +9779,13 @@ async def _acontinue_run(
                 if not fork and run_response.status == RunStatus.completed:
                     fork = True
 
-                if not checkpoint_claimed:
-                    previous_owner = _previous_checkpoint_owner(
+                if claim is None:
+                    checkpoint_source = _checkpoint_source(
                         run_response, team_session, fork=fork, regenerate=regenerate, replace_original=replace_original
                     )
-                    if previous_owner:
-                        await _aclaim_checkpoint(team, run_response, run_context, previous_owner)
-                        checkpoint_claimed = True
-                        run_response = copy(run_response)
-                        run_response.checkpoint_owner = None
+                    if checkpoint_source:
+                        claim = await _aclaim_checkpoint(team, run_response, run_context, checkpoint_source)
+                        run_response = _claimed_response(run_response, claim)
 
                 _did_snapshot_dispatch = fork or _will_truncate_team_run(run_response, continue_index)
                 run_response = _apply_continue_modifiers_team(run_response, fork, continue_index)
@@ -9818,6 +9911,8 @@ async def _acontinue_run(
                     original_member_req_ids = {id(r) for r in member_reqs}
                     run_response.requirements = member_reqs
                     try:
+                        if claim:
+                            claim.started = True
                         member_results = await _aroute_requirements_to_members(
                             team,
                             run_response=run_response,
@@ -9894,6 +9989,8 @@ async def _acontinue_run(
                         run_response=run_response,
                     )
 
+                    if claim:
+                        claim.started = True
                     await _ahandle_team_tool_call_updates(
                         team, run_response=run_response, run_messages=run_messages, tools=_tools
                     )
@@ -9949,6 +10046,8 @@ async def _acontinue_run(
                     log_debug(f"Team Continue Run (Member HITL): {run_response.run_id}", center=True)
 
                     # Handle model response using shared helper
+                    if claim:
+                        claim.started = True
                     paused_result = await _ahandle_model_response_for_continue(
                         team,
                         run_response=run_response,
@@ -10017,7 +10116,7 @@ async def _acontinue_run(
                 return run_response
 
             except (KeyboardInterrupt, asyncio.CancelledError) as cancel_exc:
-                if previous_owner and not checkpoint_claimed:
+                if checkpoint_source and claim is None:
                     # Cancellation during the ownership check cannot terminate the other writer.
                     raise
                 if run_response is None:
@@ -10043,6 +10142,8 @@ async def _acontinue_run(
                 return run_response
 
             except (ValueError, RunNotFoundError):
+                if claim:
+                    await claim.arestore()
                 # Validation errors (e.g. cancelled run, unknown run id, missing
                 # args) propagate to the caller
                 raise
@@ -10057,6 +10158,9 @@ async def _acontinue_run(
                     await asyncio.sleep(delay)
                     continue
 
+                if claim and not claim.started:
+                    await claim.arestore()
+                    raise
                 run_response.status = RunStatus.error
                 flush_in_flight_messages_on_error_team(run_response, locals().get("run_messages"))
                 run_error = create_team_run_error_event(run_response, error=str(e), error_type=error_type_of(e))
@@ -10096,7 +10200,7 @@ async def _acontinue_run_stream(
     yield_run_output: bool = False,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
-    checkpoint_claimed: bool = False,
+    claim: Optional[_CheckpointClaim] = None,
     **kwargs: Any,
 ) -> AsyncIterator[Union[TeamRunOutputEvent, RunOutputEvent, TeamRunOutput]]:
     """Continue a paused team run (async, streaming)."""
@@ -10118,7 +10222,7 @@ async def _acontinue_run_stream(
     # member results from a routing pass that succeeded are banked so a
     # transient leader failure retries the leader instead of completing a
     # run that skipped it.
-    previous_owner: Optional[str] = None
+    checkpoint_source: Optional[Dict[str, Any]] = None
     registered = False
     requirements_applied = False
     routed_member_results: List[str] = []
@@ -10188,15 +10292,13 @@ async def _acontinue_run_stream(
                 if not fork and run_response.status == RunStatus.completed:
                     fork = True
 
-                if not checkpoint_claimed:
-                    previous_owner = _previous_checkpoint_owner(
+                if claim is None:
+                    checkpoint_source = _checkpoint_source(
                         run_response, team_session, fork=fork, regenerate=regenerate, replace_original=replace_original
                     )
-                    if previous_owner:
-                        await _aclaim_checkpoint(team, run_response, run_context, previous_owner)
-                        checkpoint_claimed = True
-                        run_response = copy(run_response)
-                        run_response.checkpoint_owner = None
+                    if checkpoint_source:
+                        claim = await _aclaim_checkpoint(team, run_response, run_context, checkpoint_source)
+                        run_response = _claimed_response(run_response, claim)
 
                 _did_snapshot_dispatch = fork or _will_truncate_team_run(run_response, continue_index)
                 run_response = _apply_continue_modifiers_team(run_response, fork, continue_index)
@@ -10319,6 +10421,8 @@ async def _acontinue_run_stream(
                     run_response.requirements = member_reqs
                     try:
                         # Streaming: use the async generator variant that yields member events
+                        if claim:
+                            claim.started = True
                         async for event in _aroute_requirements_to_members_stream(
                             team,
                             run_response=run_response,
@@ -10416,6 +10520,8 @@ async def _acontinue_run_stream(
                         )
 
                     # Handle the updated tools (execute confirmed tools, etc.) with streaming
+                    if claim:
+                        claim.started = True
                     async for event in _ahandle_team_tool_call_updates_stream(
                         team,
                         run_response=run_response,
@@ -10717,6 +10823,9 @@ async def _acontinue_run_stream(
 
             except (InputCheckError, OutputCheckError) as e:
                 run_response = cast(TeamRunOutput, run_response)
+                if claim and not claim.started:
+                    await claim.arestore()
+                    raise
                 run_response.status = RunStatus.error
                 flush_in_flight_messages_on_error_team(run_response, locals().get("run_messages"))
                 run_error = create_team_run_error_event(
@@ -10738,7 +10847,7 @@ async def _acontinue_run_stream(
                 break
 
             except (KeyboardInterrupt, asyncio.CancelledError, GeneratorExit) as cancel_exc:
-                if previous_owner and not checkpoint_claimed:
+                if checkpoint_source and claim is None:
                     # Cancellation during the ownership check cannot terminate the other writer.
                     raise
                 if run_response is None:
@@ -10776,6 +10885,8 @@ async def _acontinue_run_stream(
                 break
 
             except (ValueError, RunNotFoundError):
+                if claim:
+                    await claim.arestore()
                 # Validation errors (e.g. cancelled run, unknown run id, missing
                 # args) propagate to the caller. RunNotFoundError must NOT fall
                 # through to the generic handler below: that one stamps a terminal
@@ -10794,6 +10905,9 @@ async def _acontinue_run_stream(
                     await asyncio.sleep(delay)
                     continue
 
+                if claim and not claim.started:
+                    await claim.arestore()
+                    raise
                 run_response.status = RunStatus.error
                 flush_in_flight_messages_on_error_team(run_response, locals().get("run_messages"))
                 run_error = create_team_run_error_event(run_response, error=str(e), error_type=error_type_of(e))

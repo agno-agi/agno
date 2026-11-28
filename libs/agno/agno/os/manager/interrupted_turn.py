@@ -13,15 +13,19 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from agno.db.base import AsyncBaseDb
 from agno.db.schemas.scheduler import FINISHED_WORK_REPORT_METADATA_KEY
 from agno.os.manager.linked_work import _entries
-from agno.run._checkpoint_owner import checkpoint_owner, checkpoint_owner_exited
+from agno.run._checkpoint_owner import (
+    INTERRUPTED_REPLY as INTERRUPTED_REPLY,
+)
+from agno.run._checkpoint_owner import (
+    acheckpoint_owner,
+    acheckpoint_owner_exited,
+    checkpoint_owner,
+    checkpoint_owner_exited,
+)
 from agno.run.authorization import in_finished_work_report
 from agno.run.base import RunStatus
+from agno.run.concurrency import is_worker_managed
 from agno.utils.log import log_warning
-
-# The stored reply of a cut turn. It is also how a later turn recognizes one already stored as failed.
-INTERRUPTED_REPLY = (
-    "This message was not answered: the server stopped or restarted while Super Agent was working on it."
-)
 
 # Cut turns named in one note, newest first. Older ones are stored as failed and not named.
 _NAMED = 3
@@ -50,12 +54,7 @@ def _is_report(run: Any) -> bool:
 
 
 def _cut_turns(session: Any, run_context: Any, team_id: Any) -> List[Tuple[Any, bool]]:
-    """The person's interrupted turns, newest first, each with
-    whether it is still stored as running.
-
-    Only classify a foreground run when its recorded worker has exited. An absent registry
-    entry alone can also mean the run belongs to another API worker.
-    """
+    """Find candidate turns, newest first. Running candidates still need an owner check."""
     current = getattr(run_context, "run_id", None)
     found: List[Tuple[Any, bool]] = []
     include_reported = True
@@ -69,7 +68,7 @@ def _cut_turns(session: Any, run_context: Any, team_id: Any) -> List[Tuple[Any, 
             if (
                 status == "RUNNING"
                 and getattr(run, "queue_attempt", None) is None
-                and checkpoint_owner_exited(getattr(run, "checkpoint_owner", None))
+                and getattr(run, "checkpoint_owner", None)
             ):
                 found.append((run, True))
             continue
@@ -144,14 +143,6 @@ class InterruptedTurns:
     def __init__(self, team: Callable[[], Any]):
         self.team = team
 
-    def _find(self, run_context: Any, session: Any) -> List[Tuple[Any, bool]]:
-        # Nobody is present in a finished-work report: the person's next message is told.
-        if session is None or in_finished_work_report(run_context):
-            return []
-        # Keep unverified ownership distinct from a regular Team run without an owner.
-        run_context._checkpoint_owner = checkpoint_owner() or "unverified"
-        return _cut_turns(session, run_context, getattr(self.team(), "id", None))
-
     @staticmethod
     def _end(run: Any) -> None:
         run.checkpoint_owner = None
@@ -174,12 +165,19 @@ class InterruptedTurns:
 
     def read(self, run_context: Any, session: Any = None) -> Optional[str]:
         try:
-            found = self._find(run_context, session)
-            db = self.team().db
+            if session is None or in_finished_work_report(run_context):
+                return None
+            team = self.team()
+            db = team.db
+            if not is_worker_managed(run_context.run_id):
+                run_context._checkpoint_owner = checkpoint_owner(db) or "unverified"
+            found = _cut_turns(session, run_context, team.id)
             update = getattr(db, "update_run_if_matches", None)
             cut = []
             for run, running in found:
                 if running:
+                    if not checkpoint_owner_exited(run.checkpoint_owner, db):
+                        continue
                     if isinstance(db, AsyncBaseDb) or not callable(update) or not update(**self._update(session, run)):
                         continue
                     self._end(run)
@@ -191,12 +189,19 @@ class InterruptedTurns:
 
     async def aread(self, run_context: Any, session: Any = None) -> Optional[str]:
         try:
-            found = self._find(run_context, session)
-            db = self.team().db
+            if session is None or in_finished_work_report(run_context):
+                return None
+            team = self.team()
+            db = team.db
+            if not is_worker_managed(run_context.run_id):
+                run_context._checkpoint_owner = await acheckpoint_owner(db) or "unverified"
+            found = _cut_turns(session, run_context, team.id)
             update = getattr(db, "update_run_if_matches", None)
             cut = []
             for run, running in found:
                 if running:
+                    if not await acheckpoint_owner_exited(run.checkpoint_owner, db):
+                        continue
                     if not callable(update):
                         continue
                     result = update(**self._update(session, run))

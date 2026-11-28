@@ -157,6 +157,20 @@ class TestTeamInlineContinueSync:
         assert any("post-approval" in str(payload) for _idx, payload in replayed)
 
     @pytest.mark.asyncio
+    async def test_accepted_empty_continue_reaches_terminal(self, stream):
+        from agno.os.routers.teams.router import team_continue_response_streamer
+
+        await _park_paused(stream, "r1")
+        final_run = type("R", (), {"run_id": "r1", "status": RunStatus.completed})()
+        team: Any = FakeTeam([], final_run)
+        frames = [
+            frame
+            async for frame in team_continue_response_streamer(team, run_id="r1", requirements=[], session_id="s1")
+        ]
+        assert frames == []
+        assert await stream.get_run_status("r1") == RunStatus.completed
+
+    @pytest.mark.asyncio
     async def test_re_pause_via_continue_says_paused(self, stream):
         from agno.os.routers.teams.router import team_continue_response_streamer
         from agno.run.team import RunContentEvent

@@ -428,18 +428,25 @@ async def team_continue_response_streamer(
         # it). fork/regenerate ride **kwargs here - the streamer has no
         # typed params for them (agent-streamer parity gate).
         _sync_stream = not isinstance(team, RemoteTeam) and not kwargs.get("fork") and not kwargs.get("regenerate")
-        if _sync_stream:
-            await amark_continue_stream_running(run_id, component=team, session_id=session_id, user_id=user_id)
+        stream_started = False
         try:
             async for run_response_chunk in continue_response:
+                # The generator claims the run on iteration. A refused request owns no stream.
+                if _sync_stream and not stream_started:
+                    await amark_continue_stream_running(run_id, component=team, session_id=session_id, user_id=user_id)
+                    stream_started = True
                 if _is_run_output_accumulator(run_response_chunk):
                     continue
                 if _sync_stream and not isinstance(run_response_chunk, TeamRunOutput):
                     with contextlib.suppress(Exception):
                         await get_event_stream().add_event(run_id, run_response_chunk)
                 yield format_sse_event(run_response_chunk)  # type: ignore
+            if _sync_stream and not stream_started:
+                # An accepted continuation can finish without emitting a chunk.
+                await amark_continue_stream_running(run_id, component=team, session_id=session_id, user_id=user_id)
+                stream_started = True
         finally:
-            if _sync_stream:
+            if stream_started:
                 # Stream close + paused-ticket settle as one cancellation-
                 # proof unit; under cancellation the final status is KNOWN -
                 # see the agents twin for both hazards

@@ -337,6 +337,20 @@ def _going(rows: List[Dict[str, Any]], now: float) -> List[Dict[str, Any]]:
     return going
 
 
+async def _active_rows(db: Any, rows: List[Dict[str, Any]], now: float) -> List[Dict[str, Any]]:
+    from agno.run._checkpoint_owner import acheckpoint_owner_exited
+
+    active = []
+    for row in _going(rows, now):
+        data = row.get("run_data") or {}
+        owner = data.get("checkpoint_owner")
+        if _status(row) == "RUNNING" and owner and data.get("queue_attempt") is None:
+            if await acheckpoint_owner_exited(owner, db):
+                continue
+        active.append(row)
+    return active
+
+
 def _busy(rows: List[Dict[str, Any]], now: float) -> bool:
     """Whether a stored run of the conversation is queued, running or paused for a person."""
     return bool(_going(rows, now))
@@ -448,7 +462,7 @@ class FinishedWorkReports:
         if here == "turn":
             return "turn"
         _, rows = await self._read(team.db, session_id)
-        stored = _going(rows, time.time())
+        stored = await _active_rows(team.db, rows, time.time())
         if any(not _is_report(row) for row in stored):
             return "turn"
         return "report" if stored or here == "report" else None
@@ -543,7 +557,7 @@ class FinishedWorkReports:
         if asked_by is not None and asked_by != user_id:
             return
         # Only when the conversation is idle: a run stored as going, or one going in this process.
-        if _busy(rows, time.time()) or await _going_here(session_id) is not None:
+        if await _active_rows(team.db, rows, time.time()) or await _going_here(session_id) is not None:
             log_debug(f"No finished-work report for conversation {session_id}: a run is going in it")
             return
         given, since = _given(rows)

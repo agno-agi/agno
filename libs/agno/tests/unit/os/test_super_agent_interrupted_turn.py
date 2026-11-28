@@ -44,7 +44,7 @@ def scripted_models_are_sent_the_note(monkeypatch):
     monkeypatch.setattr(
         interrupted_turn,
         "checkpoint_owner_exited",
-        lambda owner: owner == EXITED_OWNER or checkpoint_owner_exited(owner),
+        lambda owner, db=None: owner == EXITED_OWNER or checkpoint_owner_exited(owner, db),
     )
 
     monkeypatch.setattr(_checkpoint_owner, "checkpoint_owner_exited", interrupted_turn.checkpoint_owner_exited)
@@ -83,7 +83,11 @@ def turn(team, message, mode, session="chat", **options):
 
 def cut(chat, message, mode, calls=(), session="chat"):  # noqa: F811
     chat.os.manager.model = KilledAfter(calls)
-    with patch("agno.os.manager.interrupted_turn.checkpoint_owner", return_value=EXITED_OWNER), pytest.raises(Killed):
+    with (
+        patch("agno.run._checkpoint_owner.checkpoint_owner", return_value=EXITED_OWNER),
+        patch("agno.os.manager.interrupted_turn.checkpoint_owner", return_value=EXITED_OWNER),
+        pytest.raises(Killed),
+    ):
         turn(chat.os.manager, message, mode, session)
 
 
@@ -302,7 +306,11 @@ def a_run(run_id, status, text="Hello", **fields):
 def cut_ids(runs, current="now"):
     session = SimpleNamespace(runs=runs)
     found = _cut_turns(session, RunContext(run_id=current, session_id="chat"), "superagent")
-    return [(run.run_id, running) for run, running in found]
+    from agno.run._checkpoint_owner import checkpoint_owner_exited
+
+    return [
+        (run.run_id, running) for run, running in found if not running or checkpoint_owner_exited(run.checkpoint_owner)
+    ]
 
 
 def test_a_turn_still_executing_in_this_process_is_not_cut():
@@ -413,7 +421,12 @@ def test_the_note_sits_between_who_the_person_is_and_the_work(mode):
     assert head.startswith("Who you are talking to") and (middle, tail) == ("CUT", "WORK")
 
 
-def _hold_worker_turn(db_file, entered, finish, continue_id=None):
+def _hold_worker_turn(db_file, entered, finish, continue_id=None, worker_tmp=None):
+    if worker_tmp:
+        import tempfile
+
+        tempfile.tempdir = str(worker_tmp)
+
     class Held(Scripted):
         def invoke(self, messages, tools=None, **kwargs):
             entered.set()
@@ -423,7 +436,7 @@ def _hold_worker_turn(db_file, entered, finish, continue_id=None):
 
     db = SqliteDb(db_file=db_file)
     try:
-        agent_os = AgentOS(db=db, manager=OSManager(model=Held()), telemetry=False)
+        agent_os = AgentOS(db=db, manager=OSManager(model=Held(), access_docs=False), telemetry=False)
         agent_os.get_app()
         if continue_id:
             with authorization_scope(lambda: person(None)):
@@ -436,16 +449,19 @@ def _hold_worker_turn(db_file, entered, finish, continue_id=None):
 
 @pytest.mark.skipif(os.name != "posix", reason="Requires POSIX process locks")
 @pytest.mark.parametrize("scenario", ["live-worker", "killed-worker", "continued-run", "newer-answer"])
-def test_two_workers_share_a_conversation(chat, scenario):  # noqa: F811
+def test_two_workers_share_a_conversation(chat, scenario, tmp_path):  # noqa: F811
     import multiprocessing
 
+    # Model separate container temporary filesystems while sharing only the SQLite volume.
+    child_tmp = tmp_path / "worker-tmp"
+    child_tmp.mkdir()
     kill_owner = scenario in ("killed-worker", "newer-answer")
     ctx = multiprocessing.get_context("spawn")
     continue_id = None
     if scenario == "continued-run":
         started = ctx.Event()
         release = ctx.Event()
-        previous = ctx.Process(target=_hold_worker_turn, args=(chat.db.db_file, started, release))
+        previous = ctx.Process(target=_hold_worker_turn, args=(chat.db.db_file, started, release, None, child_tmp))
         previous.start()
         try:
             assert started.wait(30)
@@ -454,7 +470,7 @@ def test_two_workers_share_a_conversation(chat, scenario):  # noqa: F811
             previous.join(10)
         continue_id = stored(chat)[0].run_id
     entered, finish = ctx.Event(), ctx.Event()
-    worker = ctx.Process(target=_hold_worker_turn, args=(chat.db.db_file, entered, finish, continue_id))
+    worker = ctx.Process(target=_hold_worker_turn, args=(chat.db.db_file, entered, finish, continue_id, child_tmp))
     worker.start()
     try:
         assert entered.wait(30), "First worker did not reach the model"
@@ -577,7 +593,11 @@ def test_abandoned_continue_stream_leaves_checkpoint_available(chat):  # noqa: F
 @pytest.mark.parametrize("mode", ["sync", "async"])
 def test_checkpoint_without_a_verifiable_worker_cannot_be_taken_over(chat, mode):  # noqa: F811
     chat.os.manager.model = KilledAfter()
-    with patch("agno.os.manager.interrupted_turn.checkpoint_owner", return_value=None), pytest.raises(Killed):
+    with (
+        patch("agno.run._checkpoint_owner.checkpoint_owner", return_value=None),
+        patch("agno.os.manager.interrupted_turn.checkpoint_owner", return_value=None),
+        pytest.raises(Killed),
+    ):
         turn(chat.os.manager, "First question", mode)
     (first,) = stored(chat)
     model = Scripted()
@@ -587,3 +607,85 @@ def test_checkpoint_without_a_verifiable_worker_cannot_be_taken_over(chat, mode)
     assert not model.requests
     assert say(chat, "Second question", mode) == ""
     assert stored(chat)[0].status == RunStatus.running
+
+
+@pytest.mark.parametrize("mode", [*MODES, "background"])
+def test_reported_interruption_can_have_only_one_continuation(chat, mode):  # noqa: F811
+    import multiprocessing
+
+    cut(chat, "Original request", "sync")
+    assert CUT in say(chat, "What happened?", "sync")
+    first = stored(chat)[0]
+    ctx = multiprocessing.get_context("spawn")
+    entered, finish = ctx.Event(), ctx.Event()
+    worker = ctx.Process(target=_hold_worker_turn, args=(chat.db.db_file, entered, finish, first.run_id))
+    worker.start()
+    try:
+        assert entered.wait(30)
+        claimed = stored(chat)[0]
+        assert claimed.status == RunStatus.running and claimed.checkpoint_owner
+        model = Scripted()
+        chat.os.manager.model = model
+        with pytest.raises(RunNotContinuableError):
+            resume(chat, first.run_id, mode)
+        assert not model.requests
+        finish.set()
+        worker.join(15)
+        assert worker.exitcode == 0
+        assert stored(chat)[0].status == RunStatus.completed
+    finally:
+        if worker.is_alive():
+            worker.kill()
+        worker.join(10)
+
+
+@pytest.mark.parametrize("mode", [*MODES, "background"])
+@pytest.mark.parametrize("reported", [False, True])
+def test_setup_failure_restores_the_previous_checkpoint(chat, mode, reported):  # noqa: F811
+    cut(chat, "Original request", "sync")
+    if reported:
+        assert CUT in say(chat, "What happened?", "sync")
+    first = stored(chat)[0]
+    chat.os.manager.model = Scripted()
+    with patch("agno.team._tools._determine_tools_for_model", side_effect=ValueError("tool setup failed")):
+        if mode == "background":
+            assert any("tool setup failed" in frame for frame in resume(chat, first.run_id, mode))
+        else:
+            with pytest.raises(ValueError, match="tool setup failed"):
+                resume(chat, first.run_id, mode)
+    restored = stored(chat)[0]
+    assert (restored.status, restored.checkpoint_owner, restored.content) == (
+        first.status,
+        first.checkpoint_owner,
+        first.content,
+    )
+    assert not chat.os.manager.model.requests
+    resume(chat, first.run_id, mode)
+    assert stored(chat)[0].status == RunStatus.completed
+
+
+def test_refused_http_stream_keeps_the_live_run_open(chat):  # noqa: F811
+    from agno.os.event_streams import get_event_stream
+    from agno.os.routers.teams.router import team_continue_response_streamer
+    from agno.run._checkpoint_owner import checkpoint_owner
+
+    cut(chat, "Original request", "sync")
+    (first,) = stored(chat)
+    first.checkpoint_owner = checkpoint_owner(chat.db)
+    chat.db.upsert_run(run=first, session_id="chat", user_id="alice", run_index=0)
+
+    async def check():
+        stream = get_event_stream()
+        await stream.register_run(first.run_id, RunStatus.running)
+        with authorization_scope(lambda: person(None)):
+            frames = [
+                frame
+                async for frame in team_continue_response_streamer(
+                    chat.os.manager, first.run_id, [], session_id="chat", user_id="alice"
+                )
+            ]
+        assert any("owner may still be running" in frame for frame in frames)
+        assert await stream.get_run_status(first.run_id) == RunStatus.running
+        assert stored(chat)[0].status == RunStatus.running
+
+    asyncio.run(check())

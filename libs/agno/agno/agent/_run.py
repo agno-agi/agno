@@ -6087,7 +6087,7 @@ def persist_run_in_session(
     session: AgentSession,
     run_context: Optional[RunContext] = None,
     storage_copy: Optional[RunOutput] = None,
-) -> None:
+) -> bool:
     """Persist the current run state into the session and save the session.
 
     Shared by terminal cleanup (cleanup_and_store) and mid-run checkpointing
@@ -6126,7 +6126,7 @@ def persist_run_in_session(
 
     # Persist the session row and this single run (both O(1))
     _session.save_session(agent, session=session)
-    _session.save_run(
+    return _session.save_run(
         agent,
         run=storage_copy,
         session_id=session.session_id,
@@ -6141,7 +6141,7 @@ async def apersist_run_in_session(
     session: AgentSession,
     run_context: Optional[RunContext] = None,
     storage_copy: Optional[RunOutput] = None,
-) -> None:
+) -> bool:
     """Async variant of :func:`persist_run_in_session`."""
     from agno.agent import _session
 
@@ -6164,7 +6164,7 @@ async def apersist_run_in_session(
             session.session_data = {"session_state": run_context.session_state}
 
     await _session.asave_session(agent, session=session)
-    await _session.asave_run(
+    return await _session.asave_run(
         agent,
         run=storage_copy,
         session_id=session.session_id,
@@ -6451,8 +6451,7 @@ def checkpoint_run(
         return False
     try:
         run_response, session, run_context = checkpoint_snapshot(run_response, session, run_context, initial_messages)
-        persist_run_in_session(agent, run_response, session, run_context)
-        return True
+        return persist_run_in_session(agent, run_response, session, run_context)
     except Exception as exc:
         log_warning(f"Could not save a checkpoint for run {run_response.run_id}: {exc}")
         return False
@@ -6473,8 +6472,7 @@ async def acheckpoint_run(
         return False
     try:
         run_response, session, run_context = checkpoint_snapshot(run_response, session, run_context, initial_messages)
-        await apersist_run_in_session(agent, run_response, session, run_context)
-        return True
+        return await apersist_run_in_session(agent, run_response, session, run_context)
     except Exception as exc:
         log_warning(f"Could not save a checkpoint for run {run_response.run_id}: {exc}")
         return False

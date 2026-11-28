@@ -219,3 +219,39 @@ def test_all_checkpoints_share_media_uploads(tmp_path, kind, mode):
         assert len(storage.uploads) == 1
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("kind", ["agent", "team"])
+def test_failed_initial_write_is_retried(tmp_path, kind, mode, monkeypatch):
+    from tests.unit.os.test_super_agent_linked_work import Scripted
+
+    class RetryThenStop(Scripted):
+        def invoke(self, *args, **kwargs):
+            self.turns += 1
+            if self.turns == 1:
+                raise RuntimeError("temporary model outage")
+            raise Killed()
+
+    db = SqliteDb(db_file=str(tmp_path / "retry.db"))
+    options = dict(model=RetryThenStop(), db=db, retries=1, delay_between_retries=0, checkpoint="tool-batch")
+    component = Agent(**options) if kind == "agent" else Team(members=[], **options)
+    original = db.upsert_run
+    writes = 0
+
+    def fail_first_write(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            raise OSError("temporarily unavailable database")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(db, "upsert_run", fail_first_write)
+    try:
+        with pytest.raises(Killed):
+            turn(component, "My question", mode, run_id="r")
+        assert writes == 2
+        saved = db.get_run("r")
+        assert saved.status == RunStatus.running and saved.input.input_content == "My question"
+    finally:
+        db.close()
