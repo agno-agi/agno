@@ -1,7 +1,7 @@
 """Validation and explicit lifecycle rules for Company tasks."""
 
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class CancelledProjectError(ValueError):
@@ -132,17 +132,33 @@ def task_transition_fields(
     executor_type: Optional[str] = None,
     executor_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Build lifecycle fields after validating a transition; callers persist atomically."""
+    """Build lifecycle fields after validating a transition; callers persist atomically.
+
+    An acceptance that names another executor than the one the Task's work is with changes its
+    executor. That entry records worker_changed: the executor it left and, when that executor ran
+    an attempt, the session of its runs. The Task then takes a new session and has no current run,
+    so the new executor starts from the brief, apart from the earlier executor's conversation,
+    files and result. Earlier attempts stay in the Task's history and in the sessions it lists.
+    """
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("A transition requires a non-empty reason")
-    if target not in TASK_TRANSITIONS.get(existing["status"], set()):
+    # A Ready Task is accepted again only to change its executor.
+    regiven = target == "ready" and existing["status"] == "ready"
+    if target not in TASK_TRANSITIONS.get(existing["status"], set()) and not regiven:
         raise ValueError(f"Invalid task transition from {existing['status']} to {target}")
     # In progress is entered only by starting a run, which applies its own rules.
-    blocker = None if target == "in_progress" else task_transition_blocker(existing, target)
+    blocker = None if target == "in_progress" or regiven else task_transition_blocker(existing, target)
     if blocker is not None:
         raise ValueError(blocker)
     now = int(time.time())
     fields: Dict[str, Any] = {"status": target, "updated_at": now}
+    entry: Dict[str, Any] = {
+        "from": existing["status"],
+        "target": target,
+        "reason": reason,
+        "user_id": accepted_by,
+        "created_at": now,
+    }
     if target == "ready":
         if (
             executor_type not in {"agent", "team", "workflow"}
@@ -151,14 +167,19 @@ def task_transition_fields(
         ):
             raise ValueError("Ready requires an executor type and id")
         fields.update(executor_type=executor_type, executor_id=executor_id, accepted_by=accepted_by, accepted_at=now)
+        held = task_worker(existing)
+        if regiven and held == (executor_type, executor_id):
+            raise ValueError("The Task is already Ready for that executor")
+        if held is not None and held != (executor_type, executor_id):
+            entry["worker_changed"] = {"from": {"executor_type": held[0], "executor_id": held[1]}}
+            if _session_attempt(existing) is not None:
+                entry["worker_changed"]["session_id"] = existing.get("session_id")
+                fields.update(session_id=_next_session_id(existing), job_id=None, result=None)
     elif executor_type is not None or executor_id is not None:
         raise ValueError("Only Ready can set an executor")
     if target == "backlog":
         fields.update(executor_type=None, executor_id=None, accepted_by=None, accepted_at=None)
-    fields["transitions"] = [
-        *(existing.get("transitions") or []),
-        {"from": existing["status"], "target": target, "reason": reason, "user_id": accepted_by, "created_at": now},
-    ]
+    fields["transitions"] = [*(existing.get("transitions") or []), entry]
     ended = (existing.get("result") or {}).get("status") in ("ERROR", "CANCELLED")
     if target == "ready" and existing["status"] == "in_progress" and ended:
         # The return answers a run that failed or was cancelled, so its reason is a reply to that run.
@@ -172,7 +193,53 @@ def task_transition_fields(
         # Accepted now, it is held until someone starts it, like a Task that was added accepted.
         if existing["status"] == "backlog" and (existing.get("metadata") or {}).get("start_on_request"):
             fields["transitions"][-1]["start_on_request"] = True
+        # A Ready Task that changes executor keeps the hold of the acceptance it replaces. A Task
+        # brought back from Cancelled is held: nobody asked for it to start.
+        acceptances = [item for item in existing.get("transitions") or [] if item.get("target") == "ready"]
+        if existing["status"] == "cancelled" or (regiven and acceptances and acceptances[-1].get("start_on_request")):
+            fields["transitions"][-1]["start_on_request"] = True
     return fields
+
+
+def _session_attempt(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The latest attempt that ran in the Task's current session, or None when none has."""
+    for entry in reversed(task.get("transitions") or []):
+        if "attempt" in entry:
+            return entry
+        if (entry.get("worker_changed") or {}).get("session_id"):
+            return None
+    return None
+
+
+def task_worker(task: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """The executor the Task's work is with, as (type, id), or None when it is with nobody.
+
+    An accepted Task is with the executor it is accepted for. A Task returned to Backlog after an
+    attempt is still with the executor that attempt recorded: its session holds that executor's runs.
+    A proposal's suggested executor has nothing yet.
+    """
+    if task["status"] != "backlog" and task.get("executor_type") and task.get("executor_id"):
+        return task["executor_type"], task["executor_id"]
+    attempt = _session_attempt(task) or {}
+    if attempt.get("executor_type") and attempt.get("executor_id"):
+        return attempt["executor_type"], attempt["executor_id"]
+    return None
+
+
+def task_sessions(task: Dict[str, Any]) -> List[str]:
+    """Every session the Task's attempts ran in, oldest first, ending with its current one."""
+    left = [(entry.get("worker_changed") or {}).get("session_id") for entry in task.get("transitions") or []]
+    sessions = [session for session in left if session]
+    if task.get("session_id"):
+        sessions.append(task["session_id"])
+    return sessions
+
+
+def _next_session_id(task: Dict[str, Any]) -> str:
+    """The session of the Task's next executor. The same change of executor always names the same session."""
+    from uuid import NAMESPACE_URL, uuid5
+
+    return str(uuid5(NAMESPACE_URL, f"agno:company:task:{task['id']}:session:{len(task_sessions(task)) + 1}"))
 
 
 # The stages in which a Task whose last run failed or was cancelled is found. A run's end moves the Task
@@ -263,8 +330,9 @@ def task_run_fields(
     if attempt != task_next_attempt(existing):
         raise ValueError("Start the next Task attempt, or retry the original attempt")
     now = int(time.time())
+    session_id = existing.get("session_id") or str(uuid5(NAMESPACE_URL, f"agno:company:task:{existing['id']}"))
     return {
-        "session_id": existing.get("session_id") or str(uuid5(NAMESPACE_URL, f"agno:company:task:{existing['id']}")),
+        "session_id": session_id,
         "job_id": task_run_id(existing["id"], attempt),
         "status": "in_progress",
         "updated_at": now,
@@ -281,6 +349,10 @@ def task_run_fields(
                 "created_at": now,
                 "attempt": attempt,
                 "run_db_id": run_db_id,
+                # Who ran this attempt and where its runs are, which a later change of executor leaves behind.
+                "executor_type": existing.get("executor_type"),
+                "executor_id": existing.get("executor_id"),
+                "session_id": session_id,
                 **({"requested_from": _requested_from(requested_from)} if requested_from else {}),
                 **({"context_sent": context_sent} if context_sent else {}),
             },
