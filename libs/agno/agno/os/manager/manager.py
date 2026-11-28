@@ -90,6 +90,27 @@ def _remembers_people(learning: Any) -> bool:
     return bool(getattr(learning, "user_profile", False) or getattr(learning, "user_memory", False))
 
 
+def _is_coding_agent(agent: Any) -> bool:
+    """Whether the agent is a coding agent: Claude Code or Codex, on the API host or in a sandbox."""
+    from agno.agents.base import BaseExternalAgent
+
+    return isinstance(agent, BaseExternalAgent) and agent._sandbox_runtime in ("claude", "codex")
+
+
+def _coding_agent_label(agent: Any) -> str:
+    """What the list of components says of a coding agent: where it works and which repositories it has ready."""
+    from agno.sandbox.repository import ready_repositories
+
+    if agent.sandbox is None:
+        return "coding agent on the API host"
+    ready = ready_repositories(agent.repository, agent.repositories)
+    if not ready:
+        return "coding agent in a sandbox, clones any repository"
+    listed = ", ".join(item.slug + (f" ({item.branch})" if item.branch else "") for item in ready[:5])
+    more = f" and {len(ready) - 5} more" if len(ready) > 5 else ""
+    return f"coding agent in a sandbox with {listed}{more} ready, clones any other repository"
+
+
 class _ManagerInstructions:
     """Super Agent's instructions for one run: the fixed text, the company details and the components
     the caller can run."""
@@ -122,6 +143,11 @@ class _ManagerInstructions:
         """
         actor = getattr(run_context, "user_id", None)
         stored, _ = self.runner._list_db_component_rows(kind, limit=_CATALOG_LIMIT + 1, user_id=actor)
+        coding = {
+            agent.id: _coding_agent_label(agent)
+            for agent in (self.runner._iter_agents(for_dispatch=True) if kind == "agent" else [])
+            if _is_coding_agent(agent)
+        }
         rows: List[Dict[str, Any]] = []
         seen: set = set()
         for row in [*self.runner._admitted_code_components(kind), *stored]:
@@ -129,7 +155,8 @@ class _ManagerInstructions:
             if component_id in seen or component_id in RESERVED_MANAGER_IDS or row.get("status") == "draft":
                 continue
             seen.add(component_id)
-            rows.append({**row, "kind": kind})
+            label = coding.get(component_id, kind)
+            rows.append({**row, "kind": kind, "label": label})
         return rows, len(stored) > _CATALOG_LIMIT
 
     @staticmethod
@@ -142,7 +169,7 @@ class _ManagerInstructions:
         for row in rows[:_CATALOG_LIMIT]:
             description = (row.get("description") or "").strip().split("\n")[0][:120]
             name = row.get("name") or row["id"]
-            lines.append(f"- {name} ({row['kind']}, id {row['id']})" + (f": {description}" if description else ""))
+            lines.append(f"- {name} ({row['label']}, id {row['id']})" + (f": {description}" if description else ""))
         if more or len(rows) > _CATALOG_LIMIT:
             lines.append("More exist: call list_agents, list_teams or list_workflows.")
         return ["Components you can run:\n" + "\n".join(lines)] if lines else []

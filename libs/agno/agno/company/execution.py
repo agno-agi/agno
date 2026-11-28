@@ -374,21 +374,6 @@ async def _reconcile_task_run(
     invoked = _invoked_components(data)
     if invoked:
         result["invoked"] = invoked
-    checkout = None
-    if run["status"] == "COMPLETED":
-        from agno.company.sandbox import _is_sandboxed, _project_checkout
-
-        kind = run["run_type"]
-        component = (
-            await worker._aresolve_job_component({"component_type": kind, "component_id": run.get(kind + "_id")})
-            if worker is not None
-            else None
-        )
-        if not _is_sandboxed(component) and (
-            (data.get("metadata") or {}).get("sandbox") or (task.get("metadata") or {}).get("checkout")
-        ):
-            raise _TaskRunUnavailable("Sandboxed Task executor is unavailable while recovering its checkout")
-        checkout, result = await _project_checkout(db, task, component, data, result)
     updated = await _call(
         db,
         "complete_task_run",
@@ -396,7 +381,6 @@ async def _reconcile_task_run(
         run["run_id"],
         result,
         expected_transitions=task["transitions"],
-        **({"checkout": checkout} if checkout is not None else {}),
     )
     return updated is not None
 
@@ -561,7 +545,6 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         "status": "CANCELLED" if status == "cancelled" else "ERROR",
         "content": error or ("Run cancelled" if status == "cancelled" else None),
     }
-    checkout = None
     if status != "completed":
         # A run that failed or was cancelled may already have started components.
         invoked = _invoked_components(await _unfinished_run(worker, job))
@@ -579,9 +562,6 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         invoked = _invoked_components(data)
         if invoked:
             result["invoked"] = invoked
-        from agno.company.sandbox import _project_checkout
-
-        checkout, result = await _project_checkout(db, task, component, data, result)
     await _call(
         db,
         "complete_task_run",
@@ -589,7 +569,6 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         job["id"],
         result,
         expected_transitions=task["transitions"],
-        **({"checkout": checkout} if checkout is not None else {}),
     )
 
 

@@ -228,8 +228,6 @@ def coordinator(agent: "BaseExternalAgent") -> "SandboxCoordinator":
 def env(agent: "BaseExternalAgent") -> Dict[str, str]:
     runtime = agent._sandbox_runtime or ""
     configured = dict(_sandbox(agent).env or {})
-    if agent.repository is not None and "GITHUB_TOKEN" in configured:
-        raise ValueError("Sandbox repository access requires GITHUB_READ_TOKEN; remove GITHUB_TOKEN")
     # Claude Code on Bedrock or Vertex authenticates with cloud credentials, so a host key
     # would go unused while agent code inside the sandbox could still read it.
     subscription = agent._subscription_env()
@@ -270,12 +268,8 @@ def _config(agent: "BaseExternalAgent", output_schema: Any) -> Dict[str, Any]:
         if _host_paths(item.name, value):
             host_only.append(item.name)
             continue
-        if item.name == "repository":
-            from agno.sandbox.repository import Repository
-
-            if not isinstance(value, Repository):
-                raise TypeError("agent.repository must be a Repository")
-            value = asdict(value)
+        if item.name in ("repository", "repositories"):
+            continue
         try:
             config[item.name] = json.loads(json.dumps(value, allow_nan=False))
         except (TypeError, ValueError) as error:
@@ -286,6 +280,14 @@ def _config(agent: "BaseExternalAgent", output_schema: Any) -> Dict[str, Any]:
             + ", ".join(sorted(host_only))
             + ". The sandbox owns the workspace, process and local files; configure retries on QueueConfig."
         )
+    from agno.sandbox.repository import ready_repositories
+
+    ready = [asdict(item) for item in ready_repositories(agent.repository, agent.repositories)]
+    # One repository travels under the key every runtime version reads.
+    if len(ready) == 1:
+        config["repository"] = ready[0]
+    elif ready:
+        config["repositories"] = ready
     if output_schema is not None:
         config["output_schema"] = output_schema
     if agent._uses_native_hitl:

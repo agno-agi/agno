@@ -22,6 +22,7 @@ from agno.sandbox.checkpoint import (
     CheckpointStore,
     _archive_bytes,
     _name,
+    _over_bytes,
 )
 from agno.sandbox.transfer import DEFAULT_NATIVE_EXCLUSIONS
 
@@ -60,7 +61,7 @@ class AgentCoreCheckpointTransfer:
 
     async def _pull(self, handle: SandboxHandle, name: str, size: int, destination: Path) -> None:
         if size > self.archive.limits.max_bytes:
-            raise SandboxError("Checkpoint export exceeds the archive byte limit")
+            raise _over_bytes(self.archive.limits)
         with destination.open("xb") as output:
             offset = 0
             while offset < size:

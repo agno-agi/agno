@@ -341,10 +341,23 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
     config = dict(request.get("config", {}))
     config.pop("_native_hitl", None)
     nested_hitl = config.pop("_nested_native_hitl", False)
-    repository = config.pop("repository", None)
+    config.pop("repository", None)
+    config.pop("repositories", None)
+    note = request.get("_sandbox_note")
+    if note and request["sdk"] == "claude":
+        prompt = config.get("system_prompt")
+        if prompt is None or isinstance(prompt, str):
+            config["system_prompt"] = (prompt + "\n\n" if prompt else "") + note
+        elif isinstance(prompt, dict) and prompt.get("type") == "preset":
+            config["system_prompt"] = {
+                **prompt,
+                "append": (prompt["append"] + "\n\n" if prompt.get("append") else "") + note,
+            }
+    elif note:
+        config["instructions"] = (config["instructions"] + "\n\n" if config.get("instructions") else "") + note
     config.update(
         id=request["agent_id"],
-        cwd="/workspace/repository" if repository else "/workspace",
+        cwd=request.get("_sandbox_cwd") or "/workspace",
         db=db,
         retries=0,
         keep_uploads=True,
@@ -401,34 +414,56 @@ async def _login_codex(agent: Any, api_key: str) -> None:
         raise SandboxError("Codex login failed: " + message[:500]) from None
 
 
+def _listed_repositories(request: Dict[str, Any]) -> list:
+    """The repositories the agent has ready: one travels as ``repository``, several as ``repositories``."""
+    config = request.get("config", {})
+    if config.get("repository") is not None:
+        return [config["repository"]]
+    return list(config.get("repositories") or [])
+
+
 async def _execute(directory: Path, request: Dict[str, Any], waits: Optional[set] = None) -> Dict[str, Any]:
-    from agno.sandbox.repository import RepositoryPreparationError, _aprepare, _read_pin, validate_repository_override
+    from agno.sandbox.repository import (
+        RepositoryPreparationError,
+        _aprepare,
+        _aworkspace_repositories,
+        agent_note,
+        validate_repository_override,
+    )
 
     native = directory.parent.parent / "native"
-    repository = request.get("config", {}).get("repository")
-    override = validate_repository_override(request.get("metadata"), repository)
-    if (native / "repository.json").exists() and repository is None:
-        raise ValueError("Continue this session with its pinned repository; set agent.repository")
-    if repository is not None:
-        try:
-            await _aprepare(
-                repository,
-                Path(os.environ.get("AGNO_SANDBOX_WORKSPACE", "/workspace")),
-                native,
-                resume=request.get("native_session_id") is not None,
-                override=override,
-            )
-        except asyncio.CancelledError:
-            # Preparation drains its filesystem work before cancellation propagates. No
-            # harness has started, so the worker's execution deadline is safe to retry.
-            raise RepositoryPreparationError("Repository preparation interrupted before model execution") from None
+    workspace = Path(os.environ.get("AGNO_SANDBOX_WORKSPACE", "/workspace"))
+    repositories = _listed_repositories(request)
+    override = validate_repository_override(request.get("metadata"), repositories[0] if repositories else None)
+    try:
+        state = await _aprepare(
+            repositories, workspace, native, resume=request.get("native_session_id") is not None, override=override
+        )
+    except asyncio.CancelledError:
+        # Preparation drains its filesystem work before cancellation propagates. No
+        # harness has started, so the worker's execution deadline is safe to retry.
+        raise RepositoryPreparationError("Repository preparation interrupted before model execution") from None
+    request = {**request, "_sandbox_cwd": state["cwd"], "_sandbox_note": agent_note(state, str(workspace))}
     result = (
         await _execute_harness(directory, request, waits)
         if waits is not None
         else await _execute_harness(directory, request)
     )
-    if repository is not None:
-        result["repository"] = _read_pin(native, repository)
+    prepared = [entry for entry in state["repositories"] if entry.get("commit") and entry.get("url")]
+    if prepared:
+        # The commit the first ready repository was cloned at.
+        result["repository"] = {key: prepared[0][key] for key in ("url", "branch", "commit") if key in prepared[0]}
+    # Every repository in the workspace as the turn left it, cloned for the agent or by it.
+    found = await _aworkspace_repositories(workspace)
+    if found:
+        result["repositories"] = found
+    failed = [
+        {"url": entry["url"], "error": entry["error"]}
+        for entry in state["repositories"]
+        if entry.get("error") and entry.get("url")
+    ]
+    if failed:
+        result["repositories_not_cloned"] = failed
     return result
 
 

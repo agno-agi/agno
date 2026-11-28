@@ -1,0 +1,133 @@
+"""The start-up report of what a sandbox's GitHub token reaches. GitHub is never called."""
+
+import asyncio
+
+import pytest
+
+from agno.sandbox import Repository, repository
+from agno.sandbox.docker import DockerSandbox
+from agno.sandbox.fixture import FixtureAgent
+from agno.sandbox.postgres import unsaved_note
+
+PLATFORM = Repository("https://github.com/acme/platform")
+WEBSITE = Repository("https://github.com/acme/website", branch="dev")
+PRIVATE = Repository("https://github.com/acme/private")
+
+
+def agent(agent_id, env=None, **kwargs):
+    sandbox = DockerSandbox("unused", env={"AGNO_SANDBOX_TEST_RUNTIME": "1", **(env or {})})
+    return FixtureAgent(id=agent_id, sandbox=sandbox, **kwargs)
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """GitHub as these tests need it: who a token is, and what git is told for a clone and for a push."""
+    asked = []
+
+    def user(path, token):
+        asked.append((path, token))
+        return (200, {"login": "octo"}) if token == "good" else (401, {})
+
+    def advertised(slug, service, token):
+        asked.append((slug, service, token))
+        if token not in (None, "good"):
+            return 401
+        if slug == "acme/platform":
+            return 200 if service == "upload-pack" or token == "good" else 401
+        if slug == "acme/website":
+            # A token that reads and may not write: the push is refused, whatever the account may do.
+            return 200 if service == "upload-pack" else 403
+        return 404 if token else 401
+
+    monkeypatch.setattr(repository, "_github_get", user)
+    monkeypatch.setattr(repository, "_git_advertised", advertised)
+    return asked
+
+
+def logged(monkeypatch, agents):
+    lines = []
+    for level in ("info", "error", "debug"):
+        monkeypatch.setattr(f"agno.utils.log.log_{level}", lambda text, level=level: lines.append((level, text)))
+    asyncio.run(repository.alog_access(agents))
+    return lines
+
+
+def test_a_token_is_reported_with_what_it_can_do_with_each_listed_repository(monkeypatch, github):
+    lines = logged(monkeypatch, [agent("claude-1", {"GH_TOKEN": "good"}, repositories=[PLATFORM, WEBSITE, PRIVATE])])
+    assert lines == [
+        ("info", "Coding agent claude-1: GitHub token accepted (account octo)."),
+        ("info", "Coding agent claude-1: acme/platform can be cloned and pushed to."),
+        # A token that only reads is a working setup.
+        ("info", "Coding agent claude-1: acme/website can be cloned. The token cannot push to it."),
+        (
+            "error",
+            "Coding agent claude-1: acme/private cannot be cloned with the sandbox's token (private or missing). "
+            "A sandbox starts without it.",
+        ),
+    ]
+    assert "good" not in str(lines)
+
+
+def test_with_no_list_the_token_itself_is_reported(monkeypatch, github):
+    assert logged(monkeypatch, [agent("claude-1", {"GITHUB_READ_TOKEN": "good"})]) == [
+        ("info", "Coding agent claude-1: GitHub token accepted (account octo).")
+    ]
+
+
+def test_no_token_is_a_working_setup_and_is_said_quietly(monkeypatch, github):
+    lines = logged(monkeypatch, [agent("claude-1", repositories=[PLATFORM, PRIVATE])])
+    assert lines == [
+        (
+            "info",
+            "Coding agent claude-1: no GitHub token in the sandbox (GITHUB_READ_TOKEN or GH_TOKEN). Public "
+            "repositories can be cloned; nothing can be pushed.",
+        ),
+        ("info", "Coding agent claude-1: acme/platform can be cloned."),
+        ("info", "Coding agent claude-1: acme/private cannot be cloned without a token. A sandbox starts without it."),
+    ]
+
+
+def test_a_rejected_token_is_an_error_and_a_public_repository_still_clones(monkeypatch, github):
+    lines = logged(monkeypatch, [agent("claude-1", {"GH_TOKEN": "expired"}, repository=PLATFORM)])
+    assert lines == [
+        (
+            "error",
+            "Coding agent claude-1: GitHub rejected the sandbox's token. Only public repositories can be cloned.",
+        ),
+        ("info", "Coding agent claude-1: acme/platform can be cloned. The token cannot push to it."),
+    ]
+    assert "expired" not in str(lines)
+
+
+def test_agents_that_share_a_token_and_a_list_are_reported_once(monkeypatch, github):
+    shared = {"GH_TOKEN": "good"}
+    lines = logged(
+        monkeypatch,
+        [agent("claude-1", shared, repository=PLATFORM), agent("codex-1", shared, repository=PLATFORM)],
+    )
+    assert lines == [
+        ("info", "Coding agents claude-1, codex-1: GitHub token accepted (account octo)."),
+        ("info", "Coding agents claude-1, codex-1: acme/platform can be cloned and pushed to."),
+    ]
+    # One question about the token, one for the clone and one for the push.
+    assert len(github) == 3
+
+
+def test_github_being_unreachable_fails_nothing(monkeypatch):
+    def down(*args):
+        raise OSError("no route")
+
+    monkeypatch.setattr(repository, "_github_get", down)
+    monkeypatch.setattr(repository, "_git_advertised", down)
+    lines = logged(monkeypatch, [agent("claude-1", {"GH_TOKEN": "good"}, repository=PLATFORM)])
+    assert [level for level, _ in lines] == ["debug", "debug"]
+
+
+def test_what_a_person_is_told_when_a_turns_files_were_not_saved():
+    reason = "the sandbox's files are over the limit of 1 GiB that can be saved"
+    assert unsaved_note(reason, first_turn=False) == (
+        "This turn's files were not saved: the sandbox's files are over the limit of 1 GiB that can be saved. "
+        "The next message in this conversation starts from the files, and the agent's memory of the work, as "
+        "they were before this turn. Anything already pushed or sent elsewhere is unaffected."
+    )
+    assert "starts from a new sandbox: this was the conversation's first turn." in unsaved_note(reason, True)

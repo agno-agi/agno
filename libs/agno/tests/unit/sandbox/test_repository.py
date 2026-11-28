@@ -1,18 +1,14 @@
-"""Repository configuration and real local Git preparation without model calls."""
+"""Repository configuration and real local Git clones without model calls."""
 
 import asyncio
 import base64
 import json
+import shutil
 import subprocess
-import tarfile
-import threading
-import time
 
 import pytest
 
 from agno.sandbox import Repository, repository
-from agno.sandbox.checkpoint import CheckpointArchive
-from agno.sandbox.transfer import DEFAULT_NATIVE_EXCLUSIONS
 
 SPEC = {"url": "https://github.com/example/application", "branch": "main"}
 
@@ -37,54 +33,14 @@ def local_repository(tmp_path, monkeypatch):
 
     def local_run(args, **kwargs):
         calls.append((list(args), dict(kwargs)))
-        if "fetch" in args or "ls-remote" in args:
-            args = [str(source) if value == "origin" else value for value in args]
+        # GitHub is this local repository. A file URL keeps the clone one commit deep, as a remote does.
+        args = ["file://" + str(source) if value == SPEC["url"] else value for value in args]
         return real_run(args, **kwargs)
 
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    for name in repository.TOKEN_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(repository.subprocess, "run", local_run)
     return source, sha, calls, git
-
-
-def test_prepare_resume_and_replacement_keep_commits_and_edits(tmp_path, local_repository):
-    source, sha, calls, git = local_repository
-    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
-    target = repository._prepare(SPEC, workspace, native, resume=False)
-    pin = {**SPEC, "commit": sha}
-    assert json.loads((native / "repository.json").read_text()) == pin
-    assert git("rev-parse", "HEAD", cwd=target) == sha
-    assert git("rev-parse", "--is-shallow-repository", cwd=target) == "true"
-    assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=target) == "HEAD"
-    # The remote can advance after this session has been pinned.
-    (source / "app.py").write_text("version = 2\n")
-    git("commit", "-am", "remote advance")
-    git("config", "user.email", "test@example.com", cwd=target)
-    git("config", "user.name", "Test", cwd=target)
-    (target / "app.py").write_text("version = 3\n")
-    git("commit", "-am", "engineer", cwd=target)
-    engineer_head = git("rev-parse", "HEAD", cwd=target)
-    (target / "app.py").write_text("version = 4\n")
-    (target / "untracked").write_text("keep me")
-    count = len(calls)
-    repository._prepare(SPEC, workspace, native, resume=True)
-    assert len(calls) == count
-    archive = CheckpointArchive()
-    checkpoint = tmp_path / "checkpoint.tar"
-    archive.capture({"workspace": workspace, "native": native}, checkpoint, state={}, exclude=DEFAULT_NATIVE_EXCLUSIONS)
-    restored = tmp_path / "replacement"
-    archive.restore(checkpoint, restored)
-    checkout = repository._prepare(SPEC, restored / "workspace", restored / "native", resume=True)
-    assert len(calls) == count
-    assert git("rev-parse", "HEAD", cwd=checkout) == engineer_head
-    assert (checkout / "app.py").read_text() == "version = 4\n"
-    assert (checkout / "untracked").read_text() == "keep me"
-    assert repository._read_pin(restored / "native", SPEC) == pin
-    for changed in ({**SPEC, "branch": "other"}, {**SPEC, "url": "https://github.com/other/repo"}):
-        with pytest.raises(ValueError, match="pinned source"):
-            repository._prepare(changed, workspace, native, resume=True)
-    (native / "repository.json").unlink()
-    with pytest.raises(repository.RepositoryPreparationError, match="source identity"):
-        repository._prepare(SPEC, workspace, native, resume=True)
 
 
 @pytest.mark.parametrize(
@@ -150,199 +106,10 @@ def test_branch_rules_match_git(branch):
 
 def test_config_validation_has_no_subprocess(monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("configuration invoked Git"))
-    assert Repository(SPEC["url"]).branch == "main"
+    assert Repository(SPEC["url"]).branch is None and Repository(**SPEC).branch == "main"
     for value in ({**SPEC, "token": "secret"}, {"url": SPEC["url"], "commit": "a" * 40}):
         with pytest.raises(ValueError):
             repository.validate_repository(value)
-
-
-@pytest.mark.parametrize("sdk", ["claude", "codex"])
-def test_agent_configuration_and_run_rejection(sdk, monkeypatch):
-    from agno.agents.claude import ClaudeAgent
-    from agno.agents.codex import CodexAgent
-    from agno.sandbox._harness import _execution, env, submission
-    from agno.sandbox.docker import DockerSandbox
-
-    cls = ClaudeAgent if sdk == "claude" else CodexAgent
-    configured = Repository(**SPEC)
-    with pytest.raises(ValueError, match="repository requires sandbox"):
-        cls(repository=configured)
-    with pytest.raises(TypeError, match="Repository"):
-        cls(repository=SPEC)
-    agent = cls(sandbox=DockerSandbox(image="fixture"), repository=configured)
-    assert _execution(agent, "inspect", {})["config"]["repository"] == SPEC
-    assert submission(agent, "inspect", {}) == {}
-    monkeypatch.setenv("GITHUB_READ_TOKEN", "host-only-secret")
-    assert "GITHUB_READ_TOKEN" not in env(agent)
-    for method in (agent.run, agent.arun):
-        for stream in (False, True):
-            with pytest.raises(ValueError, match="agent.repository"):
-                method("inspect", repository=None, stream=stream)
-    with pytest.raises(ValueError, match="Unsupported sandbox run options: repository"):
-        submission(agent, "inspect", {"repository": SPEC})
-    with pytest.raises(ValueError, match="GITHUB_READ_TOKEN"):
-        cls(sandbox=DockerSandbox(image="fixture", env={"GITHUB_TOKEN": "publishing-secret"}), repository=configured)
-    unrestricted = cls(sandbox=DockerSandbox(image="fixture", env={"GITHUB_TOKEN": "publishing-secret"}))
-    assert env(unrestricted)["GITHUB_TOKEN"] == "publishing-secret"
-
-
-def test_token_only_in_child_environment(tmp_path, monkeypatch, local_repository):
-    _, _, calls, _ = local_repository
-    token = "read-secret-never-store"
-    encoded = base64.b64encode(("x-access-token:" + token).encode()).decode()
-    monkeypatch.setenv("GITHUB_READ_TOKEN", token)
-    monkeypatch.setenv("GIT_TRACE", str(tmp_path / "workspace/trace"))
-    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
-    repository._prepare(SPEC, workspace, native, resume=False)
-    for args, kwargs in calls:
-        assert token not in str(args) and encoded not in str(args)
-        env = kwargs["env"]
-        assert "GITHUB_READ_TOKEN" not in env and "GIT_TRACE" not in env
-        assert env["GIT_CONFIG_NOSYSTEM"] == "1" and env["GIT_CONFIG_GLOBAL"] == "/dev/null"
-        assert env["GIT_TERMINAL_PROMPT"] == "0"
-        assert kwargs["timeout"] == 120
-        settings = {
-            env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))
-        }
-        assert settings["http.followRedirects"] == "false"
-        assert settings["http.https://github.com/.extraheader"] == "Authorization: Basic " + encoded
-    for path in tmp_path.rglob("*"):
-        if path.is_file():
-            assert token.encode() not in path.read_bytes() and encoded.encode() not in path.read_bytes()
-    archive = tmp_path / "checkpoint.tar"
-    CheckpointArchive(compress=False).capture(
-        {"workspace": workspace, "native": native}, archive, state={}, exclude=DEFAULT_NATIVE_EXCLUSIONS
-    )
-    assert token.encode() not in archive.read_bytes() and encoded.encode() not in archive.read_bytes()
-    with tarfile.open(archive) as contents:
-        assert "native/repository.json" in contents.getnames()
-
-
-@pytest.mark.parametrize("failure", ["exit", "timeout", "oserror", "marker"])
-def test_failed_preparation_redacts_and_cleans(tmp_path, monkeypatch, local_repository, failure):
-    _, _, _, _ = local_repository
-    secret = "credential-must-not-escape"
-    monkeypatch.setenv("GITHUB_READ_TOKEN", secret)
-    local_run = repository.subprocess.run
-
-    def failed(args, **kwargs):
-        if "fetch" in args:
-            if failure == "exit":
-                return subprocess.CompletedProcess(args, 1, secret, secret)
-            if failure == "timeout":
-                raise subprocess.TimeoutExpired(args, 120, output=secret, stderr=secret)
-            if failure == "oserror":
-                raise OSError(secret)
-        return local_run(args, **kwargs)
-
-    monkeypatch.setattr(repository.subprocess, "run", failed)
-    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
-    if failure == "marker":
-        native.parent.mkdir()
-        native.write_text("not a directory")
-    with pytest.raises(repository.RepositoryPreparationError) as caught:
-        repository._prepare(SPEC, workspace, native, resume=False)
-    assert secret not in str(caught.value)
-    assert not (workspace / "repository").exists()
-    assert not (workspace / ".repository-prepare").exists()
-
-
-@pytest.mark.asyncio
-async def test_cancellation_drains_preparation(tmp_path, monkeypatch, local_repository):
-    started, release = threading.Event(), threading.Event()
-    original = repository._prepare
-
-    def delayed(*args, **kwargs):
-        started.set()
-        release.wait(5)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(repository, "_prepare", delayed)
-    task = asyncio.create_task(repository._aprepare(SPEC, tmp_path / "workspace", tmp_path / "native", resume=False))
-    await asyncio.to_thread(started.wait, 5)
-    task.cancel()
-    await asyncio.sleep(0)
-    assert not task.done()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert not (tmp_path / "workspace/.repository-prepare").exists()
-
-
-@pytest.mark.asyncio
-async def test_runtime_guards_before_model(tmp_path, monkeypatch):
-    from agno.sandbox import runtime
-
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    native = tmp_path / "native"
-    native.mkdir()
-    (native / "repository.json").write_text(json.dumps({**SPEC, "commit": "a" * 40}))
-    directory = tmp_path / "jobs/run"
-    directory.mkdir(parents=True)
-    monkeypatch.setattr(runtime, "_execute_harness", lambda *a: pytest.fail("model started"))
-    with pytest.raises(ValueError, match="agent.repository"):
-        await runtime._execute(directory, {"sdk": "fixture", "config": {}})
-    with pytest.raises(ValueError, match="pinned source"):
-        await runtime._execute(directory, {"sdk": "fixture", "config": {"repository": {**SPEC, "branch": "other"}}})
-
-
-def test_uploads_stay_out_of_the_checkout_index(tmp_path, local_repository):
-    _, _, _, git = local_repository
-    target = repository._prepare(SPEC, tmp_path / "workspace", tmp_path / "runtime/native", resume=False)
-    upload = target / ".agno/uploads/run-1/brief.pdf"
-    upload.parent.mkdir(parents=True)
-    upload.write_bytes(b"%PDF")
-    (target / "notes.txt").write_text("tracked")
-    git("add", ".", cwd=target)
-    assert git("status", "--porcelain", "--untracked-files=all", cwd=target).splitlines() == ["A  notes.txt"]
-    # A checkout restored from a checkpoint taken before the exclusion existed gets it on resume, once.
-    (target / ".git/info/exclude").unlink()
-    for _ in range(2):
-        assert repository._prepare(SPEC, tmp_path / "workspace", tmp_path / "runtime/native", resume=True) == target
-    assert (target / ".git/info/exclude").read_text() == "/.agno/\n"
-    assert git("status", "--porcelain", "--untracked-files=all", cwd=target).splitlines() == ["A  notes.txt"]
-
-
-@pytest.mark.parametrize("sdk", ["claude", "codex"])
-def test_runtime_sets_repository_cwd(tmp_path, sdk):
-    from agno.sandbox import runtime
-
-    agent = runtime._agent({"agent_id": "agent", "sdk": sdk, "config": {"repository": SPEC}}, tmp_path)
-    try:
-        assert str(agent.cwd) == "/workspace/repository"
-        assert agent.repository is None
-    finally:
-        agent.db.db_engine.dispose()
-
-
-def test_worker_preparation_failure_is_retryable_before_model(tmp_path, monkeypatch):
-    from agno.sandbox import runtime
-
-    monkeypatch.setenv("AGNO_SANDBOX_TEST_RUNTIME", "1")
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    directory = tmp_path / "jobs/first"
-    directory.mkdir(parents=True)
-    request = {
-        "version": 1,
-        "execution_id": "first",
-        "sdk": "fixture",
-        "input": "inspect",
-        "agent_id": "a",
-        "session_id": "s",
-        "run_id": "r",
-        "config": {"repository": SPEC},
-    }
-    (directory / "request.json").write_text(json.dumps(request))
-
-    async def fail(*args, **kwargs):
-        raise repository.RepositoryPreparationError("Repository preparation failed")
-
-    monkeypatch.setattr(repository, "_aprepare", fail)
-    monkeypatch.setattr(runtime, "_execute_harness", lambda *args: pytest.fail("model started"))
-    runtime._worker(directory)
-    result = json.loads((directory / "result.json").read_text())
-    assert result["type"] == "execution_error"
-    assert result["reason"] == "repository_preparation_failed"
 
 
 def test_runtime_fingerprint_includes_repository(tmp_path, monkeypatch):
@@ -365,65 +132,6 @@ def test_runtime_fingerprint_includes_repository(tmp_path, monkeypatch):
     request["config"]["repository"] = {**SPEC, "branch": "other"}
     with pytest.raises(SandboxError, match="different input"):
         runtime._start(tmp_path, request)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["commit", "branch"])
-async def test_first_turn_override_and_marker_wins(tmp_path, monkeypatch, local_repository, kind):
-    from agno.sandbox import runtime
-
-    source, sha, calls, git = local_repository
-    git("branch", "chosen")
-    (source / "app.py").write_text("default branch advanced")
-    git("commit", "-am", "default advance")
-    default_head = git("rev-parse", "HEAD")
-    assert sha != default_head
-    root = tmp_path / "computer"
-    directory = root / "jobs/first"
-    directory.mkdir(parents=True)
-    workspace, native = root / "workspace", root / "native"
-    monkeypatch.setenv("AGNO_SANDBOX_WORKSPACE", str(workspace))
-    override = {"commit": sha.upper()} if kind == "commit" else {"branch": "chosen"}
-    request = {
-        "sdk": "fixture",
-        "input": "inspect",
-        "agent_id": "agent",
-        "session_id": "session",
-        "run_id": "first",
-        "config": {"repository": SPEC},
-        "metadata": {"repository": override},
-    }
-    first = await runtime._execute(directory, request)
-    expected = {**SPEC, "commit": sha, "branch": "chosen" if kind == "branch" else "main"}
-    assert first["repository"] == repository._read_pin(native, SPEC) == expected
-    assert git("rev-parse", "HEAD", cwd=workspace / "repository") == sha
-    if kind == "commit":
-        assert not any("ls-remote" in args for args, _ in calls)
-    else:
-        assert json.loads((native / "repository.json").read_text())["configured_branch"] == "main"
-    count = len(calls)
-    (workspace / "repository/app.py").write_text("engineer edit")
-    request["native_session_id"] = first["session"]["session_data"]["fixture_session_id"]
-    for later in (override, {"commit": default_head}, {"branch": "nonexistent"}):
-        request["metadata"] = {"repository": later}
-        result = await runtime._execute(directory, request)
-        assert result["repository"] == expected
-        assert (workspace / "repository/app.py").read_text() == "engineer edit"
-        assert len(calls) == count
-    checkpoint = tmp_path / "override-checkpoint.tar"
-    archive = CheckpointArchive()
-    archive.capture({"workspace": workspace, "native": native}, checkpoint, state={})
-    replacement = tmp_path / "replacement"
-    archive.restore(checkpoint, replacement)
-    repository._prepare(
-        SPEC, replacement / "workspace", replacement / "native", resume=True, override={"branch": "other"}
-    )
-    assert repository._read_pin(replacement / "native", SPEC) == expected
-    assert len(calls) == count
-    with pytest.raises(ValueError, match="pinned source"):
-        repository._prepare(
-            {**SPEC, "branch": "changed-agent"}, replacement / "workspace", replacement / "native", resume=True
-        )
 
 
 @pytest.mark.parametrize(
@@ -449,26 +157,6 @@ def test_invalid_metadata_refused_without_network(tmp_path, monkeypatch, overrid
     agent = CodexAgent(sandbox=DockerSandbox(image="fixture"), repository=Repository(**SPEC))
     with pytest.raises(ValueError):
         submission(agent, "inspect", {"metadata": {"repository": override}})
-
-
-@pytest.mark.asyncio
-async def test_url_override_rejected_even_when_marker_exists(tmp_path, monkeypatch, local_repository):
-    from agno.sandbox import runtime
-
-    root = tmp_path / "computer"
-    directory = root / "jobs/first"
-    directory.mkdir(parents=True)
-    workspace, native = root / "workspace", root / "native"
-    repository._prepare(SPEC, workspace, native, resume=False)
-    monkeypatch.setenv("AGNO_SANDBOX_WORKSPACE", str(workspace))
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("network/Git called"))
-    monkeypatch.setattr(runtime, "_execute_harness", lambda *a: pytest.fail("model called"))
-    for url in (SPEC["url"], "https://github.com/other/repo"):
-        with pytest.raises(ValueError, match="url cannot be overridden"):
-            await runtime._execute(
-                directory,
-                {"config": {"repository": SPEC}, "metadata": {"repository": {"url": url, "commit": "a" * 40}}},
-            )
 
 
 @pytest.mark.parametrize("method", ["run", "arun", "stream"])
@@ -521,99 +209,6 @@ def test_runtime_client_preserves_metadata(sync):
     assert captured[0]["metadata"] == metadata
 
 
-@pytest.mark.parametrize("phase", ["preparation", "harness"])
-def test_worker_timeout_retryability_matches_execution_boundary(tmp_path, monkeypatch, local_repository, phase):
-    from agno.sandbox import runtime
-
-    _, sha, _, _ = local_repository
-    directory = tmp_path / "runtime/jobs/timeout"
-    directory.mkdir(parents=True)
-    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
-    monkeypatch.setenv("AGNO_SANDBOX_TEST_RUNTIME", "1")
-    monkeypatch.setenv("AGNO_SANDBOX_WORKSPACE", str(workspace))
-    local_run = subprocess.run
-    fetched = []
-    model_calls = []
-
-    def delayed_fetch(args, **kwargs):
-        if "fetch" in args:
-            fetched.append(True)
-            time.sleep(1.1)
-        return local_run(args, **kwargs)
-
-    async def harness(*args):
-        model_calls.append(True)
-        await asyncio.sleep(10)
-
-    if phase == "preparation":
-        monkeypatch.setattr(subprocess, "run", delayed_fetch)
-    else:
-        repository._prepare(SPEC, workspace, native, resume=False)
-    monkeypatch.setattr(runtime, "_execute_harness", harness)
-    request = dict(
-        version=1,
-        execution_id="timeout",
-        sdk="fixture",
-        input="inspect",
-        agent_id="a",
-        session_id="s",
-        run_id="r",
-        config={"repository": SPEC},
-        execution_timeout=1,
-    )
-    (directory / "request.json").write_text(json.dumps(request))
-    runtime._worker(directory)
-    result = json.loads((directory / "result.json").read_text())
-    assert result["type"] == "execution_error"
-    assert repository._read_pin(native, SPEC)["commit"] == sha
-    assert not (workspace / ".repository-prepare").exists()
-    if phase == "preparation":
-        assert fetched and not model_calls
-        assert result.get("reason") == "repository_preparation_failed"
-    else:
-        assert model_calls
-        assert result["error"] == "TimeoutError"
-        assert "reason" not in result
-
-
-@pytest.mark.parametrize("lost", ["native", "marker", "checkout"])
-def test_worker_missing_repository_state_is_retryable_before_model(tmp_path, monkeypatch, local_repository, lost):
-    import shutil
-
-    from agno.sandbox import runtime
-
-    directory = tmp_path / "runtime/jobs/resume"
-    directory.mkdir(parents=True)
-    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
-    repository._prepare(SPEC, workspace, native, resume=False)
-    if lost == "native":
-        shutil.rmtree(native)
-    elif lost == "marker":
-        (native / "repository.json").unlink()
-    else:
-        shutil.rmtree(workspace / "repository")
-    monkeypatch.setenv("AGNO_SANDBOX_TEST_RUNTIME", "1")
-    monkeypatch.setenv("AGNO_SANDBOX_WORKSPACE", str(workspace))
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("restore attempted network access"))
-    monkeypatch.setattr(runtime, "_execute_harness", lambda *a: pytest.fail("model started"))
-    request = dict(
-        version=1,
-        execution_id="resume",
-        sdk="fixture",
-        input="inspect",
-        agent_id="a",
-        session_id="s",
-        run_id="r",
-        config={"repository": SPEC},
-        native_session_id="previous",
-    )
-    (directory / "request.json").write_text(json.dumps(request))
-    runtime._worker(directory)
-    result = json.loads((directory / "result.json").read_text())
-    assert result["type"] == "execution_error"
-    assert result.get("reason") == "repository_preparation_failed"
-
-
 @pytest.mark.asyncio
 async def test_non_repository_runtime_keeps_github_token_support(tmp_path, monkeypatch):
     from agno.sandbox import runtime
@@ -627,48 +222,335 @@ async def test_non_repository_runtime_keeps_github_token_support(tmp_path, monke
     assert result["type"] == "execution_finished"
 
 
-@pytest.mark.parametrize("failure", ["publishing_token", "marker_deleted_by_harness"])
-def test_runtime_repository_failure_boundaries(tmp_path, monkeypatch, local_repository, failure):
+# ----------------------------------------------------------------- the clone a new sandbox starts with
+
+
+def test_a_listed_repository_is_an_ordinary_clone_one_commit_deep(tmp_path, local_repository):
+    source, sha, calls, git = local_repository
+    (source / "app.py").write_text("version = 2\n")
+    git("commit", "-am", "second")
+    head = git("rev-parse", "HEAD")
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    state = repository._prepare([SPEC], workspace, native)
+    target = workspace / "application"
+    assert state == {"cwd": str(target), "repositories": [{**SPEC, "path": str(target), "commit": head}]}
+    assert json.loads((native / "repositories.json").read_text()) == state
+    # On its branch, with a remote that fetches every branch, and no history behind the one commit.
+    assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=target) == "main"
+    assert git("rev-parse", "--is-shallow-repository", cwd=target) == "true"
+    assert git("rev-list", "--count", "HEAD", cwd=target) == "1"
+    assert git("config", "--get", "remote.origin.fetch", cwd=target) == "+refs/heads/*:refs/remotes/origin/*"
+    assert (target / ".git/logs/refs/heads/main").read_text().split()[1] == head
+
+
+def test_later_turns_leave_the_agents_work_alone(tmp_path, local_repository):
+    source, sha, calls, git = local_repository
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    state = repository._prepare([SPEC], workspace, native)
+    target = workspace / "application"
+    git("checkout", "-b", "fix", cwd=target)
+    (target / "app.py").write_text("version = 3\n")
+    (target / "untracked").write_text("keep me")
+    count = len(calls)
+    assert repository._prepare([SPEC], workspace, native, resume=True) == state
+    assert len(calls) == count
+    assert (target / "app.py").read_text() == "version = 3\n" and (target / "untracked").read_text() == "keep me"
+    # A repository the agent removed is not cloned again.
+    shutil.rmtree(target)
+    assert repository._prepare([SPEC], workspace, native, resume=True) == state
+    assert not target.exists() and len(calls) == count
+
+
+def test_no_repository_starts_in_an_empty_workspace(tmp_path):
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    assert repository._prepare([], workspace, native) == {"cwd": str(workspace), "repositories": []}
+    note = repository.agent_note({"cwd": str(workspace), "repositories": []})
+    assert "No repository is cloned yet." in note
+    assert "Clone any other repository the work needs under /workspace" in note
+
+
+def test_several_repositories_are_cloned_side_by_side_and_one_that_fails_is_noted(tmp_path, local_repository):
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    missing = {"url": "https://github.com/example/missing", "branch": "main"}
+    state = repository._prepare([SPEC, missing], workspace, native)
+    assert state["cwd"] == str(workspace)
+    first, second = state["repositories"]
+    assert first["commit"] and first["path"] == str(workspace / "application")
+    assert second["url"] == missing["url"] and "commit" not in second and second["error"]
+    assert not (workspace / "missing").exists() and not (workspace / ".repository-prepare").exists()
+    note = repository.agent_note(state)
+    assert f"{workspace / 'application'} is {SPEC['url']} on branch main" in note
+    assert f"{missing['url']} could not be cloned" in note and "clone it yourself when the work needs it" in note
+    # The failed one is tried once per session, not on every turn.
+    assert repository._prepare([SPEC, missing], workspace, native, resume=True) == state
+
+
+def test_a_conversation_that_began_with_no_repository_keeps_its_folder(tmp_path, local_repository):
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    repository._prepare([], workspace, native)
+    state = repository._prepare([SPEC], workspace, native, resume=True)
+    # The repository listed since is cloned; the folder the harness started in does not move.
+    assert state["cwd"] == str(workspace) and state["repositories"][0]["commit"]
+    (native / "repositories.json").unlink()
+    assert repository._prepare([SPEC], workspace, native, resume=True)["cwd"] == str(workspace)
+
+
+def test_a_session_pinned_before_keeps_its_checkout_whatever_is_listed_now(tmp_path):
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    (workspace / "repository" / ".git").mkdir(parents=True)
+    native.mkdir(parents=True)
+    pin = {**SPEC, "commit": "a" * 40}
+    (native / "repository.json").write_text(json.dumps(pin))
+    for listed in ([], [SPEC], [{"url": "https://github.com/example/other", "branch": "main"}]):
+        state = repository._prepare(listed, workspace, native, resume=True)
+        assert state == {"cwd": str(workspace / "repository"), "repositories": [{**pin, "path": state["cwd"]}]}
+    assert not (native / "repositories.json").exists()
+    assert (workspace / "repository/.git/info/exclude").read_text() == "/.agno/\n"
+
+
+@pytest.mark.parametrize("variable", ["GITHUB_READ_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"])
+def test_the_token_is_read_from_any_of_its_names_and_stays_in_the_child_environment(
+    tmp_path, monkeypatch, local_repository, variable
+):
+    _, _, calls, git = local_repository
+    monkeypatch.setenv(variable, "private-token")
+    monkeypatch.setenv("GIT_TRACE", "1")
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    state = repository._prepare([SPEC], workspace, native)
+    target = workspace / "application"
+    assert state["repositories"][0]["commit"]
+    header = "Authorization: Basic " + base64.b64encode(b"x-access-token:private-token").decode()
+    for args, kwargs in calls:
+        env = kwargs["env"]
+        assert "private-token" not in " ".join(args) and header not in " ".join(args)
+        assert all(name not in env for name in repository.TOKEN_VARIABLES) and "GIT_TRACE" not in env
+        assert env["GIT_CONFIG_GLOBAL"] and env["GIT_CONFIG_NOSYSTEM"] == "1"
+    clone_env = calls[0][1]["env"]
+    assert header in [clone_env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(clone_env["GIT_CONFIG_COUNT"]))]
+    for stored in (target / ".git/config", native / "repositories.json"):
+        assert "private-token" not in stored.read_text() and header not in stored.read_text()
+
+
+def test_a_token_github_rejects_does_not_stop_a_public_clone(tmp_path, monkeypatch, local_repository):
+    monkeypatch.setenv("GH_TOKEN", "expired-token")
+    real = repository.subprocess.run
+
+    def reject_tokens(args, **kwargs):
+        if "clone" in args and int(kwargs["env"]["GIT_CONFIG_COUNT"]) == 4:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: Authentication failed for github.com")
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(repository.subprocess, "run", reject_tokens)
+    state = repository._prepare([SPEC], tmp_path / "workspace", tmp_path / "runtime/native")
+    assert state["repositories"][0]["commit"]
+
+
+def test_uploads_stay_out_of_the_clone_the_agent_starts_in(tmp_path, local_repository):
+    _, _, _, git = local_repository
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    repository._prepare([SPEC], workspace, native)
+    target = workspace / "application"
+    upload = target / ".agno/uploads/run-1/brief.pdf"
+    upload.parent.mkdir(parents=True)
+    upload.write_bytes(b"%PDF")
+    (target / "notes.txt").write_text("tracked")
+    git("add", ".", cwd=target)
+    assert git("status", "--porcelain", "--untracked-files=all", cwd=target).splitlines() == ["A  notes.txt"]
+
+
+@pytest.mark.parametrize("kind", ["commit", "branch"])
+def test_a_first_turn_override_sets_the_commit_or_branch_of_the_first_repository(tmp_path, local_repository, kind):
+    source, sha, _, git = local_repository
+    git("checkout", "-b", "release")
+    (source / "app.py").write_text("version = 2\n")
+    git("commit", "-am", "release")
+    release = git("rev-parse", "HEAD")
+    git("checkout", "main")
+    override = {"commit": sha} if kind == "commit" else {"branch": "release"}
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    state = repository._prepare([SPEC], workspace, native, override=override)
+    entry = state["repositories"][0]
+    assert entry["commit"] == (sha if kind == "commit" else release)
+    assert entry["branch"] == ("main" if kind == "commit" else "release")
+
+
+def test_the_folder_is_the_repository_name_or_owner_and_name_when_two_share_it():
+    listed = [
+        {"url": "https://github.com/a/web"},
+        {"url": "https://github.com/b/Web"},
+        {"url": "https://github.com/a/api"},
+    ]
+    assert repository.directory_names(listed) == ["a-web", "b-Web", "api"]
+    assert repository.directory_names([{"url": "https://github.com/a/.github"}]) == ["a-.github"]
+
+
+def test_the_workspace_report_names_every_repository_without_credentials(tmp_path, local_repository):
+    _, sha, _, git = local_repository
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    repository._prepare([SPEC], workspace, native)
+    with_token = "https://x-access-token:secret@github.com/example/application.git"
+    git("remote", "set-url", "origin", with_token, cwd=workspace / "application")
+    (workspace / "notes").mkdir()
+    assert repository._workspace_repositories(workspace) == [
+        {
+            "path": str(workspace / "application"),
+            "commit": sha,
+            "branch": "main",
+            "url": "https://github.com/example/application.git",
+        }
+    ]
+
+
+@pytest.mark.parametrize("sdk", ["claude", "codex"])
+def test_agent_configuration(sdk, monkeypatch):
+    from agno.agents.claude import ClaudeAgent
+    from agno.agents.codex import CodexAgent
+    from agno.sandbox._harness import _execution, env, submission
+    from agno.sandbox.docker import DockerSandbox
+
+    cls = ClaudeAgent if sdk == "claude" else CodexAgent
+    configured = Repository(**SPEC)
+    other = Repository("https://github.com/example/website", branch="dev")
+    with pytest.raises(TypeError, match="Repository"):
+        cls(repository=SPEC)
+    with pytest.raises(TypeError, match="Repository"):
+        cls(repositories=[SPEC])
+    # Without a sandbox the list has nothing to clone into, and is no error.
+    assert cls(repository=configured).repository == configured
+    # No repository is the default: the sandbox starts empty.
+    assert "repository" not in _execution(cls(sandbox=DockerSandbox(image="fixture")), "inspect", {})["config"]
+    agent = cls(sandbox=DockerSandbox(image="fixture"), repository=configured)
+    assert _execution(agent, "inspect", {})["config"]["repository"] == SPEC
+    assert submission(agent, "inspect", {}) == {}
+    several = cls(sandbox=DockerSandbox(image="fixture"), repository=configured, repositories=[other, configured])
+    config = _execution(several, "inspect", {})["config"]
+    assert config["repositories"] == [SPEC, {"url": other.url, "branch": "dev"}] and "repository" not in config
+    one_listed = cls(sandbox=DockerSandbox(image="fixture"), repositories=[other])
+    assert _execution(one_listed, "inspect", {})["config"]["repository"] == {"url": other.url, "branch": "dev"}
+    monkeypatch.setenv("GITHUB_READ_TOKEN", "host-only-secret")
+    assert "GITHUB_READ_TOKEN" not in env(agent)
+    for method in (agent.run, agent.arun):
+        for stream in (False, True):
+            with pytest.raises(ValueError, match="agent.repository"):
+                method("inspect", repository=None, stream=stream)
+    with pytest.raises(ValueError, match="Unsupported sandbox run options: repository"):
+        submission(agent, "inspect", {"repository": SPEC})
+    # Any of the token names is passed on as it is given.
+    for name in ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_READ_TOKEN"):
+        with_token = cls(sandbox=DockerSandbox(image="fixture", env={name: "a-token"}), repository=configured)
+        assert env(with_token)[name] == "a-token"
+
+
+@pytest.mark.parametrize("sdk", ["claude", "codex"])
+def test_the_runtime_starts_the_agent_in_its_folder_and_tells_it_what_is_ready(tmp_path, sdk):
     from agno.sandbox import runtime
 
-    directory = tmp_path / "runtime/jobs/boundary"
-    directory.mkdir(parents=True)
-    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
-    monkeypatch.setenv("AGNO_SANDBOX_TEST_RUNTIME", "1")
-    monkeypatch.setenv("AGNO_SANDBOX_WORKSPACE", str(workspace))
-    model_calls = []
+    request = {
+        "agent_id": "agent",
+        "sdk": sdk,
+        "config": {"repository": SPEC},
+        "_sandbox_cwd": "/workspace/application",
+        "_sandbox_note": "You work in a sandbox of your own.",
+    }
+    agent = runtime._agent(request, tmp_path)
+    try:
+        assert str(agent.cwd) == "/workspace/application"
+        assert agent.repository is None and agent.repositories is None
+        told = agent.system_prompt if sdk == "claude" else agent.instructions
+        assert told == "You work in a sandbox of your own."
+    finally:
+        agent.db.db_engine.dispose()
 
-    async def harness(directory, request):
-        model_calls.append(True)
-        result = await runtime._fixture(directory, request)
-        (native / "repository.json").unlink()
-        return result
+
+def test_the_note_is_added_to_the_instructions_the_agent_already_has(tmp_path):
+    from agno.sandbox import runtime
+
+    def build(sdk, config):
+        request = {"agent_id": "agent", "sdk": sdk, "config": config, "_sandbox_note": "NOTE"}
+        agent = runtime._agent(request, tmp_path)
+        agent.db.db_engine.dispose()
+        return agent
+
+    preset = {"type": "preset", "preset": "claude_code"}
+    assert build("claude", {"system_prompt": preset}).system_prompt == {**preset, "append": "NOTE"}
+    assert build("claude", {"system_prompt": {**preset, "append": "Mine."}}).system_prompt["append"] == "Mine.\n\nNOTE"
+    assert build("claude", {"system_prompt": "Mine."}).system_prompt == "Mine.\n\nNOTE"
+    assert build("codex", {"instructions": "Mine."}).instructions == "Mine.\n\nNOTE"
+    assert str(build("codex", {}).cwd) == "/workspace"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_reports_what_was_cloned_and_what_the_workspace_holds(tmp_path, monkeypatch, local_repository):
+    from agno.sandbox import runtime
+
+    source, sha, _, _ = local_repository
+    directory = tmp_path / "runtime/jobs/first"
+    directory.mkdir(parents=True)
+    workspace = tmp_path / "workspace"
+    monkeypatch.setenv("AGNO_SANDBOX_WORKSPACE", str(workspace))
+    seen = {}
+
+    async def harness(directory, request, *rest):
+        seen.update(cwd=request["_sandbox_cwd"], note=request["_sandbox_note"])
+        return {"type": "execution_finished"}
 
     monkeypatch.setattr(runtime, "_execute_harness", harness)
-    if failure == "publishing_token":
-        monkeypatch.setenv("GITHUB_TOKEN", "publishing-secret")
-        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("Git started"))
-    request = dict(
-        version=1,
-        execution_id="boundary",
-        sdk="fixture",
-        input="inspect",
-        agent_id="a",
-        session_id="s",
-        run_id="r",
-        config={"repository": SPEC},
-    )
-    (directory / "request.json").write_text(json.dumps(request))
-    runtime._worker(directory)
-    result = json.loads((directory / "result.json").read_text())
-    assert result["type"] == "execution_error"
-    assert "reason" not in result
-    if failure == "publishing_token":
-        assert not model_calls
-        assert "GITHUB_READ_TOKEN" in result["error"]
-        assert "publishing-secret" not in result["error"]
-    else:
-        # Once tools have run, losing the marker must not authorize replaying them.
-        assert model_calls
-        assert (workspace / "fixture-effects.txt").read_text() == "r\n"
-        assert "pinned source" in result["error"]
+    missing = {"url": "https://github.com/example/missing", "branch": "main"}
+    request = dict(sdk="fixture", input="inspect", agent_id="a", session_id="s", run_id="r")
+    result = await runtime._execute(directory, {**request, "config": {"repositories": [SPEC, missing]}})
+    assert seen["cwd"] == str(workspace) and "could not be cloned" in seen["note"]
+    assert result["repository"] == {**SPEC, "commit": sha}
+    assert result["repositories"] == [
+        {"path": str(workspace / "application"), "commit": sha, "branch": "main", "url": "file://" + str(source)}
+    ]
+    assert [item["url"] for item in result["repositories_not_cloned"]] == [missing["url"]]
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_repository_is_no_longer_listed_still_runs(tmp_path, monkeypatch):
+    from agno.sandbox import runtime
+
+    native = tmp_path / "runtime/native"
+    native.mkdir(parents=True)
+    (native / "repository.json").write_text(json.dumps({**SPEC, "commit": "a" * 40}))
+    directory = tmp_path / "runtime/jobs/run"
+    directory.mkdir(parents=True)
+    monkeypatch.setenv("AGNO_SANDBOX_WORKSPACE", str(tmp_path / "workspace"))
+    started = []
+
+    async def harness(directory, request, *rest):
+        started.append(request["_sandbox_cwd"])
+        return {"type": "execution_finished"}
+
+    monkeypatch.setattr(runtime, "_execute_harness", harness)
+    request = dict(sdk="fixture", input="inspect", agent_id="a", session_id="s", run_id="r")
+    for config in ({}, {"repository": {**SPEC, "branch": "other"}}):
+        await runtime._execute(directory, {**request, "config": config})
+    assert len(started) == 2
+
+
+def test_with_no_branch_named_the_repository_default_branch_is_cloned(tmp_path, local_repository):
+    source, sha, _, git = local_repository
+    # The repository's default branch is not called main.
+    git("branch", "-m", "trunk")
+    listed = {"url": SPEC["url"]}
+    assert repository.validate_repository(listed) == {"url": SPEC["url"], "branch": None}
+    assert Repository(SPEC["url"]).branch is None
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    state = repository._prepare([listed], workspace, native)
+    target = workspace / "application"
+    assert state["repositories"] == [{"url": SPEC["url"], "path": str(target), "commit": sha, "branch": "trunk"}]
+    assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=target) == "trunk"
+    assert f"{target} is {SPEC['url']} on branch trunk" in repository.agent_note(state)
+    # A branch that is named is still the one cloned, and one that does not exist is noted, not guessed.
+    other = repository._prepare([{**SPEC, "branch": "main"}], tmp_path / "other", tmp_path / "other-native")
+    assert "commit" not in other["repositories"][0] and other["repositories"][0]["error"]
+
+
+def test_an_agent_sends_no_branch_when_none_is_named():
+    from agno.agents.claude import ClaudeAgent
+    from agno.sandbox._harness import _execution
+    from agno.sandbox.docker import DockerSandbox
+
+    agent = ClaudeAgent(sandbox=DockerSandbox(image="fixture"), repository=Repository(SPEC["url"]))
+    assert _execution(agent, "inspect", {})["config"]["repository"] == {"url": SPEC["url"], "branch": None}
