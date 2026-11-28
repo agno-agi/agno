@@ -284,7 +284,8 @@ class CompanyTaskTools(Toolkit):
         with start true instead of doing the work in the conversation or running a component. Work
         you suggest yourself is a proposal: use propose_company_task.
         When the work sends, publishes, pushes or spends, say what it involves and ask the person before
-        calling this. For work a Task already covers, start that Task instead of adding another.
+        calling this. For work a Task already covers, start that Task instead of adding another, unless
+        its executor cannot do the work or is not the one the person asked for.
 
         Some Tasks are recorded as proposals instead, and the result says so: a Task for an executor
         that pushes code, and every Task after the fifth accepted in one run. Call accept_company_task
@@ -304,10 +305,12 @@ class CompanyTaskTools(Toolkit):
                 Goal's Sources, and none with no Goal. Null only when it serves no Goal. In a Project,
                 null takes the Project's Goal and another Goal is refused. For an executor that works
                 in a sandbox, null files the Task under the Goal that has its repository as a git Source.
-            executor_type: agent, team or workflow, only when the person named a component. Null with a
-                null executor_id runs it on Mini Agent, which does the work itself or runs the components
-                the person may run.
-            executor_id: ID of the component the person named; null when they named none.
+            executor_type: agent, team or workflow: the component the person named, or a coding agent
+                for work that changes files in a repository. Null with a null executor_id runs it on
+                Mini Agent, which does the work itself or runs the components the person may run. It
+                cannot change a repository or run a coding agent.
+            executor_id: ID of that component; null when the person named none and the work changes no
+                repository.
             context: What the run is given beside the brief; null attaches nothing. With start true the
                 run is queued by this call, so attach here: there is no later moment. CONTEXT_KINDS
         """
