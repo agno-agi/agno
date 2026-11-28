@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from agno.agent import Agent
 from agno.agents.claude import ClaudeAgent
 from agno.agents.codex import CodexAgent
+from agno.agents.langgraph import LangGraphAgent
 from agno.compaction import Compaction
 from agno.db.postgres import PostgresDb
 from agno.db.sqlite import SqliteDb
@@ -150,6 +151,20 @@ def test_a_coding_agent_says_why_it_cannot_be_compacted(build):
         f"{agent.name} keeps its conversation in its own session and compacts it itself, "
         "so there is nothing to compact from AgentOS."
     )
+
+
+def test_another_external_agent_is_told_it_cannot_be_compacted():
+    """A LangGraph agent replays the history Agno stores, so the answer must not say its
+    conversation is kept somewhere else. It says only that AgentOS cannot compact it."""
+    agent = LangGraphAgent(id="graph-1", name="Graph 1", graph=object(), db=_db())
+
+    response = _coding_agent_client(agent).post("/agents/graph-1/sessions/s1/compact")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "not_supported"
+    assert body["compacted"] is False
+    assert body["message"] == "Graph 1 cannot be compacted from AgentOS."
 
 
 def test_a_codex_agent_is_not_compacted_by_the_route(monkeypatch):
