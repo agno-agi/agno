@@ -86,8 +86,13 @@ def test_the_work_list_says_a_run_was_stopped_on_request(system):  # noqa: F811
         return await system.block(later)
 
     block = scenario(steps)
-    assert "stopped on the person's request" in block and "failed" not in block
-    assert CHANGED not in block or "stopped on the person's request" in block
+    if system.queue is None:
+        # The run was still going when the stop returned, so its end is news to the next turn.
+        assert "stopped on the person's request" in block and CHANGED in block
+    else:
+        # A queued run ended in the stop itself, which told the model: nothing is left to list.
+        assert block == ""
+    assert "failed" not in block and "cancelled" not in block
 
 
 def test_a_run_that_already_ended_is_left_as_it_is(system):  # noqa: F811

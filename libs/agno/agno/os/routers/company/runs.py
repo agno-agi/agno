@@ -760,10 +760,7 @@ def get_company_runs_router(os: Any) -> APIRouter:
     ):
         get_scoped_user_id(request)
         value = await task(task_id)
-        try:
-            rows, total = await starter.runs(value, limit, page)
-        except _TaskRunUnavailable as exc:
-            raise HTTPException(503, str(exc)) from exc
+        rows, total = await starter.runs(value, limit, page)
         return PaginatedResponse(
             data=rows,
             meta=PaginationInfo(page=page, limit=limit, total_count=total, total_pages=(total + limit - 1) // limit),
