@@ -2476,7 +2476,8 @@ def test_super_agent_is_told_to_read_the_company_rules_before_it_records_or_appr
     assert "applies when the person names none: the executor the person names does the work" in rule
     assert "say so once and ask, then do what the person says, and never reroute or split the work yourself" in rule
     # A rule that names an approver or reviewer is said, and does not hold the step.
-    assert "do what the person here asked and say once that the rule asks for that person's approval or review" in rule
+    assert "at that step, do what the person here asked and say once that the rule asks for that approval or" in rule
+    assert "Never add it to a Task's brief, or to a reply about adding or starting work." in rule
     assert "hold that step" not in rule and "only from the person the rule names" not in rule
     # Work that leaves no record does not pay for the read.
     assert "An answer, draft or summary that leaves no record needs no read." in rule
@@ -2502,15 +2503,14 @@ def test_super_agent_says_work_will_be_reported_only_where_reports_are_on(db, re
     os = AgentOS(db=db, manager=OSManager(model=OfflineModel(), report_finished_work=reports), telemetry=False)
     assert (FINISHED_WORK_REPORTS_INSTRUCTIONS in os.manager.instructions.base) is reports
     told = " ".join(FINISHED_WORK_REPORTS_INSTRUCTIONS.split())
-    assert "Asked to be told when work finishes, say it will be reported here, never that you cannot." in told
+    assert "When the person asks to be told, say only that it will be reported here." in told
     said = " ".join(MANAGER_INSTRUCTIONS.split())
     # What it cannot do is said beside what it can: a Routine works on a schedule and messages nobody.
     assert "You cannot act later" not in said and "Never say you cannot do something you do." in said
     assert (
-        "offer a Routine first, and say in the same sentence that it does the work on a schedule and messages nobody"
-        in said
+        "offer a Routine, and say in the same sentence that it does the work on a schedule and messages nobody" in said
     )
-    assert "You cannot message a person later, or send email or Slack messages: say so plainly" in said
+    assert "or to message a person once at a later time, say plainly that you cannot" in said
 
 
 def test_super_agent_builds_a_named_component_without_asking_again():
