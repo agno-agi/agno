@@ -288,6 +288,8 @@ class BaseExternalAgent:
     _version: Optional[int] = field(default=None, init=False, repr=False)
     _stage: Optional[str] = field(default=None, init=False, repr=False)
 
+    # Adapters whose harness shortens its own conversation when it grows long (Claude Code, Codex).
+    _compacts_own_conversation: ClassVar[bool] = False
     # Adapters that pass output_schema to their framework set this; others reject the option.
     _supports_output_schema: ClassVar[bool] = False
     # A second concurrent turn on a session is refused, so the durable queue always serializes these.
