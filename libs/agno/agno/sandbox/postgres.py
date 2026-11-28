@@ -1043,6 +1043,11 @@ class _SandboxStore:
                 )
                 self._queue_metrics_reopen(connection, previous_run["created_at"])
             elif str(previous_run["status"]).upper() not in _FINISHED:
+                if record.get("stop_unsaved"):
+                    # A turn that ended in an error of its own and whose files could not be saved either.
+                    record["stop_reason"] = unsaved_note(
+                        record["stop_reason"], first_turn=record.get("checkpoint") is None
+                    )
                 for key in ("tools", "messages", "metrics"):
                     if key in staged:
                         run[key] = staged[key]

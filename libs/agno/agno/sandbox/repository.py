@@ -24,8 +24,9 @@ from agno.sandbox.base import SandboxError
 TOKEN_VARIABLES = ("GITHUB_READ_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 # The longest one git command may take while a repository is made ready.
 _GIT_SECONDS = 300
-# The most repositories of a workspace a turn reports.
+# The most repositories of a workspace a turn reports, and the longest one git command may take for the report.
 _REPORTED = 20
+_REPORT_SECONDS = 10
 
 
 @dataclass(frozen=True)
@@ -168,11 +169,11 @@ class _GitFailed(Exception):
     """One git command failed: the last line git said, or why it could not run."""
 
 
-def _git(cwd: Path, env: Dict[str, str], *args: str) -> str:
+def _git(cwd: Path, env: Dict[str, str], *args: str, seconds: int = _GIT_SECONDS) -> str:
     try:
-        result = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=_GIT_SECONDS)
+        result = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=seconds)
     except subprocess.TimeoutExpired:
-        raise _GitFailed(f"git took over {_GIT_SECONDS} seconds and was stopped") from None
+        raise _GitFailed(f"git took over {seconds} seconds and was stopped") from None
     except OSError as error:
         raise _GitFailed(f"git could not run: {type(error).__name__}") from None
     if result.returncode:
@@ -180,7 +181,8 @@ def _git(cwd: Path, env: Dict[str, str], *args: str) -> str:
         said = lines[-1] if lines else "git gave no reason"
         if any(sign in said for sign in ("could not read Username", "Authentication failed", "not found")):
             said = "it is private or missing, or the sandbox's token does not reach it"
-        raise _GitFailed(said[:300])
+        # What git says goes into the agent's instructions: one short line of plain characters.
+        raise _GitFailed("".join(c for c in said if c.isprintable())[:200])
     return result.stdout.strip()
 
 
@@ -364,7 +366,7 @@ def _workspace_repositories(workspace: Path) -> List[Dict[str, str]]:
             continue
     for folder in candidates[:_REPORTED]:
         try:
-            entry = {"path": str(folder), "commit": _git(folder, env, "rev-parse", "HEAD")}
+            entry = {"path": str(folder), "commit": _git(folder, env, "rev-parse", "HEAD", seconds=_REPORT_SECONDS)}
         except _GitFailed:
             continue
         for key, args in (
@@ -372,7 +374,7 @@ def _workspace_repositories(workspace: Path) -> List[Dict[str, str]]:
             ("url", ("config", "--get", "remote.origin.url")),
         ):
             try:
-                value = _git(folder, env, *args)
+                value = _git(folder, env, *args, seconds=_REPORT_SECONDS)
             except _GitFailed:
                 continue
             if value:
