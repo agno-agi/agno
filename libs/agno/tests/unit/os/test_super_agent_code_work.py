@@ -71,8 +71,8 @@ def test_super_agent_is_told_to_report_the_recorded_executor_and_to_recover_with
     assert "A Task's executor is the one the tool result names, never one written in its brief" in said
     assert (
         "When a Task is with an executor that cannot do it, or the person asks for another, add a new Task "
-        "for the right executor, which is no duplicate, and say the old Task is unchanged and is cancelled "
-        "in the Company pages."
+        "for the right executor, which is no duplicate. Your reply then names both: the new Task and its "
+        "executor, and the old Task, which is unchanged and is cancelled in the Company pages."
     ) in said
 
 
