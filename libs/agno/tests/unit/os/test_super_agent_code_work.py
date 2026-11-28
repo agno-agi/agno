@@ -56,12 +56,13 @@ def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
     assert "Name an executor only when they did." not in said
     assert (
         "When they named none, work that changes files in a repository (code, docs or configuration kept "
-        'there, a pull request) goes to a coding agent for that repository from "Components you can run": '
-        "name it as the executor and say which in a phrase."
+        "there, a pull request) goes to a component that can change it: a coding agent for that repository "
+        'in "Components you can run", else one whose description says it works on it. Name it as the '
+        "executor and say which in a phrase."
     ) in said
     assert (
-        "Mini Agent cannot change a repository or run a coding agent: with none named and no coding agent "
-        "for it, say so and add no Task."
+        "Mini Agent cannot change a repository or run a coding agent listed for one: with none named and "
+        "no such component, say so and add no Task."
     ) in said
     assert "Other work with none named takes no executor." in said
 
@@ -80,7 +81,7 @@ def test_add_company_task_describes_the_executor_the_same_way():
     described = " ".join(inspect.getdoc(CompanyTaskTools.aadd_company_task).split())
     assert "only when the person named a component" not in described
     assert "or a coding agent for work that changes files in a repository" in described
-    assert "It cannot change a repository or run a coding agent." in described
+    assert "It cannot change a repository or run an agent that works in a sandbox." in described
     assert (
         "start that Task instead of adding another, unless its executor cannot do the work or is not the "
         "one the person asked for: then add this one, and tell the person the old Task is unchanged and "
