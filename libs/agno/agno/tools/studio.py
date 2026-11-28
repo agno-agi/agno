@@ -2143,7 +2143,9 @@ class StudioTools(Toolkit):
     @staticmethod
     def _external_agent_view(external: Any) -> Dict[str, Any]:
         """What a builder is shown of a code-defined external agent."""
-        repository = getattr(external, "repository", None)
+        from agno.sandbox.repository import ready_repositories
+
+        ready = ready_repositories(getattr(external, "repository", None), getattr(external, "repositories", None))
         return {
             "id": external.get_id(),
             "name": getattr(external, "name", None),
@@ -2153,7 +2155,8 @@ class StudioTools(Toolkit):
             "sdk": external.sdk,
             "model_id": getattr(external, "model", None) if isinstance(getattr(external, "model", None), str) else None,
             "sandboxed": getattr(external, "sandbox", None) is not None,
-            "repository": getattr(repository, "url", None),
+            "repository": ready[0].url if ready else None,
+            "repositories": [item.url for item in ready],
             "use": _EXTERNAL_AGENT_USE,
         }
 

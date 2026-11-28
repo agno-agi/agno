@@ -1608,7 +1608,7 @@ class CompanyTools(Toolkit):
 
         readable means read_goal_source and intake_goal_source support this
         Source: websites, Markdown and local Git paths. checkout_supported marks
-        Git URLs used for sandbox checkout and publication; they cannot be read.
+        Git URLs, which a coding agent clones in its sandbox; they cannot be read.
         These flags describe capabilities, not current availability or authorization.
 
         Args:
@@ -1642,7 +1642,7 @@ class CompanyTools(Toolkit):
         """Discover Source files, then read selected content within a bounded response.
 
         Select a Source marked readable by list_goal_sources. Git URL Sources
-        support sandbox checkout/publication only; use a local repository Source
+        are for a coding agent to clone in its sandbox; use a local repository Source
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.
@@ -1812,7 +1812,7 @@ class CompanyTools(Toolkit):
 
         readable means read_goal_source and intake_goal_source support this
         Source: websites, Markdown and local Git paths. checkout_supported marks
-        Git URLs used for sandbox checkout and publication; they cannot be read.
+        Git URLs, which a coding agent clones in its sandbox; they cannot be read.
         These flags describe capabilities, not current availability or authorization.
 
         Args:
@@ -1846,7 +1846,7 @@ class CompanyTools(Toolkit):
         """Discover Source files, then read selected content within a bounded response.
 
         Select a Source marked readable by list_goal_sources. Git URL Sources
-        support sandbox checkout/publication only; use a local repository Source
+        are for a coding agent to clone in its sandbox; use a local repository Source
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.

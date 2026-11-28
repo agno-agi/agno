@@ -100,8 +100,8 @@ from uuid import uuid4
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.migrations.utils import quote_db_identifier
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE, build_run_endpoint
-from agno.registry._reserved import FORMER_ROUTINE_EXECUTOR_ID, MINI_AGENT_ID
 from agno.db.utils import LEGACY_GOALS_TABLE_NAME
+from agno.registry._reserved import FORMER_ROUTINE_EXECUTOR_ID, MINI_AGENT_ID
 from agno.utils.log import log_info, log_warning
 
 try:

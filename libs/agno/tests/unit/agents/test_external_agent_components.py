@@ -298,7 +298,8 @@ class TestClaudeSerialization:
 
         rebuilt = ClaudeAgent.from_dict(config, registry=empty, strict=False)
         assert rebuilt.sandbox is None
-        assert rebuilt.repository is None
+        # The list of ready repositories is kept: it is unused until the agent has a sandbox again.
+        assert rebuilt.repository == Repository("https://github.com/agno-agi/agno")
         assert "Sandbox 'missing' not found" in agno_logs.text
 
     def test_missing_schema_strict_and_lenient(self, db):

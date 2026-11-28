@@ -289,21 +289,47 @@ async def test_a_virtualenv_in_the_workspace_checkpoints_and_runs_on_new_compute
     assert links and not any(os.readlink(path).startswith("/") for path in links)
 
 
-async def test_files_that_cannot_be_checkpointed_end_the_turn_and_release_the_session(system, monkeypatch):
+async def test_a_turn_whose_files_cannot_be_saved_keeps_its_answer_and_says_what_was_not_saved(system, monkeypatch):
     coordinator, spec, root = system
     assert (await run(coordinator, spec)).status == RunStatus.completed
     before = (await binding(coordinator))["record"]
     before_result(coordinator, monkeypatch, ["mkfifo", "/workspace/pipe"])
-    failed = await run(coordinator, spec, "second")
-    assert failed.status == RunStatus.error and "workspace/pipe" in failed.content
-    assert failed.metadata["retryable"] is False
+    unsaved = await run(coordinator, spec, "second")
+    # The turn completed: its own answer is the run's content, and the note under it names what happened.
+    assert unsaved.status == RunStatus.completed
+    assert unsaved.content.startswith("second\n\nThis turn's files were not saved: ")
+    assert "workspace/pipe" in unsaved.content
+    assert "starts from the files, and the agent's memory of the work, as they were before this turn" in unsaved.content
+    assert unsaved.metadata["sandbox"]["workspace_rolled_back"] is True
+    assert unsaved.metadata["sandbox"]["unsaved"] in unsaved.content and "checkpoint" not in unsaved.metadata["sandbox"]
     after = (await binding(coordinator))["record"]
     assert after["phase"] == "idle" and after["computer"] is None
     assert after["checkpoint"] == before["checkpoint"]
     monkeypatch.undo()
-    assert (await run(coordinator, spec, "second")).status == RunStatus.error
+    # The stored outcome stands, and the session goes on from the save before that turn.
+    assert (await run(coordinator, spec, "second")).content == unsaved.content
     assert (await run(coordinator, spec, "third")).status == RunStatus.completed
     assert await recovered_effects(coordinator, root) == ["first", "third"]
+
+
+async def test_a_first_turn_too_big_to_save_keeps_its_answer_and_names_the_limit(system, monkeypatch):
+    from agno.sandbox.checkpoint import CheckpointArchive, CheckpointLimits
+
+    coordinator, spec, root = system
+    monkeypatch.setattr(coordinator.transfer, "archive", CheckpointArchive(CheckpointLimits(max_bytes=1024 * 1024)))
+    before_result(coordinator, monkeypatch, ["dd", "if=/dev/urandom", "of=/workspace/big.bin", "bs=1M", "count=3"])
+    unsaved = await run(coordinator, spec)
+    assert unsaved.status == RunStatus.completed
+    assert unsaved.content == (
+        "first\n\nThis turn's files were not saved: the sandbox's files are over the limit of 1 MiB that can be "
+        "saved. The next message in this conversation starts from an empty sandbox: this was the conversation's "
+        "first turn. Anything already pushed or sent elsewhere is unaffected."
+    )
+    record = (await binding(coordinator))["record"]
+    assert record["phase"] == "idle" and record["checkpoint"] is None
+    monkeypatch.undo()
+    assert (await run(coordinator, spec, "second")).status == RunStatus.completed
+    assert await recovered_effects(coordinator, root) == ["second"]
 
 
 async def test_restore_manifest_mismatch_is_rejected_before_execution(system, monkeypatch):

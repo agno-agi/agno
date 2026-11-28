@@ -121,11 +121,16 @@ Use deployment storage accessible to every coordinator replica for checkpoint by
 ## Repository workspaces
 
 `repository_workspace.py` configures `repository=Repository(url, branch="main")` on a
-sandboxed Codex agent. ClaudeAgent uses the same field. The runtime resolves the branch
-on the session's first turn, fetches that commit shallowly, and starts the harness in
-`/workspace/repository`. Later turns retain commits and uncommitted files, even after
-restoring a checkpoint on a replacement computer. Changing the agent's URL or branch
-requires a new session. Passing `repository=` to `run()` or `arun()` is refused.
+sandboxed Codex agent. ClaudeAgent uses the same field, and `repositories=[...]` takes several.
+A sandbox starts empty and the agent clones what the work needs with git. The listed
+repositories are cloned for it first, each at one branch and one commit deep, under
+`/workspace/<name>`. With one listed the harness starts inside it; with none or several it
+starts in `/workspace`. The list does not limit the agent: it clones any other repository
+its GitHub token reaches. A listed repository that cannot be cloned is noted to the agent
+and the turn goes on. Later turns retain commits and uncommitted files, even after
+restoring a checkpoint on a replacement computer. A session keeps what it was given:
+changing the list affects new sessions. Passing `repository=` to `run()` or `arun()` is
+refused.
 
 Set `REPOSITORY_URL`, optionally `REPOSITORY_BRANCH`, `ENGINEER_SESSION_ID`,
 `SANDBOX_DATABASE_URL`, `SANDBOX_IMAGE`, and `SANDBOX_CHECKPOINTS`, then run:

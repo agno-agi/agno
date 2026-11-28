@@ -90,6 +90,27 @@ def _remembers_people(learning: Any) -> bool:
     return bool(getattr(learning, "user_profile", False) or getattr(learning, "user_memory", False))
 
 
+def _is_coding_agent(agent: Any) -> bool:
+    """Whether the agent is a coding agent: Claude Code or Codex, on the API host or in a sandbox."""
+    from agno.agents.base import BaseExternalAgent
+
+    return isinstance(agent, BaseExternalAgent) and agent._sandbox_runtime in ("claude", "codex")
+
+
+def _coding_agent_label(agent: Any) -> str:
+    """What the list of components says of a coding agent: where it works and which repositories it has ready."""
+    from agno.sandbox.repository import ready_repositories
+
+    if agent.sandbox is None:
+        return "coding agent on the API host"
+    ready = ready_repositories(agent.repository, agent.repositories)
+    if not ready:
+        return "coding agent in a sandbox, clones any repository"
+    listed = ", ".join(f"{item.slug} ({item.branch})" for item in ready[:5])
+    more = f" and {len(ready) - 5} more" if len(ready) > 5 else ""
+    return f"coding agent in a sandbox with {listed}{more} ready, clones any other repository"
+
+
 class _ManagerInstructions:
     """Super Agent's instructions for one run: the fixed text, the company details and the components
     the caller can run."""
@@ -120,15 +141,12 @@ class _ManagerInstructions:
         The second value is True when the stored query returned a full page. Drafts and permissions are
         filtered after the query, so a full page can hide published components behind it.
         """
-        from agno.company.sandbox import _is_sandboxed
-
         actor = getattr(run_context, "user_id", None)
         stored, _ = self.runner._list_db_component_rows(kind, limit=_CATALOG_LIMIT + 1, user_id=actor)
-        # An agent that works in a sandbox on a repository is the only kind that changes one.
         coding = {
-            agent.id: agent.repository.url
+            agent.id: _coding_agent_label(agent)
             for agent in (self.runner._iter_agents(for_dispatch=True) if kind == "agent" else [])
-            if _is_sandboxed(agent) and agent.repository is not None
+            if _is_coding_agent(agent)
         }
         rows: List[Dict[str, Any]] = []
         seen: set = set()
@@ -137,7 +155,7 @@ class _ManagerInstructions:
             if component_id in seen or component_id in RESERVED_MANAGER_IDS or row.get("status") == "draft":
                 continue
             seen.add(component_id)
-            label = f"coding agent for {coding[component_id]}" if component_id in coding else kind
+            label = coding.get(component_id, kind)
             rows.append({**row, "kind": kind, "label": label})
         return rows, len(stored) > _CATALOG_LIMIT
 

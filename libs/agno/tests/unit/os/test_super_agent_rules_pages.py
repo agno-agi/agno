@@ -1,6 +1,7 @@
 """Super Agent is told which company wiki pages exist, on every turn, in the unstored message before the person's."""
 
 import asyncio
+
 import pytest
 
 from agno.company.manager import CompanyManager

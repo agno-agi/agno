@@ -91,6 +91,44 @@ def _retire(record: Dict[str, Any], *references: Optional[Dict[str, Any]]) -> No
     record["retired_checkpoints"] = retired
 
 
+def _repository_metadata(result: Dict[str, Any]) -> Dict[str, Any]:
+    """What a turn's result says of repositories, for the run's sandbox metadata.
+
+    ``repository`` is the commit the first ready repository was cloned at; ``repositories`` is every
+    repository in the workspace as the turn left it; ``repositories_not_cloned`` is each listed
+    repository that could not be cloned, with the reason.
+    """
+    return {
+        key: result[key]
+        for key in ("repository", "repositories", "repositories_not_cloned")
+        if result.get(key) is not None
+    }
+
+
+def _is_json(text: str) -> bool:
+    """Whether the text is one JSON object or array, as a structured answer is."""
+    if text.lstrip()[:1] not in ("{", "["):
+        return False
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
+def unsaved_note(reason: str, first_turn: bool) -> str:
+    """What a person is told when a completed turn's files could not be saved."""
+    before = (
+        "an empty sandbox: this was the conversation's first turn"
+        if first_turn
+        else "the files, and the agent's memory of the work, as they were before this turn"
+    )
+    return (
+        f"This turn's files were not saved: {reason.rstrip('.')}. The next message in this conversation starts from "
+        f"{before}. Anything already pushed or sent elsewhere is unaffected."
+    )
+
+
 async def _drain(task: "asyncio.Future[Any]") -> None:
     """Wait for a shielded task through any further cancellation, so it cannot finish after the caller left."""
     while not task.done():
@@ -856,7 +894,7 @@ class _SandboxStore:
                     "resumed": bool(record.get("resumed")),
                     "checkpoint": record["staged_checkpoint"],
                     "execution_id": record["execution_id"],
-                    **({"repository": result["repository"]} if result.get("repository") is not None else {}),
+                    **_repository_metadata(result),
                 },
             }
             self._retire_native_hitl(run)
@@ -919,9 +957,13 @@ class _SandboxStore:
         )
 
     async def abegin_stop(
-        self, lease: SandboxLease, *, status: str, reason: str, retryable: bool = False
+        self, lease: SandboxLease, *, status: str, reason: str, retryable: bool = False, unsaved: bool = False
     ) -> SandboxState:
-        """Fence cancellation/failure before destroying compute; takeover only reconciles it."""
+        """Fence cancellation/failure before destroying compute; takeover only reconciles it.
+
+        ``unsaved`` marks a turn that completed and whose files could not be saved: the stop publishes
+        the turn's own result, with ``reason`` as what the person is told was not saved.
+        """
         if status not in ("ERROR", "CANCELLED") or not isinstance(reason, str) or len(reason) > 8192:
             raise ValueError("Shutdown requires a bounded error or cancellation reason")
 
@@ -932,15 +974,19 @@ class _SandboxStore:
                 return self._state(row)
             if record["phase"] not in ("executing", "finalizing"):
                 raise SandboxError("Only an active execution can be stopped")
-            record.update(phase="stopping", stop_status=status, stop_reason=reason, stop_retryable=retryable)
+            record.update(
+                phase="stopping", stop_status=status, stop_reason=reason, stop_retryable=retryable, stop_unsaved=unsaved
+            )
             if record.get("computer") is None:
                 record["computer_stopped"] = True
             return self._write_record(connection, lease, record)
 
         return await self._transaction(begin)
 
-    def begin_stop(self, lease: SandboxLease, *, status: str, reason: str, retryable: bool = False) -> SandboxState:
-        return self._sync(self.abegin_stop, lease, status=status, reason=reason, retryable=retryable)
+    def begin_stop(
+        self, lease: SandboxLease, *, status: str, reason: str, retryable: bool = False, unsaved: bool = False
+    ) -> SandboxState:
+        return self._sync(self.abegin_stop, lease, status=status, reason=reason, retryable=retryable, unsaved=unsaved)
 
     async def afinish_stop(self, lease: SandboxLease) -> Dict[str, Any]:
         """Release the session after confirmed cleanup, keeping the previous recovery boundary.
@@ -956,8 +1002,47 @@ class _SandboxStore:
             run = dict(previous_run["run_data"])
             # A run another writer already finished keeps its stored outcome; the binding is still
             # released so the session is not left busy. The previous checkpoint stays the recovery point.
-            if str(previous_run["status"]).upper() not in _FINISHED:
-                staged = (record.get("result") or {}).get("run") or {}
+            staged = (record.get("result") or {}).get("run") or {}
+            unsaved = bool(record.get("stop_unsaved")) and staged.get("status") == "COMPLETED"
+            if str(previous_run["status"]).upper() not in _FINISHED and unsaved:
+                # The turn completed and only its files could not be saved: the person gets the turn's
+                # own answer, and is told under it what was not saved.
+                note = unsaved_note(record["stop_reason"], first_turn=record.get("checkpoint") is None)
+                run.update({key: value for key, value in staged.items() if key in _RUNTIME_RUN_FIELDS})
+                run["queue_attempt"] = lease.queue_attempt
+                # A structured answer is parsed by its reader, so the note stays beside it.
+                if run.get("content") is None:
+                    run["content"] = note
+                elif isinstance(run["content"], str) and not _is_json(run["content"]):
+                    run["content"] = (run["content"].rstrip() + "\n\n" if run["content"].strip() else "") + note
+                native_metadata = staged.get("metadata") or {}
+                run["metadata"] = {
+                    **(run.get("metadata") or {}),
+                    **(record.get("run_metadata") or {}),
+                    **{
+                        key: native_metadata[key]
+                        for key in ("attempts", "retryable", "error_type")
+                        if key in native_metadata
+                    },
+                    "warnings": [*(native_metadata.get("warnings") or []), note],
+                    "sandbox": {
+                        "native_metadata": native_metadata,
+                        "recovery_run_id": record.get("last_run_id"),
+                        "workspace_rolled_back": True,
+                        "unsaved": note,
+                        "epoch": lease.epoch,
+                        "execution_id": record["execution_id"],
+                        **_repository_metadata(record["result"]),
+                    },
+                }
+                self._retire_native_hitl(run)
+                connection.execute(
+                    update(self.runs)
+                    .where(self.runs.c.run_id == lease.run_id)
+                    .values(status=run["status"], run_data=self._json(run), updated_at=int(time.time()))
+                )
+                self._queue_metrics_reopen(connection, previous_run["created_at"])
+            elif str(previous_run["status"]).upper() not in _FINISHED:
                 for key in ("tools", "messages", "metrics"):
                     if key in staged:
                         run[key] = staged[key]

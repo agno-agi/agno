@@ -7,6 +7,7 @@ import pytest
 
 from agno.agent import Agent
 from agno.agents.claude import ClaudeAgent
+from agno.agents.codex import CodexAgent
 from agno.db.postgres import PostgresDb
 from agno.os.manager.company_tasks import CompanyTaskTools
 from agno.os.manager.prompts import COMPANY_INSTRUCTIONS
@@ -26,25 +27,34 @@ def agents(tmp_path):
     db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:1/ai")
     return [
         ClaudeAgent(id="claude-1", name="Claude 1", db=db, sandbox=sandbox, repository=Repository(url=URL)),
-        # Works in a sandbox with no repository: it has no checkout to change.
+        # Works in a sandbox with no repository listed: it clones what the work names.
         ClaudeAgent(id="claude-2", name="Claude 2", db=db, sandbox=sandbox),
         # Works on the API host: Mini Agent can run it.
         ClaudeAgent(id="claude-3", name="Claude 3", description="Local helper."),
+        CodexAgent(
+            id="codex-1",
+            name="Codex 1",
+            db=db,
+            sandbox=sandbox,
+            repositories=[Repository(url=URL), Repository(url="https://github.com/acme/website", branch="dev")],
+        ),
         Agent(id="notes", name="Notes", model=RecordingModel()),
     ]
 
 
 @pytest.mark.parametrize("use_async", [False, True])
-def test_catalog_says_which_agents_are_coding_agents_and_for_which_repository(tmp_path, use_async):
+def test_catalog_says_which_agents_are_coding_agents_and_what_each_has_ready(tmp_path, use_async):
     os, model = build(tmp_path, agents=agents(tmp_path), company=True)
     if use_async:
         asyncio.run(os.manager.arun("hello"))
     else:
         os.manager.run("hello")
     assert catalog(model.system[0]) == [
-        f"- Claude 1 (coding agent for {URL}, id claude-1)",
-        "- Claude 2 (agent, id claude-2)",
-        "- Claude 3 (agent, id claude-3): Local helper.",
+        "- Claude 1 (coding agent in a sandbox with acme/platform (main) ready, clones any other repository, id claude-1)",
+        "- Claude 2 (coding agent in a sandbox, clones any repository, id claude-2)",
+        "- Claude 3 (coding agent on the API host, id claude-3): Local helper.",
+        "- Codex 1 (coding agent in a sandbox with acme/platform (main), acme/website (dev) ready, clones any other "
+        "repository, id codex-1)",
         "- Notes (agent, id notes)",
     ]
 
@@ -56,13 +66,14 @@ def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
     assert "Name an executor only when they did." not in said
     assert (
         "When they named none, work that changes files in a repository (code, docs or configuration kept "
-        "there, a pull request) goes to a component that can change it: a coding agent for that repository "
-        'in "Components you can run", else one whose description says it works on it. Name it as the '
-        "executor and say which in a phrase."
+        'there, a pull request) goes to a component that can change it: a coding agent in "Components you '
+        'can run", the one with that repository ready when one has it, else one whose description says it '
+        "works on it. Name it as the executor and say which in a phrase, and name the repository, and the "
+        "branch or pull request when there is one, in the brief."
     ) in said
     assert (
-        "Mini Agent cannot change a repository or run a coding agent listed for one: with none named and "
-        "no such component, say so and add no Task."
+        "Mini Agent cannot change a repository or run a coding agent that works in a sandbox: with none named "
+        "and no such component, say so and add no Task."
     ) in said
     assert "Other work with none named takes no executor." in said
 
