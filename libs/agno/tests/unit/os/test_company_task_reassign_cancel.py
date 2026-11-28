@@ -12,6 +12,7 @@ from agno.company import CompanyConfig
 from agno.company.execution import _automatic_task, _review_feedback
 from agno.db.schemas.scheduler import COMPANY_TASK_METADATA_KEY, RESERVED_RUN_METADATA_KEYS
 from agno.db.schemas.tasks import (
+    TASK_GIVEN_NOTE,
     task_run_fields,
     task_run_id,
     task_sessions,
@@ -37,7 +38,6 @@ from agno.run.cancel import is_cancelled
 from tests.unit.os.test_company_decision_tools import (
     SCOPES,
     SECRET,
-    accept,
     automated_callers,
     call,
     context,
@@ -117,7 +117,7 @@ def running(client, queue, task_id):
     return run_id
 
 
-def reassign(agent_os, run_context, task_id, executor_id="editor", executor_type="agent"):
+def reassign(agent_os, run_context, task_id, executor_id="editor", executor_type="agent", **arguments):
     return call(
         agent_os,
         "reassign_company_task",
@@ -125,6 +125,7 @@ def reassign(agent_os, run_context, task_id, executor_id="editor", executor_type
         task_id=task_id,
         executor_type=executor_type,
         executor_id=executor_id,
+        **arguments,
     )
 
 
@@ -257,12 +258,36 @@ def test_a_task_brought_back_from_cancelled_waits_to_be_started():
     assert back["transitions"][-1]["start_on_request"] is True and back["transitions"][-1]["user_id"] == "carol"
 
 
-def test_a_new_executor_is_given_no_reply_made_to_the_earlier_one():
+def test_a_new_executor_is_given_the_persons_reason_and_no_reply_made_to_the_earlier_one():
     existing = after_attempt()
     replied = {**existing, **task_transition_fields(existing, "ready", "Add a section", "bob", "agent", "writer")}
     assert _review_feedback(replied) == "Add a section"
-    given = {**existing, **task_transition_fields(existing, "ready", "Given to the editor", "bob", "agent", "editor")}
-    assert _review_feedback(given) is None
+    # The writer runs again and reaches review. Its reply is spent.
+    ran = {**replied, **task_run_fields(replied, 2, "bob")}
+    reviewed = {**ran, "status": "in_review", "result": {"run_id": ran["job_id"], "status": "COMPLETED"}}
+    reviewed["transitions"] = [*ran["transitions"], {"from": "in_progress", "target": "in_review", "reason": "Ended"}]
+    # Sent back to the editor with a reason: the reason is the person's instruction to the editor.
+    given = {**reviewed, **task_transition_fields(reviewed, "ready", "Make it shorter", "bob", "agent", "editor")}
+    assert _review_feedback(given) == "Make it shorter"
+    # A reply the writer never acted on is not the editor's: only the reason of the change is.
+    pending = {**existing, **task_transition_fields(existing, "ready", "Add a section", "bob", "agent", "writer")}
+    moved = {**pending, **task_transition_fields(pending, "ready", "Use the house style", "bob", "agent", "editor")}
+    assert _review_feedback(moved) == "Use the house style"
+    # With no reason of the person's, the record holds a note and the editor is given nothing.
+    noted = {**existing, **task_transition_fields(existing, "ready", TASK_GIVEN_NOTE, "bob", "agent", "editor")}
+    assert _review_feedback(noted) is None
+    # The first executor's result goes to nobody: the Task holds none after the change.
+    assert given["result"] is None and noted["result"] is None
+
+
+def test_a_task_accepted_again_from_backlog_or_brought_back_carries_no_reason_to_another_executor():
+    existing = after_attempt()
+    backlog = {**existing, **task_transition_fields(existing, "backlog", "Rethink")}
+    accepted_again = {**backlog, **task_transition_fields(backlog, "ready", "Approved", "bob", "agent", "editor")}
+    assert accepted_again["transitions"][-1]["worker_changed"] and _review_feedback(accepted_again) is None
+    cancelled = {**existing, **task_transition_fields(existing, "cancelled", "Dropped", "bob")}
+    back = {**cancelled, **task_transition_fields(cancelled, "ready", "Brought back", "bob", "agent", "editor")}
+    assert back["transitions"][-1]["worker_changed"] and _review_feedback(back) is None
 
 
 def test_a_request_cannot_name_the_task_of_its_run():
@@ -288,7 +313,7 @@ def test_a_task_that_was_not_started_changes_executor_and_stays_not_started(syst
     assert (stored["brief"], stored["session_id"]) == (before["brief"], before["session_id"])
     assert not queue.store._jobs
     last = stored["transitions"][-1]
-    assert last["user_id"] == "bob" and last["reason"] == "Given to agent editor in chat"
+    assert last["user_id"] == "bob" and last["reason"] == TASK_GIVEN_NOTE
     assert last["worker_changed"] == {"from": {"executor_type": "agent", "executor_id": "writer"}}
     assert [entry["id"] for entry in run_context.session_state[LINKED_WORK_KEY]] == [task["id"]]
 
@@ -371,6 +396,36 @@ def test_a_task_in_review_starts_again_with_the_new_executor_from_the_brief(syst
     assert "Draft written" not in json.dumps(sent)
 
 
+def test_the_persons_reason_goes_to_the_new_executor_and_the_first_result_does_not(system):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    queued(client, task["id"])
+    finish(db, queue, task["id"])
+
+    reply = reassign(agent_os, person("bob"), task["id"], reason="The writer missed the point. Keep it to one page.")
+    assert "agent editor is given the person's reason." in reply, reply
+    stored = db.get_task(task["id"])
+    assert stored["transitions"][-2]["reason"] == "The writer missed the point. Keep it to one page."
+    sent = json.loads(ticket(queue, task_run_id(task["id"], 2))["payload"]["input"])
+    assert sent["review_feedback"] == "The writer missed the point. Keep it to one page."
+    assert "previous_result" not in sent and "Draft written" not in json.dumps(sent)
+    said = sent["execution_context"]["instructions"]
+    assert "This Task was with another executor before: act on review_feedback" in said
+    assert "previous_result" not in said and "its last attempt" not in said
+
+
+def test_a_reason_given_for_a_task_that_was_not_started_waits_for_its_first_run(system):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    accepted(client, task["id"])
+    reassign(agent_os, person("bob"), task["id"], reason="Use the house style")
+    assert not queue.store._jobs
+    started = client.post(f"/company/tasks/{task['id']}/runs", headers=headers(scopes=EVERYONE))
+    assert started.status_code == 202, started.text
+    sent = json.loads(ticket(queue, task_run_id(task["id"], 1))["payload"]["input"])
+    assert sent["review_feedback"] == "Use the house style" and "previous_result" not in sent
+
+
 def test_a_proposal_given_to_someone_stays_a_proposal(system):
     client, db, agent_os, queue = system
     _, task = records(client)
@@ -429,20 +484,49 @@ def test_an_executor_that_pushes_code_is_confirmed_before_the_run_is_stopped(sys
         "agno.company.sandbox._is_sandboxed", lambda component: getattr(component, "id", "") == "editor"
     )
 
-    reply = reassign(agent_os, person("bob"), task["id"])
+    reply = reassign(agent_os, person("bob"), task["id"], reason="Open a pull request for it")
     assert reply.startswith("Not done, and nothing changed: agent editor runs in a sandbox and can push code"), reply
     assert f"task_id {task['id']}, updated_at {before['updated_at']}" in reply
     assert "accept_company_task" in reply and "stopping the run that is going first" in reply
+    assert "and executor agent editor, and the same reason" in reply
     # Nothing was stopped and nothing changed before the person confirmed.
     assert db.get_task(task["id"]) == before and not is_cancelled(first)
 
     # The confirmed call gives the Task to the editor, stops the writer's run and starts the editor.
-    confirmed = accept(agent_os, person("bob"), before, executor=("agent", "editor"))
+    confirmed = call(
+        agent_os,
+        "accept_company_task",
+        person("bob"),
+        tasks=[{"title": before["title"], "task_id": before["id"], "updated_at": before["updated_at"]}],
+        executor_type="agent",
+        executor_id="editor",
+        reason="Open a pull request for it",
+    )
     assert confirmed.startswith(f"Gave 'Draft' (Task {task['id']}) to agent editor."), confirmed
     assert is_cancelled(first)
     stored = db.get_task(task["id"])
     assert (stored["status"], stored["executor_id"]) == ("in_progress", "editor")
     assert "Accepted Tasks are Ready" not in confirmed
+    # The reason the person confirmed reaches the editor.
+    sent = json.loads(ticket(queue, stored["job_id"])["payload"]["input"])
+    assert sent["review_feedback"] == "Open a pull request for it"
+
+
+def test_a_plain_acceptance_takes_no_reason_to_its_executor(system):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    reply = call(
+        agent_os,
+        "accept_company_task",
+        person("bob"),
+        tasks=[{"title": task["title"], "task_id": task["id"], "updated_at": task.get("updated_at")}],
+        executor_type="agent",
+        executor_id="editor",
+        reason="Because it is urgent",
+    )
+    assert reply.startswith(f"Accepted 'Draft' (Task {task['id']}) for agent editor."), reply
+    stored = db.get_task(task["id"])
+    assert stored["transitions"][-1]["reason"] == "Accepted in chat" and _review_feedback(stored) is None
 
 
 @pytest.mark.parametrize("caller", ["routine-run", "task-run", "service-account", "scheduler", "automation-tick"])

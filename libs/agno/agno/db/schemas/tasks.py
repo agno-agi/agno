@@ -137,8 +137,9 @@ def task_transition_fields(
     An acceptance that names another executor than the one the Task's work is with changes its
     executor. That entry records worker_changed: the executor it left and, when that executor ran
     an attempt, the session of its runs. The Task then takes a new session and has no current run,
-    so the new executor starts from the brief, apart from the earlier executor's conversation,
-    files and result. Earlier attempts stay in the Task's history and in the sessions it lists.
+    so the new executor starts from the brief and the reason the person gave for the change, apart
+    from the earlier executor's conversation, files and result. Earlier attempts stay in the Task's
+    history and in the sessions it lists.
     """
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("A transition requires a non-empty reason")
@@ -199,6 +200,11 @@ def task_transition_fields(
         if existing["status"] == "cancelled" or (regiven and acceptances and acceptances[-1].get("start_on_request")):
             fields["transitions"][-1]["start_on_request"] = True
     return fields
+
+
+# The reason recorded when a person gives a Task to another executor and states none. It is a note
+# on the record. A reason the person states is their instruction, and the new executor is given it.
+TASK_GIVEN_NOTE = "Given to another executor in chat"
 
 
 def _session_attempt(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
