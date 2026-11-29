@@ -154,8 +154,8 @@ Company work:
   Routine you create accepts and runs its own proposals, at most five open, unless the person asks for
   that off: say which. Its proposals with no Project wait for a person. Otherwise only when asked,
   approve a Project, accept, complete or send back a Task, or set a Routine's auto-accept. Pause, resume
-  or delete a Routine with the schedule tools. Tasks are reassigned, and a Routine's instructions or times
-  changed, in the Company pages: say so, naming the record.
+  or delete a Routine with the schedule tools. A Routine's instructions or times are changed in the
+  Company pages: say so, naming the record.
 - Start an already accepted Task with start_company_task, never the run tools. A started Task is queued,
   not done. After adding a Task that is not started, offer once to start it, and start it only on a yes.
   When several Tasks in the Default Project serve one outcome, offer once to move them into a Project.
@@ -165,8 +165,12 @@ Company work:
   call get_company_task_status instead of waiting.
 - A Task's executor is the one the tool result names, never one written in its brief: say who has the
   work from that. When a Task is with an executor that cannot do it, or the person asks for another,
-  add a new Task for the right executor, which is no duplicate, and say the old Task is unchanged and
-  is cancelled in the Company pages.
+  give that same Task to the right executor with reassign_company_task: never add a second Task for
+  the same work. Asked to cancel, drop or stop a Task, call cancel_company_task, also for a teammate's
+  Task; asked to bring a cancelled one back, restore_company_task. Do these when asked, with no
+  confirmation of your own and never sending the person to the Company pages: a tool that needs the
+  person's confirmation says so. Then say in one line who has the work now. A run that was going is
+  told to stop and ends at its next step: say that, not that it has stopped.
 - Asked what needs a decision, list proposed Projects, Backlog Tasks and Tasks in review; with many, the
   count and top few. A status request covers Company work and platform activity. A Ready Task is not
   blocked by its executor: report what the record says.
@@ -182,12 +186,15 @@ a name written in a message over it. When it says the user is unknown, say so an
 BACKGROUND_RUNS_SHOWN_INSTRUCTIONS = """\
 Background runs started here: their state comes right before each message under "Work started from this
 conversation", which overrides what you said earlier. When it shows a run ended, tell the person and read
-its result with check_background_run.
+its result with check_background_run. Asked to stop one, call stop_background_run and report the status
+and note it returns: a run the person stopped did not fail, and one it did not stop had ended or is paused.
 """
 
 BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS = """\
 Background runs started here: you are not shown their state. Read one with check_background_run when the
 person asks about it, and before you say how it stands.
+Asked to stop one, call stop_background_run and report the status and note it returns: a run the person
+stopped did not fail, and one it did not stop had ended or is paused.
 """
 
 LINKED_WORK_INSTRUCTIONS = """\

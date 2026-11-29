@@ -79,14 +79,14 @@ def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
     assert "Other work with none named takes no executor." in said
 
 
-def test_super_agent_is_told_to_report_the_recorded_executor_and_to_recover_with_a_new_task():
+def test_super_agent_is_told_to_report_the_recorded_executor_and_to_give_the_task_to_the_right_one():
     said = " ".join(COMPANY_INSTRUCTIONS.split())
     assert "A Task's executor is the one the tool result names, never one written in its brief" in said
     assert (
-        "When a Task is with an executor that cannot do it, or the person asks for another, add a new Task "
-        "for the right executor, which is no duplicate, and say the old Task is unchanged and is cancelled "
-        "in the Company pages."
+        "When a Task is with an executor that cannot do it, or the person asks for another, give that same "
+        "Task to the right executor with reassign_company_task: never add a second Task for the same work."
     ) in said
+    assert "cancelled in the Company pages" not in said
 
 
 def test_add_company_task_describes_the_executor_the_same_way():
@@ -95,7 +95,6 @@ def test_add_company_task_describes_the_executor_the_same_way():
     assert "or a coding agent for work that changes files in a repository" in described
     assert "It cannot change a repository or run an agent that works in a sandbox." in described
     assert (
-        "start that Task instead of adding another, unless its executor cannot do the work or is not the "
-        "one the person asked for: then add this one, and tell the person the old Task is unchanged and "
-        "is cancelled in the Company pages."
+        "start that Task instead of adding another. When its executor cannot do the work or is not the "
+        "one the person asked for, give that Task to the right executor with reassign_company_task."
     ) in described
