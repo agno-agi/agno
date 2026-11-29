@@ -25,12 +25,22 @@ In the database that holds the schedules (SQLite, PostgreSQL or MongoDB):
 - A Company tool that ``payload.message`` of a Routine names by its 3.2.0 name gets its current name,
   for example ``read_product_source`` becomes ``read_goal_source``.
 - ``work_scope.product_ids`` in a Routine's auto-accept policy becomes ``goal_ids``.
+- A Routine whose executor is ``company-manager-internal``, the agent that ran Routines before 3.2,
+  gets Mini Agent as its executor. It keeps its cron, its enabled state and its run history.
 - The ``disabled_reason`` ``company_product_archived`` becomes ``company_goal_archived``.
 - ``automation_failure.product_id`` in the output of a schedule run becomes ``goal_id``.
 
 The Company tables change as one unit. MigrationManager calls ``up`` once for each table type, so
 the unit runs for the first Company table type it is called with and finds nothing to do for the
 others. It acts on the tables and columns the database holds, not on a table's version stamp.
+
+In the database that holds the compaction records (SQLite or PostgreSQL):
+- The compactions table gets the column ``owner_id``: the agent or team whose conversation a record
+  is of. The table has been created since 3.1.2 without it, so every database that has compacted a
+  conversation needs this. Until it has run, compaction records cannot be read or stored: a run goes
+  on without its summary, and says so with ``MigrationRequiredError`` in the log. Existing records
+  keep no owner, and are still read by the message they are anchored on. This also runs for a table
+  created by a 3.3.0 development build.
 
 No table is dropped. The versions table records, for each of the two tables, that its rename is done
 or that it was created under its current name. An agno 3.2 process that starts after that creates its products
@@ -97,7 +107,8 @@ from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.migrations.utils import quote_db_identifier
-from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID
+from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE, build_run_endpoint
+from agno.registry._reserved import FORMER_ROUTINE_EXECUTOR_ID, MINI_AGENT_ID
 from agno.db.utils import LEGACY_GOALS_TABLE_NAME
 from agno.utils.log import log_info, log_warning
 
@@ -499,6 +510,41 @@ def _add_task_context(sql: _Sql, table_name: str) -> bool:
     return True
 
 
+def _compaction_owner_pending(sql: _Sql, table_name: str) -> bool:
+    """Whether an existing compactions table has no owner column yet."""
+    return sql.table_exists(table_name) and "owner_id" not in sql.columns(table_name)
+
+
+def _add_compaction_owner(sql: _Sql, table_name: str) -> bool:
+    """Give the compactions table its owner column. Existing records keep no owner."""
+    if not _compaction_owner_pending(sql, table_name):
+        return False
+    sql.sess.execute(text(f"ALTER TABLE {sql.ref(table_name)} ADD COLUMN {sql.quote('owner_id')} VARCHAR"))
+    return True
+
+
+def compaction_owner_pending(db: Any) -> bool:
+    """Whether this database holds a compactions table without its owner column."""
+    if not _is_db_type(db, SQL_DB_TYPES):
+        return False
+    schema = getattr(db, "db_schema", None)
+    with db.Session() as sess:
+        return _compaction_owner_pending(_Sql(sess, type(db).__name__, schema), db.compactions_table_name)
+
+
+async def acompaction_owner_pending(db: Any) -> bool:
+    """Async version of compaction_owner_pending."""
+    if not _is_db_type(db, SQL_DB_TYPES):
+        return False
+    schema = getattr(db, "db_schema", None)
+    async with db.async_session_factory() as sess:
+        return await sess.run_sync(
+            lambda sync_sess: _compaction_owner_pending(
+                _Sql(sync_sess, type(db).__name__, schema), db.compactions_table_name
+            )
+        )
+
+
 def _rename_pending(sess: Any, db_type: str, tables: _CompanyTables) -> bool:
     """Whether a Company table still has its 3.2.0 name or columns, still requires a Goal, or lacks a column."""
     sql = _Sql(sess, db_type, tables.schema)
@@ -660,6 +706,12 @@ def _goal_routine(schedule: Dict[str, Any]) -> Dict[str, Any]:
             changes["payload"] = {**payload, "metadata": renamed}
     if schedule.get("disabled_reason") == "company_product_archived":
         changes["disabled_reason"] = "company_goal_archived"
+    target = RUN_ENDPOINT_RE.fullmatch(schedule.get("endpoint") or "")
+    if target is not None and target.group(2) == FORMER_ROUTINE_EXECUTOR_ID:
+        # No agent has this ID any more, so every run of the Routine was refused. Mini Agent runs it now.
+        changes.update(
+            endpoint=build_run_endpoint("agent", MINI_AGENT_ID), target_type="agent", target_id=MINI_AGENT_ID
+        )
     return changes
 
 
@@ -682,6 +734,9 @@ def _rename_routines(sess: Any, db_type: str, schema: Optional[str], table_name:
         column("managed_by"),
         column("payload", sql.json),
         column("disabled_reason"),
+        column("endpoint"),
+        column("target_type"),
+        column("target_id"),
         schema=sql.schema,
     )
     changed = False
@@ -726,6 +781,8 @@ def _sql_step(db: Any, table_type: str) -> Optional[Callable[[Any], bool]]:
         return lambda sess: _rename_routines(sess, db_type, schema, db.schedules_table_name)
     if table_type == "schedule_runs":
         return lambda sess: _rename_failures(sess, db_type, schema, db.schedule_runs_table_name)
+    if table_type == "compactions":
+        return lambda sess: _add_compaction_owner(_Sql(sess, db_type, schema), db.compactions_table_name)
     return None
 
 

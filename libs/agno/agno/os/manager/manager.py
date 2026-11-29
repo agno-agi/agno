@@ -18,11 +18,14 @@ from agno.os.manager.prompts import (
     COMPANY_INSTRUCTIONS,
     DOCS_INSTRUCTIONS,
     FOCUSED_EXECUTION_INSTRUCTIONS,
+    GITHUB_INSTRUCTIONS,
     LINKED_WORK_INSTRUCTIONS,
     MANAGER_INSTRUCTIONS,
     NO_PRIVATE_PLACE_INSTRUCTIONS,
     NOTES_INSTRUCTIONS,
+    PERSON_INSTRUCTIONS,
     PRIVATE_MEMORY_INSTRUCTIONS,
+    RULES_PAGES_INSTRUCTIONS,
     SANDBOX_CHANGES_INSTRUCTIONS,
     SOURCE_INSTRUCTIONS,
 )
@@ -71,7 +74,12 @@ _CATALOG_LIMIT = 20
 
 # Sentences that describe the linked-work block, and the ones said in their place to a model that is
 # not sent it.
-_SAID_WITH_THE_BLOCK = (LINKED_WORK_INSTRUCTIONS, BACKGROUND_RUNS_SHOWN_INSTRUCTIONS)
+_SAID_WITH_THE_BLOCK = (
+    LINKED_WORK_INSTRUCTIONS,
+    BACKGROUND_RUNS_SHOWN_INSTRUCTIONS,
+    PERSON_INSTRUCTIONS,
+    RULES_PAGES_INSTRUCTIONS,
+)
 _SAID_WITHOUT_THE_BLOCK = (BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,)
 
 
@@ -264,6 +272,20 @@ def _raise_if_source_tool_names_taken(tools: Sequence[Any]) -> None:
         )
 
 
+def _reads_github(tools: List[Any]) -> bool:
+    """Whether Super Agent was given a GithubTools that can read a pull request or a file."""
+    import sys
+
+    # A GithubTools among the tools means its module is loaded. Not imported here: it needs PyGithub.
+    module = sys.modules.get("agno.tools.github")
+    if module is None:
+        return False
+    return any(
+        isinstance(tool, module.GithubTools) and {"get_pull_request", "get_file_content"} & set(tool.functions)
+        for tool in tools
+    )
+
+
 def _holds_files(db: Any) -> bool:
     """Whether the database can hold the Company file system: SQLite and PostgreSQL can."""
     from agno.company.filesystem import company_filesystem
@@ -403,6 +425,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         _diagnostics_tool(agent_os, config.required_env),
     ]
     instructions: List[str] = [MANAGER_INSTRUCTIONS]
+    instructions.append(PERSON_INSTRUCTIONS)
     # What Super Agent is told about its background runs depends on whether its model is sent the block.
     instructions.extend([BACKGROUND_RUNS_SHOWN_INSTRUCTIONS, BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS])
     if has_sandbox:
@@ -463,10 +486,15 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
 
         tools.append(CompanyFileTools(company_db, notes_db=notes_db, user_isolation=_user_isolation(agent_os)))
         instructions.append(COMPANY_FILES_INSTRUCTIONS if company_db is not None else NOTES_INSTRUCTIONS)
+        if company_db is not None:
+            # Said only to a model that is sent the note that names the pages.
+            instructions.append(RULES_PAGES_INSTRUCTIONS)
         if notes_db is not None:
             instructions.append(
                 PRIVATE_MEMORY_INSTRUCTIONS if _remembers_people(config.learning) else NO_PRIVATE_PLACE_INSTRUCTIONS
             )
+    if _reads_github(config.tools):
+        instructions.append(GITHUB_INSTRUCTIONS)
     if config.instructions:
         instructions.append(config.instructions)
 
@@ -487,9 +515,9 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         tool_call_limit=config.tool_call_limit,
         search_past_sessions=True,
         read_chat_history=True,
-        add_datetime_to_context=True,
         add_history_to_context=True,
         num_history_runs=config.num_history_runs,
+        compaction=config.compaction,
     )
     finished_work_boundary.served = ref(team)
     from agno.os.manager import linked_work
@@ -499,9 +527,30 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         return linked_work._delivers(team.model)
 
     # The work a conversation started: its Tasks when Company is on, and its background runs.
-    team._message_context = linked_work.LinkedWork(
-        company_db, user_isolation, company_queue, block_is_sent, run_db=runner._run_stores
+    work = linked_work.LinkedWork(company_db, user_isolation, company_queue, block_is_sent, run_db=runner._run_stores)
+    from agno.os.manager.person import Person, TurnContext
+    from agno.os.manager.rules_pages import RulesPages
+
+    # Who the person is, which wiki pages exist, then that work, in one message right before theirs.
+    # The role store is the Authorization object when it manages roles; agent_os.authorization itself
+    # is only a switch.
+    team._message_context = TurnContext(
+        Person(
+            lambda: getattr(agent_os, "user_directory", None),
+            lambda: getattr(agent_os, "_authz_role_store", None),
+        ),
+        work,
+        block_is_sent,
+        clock=lambda: (team.timezone_identifier, team.datetime_format),
+        pages=RulesPages(company_db) if company_db is not None else None,
     )
+    # That message is where Super Agent reads the time, so the time is left out of its system message:
+    # a timestamp there differs on every request, which stops the provider caching the prompt, and it
+    # goes stale in a conversation the provider continues without being sent the system message again.
+    # A model that is not sent the message has no other clock, so it alone gets the time in its system
+    # message.
+    if not block_is_sent():
+        team.add_datetime_to_context = True
     team.instructions.linked_work = block_is_sent  # type: ignore[union-attr]
     registry.reserve_component_ids(RESERVED_MEMBER_IDS | {config.id})
     registry.exclude_components([team, builder])
