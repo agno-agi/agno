@@ -1216,6 +1216,19 @@ class BackgroundRunTools(StudioRunnerTools):
                 waited += _STOP_POLL_SECONDS
             if status in _RUN_ENDED:
                 read_run(run_context, entry, status)
+            if status == "PAUSED":
+                # A paused run executes nothing, so it meets no next step at which to stop. The durable
+                # queue ends it with its ticket. Without the queue it stays paused, and that is said.
+                entry.pop("stopped", None)
+                return json.dumps(
+                    {
+                        **payload,
+                        "stopped": False,
+                        "status": status,
+                        "note": "Not stopped: it is paused for a person and stays paused. It ends when the "
+                        "person answers or declines what it asks.",
+                    }
+                )
             if status == "CANCELLED":
                 note = "Stopped on the person's request."
             elif status in _RUN_ENDED:

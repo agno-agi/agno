@@ -179,7 +179,10 @@ def task_transition_fields(
     elif executor_type is not None or executor_id is not None:
         raise ValueError("Only Ready can set an executor")
     if target == "backlog":
-        fields.update(executor_type=None, executor_id=None, accepted_by=None, accepted_at=None)
+        fields.update(accepted_by=None, accepted_at=None)
+        # A proposal that was cancelled comes back with the executor it suggests. Nothing was accepted.
+        if not _cancelled_proposal(existing):
+            fields.update(executor_type=None, executor_id=None)
     fields["transitions"] = [*(existing.get("transitions") or []), entry]
     ended = (existing.get("result") or {}).get("status") in ("ERROR", "CANCELLED")
     if target == "ready" and existing["status"] == "in_progress" and ended:
@@ -217,14 +220,23 @@ def _session_attempt(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _cancelled_proposal(task: Dict[str, Any]) -> bool:
+    """Whether the Task is cancelled and was a proposal when it was cancelled."""
+    if task["status"] != "cancelled":
+        return False
+    steps = [entry for entry in task.get("transitions") or [] if entry.get("target") == "cancelled"]
+    return not steps or steps[-1].get("from") == "backlog"
+
+
 def task_worker(task: Dict[str, Any]) -> Optional[Tuple[str, str]]:
     """The executor the Task's work is with, as (type, id), or None when it is with nobody.
 
     An accepted Task is with the executor it is accepted for. A Task returned to Backlog after an
     attempt is still with the executor that attempt recorded: its session holds that executor's runs.
-    A proposal's suggested executor has nothing yet.
+    A proposal's suggested executor has nothing yet, also when the proposal was cancelled.
     """
-    if task["status"] != "backlog" and task.get("executor_type") and task.get("executor_id"):
+    proposal = task["status"] == "backlog" or _cancelled_proposal(task)
+    if not proposal and task.get("executor_type") and task.get("executor_id"):
         return task["executor_type"], task["executor_id"]
     attempt = _session_attempt(task) or {}
     if attempt.get("executor_type") and attempt.get("executor_id"):

@@ -619,9 +619,10 @@ def test_every_optional_argument_of_the_chat_tools_is_nullable_in_the_schema(sys
         "move_company_task": {"project_id", "goal_id"},
         "message_company_task": {"context"},
         "reassign_company_task": {"reason"},
+        "confirm_reassign_company_task": {"stops_run_id", "reason"},
         "cancel_company_task": {"reason"},
         "approve_company_project": {"updated_at"},
-        "accept_company_task": {"executor_type", "executor_id", "reason"},
+        "accept_company_task": {"executor_type", "executor_id"},
         "review_company_task": {"executor_type", "executor_id"},
         "turn_on_routine_auto_accept": {"default_executor", "kept_policy"},
     }

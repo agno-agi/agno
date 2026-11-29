@@ -129,3 +129,21 @@ def test_only_a_run_of_this_conversation_is_stopped_and_only_by_a_person_who_may
         assert plain.row(run_id)["status"] == "COMPLETED"
 
     scenario(steps)
+
+
+def test_a_paused_run_that_stays_paused_is_not_called_stopped(plain, monkeypatch):  # noqa: F811
+    async def steps():
+        run_context = plain.context()
+        receipt = await plain.start(run_context)
+        run_id = receipt["run_id"]
+        # Without the durable queue a run paused for a person stays paused when it is told to stop.
+        monkeypatch.setattr(background_runs, "run_state", lambda entry, row: "PAUSED")
+        stopped = await stop(plain, run_context, run_id)
+        assert (stopped["stopped"], stopped["status"]) == (False, "PAUSED")
+        assert stopped["note"].startswith("Not stopped: it is paused for a person and stays paused.")
+        # Its end, when it comes, is reported to this conversation like any other.
+        assert "stopped" not in entry(run_context, run_id)
+        monkeypatch.undo()
+        await finish(plain, run_id=run_id)
+
+    scenario(steps)

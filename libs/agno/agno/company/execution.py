@@ -386,11 +386,11 @@ async def _reconcile_task_run(
 
 
 async def _another_executor_ran(run_db: Any, task: Dict[str, Any]) -> bool:
-    """Whether the Task's session holds an attempt by a component other than its current executor.
+    """Whether the Task's current session holds an attempt by a component other than its current executor.
 
-    Every attempt of a Task runs in the Task's one session, and an agent or team reads the session's
-    earlier runs as its own conversation. After a change of executor those runs are another
-    component's answers.
+    An agent or team reads the earlier runs of its session as its own conversation. A new executor
+    gets a session of its own on the Task. A session still holds another component's runs when the
+    Task changed executor while its attempts did not yet record who ran them.
     """
     kind, key = task["executor_type"], task["executor_type"] + "_id"
     page = 1

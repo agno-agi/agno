@@ -771,6 +771,7 @@ REFUSED = {
     "start_company_task",
     "message_company_task",
     "reassign_company_task",
+    "confirm_reassign_company_task",
     "cancel_company_task",
     "restore_company_task",
     "approve_company_project",

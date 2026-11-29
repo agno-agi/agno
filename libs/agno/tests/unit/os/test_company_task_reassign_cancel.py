@@ -243,6 +243,33 @@ def test_a_task_returned_to_backlog_and_accepted_for_another_executor_gets_a_new
     assert "worker_changed" not in plain["transitions"][-1] and "session_id" not in plain
 
 
+def test_a_cancelled_proposal_is_with_nobody_and_keeps_what_it_suggests():
+    proposal = task_row(status="backlog", transitions=[])
+    cancelled = {**proposal, **task_transition_fields(proposal, "cancelled", "Dropped", "bob")}
+    assert cancelled["executor_id"] == "writer" and task_worker(cancelled) is None
+    # Accepted for another executor, it changes no worker: the writer never had it.
+    accepted_for = task_transition_fields(cancelled, "ready", "Accepted", "bob", "agent", "editor")
+    assert "worker_changed" not in accepted_for["transitions"][-1]
+    # Brought back, it suggests what it suggested. A Task that was accepted gives its executor up in Backlog.
+    back = task_transition_fields(cancelled, "backlog", "Brought back", "bob")
+    assert "executor_id" not in back and back["accepted_by"] is None
+    dropped = {**task_row(), **task_transition_fields(task_row(), "cancelled", "Dropped", "bob")}
+    assert task_worker(dropped) == ("agent", "writer")
+    assert task_transition_fields(dropped, "backlog", "Rethink", "bob")["executor_id"] is None
+
+
+def test_a_proposal_cancelled_after_a_run_goes_to_its_next_executor_in_a_new_session():
+    # The writer ran it. Returned to Backlog it suggests the editor, is cancelled, and is given to the editor.
+    existing = after_attempt()
+    backlog = {**existing, **task_transition_fields(existing, "backlog", "Rethink")}
+    suggested = {**backlog, "executor_type": "agent", "executor_id": "editor"}
+    cancelled = {**suggested, **task_transition_fields(suggested, "cancelled", "Dropped", "bob")}
+    assert task_worker(cancelled) == ("agent", "writer")
+    fields = task_transition_fields(cancelled, "ready", "Brought back", "bob", "agent", "editor")
+    assert fields["session_id"] != "session-1" and fields["result"] is None and fields["job_id"] is None
+    assert fields["transitions"][-1]["worker_changed"]["from"]["executor_id"] == "writer"
+
+
 def test_an_attempt_stored_without_its_executor_keeps_the_tasks_one_session():
     existing = after_attempt()
     for entry in existing["transitions"]:
@@ -431,9 +458,13 @@ def test_a_proposal_given_to_someone_stays_a_proposal(system):
     _, task = records(client)
     reply = reassign(agent_os, person("bob"), task["id"])
     assert reply.startswith(f"'Draft' (Task {task['id']}) is a proposal, and it now suggests agent editor."), reply
+    assert "edit_company_task" not in reply
     stored = db.get_task(task["id"])
     assert (stored["status"], stored["executor_type"], stored["executor_id"]) == ("backlog", "agent", "editor")
     assert stored["accepted_by"] is None
+    # A reason is not dropped without a word: Super Agent is told where a proposal's instructions go.
+    reply = reassign(agent_os, person("bob"), task["id"], "writer", reason="Keep it to one page")
+    assert "The person's reason is not recorded" in reply and "edit_company_task" in reply, reply
 
 
 def test_what_reassign_refuses_changes_nothing(system):
@@ -475,58 +506,105 @@ def test_a_done_task_is_not_given_to_another_executor(system):
     assert cancel(agent_os, person(), task["id"]).startswith("Not done: ")
 
 
+def confirm(agent_os, run_context, task, stops_run_id, executor_id="editor", **arguments):
+    return call(
+        agent_os,
+        "confirm_reassign_company_task",
+        run_context,
+        task_title=task["title"],
+        executor_type="agent",
+        executor_id=executor_id,
+        stops_run_id=stops_run_id,
+        task_id=task["id"],
+        **arguments,
+    )
+
+
+def pushes(monkeypatch, executor_id="editor"):
+    monkeypatch.setattr(
+        "agno.company.sandbox._is_sandboxed", lambda component: getattr(component, "id", "") == executor_id
+    )
+
+
 def test_an_executor_that_pushes_code_is_confirmed_before_the_run_is_stopped(system, monkeypatch):
     client, db, agent_os, queue = system
     _, task = records(client)
     first = running(client, queue, task["id"])
     before = db.get_task(task["id"])
-    monkeypatch.setattr(
-        "agno.company.sandbox._is_sandboxed", lambda component: getattr(component, "id", "") == "editor"
-    )
+    pushes(monkeypatch)
 
     reply = reassign(agent_os, person("bob"), task["id"], reason="Open a pull request for it")
     assert reply.startswith("Not done, and nothing changed: agent editor runs in a sandbox and can push code"), reply
-    assert f"task_id {task['id']}, updated_at {before['updated_at']}" in reply
-    assert "accept_company_task" in reply and "stopping the run that is going first" in reply
-    assert "and executor agent editor, and the same reason" in reply
+    # The answer names the tool that pauses, the run it stops, and the reason to pass on.
+    assert f"confirm_reassign_company_task with task_title 'Draft', task_id {task['id']}" in reply
+    assert f"executor agent editor, stops_run_id {first}, and the same reason" in reply
+    assert f"then gives the Task to agent editor and stops its run {first}." in reply
     # Nothing was stopped and nothing changed before the person confirmed.
     assert db.get_task(task["id"]) == before and not is_cancelled(first)
 
-    # The confirmed call gives the Task to the editor, stops the writer's run and starts the editor.
-    confirmed = call(
+    confirmed = confirm(agent_os, person("bob"), before, first, reason="Open a pull request for it")
+    assert confirmed.startswith(f"Gave 'Draft' (Task {task['id']}) to agent editor."), confirmed
+    assert is_cancelled(first)
+    stored = db.get_task(task["id"])
+    assert (stored["status"], stored["executor_id"]) == ("in_progress", "editor")
+    # The reason the person confirmed reaches the editor.
+    sent = json.loads(ticket(queue, stored["job_id"])["payload"]["input"])
+    assert sent["review_feedback"] == "Open a pull request for it"
+
+
+def test_a_confirmation_covers_only_the_run_the_person_saw(system, monkeypatch):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    accepted(client, task["id"])
+    pushes(monkeypatch)
+    shown = db.get_task(task["id"])
+    # The person was shown a Task with no run going. Someone starts it before they confirm.
+    assert "stops_run_id null" in reassign(agent_os, person("bob"), task["id"])
+    assert client.post(f"/company/tasks/{task['id']}/runs", headers=headers(scopes=EVERYONE)).status_code == 202
+    first = task_run_id(task["id"], 1)
+    before = db.get_task(task["id"])
+    reply = confirm(agent_os, person("bob"), shown, None)
+    assert reply.startswith("Not done: the run of 'Draft'") and f"now run {first} is going" in reply, reply
+    assert db.get_task(task["id"]) == before and ticket(queue, first)["status"] == "queued"
+    # A run the person confirmed that has ended since left a result they have not seen.
+    finish(db, queue, task["id"])
+    before = db.get_task(task["id"])
+    reply = confirm(agent_os, person("bob"), shown, first)
+    assert reply.startswith("Not done: the run of 'Draft'") and "now no run is going" in reply, reply
+    assert db.get_task(task["id"]) == before
+    # The title the person confirmed must be the Task's, and a proposal is accepted, not confirmed here.
+    assert "is titled 'Draft'" in confirm(agent_os, person("bob"), {**shown, "title": "Other"}, None)
+    _, proposal = records(client)
+    assert "is a proposal" in confirm(agent_os, person("bob"), proposal, None)
+
+
+def test_the_accept_tool_still_takes_only_a_proposal(system):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    queued(client, task["id"])
+    finish(db, queue, task["id"])
+    before = db.get_task(task["id"])
+    reply = call(
         agent_os,
         "accept_company_task",
         person("bob"),
         tasks=[{"title": before["title"], "task_id": before["id"], "updated_at": before["updated_at"]}],
         executor_type="agent",
         executor_id="editor",
-        reason="Open a pull request for it",
     )
-    assert confirmed.startswith(f"Gave 'Draft' (Task {task['id']}) to agent editor."), confirmed
-    assert is_cancelled(first)
-    stored = db.get_task(task["id"])
-    assert (stored["status"], stored["executor_id"]) == ("in_progress", "editor")
-    assert "Accepted Tasks are Ready" not in confirmed
-    # The reason the person confirmed reaches the editor.
-    sent = json.loads(ticket(queue, stored["job_id"])["payload"]["input"])
-    assert sent["review_feedback"] == "Open a pull request for it"
+    assert "only a proposal can be accepted" in reply, reply
+    assert db.get_task(task["id"]) == before
 
 
-def test_a_plain_acceptance_takes_no_reason_to_its_executor(system):
+def test_what_the_start_needs_is_checked_before_the_run_is_stopped(system):
     client, db, agent_os, queue = system
     _, task = records(client)
-    reply = call(
-        agent_os,
-        "accept_company_task",
-        person("bob"),
-        tasks=[{"title": task["title"], "task_id": task["id"], "updated_at": task.get("updated_at")}],
-        executor_type="agent",
-        executor_id="editor",
-        reason="Because it is urgent",
-    )
-    assert reply.startswith(f"Accepted 'Draft' (Task {task['id']}) for agent editor."), reply
-    stored = db.get_task(task["id"])
-    assert stored["transitions"][-1]["reason"] == "Accepted in chat" and _review_feedback(stored) is None
+    first = running(client, queue, task["id"])
+    before = db.get_task(task["id"])
+    without_wiki = context(scopes=[scope for scope in EVERYONE if scope != "wiki:read"], user="bob")
+    reply = reassign(agent_os, without_wiki, task["id"])
+    assert reply.startswith("Not done: ") and "wiki" in reply, reply
+    assert db.get_task(task["id"]) == before and not is_cancelled(first)
 
 
 @pytest.mark.parametrize("caller", ["routine-run", "task-run", "service-account", "scheduler", "automation-tick"])
@@ -564,6 +642,8 @@ def test_none_of_the_three_pauses_for_a_confirmation(system):
     for name in ("reassign_company_task", "cancel_company_task", "restore_company_task"):
         assert name in tools.async_functions and name in tools.functions
         assert not tools.async_functions[name].requires_confirmation, name
+    assert tools.async_functions["confirm_reassign_company_task"].requires_confirmation is True
+    assert "asynchronous run" in tools.confirm_reassign_company_task("Draft", "agent", "editor", None, "task")
 
 
 # ----------------------------------------------------------------- cancel a Task and bring it back
@@ -635,14 +715,30 @@ def test_a_cancelled_task_comes_back_accepted_and_not_started(system):
     assert restore(agent_os, person("carol"), task["id"]).endswith("only a cancelled Task is brought back.")
 
 
+def test_a_task_cancelled_while_its_run_was_queued_comes_back_not_started(system):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    queued(client, task["id"])
+    cancel(agent_os, person("bob"), task["id"])
+    stored = db.get_task(task["id"])
+    # The withdrawn run moved the Task through review on its way to Cancelled. Nothing ran.
+    assert stored["transitions"][-1]["from"] == "in_review" and stored["result"]["status"] == "CANCELLED"
+    reply = restore(agent_os, person("carol"), task["id"])
+    assert reply == f"Brought back 'Draft' (Task {task['id']}) for agent writer. It is Ready and not started."
+    assert db.get_task(task["id"])["status"] == "ready"
+
+
 def test_a_cancelled_proposal_and_a_cancelled_review_come_back_where_they_were(system):
     client, db, agent_os, queue = system
     _, proposal = records(client)
+    # The proposal suggests the editor.
+    reassign(agent_os, person("bob"), proposal["id"])
     cancel(agent_os, person("bob"), proposal["id"])
     assert restore(agent_os, person("bob"), proposal["id"]) == (
         f"Brought back 'Draft' (Task {proposal['id']}). It is proposed, not accepted."
     )
-    assert db.get_task(proposal["id"])["status"] == "backlog"
+    back = db.get_task(proposal["id"])
+    assert (back["status"], back["executor_type"], back["executor_id"]) == ("backlog", "agent", "editor")
 
     reviewed = client.post(
         "/company/tasks", json={"title": "Notes", "brief": "Write notes"}, headers=headers(scopes=EVERYONE)
@@ -725,6 +821,15 @@ def test_a_run_of_an_earlier_session_is_still_found_as_the_tasks(system):
     assert asyncio.run(starter._task_of_run(Runs([stray]), stray)) is None
     unnamed = {**attempt, "run_data": {}}
     assert asyncio.run(starter._task_of_run(Runs([unnamed]), unnamed)) is None
+    # A run cancelled while queued, and one stored before attempts carried the key, name their Task in their input.
+    sent = json.dumps({"brief": "Write", "execution_context": {"task_id": task["id"]}})
+    by_input = {**attempt, "run_data": {"input": {"input_content": sent}}}
+    assert asyncio.run(starter._task_of_run(Runs([by_input]), by_input))["id"] == task["id"]
+    # An input that names the Task proves nothing: the run id must be one of the Task's attempts.
+    forged = {**by_input, "run_id": "some-other-run"}
+    assert asyncio.run(starter._task_of_run(Runs([forged]), forged)) is None
+    forged_key = {**attempt, "run_id": "some-other-run"}
+    assert asyncio.run(starter._task_of_run(Runs([forged_key]), forged_key)) is None
 
 
 def test_the_task_routes_show_who_has_the_task_and_who_ran_each_attempt(system):
@@ -745,6 +850,20 @@ def test_the_task_routes_show_who_has_the_task_and_who_ran_each_attempt(system):
     again = client.post(f"/company/runs/{first}/cancel", headers=headers(scopes=EVERYONE))
     assert again.status_code == 200, again.text
     assert db.get_task(task["id"])["executor_id"] == "editor"
+
+
+def test_a_run_withdrawn_while_queued_is_still_opened_after_its_ticket_is_gone(system):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    first = queued(client, task["id"])
+    reassign(agent_os, person("bob"), task["id"])
+    # The withdrawn run never executed, so it carries no metadata. Its ticket is cleaned up later.
+    assert COMPANY_TASK_METADATA_KEY not in (db.get_run(first, deserialize=False)["run_data"].get("metadata") or {})
+    del queue.store._jobs[first]
+    listed = client.get(f"/company/tasks/{task['id']}/runs", headers=headers(scopes=EVERYONE)).json()
+    assert first in [row["run_id"] for row in listed["data"]]
+    found = client.get(f"/company/runs/{first}", headers=headers(scopes=EVERYONE))
+    assert found.status_code == 200 and found.json()["status"] == "CANCELLED", found.text
 
 
 def test_a_ready_task_changes_executor_through_the_api_too(system):

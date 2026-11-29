@@ -242,7 +242,7 @@ def test_only_super_agent_has_the_background_tools(plain):
 
     assert names(StudioRunnerTools()) == (RUN_TOOLS, RUN_TOOLS)
     assert names(_TaskRunTools()) == (RUN_TOOLS, RUN_TOOLS)
-    extra = {"start_background_run", "check_background_run"}
+    extra = {"start_background_run", "check_background_run", "stop_background_run"}
     assert names(plain.tools) == (RUN_TOOLS | extra, RUN_TOOLS | extra)
     # Every other user has the shared run tools themselves. Super Agent's are those behind one more
     # check, and the model is shown the same descriptions.
