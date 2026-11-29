@@ -44,7 +44,8 @@ Semantics:
       continuity across sessionless calls.
     * External agents run on their registered adapter: run state is per call,
       and sharing the adapter preserves its concurrent-session guard. They are
-      available for dispatch, not for Studio edits or persisted composition.
+      available for dispatch and as a member or a step of a stored team or
+      workflow, not for Studio edits.
     * Native code-defined components are dispatched on a fresh deep copy per run, so
       per-run mutation of a shared instance never bleeds across callers.
       DB-loaded components are reconstructed per call already. Two things sit
@@ -114,7 +115,13 @@ from agno.db.schemas.scheduler import (
 from agno.exceptions import ComponentPinError, ComponentRehydrationError
 from agno.registry._reserved import RESERVED_MANAGER_IDS, RESERVED_MEMBER_IDS
 from agno.run import RunContext
-from agno.run.authorization import arequire_permission, authorization_for, require_permission, requires_permission
+from agno.run.authorization import (
+    arequire_permission,
+    authorization_for,
+    current_authorization,
+    require_permission,
+    requires_permission,
+)
 from agno.run.cancel import aregister_member_run, register_member_run
 from agno.run.utils import run_status_string, serialized_paused_requirements
 from agno.tools.toolkit import Toolkit
@@ -143,6 +150,16 @@ def _slugify(name: str) -> str:
     while "--" in slug:
         slug = slug.replace("--", "-")
     return slug.strip("-") or "component"
+
+
+def _company_task_authority() -> Any:
+    """The authority of a run that executes an accepted Company Task, or None for every other run.
+
+    Its run_components bounds what the Task may run: None leaves it to the permissions of the people who
+    accepted and started the Task, and a list admits only the (type, id) pairs in it.
+    """
+    authority: Any = current_authorization()
+    return authority if getattr(authority, "task_id", None) else None
 
 
 class StudioRunnerError(Exception):
@@ -955,6 +972,20 @@ class StudioRunnerTools(Toolkit):
             "the component in the database."
         )
 
+    @staticmethod
+    def _refuse_sandboxed_agent_in_task_run(component: Any) -> None:
+        """Refuse a sandboxed agent inside a Company Task run, at any version.
+
+        Starting a Task on a sandboxed executor checks its repository. A run from inside another Task
+        skips that check.
+        """
+        if isinstance(component, BaseExternalAgent) and component.sandbox is not None and _company_task_authority():
+            raise StudioRunnerError(
+                f"Agent '{component.id}' runs in a sandbox, and a sandboxed agent runs only as a Task's own "
+                f"executor. Do not run it from this Task. Report that a person must accept the Task on agent "
+                f"'{component.id}' for it to do this work."
+            )
+
     def _agent_for_run(self, agent_id: str, actor: Optional[str] = None) -> Optional[Union["Agent", BaseExternalAgent]]:
         agent = self._find_agent(agent_id, for_dispatch=True, actor=actor)
         if agent is None:
@@ -966,6 +997,7 @@ class StudioRunnerTools(Toolkit):
         # workflows in the first place.
         self._require_inspectable_depth(agent, "agent", agent_id)
         self._warn_if_unverifiable_factory(agent, "agent", agent_id)
+        self._refuse_sandboxed_agent_in_task_run(agent)
         if isinstance(agent, BaseExternalAgent):
             # External adapters keep run state per call and own a shared session-admission
             # guard. Reuse the registered adapter, as the HTTP routes do.
@@ -1942,8 +1974,13 @@ class StudioRunnerTools(Toolkit):
         callers. Each step node is judged both as an executor holder and as an
         executor itself, because a step list accepts a bare component. Reads and
         edits load the same workflow without this check, so the offending step
-        stays inspectable and editable."""
-        shared = self._registry_instances()
+        stays inspectable and editable.
+
+        An external agent (ClaudeAgent, CodexAgent, ...) is the exception: Step.from_dict
+        binds the registry's own instance on purpose. It keeps no per-run state on
+        the instance, each call is told its workflow, and a workflow written in code
+        holds the same object."""
+        shared = [instance for instance in self._registry_instances() if not isinstance(instance, BaseExternalAgent)]
         if not shared:
             return
 
@@ -2598,6 +2635,13 @@ class StudioRunnerTools(Toolkit):
         run -- but they still ride the outgoing lineage, so the nested run
         inherits the caller and can never re-enter it, and A -> B -> A stays
         closed in both modes."""
+        authority = _company_task_authority()
+        allowed = getattr(authority, "run_components", None)
+        if authority is not None and allowed is not None and (component_type, component_id) not in allowed:
+            raise StudioRunnerError(
+                f"The policy that accepted this Task does not allow running {component_type} '{component_id}'. "
+                "Do the work yourself, or report that a person must accept the Task for it to run components."
+            )
         target = f"{component_type}:{component_id}"
         blocked = inherited if self.self_dispatch == "once" else running
         if target in blocked:
