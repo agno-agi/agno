@@ -521,6 +521,58 @@ def test_sanitize_response_schema_merges_root_properties_with_the_definition():
     assert schema["required"] == ["name", "role"]
 
 
+class _Lead(BaseModel):
+    name: str = Field(min_length=5)
+
+
+class _LooseLeadCast(RootModel[_Lead]):
+    model_config = ConfigDict(json_schema_extra={"properties": {"name": {"minLength": 2}}})
+
+
+def test_sanitize_response_schema_keeps_both_constraints_on_a_merged_property():
+    """A root constraint must not replace the definition's: the property has to satisfy both."""
+    schema = _LooseLeadCast.model_json_schema()
+
+    sanitize_response_schema(schema)
+
+    assert schema["properties"]["name"] == {
+        "anyOf": [{"minLength": 5, "title": "Name", "type": "string"}],
+        "minLength": 2,
+    }
+
+
+def test_sanitize_response_schema_distributes_a_root_any_of_over_a_definition_any_of():
+    schema = {
+        "$defs": {
+            "A": {
+                "type": "object",
+                "properties": {"x": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
+            }
+        },
+        "$ref": "#/$defs/A",
+        "properties": {"x": {"anyOf": [{"minLength": 2}, {"type": "null"}]}},
+    }
+
+    sanitize_response_schema(schema)
+
+    base = [{"type": "string"}, {"type": "null"}]
+    assert schema["properties"]["x"] == {"anyOf": [{"anyOf": base, "minLength": 2}, {"anyOf": base, "type": "null"}]}
+
+
+def test_sanitize_response_schema_keeps_a_root_ref_whose_constraint_conflicts_with_the_definition():
+    """Two values for one constraint cannot be merged into one schema, so the ref is left for OpenAI to report."""
+    schema = {
+        "$defs": {"A": {"type": "object", "properties": {"x": {"type": "string"}}, "maxProperties": 3}},
+        "$ref": "#/$defs/A",
+        "maxProperties": 1,
+    }
+
+    sanitize_response_schema(schema)
+
+    assert schema["$ref"] == "#/$defs/A"
+    assert schema["maxProperties"] == 1
+
+
 def test_sanitize_response_schema_unions_required_when_merging_a_root_definition():
     schema = {
         "$defs": {"A": {"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]}},

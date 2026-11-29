@@ -105,6 +105,28 @@ def images_to_message(images: Sequence[Image]) -> List[Dict[str, Any]]:
 _DATA_KEYWORDS = frozenset({"default", "examples", "example", "const", "enum"})
 # Values under these keywords map names to schemas
 _SCHEMA_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
+# Keywords that describe a value without constraining it
+_ANNOTATIONS = frozenset(
+    {"title", "description", "examples", "default", "deprecated", "readOnly", "writeOnly", "$comment"}
+)
+# Keywords whose meaning depends on other keywords in the same schema
+_INTERACTING = frozenset(
+    {
+        "properties",
+        "patternProperties",
+        "additionalProperties",
+        "unevaluatedProperties",
+        "items",
+        "prefixItems",
+        "unevaluatedItems",
+        "contains",
+        "minContains",
+        "maxContains",
+        "if",
+        "then",
+        "else",
+    }
+)
 
 
 def _ref_siblings(schema: dict) -> List[str]:
@@ -124,6 +146,29 @@ def _local_definition(root: dict, ref: str) -> Optional[dict]:
     return None
 
 
+def _conjoin(base: Any, extra: Any) -> Any:
+    """A schema that requires both base and extra, using a single-item anyOf since OpenAI rejects allOf."""
+    if extra is True:
+        return base
+    if not isinstance(base, dict) or not isinstance(extra, dict):
+        return extra
+    constraints = {key for key in extra if key not in _ANNOTATIONS}
+    if not constraints & base.keys() and not (constraints & _INTERACTING and base.keys() & _INTERACTING):
+        return {**base, **extra}
+    if "anyOf" not in extra:
+        return {"anyOf": [base], **extra}
+    rest = {key: value for key, value in extra.items() if key != "anyOf"}
+    return {"anyOf": [_conjoin(base, option) for option in extra["anyOf"]], **rest}
+
+
+def _conflicts(root: dict, definition: dict) -> bool:
+    """True when the root and definition set the same constraint to different values, which merging cannot keep."""
+    return any(
+        key not in _ANNOTATIONS and key not in ("$ref", "properties", "required") and key in root and root[key] != value
+        for key, value in definition.items()
+    )
+
+
 def _merge_definition(root: dict, definition: dict) -> None:
     """Merge a definition into the root; keywords beside a $ref apply on top of it, so neither side's fields are lost."""
     for key, value in definition.items():
@@ -131,8 +176,7 @@ def _merge_definition(root: dict, definition: dict) -> None:
         if key == "properties" and isinstance(current, dict) and isinstance(value, dict):
             merged = dict(value)
             for name, extra in current.items():
-                base = merged.get(name)
-                merged[name] = {**base, **extra} if isinstance(base, dict) and isinstance(extra, dict) else extra
+                merged[name] = _conjoin(merged[name], extra) if name in merged else extra
             root[key] = merged
         elif key == "required" and isinstance(current, list) and isinstance(value, list):
             root[key] = value + [name for name in current if name not in value]
@@ -154,7 +198,9 @@ def sanitize_response_schema(schema: dict):
       into a single-item "anyOf", since OpenAI rejects any keyword beside "$ref" but
       accepts them beside "anyOf".
     - A root "$ref" with sibling keywords (a RootModel) is replaced by its local definition,
-      with the siblings kept on top, since the root must be an object schema.
+      with the siblings kept on top, since the root must be an object schema. A property both
+      sides constrain must satisfy both, so it becomes the definition's schema in a single-item
+      "anyOf" with the root's constraints beside it.
     - Leaves values under "default", "examples", "const" and "enum" untouched: they are data.
     """
     # Follow a chain of root refs (a RootModel of a RootModel) to the object; seen stops a cycle
@@ -162,7 +208,7 @@ def sanitize_response_schema(schema: dict):
     while isinstance(schema, dict) and _ref_siblings(schema) and schema["$ref"] not in seen:
         seen.add(schema["$ref"])
         definition = _local_definition(schema, schema["$ref"])
-        if definition is None:
+        if definition is None or _conflicts(schema, definition):
             break
         schema.pop("$ref")
         _merge_definition(schema, copy.deepcopy(definition))
