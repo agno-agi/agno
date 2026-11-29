@@ -39,8 +39,7 @@ class CompactionStatus(str, Enum):
     NOT_WORTH_IT = "not_worth_it"
     # The summarizer returned nothing.
     SUMMARY_FAILED = "summary_failed"
-    # The agent is not an Agent, so AgentOS cannot compact it: a coding agent (it compacts its own
-    # conversation), another external agent, or an agent on another AgentOS.
+    # AgentOS cannot request compaction for this agent in its current configuration.
     NOT_SUPPORTED = "not_supported"
 
 

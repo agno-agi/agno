@@ -2,6 +2,7 @@
 
 import tempfile
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -14,6 +15,7 @@ from agno.agents.langgraph import LangGraphAgent
 from agno.compaction import Compaction
 from agno.db.postgres import PostgresDb
 from agno.db.sqlite import SqliteDb
+from agno.exceptions import AgentBusyError, SessionBusyError
 from agno.os import AgentOS
 from agno.os.routers.agents.router import get_agent_router
 from agno.sandbox.docker import DockerSandbox
@@ -103,83 +105,94 @@ def test_response_shape_is_stable(client: TestClient):
     assert set(body) == {"status", "message", "compacted", "record", "metrics"}
 
 
-def _coding_agent_client(agent) -> TestClient:
-    if isinstance(agent.db, SqliteDb):
-        agent.db.upsert_session(AgentSession(session_id="s1", agent_id=agent.id, runs=[]))
+def _external_agent_client(agent) -> TestClient:
     app = FastAPI()
     app.include_router(get_agent_router(AgentOS(agents=[agent], telemetry=False)))
-    return TestClient(app, raise_server_exceptions=False)
+    return TestClient(app)
 
 
-def _db() -> SqliteDb:
-    return SqliteDb(db_file=str(Path(tempfile.mkdtemp()) / "compaction.db"))
-
-
-def _sandboxed() -> dict:
-    """What a sandboxed agent is built with. It requires Postgres; nothing is listening at this address,
-    and the route must answer without reading the conversation, which lives in the sandbox."""
-    return {
-        "db": PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:1/ai"),
-        "sandbox": DockerSandbox("agno-sandbox:agent", network="isolated"),
-    }
+@pytest.fixture
+def stored_session(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "compaction.db"))
+    db.upsert_session(AgentSession(session_id="s1", agent_id="external", user_id="owner", runs=[]))
+    return db
 
 
 @pytest.mark.parametrize(
-    "build",
-    [
-        lambda: ClaudeAgent(id="claude-1", name="Claude 1", db=_db()),
-        lambda: ClaudeAgent(id="claude-1", name="Claude 1", **_sandboxed()),
-        lambda: CodexAgent(id="codex-1", name="Codex 1", db=_db()),
-        lambda: CodexAgent(id="codex-1", name="Codex 1", **_sandboxed()),
-    ],
-    ids=["claude", "claude-sandboxed", "codex", "codex-sandboxed"],
+    "adapter,sandboxed", [(ClaudeAgent, False), (ClaudeAgent, True), (CodexAgent, True), (LangGraphAgent, False)]
 )
-def test_a_coding_agent_says_why_it_cannot_be_compacted(build):
-    """A coding agent keeps its conversation in its own session, so the route answers with a reason
-    in its usual shape. It must not fail, and must not touch the agent's own conversation."""
-    agent = build()
-
-    response = _coding_agent_client(agent).post(f"/agents/{agent.id}/sessions/s1/compact")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert set(body) == {"status", "message", "compacted", "record", "metrics"}
-    assert body["status"] == "not_supported"
-    assert body["compacted"] is False
-    assert body["record"] is None
-    assert body["message"] == (
-        f"{agent.name} keeps its conversation in its own session and compacts it itself, "
-        "so there is nothing to compact from AgentOS."
-    )
-
-
-def test_another_external_agent_is_told_it_cannot_be_compacted():
-    """A LangGraph agent replays the history Agno stores, so the answer must not say its
-    conversation is kept somewhere else. It says only that AgentOS cannot compact it."""
-    agent = LangGraphAgent(id="graph-1", name="Graph 1", graph=object(), db=_db())
-
-    response = _coding_agent_client(agent).post("/agents/graph-1/sessions/s1/compact")
+def test_unsupported_adapter_checks_the_scoped_session(adapter, sandboxed, stored_session, monkeypatch):
+    kwargs = {"db": stored_session}
+    if sandboxed:
+        # The sandbox requires a Postgres configuration. Serve its session reads from the test database.
+        db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:1/ai")
+        monkeypatch.setattr(db, "get_session", stored_session.get_session)
+        kwargs.update(db=db, sandbox=DockerSandbox("agno-sandbox:agent", network="isolated"))
+    if adapter is LangGraphAgent:
+        kwargs["graph"] = object()
+    agent = adapter(id="external", **kwargs)
+    assert not agent.supports_on_demand_compaction
+    compact = AsyncMock()
+    monkeypatch.setattr(CodexAgent, "acompact", compact)
+    client = _external_agent_client(agent)
+    path = "/agents/external/sessions"
+    response = client.post(f"{path}/s1/compact", params={"user_id": "owner"})
 
     assert response.status_code == 200
+    assert response.json() == {
+        "status": "not_supported",
+        "compacted": False,
+        "message": "On-demand compaction is unavailable for this agent in AgentOS.",
+        "record": None,
+        "metrics": None,
+    }
+    assert client.post(f"{path}/deleted/compact").status_code == 404
+    assert client.post(f"{path}/s1/compact", params={"user_id": "other"}).status_code == 404
+    compact.assert_not_awaited()
+
+
+def test_remote_agent_declines_without_a_local_session():
+    from agno.agent.remote import RemoteAgent
+
+    agent = RemoteAgent(base_url="http://unused.invalid", agent_id="external")
+    response = _external_agent_client(agent).post("/agents/external/sessions/s1/compact")
+    assert response.status_code == 200
+    assert response.json()["status"] == "not_supported"
+
+
+@pytest.mark.parametrize("folded", [True, False])
+def test_host_codex_compaction_response(folded, stored_session, monkeypatch):
+    agent = CodexAgent(id="external", db=stored_session)
+    assert agent.supports_on_demand_compaction
+    compact = AsyncMock(return_value=folded)
+    monkeypatch.setattr(agent, "acompact", compact)
+    client = _external_agent_client(agent)
+    path = "/agents/external/sessions/s1/compact"
+
+    assert client.post(path, params={"user_id": "other"}).status_code == 404
+    compact.assert_not_awaited()
+    response = client.post(path, params={"user_id": "owner"})
+    compact.assert_awaited_once_with(session_id="s1", user_id="owner")
+    assert response.status_code == 200
     body = response.json()
-    assert body["status"] == "not_supported"
-    assert body["compacted"] is False
-    assert body["message"] == "Graph 1 cannot be compacted from AgentOS."
+    assert body["compacted"] is folded
+    assert body["status"] == ("compacted" if folded else "no_history")
+    if folded:
+        assert set(body["record"]) == {"created_at"}
+        assert isinstance(body["record"]["created_at"], int)
+    else:
+        assert body["record"] is None
 
 
-def test_a_codex_agent_is_not_compacted_by_the_route(monkeypatch):
-    """The route reports not_supported, so it must not also compact the Codex conversation behind it."""
-    called = []
-
-    async def record(self, *args, **kwargs):
-        called.append(args)
-        return True
-
-    monkeypatch.setattr(CodexAgent, "acompact", record)
-    agent = CodexAgent(id="codex-1", name="Codex 1", db=_db())
-
-    assert _coding_agent_client(agent).post("/agents/codex-1/sessions/s1/compact").status_code == 200
-    assert called == []
+@pytest.mark.parametrize(
+    "error,status",
+    [(TimeoutError(), 504), (SessionBusyError("A run is active."), 409), (AgentBusyError("Codex is busy."), 409)],
+)
+def test_host_codex_compaction_errors(error, status, stored_session, monkeypatch):
+    agent = CodexAgent(id="external", db=stored_session)
+    monkeypatch.setattr(agent, "acompact", AsyncMock(side_effect=error))
+    response = _external_agent_client(agent).post("/agents/external/sessions/s1/compact")
+    assert response.status_code == status
 
 
 def test_an_agent_is_still_compacted_by_its_own_compact(monkeypatch):

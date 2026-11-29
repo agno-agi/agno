@@ -93,6 +93,10 @@ _PERMANENT_TURN_ERRORS = {
 _PERMANENT_RPC_CODES = {-32700, -32600, -32601, -32602}
 
 
+class CodexCompactionBusyError(SessionBusyError, RuntimeError):
+    """A run is writing to the thread that a caller wants to compact."""
+
+
 class CodexTurnError(RuntimeError):
     """A failed Codex turn, with the app-server's codexErrorInfo value when it sent a plain one."""
 
@@ -287,7 +291,6 @@ class CodexAgent(BaseExternalAgent):
 
     _supports_output_schema: ClassVar[bool] = True
     _sdk_name: ClassVar[str] = "codex"
-    _compacts_own_conversation: ClassVar[bool] = True
     _sandbox_runtime: ClassVar[Optional[str]] = "codex"
     _storable: ClassVar[bool] = True
     _unstorable_fields: ClassVar[Dict[str, str]] = {
@@ -510,6 +513,10 @@ class CodexAgent(BaseExternalAgent):
         async with one_at_a_time(self, wait=wait, run_id=run_id):
             yield
 
+    @property
+    def supports_on_demand_compaction(self) -> bool:
+        return self.sandbox is None and self.db is not None
+
     def _refuse_host_operation(self, operation: str) -> None:
         if self.sandbox is not None:
             raise ValueError(
@@ -589,8 +596,10 @@ class CodexAgent(BaseExternalAgent):
         run = cls._run_in_flight(session)
         if run is not None:
             status = getattr(run.status, "value", run.status)
-            raise RuntimeError(
-                f"Cannot compact session {session_id}: run {run.run_id} is {status}. Wait for it to finish."
+            raise CodexCompactionBusyError(
+                f"Cannot compact session {session_id}: run {run.run_id} is {status}. Wait for it to finish.",
+                run_id=run.run_id,
+                session_id=session_id,
             )
 
     @staticmethod

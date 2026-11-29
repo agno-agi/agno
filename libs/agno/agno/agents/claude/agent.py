@@ -266,7 +266,6 @@ class ClaudeAgent(BaseExternalAgent):
     options_kwargs: Dict[str, Any] = field(default_factory=dict)
 
     _sdk_name: ClassVar[str] = "claude-agent-sdk"
-    _compacts_own_conversation: ClassVar[bool] = True
     _sandbox_runtime: ClassVar[Optional[str]] = "claude"
     _storable: ClassVar[bool] = True
     _unstorable_fields: ClassVar[Dict[str, str]] = {
