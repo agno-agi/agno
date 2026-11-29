@@ -618,7 +618,7 @@ class PgVector(VectorDb):
                         for doc in batch_docs:
                             try:
                                 record = self._get_document_record(doc, filters, content_hash, user_id, prepared=True)
-                                # Use the generated record ID (which includes content_hash) for deduplication
+                                # Use the generated record ID (stable per document id) for deduplication
                                 batch_records_dict[record["id"]] = record
                             except EmbeddingError:
                                 # A chunk that did not embed is unretrievable. Dropping it here
