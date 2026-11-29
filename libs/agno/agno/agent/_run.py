@@ -4820,6 +4820,7 @@ async def _acontinue_run(
 
     # Resolve retry parameters
     registered = False
+    checkpoint_source: Optional[Dict[str, Any]] = None
     try:
         num_attempts = agent.retries + 1
         for attempt in range(num_attempts):
@@ -4875,15 +4876,17 @@ async def _acontinue_run(
                 )
 
                 if claim is None and isinstance(dependency_run, RunOutput):
-                    source = checkpoint_source_for(
+                    checkpoint_source = checkpoint_source_for(
                         dependency_run,
                         agent_session,
                         fork=fork,
                         regenerate=regenerate,
                         replace_original=replace_original,
                     )
-                    if source:
-                        claim, run_response = await aclaim_checkpoint(agent.db, dependency_run, run_context, source)
+                    if checkpoint_source:
+                        claim, run_response = await aclaim_checkpoint(
+                            agent.db, dependency_run, run_context, checkpoint_source
+                        )
 
                 # 4. Prepare run response
                 if run_response is not None:
@@ -5219,6 +5222,9 @@ async def _acontinue_run(
 
                 return run_response
             except (KeyboardInterrupt, asyncio.CancelledError) as cancel_exc:
+                if checkpoint_source and claim is None:
+                    # Cancellation during the ownership check cannot terminate the other writer.
+                    raise
                 if run_response is None:
                     run_response = RunOutput(run_id=run_id)
                 run_response = _handle_run_cancellation(run_response, KeyboardInterrupt(), run_messages)
@@ -5359,6 +5365,7 @@ async def _acontinue_run_stream(
 
     # Resolve retry parameters
     registered = False
+    checkpoint_source: Optional[Dict[str, Any]] = None
     try:
         num_attempts = agent.retries + 1
         for attempt in range(num_attempts):
@@ -5411,15 +5418,17 @@ async def _acontinue_run_stream(
                 # 3. Resolve dependencies
 
                 if claim is None and isinstance(dependency_run, RunOutput):
-                    source = checkpoint_source_for(
+                    checkpoint_source = checkpoint_source_for(
                         dependency_run,
                         agent_session,
                         fork=fork,
                         regenerate=regenerate,
                         replace_original=replace_original,
                     )
-                    if source:
-                        claim, run_response = await aclaim_checkpoint(agent.db, dependency_run, run_context, source)
+                    if checkpoint_source:
+                        claim, run_response = await aclaim_checkpoint(
+                            agent.db, dependency_run, run_context, checkpoint_source
+                        )
 
                 # 4. Prepare run response
                 if run_response is not None:
@@ -5859,6 +5868,9 @@ async def _acontinue_run_stream(
                 yield run_error
                 break
             except (KeyboardInterrupt, asyncio.CancelledError, GeneratorExit) as cancel_exc:
+                if checkpoint_source and claim is None:
+                    # Cancellation during the ownership check cannot terminate the other writer.
+                    raise
                 if run_response is None:
                     run_response = RunOutput(run_id=run_id)
                 run_response = _handle_run_cancellation(run_response, KeyboardInterrupt(), run_messages)

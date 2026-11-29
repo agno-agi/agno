@@ -47,6 +47,14 @@ the directory mode `0700`. File-backed SQLite uses a directory alongside the dat
 A database disconnect leaves a live worker's lock in place. If the lock file
 is unavailable, or a checkpoint carries an older PostgreSQL advisory-lock
 token, Super Agent leaves the run in place because it cannot verify worker exit.
+A worker logs a warning when it finds a checkpoint whose lock file does not
+exist on its host. Without `AGNO_CHECKPOINT_OWNER_DIR`, a replaced container
+starts with a fresh home directory and cannot verify the runs of the one before it.
+
+If a worker cannot hold a lock (no `flock`, or a directory that is not mode
+`0700` and owned by the worker's user, as on many group-writable volumes), it
+logs a warning. Its checkpoints are never taken over: they cannot be continued
+or reported as interrupted, because no worker can verify that it exited.
 
 ## Running
 
