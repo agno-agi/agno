@@ -2,7 +2,7 @@ import asyncio
 import hmac
 from functools import lru_cache
 from os import getenv
-from typing import Any, Dict, List, Literal, Optional, Set
+from typing import Any, Dict, Iterator, List, Literal, Optional, Set
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -552,12 +552,12 @@ def _has_jwt_middleware(app: Any) -> bool:
     return False
 
 
-def _has_authorization_middleware(app: Any) -> bool:
-    """Whether an agno auth middleware on the app, such as one added to a base_app, enforces authorization."""
+def _authorization_middlewares(app: Any) -> Iterator[Any]:
+    """The installed Agno middleware layers that enforce route permissions."""
     try:
         from agno.os.middleware.jwt import AuthMiddleware, jwt_kwargs_enable_authorization, jwt_kwargs_have_key_source
     except ImportError:
-        return False
+        return
     jwt_env_configured = _is_jwt_configured()
     for mw in getattr(app, "user_middleware", None) or []:
         cls = getattr(mw, "cls", None)
@@ -568,8 +568,11 @@ def _has_authorization_middleware(app: Any) -> bool:
         if not jwt_env_configured and not jwt_kwargs_have_key_source(kwargs):
             continue
         if jwt_kwargs_enable_authorization(kwargs):
-            return True
-    return False
+            yield mw
+
+
+def _has_authorization_middleware(app: Any) -> bool:
+    return next(_authorization_middlewares(app), None) is not None
 
 
 def _authorization_enforced(app: Any) -> bool:
