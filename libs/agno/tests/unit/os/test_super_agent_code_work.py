@@ -98,3 +98,13 @@ def test_add_company_task_describes_the_executor_the_same_way():
         "start that Task instead of adding another. When its executor cannot do the work or is not the "
         "one the person asked for, give that Task to the right executor with reassign_company_task."
     ) in described
+
+
+def test_accept_company_task_describes_the_executor_the_same_way():
+    described = " ".join(inspect.getdoc(CompanyTaskTools.aaccept_company_task).split())
+    assert "When it suggests none, pass agent and miniagent" not in described
+    assert (
+        "When it suggests none, pass a coding agent for that repository when the work changes files in "
+        "one, and agent and miniagent for other work"
+    ) in described
+    assert "It cannot change a repository or run an agent that works in a sandbox." in described
