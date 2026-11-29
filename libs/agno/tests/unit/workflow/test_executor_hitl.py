@@ -13,7 +13,7 @@ Tests cover:
 """
 
 import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 from agno.models.response import ToolExecution
 from agno.run.base import RunContext
@@ -511,7 +511,12 @@ class TestWorkflowRunOutputExecutorProperties:
 
 
 class TestExecutorResumeRunContext:
-    """Tests that executor HITL resume preserves the workflow RunContext."""
+    """Resume isolates step options while preserving workflow session state."""
+
+    @staticmethod
+    def _assert_step_context(actual: RunContext, workflow_context: RunContext) -> None:
+        assert actual is not workflow_context
+        assert actual.session_state is workflow_context.session_state
 
     def test_route_executor_requirements_forwards_run_context(self):
         workflow, step, executor, step_req, workflow_output, paused_output, run_context = _create_executor_resume_case()
@@ -528,9 +533,9 @@ class TestExecutorResumeRunContext:
 
         executor.continue_run.assert_called_once_with(
             run_response=paused_output,
-            run_context=run_context,
+            run_context=ANY,
         )
-        assert executor.continue_run.call_args.kwargs["run_context"] is run_context
+        self._assert_step_context(executor.continue_run.call_args.kwargs["run_context"], run_context)
 
     def test_route_executor_requirements_stream_forwards_run_context(self):
         workflow, step, executor, step_req, workflow_output, paused_output, run_context = _create_executor_resume_case()
@@ -547,12 +552,12 @@ class TestExecutorResumeRunContext:
 
         executor.continue_run.assert_called_once_with(
             run_response=paused_output,
-            run_context=run_context,
+            run_context=ANY,
             stream=True,
             stream_events=True,
             yield_run_output=True,
         )
-        assert executor.continue_run.call_args.kwargs["run_context"] is run_context
+        self._assert_step_context(executor.continue_run.call_args.kwargs["run_context"], run_context)
 
     async def test_aroute_executor_requirements_forwards_run_context(self):
         workflow, step, executor, step_req, workflow_output, paused_output, run_context = _create_executor_resume_case()
@@ -569,9 +574,9 @@ class TestExecutorResumeRunContext:
 
         executor.acontinue_run.assert_awaited_once_with(
             run_response=paused_output,
-            run_context=run_context,
+            run_context=ANY,
         )
-        assert executor.acontinue_run.call_args.kwargs["run_context"] is run_context
+        self._assert_step_context(executor.acontinue_run.call_args.kwargs["run_context"], run_context)
 
     async def test_aroute_executor_requirements_stream_forwards_run_context(self):
         workflow, step, executor, step_req, workflow_output, paused_output, run_context = _create_executor_resume_case()
@@ -588,12 +593,12 @@ class TestExecutorResumeRunContext:
 
         executor.acontinue_run.assert_called_once_with(
             run_response=paused_output,
-            run_context=run_context,
+            run_context=ANY,
             stream=True,
             stream_events=True,
             yield_run_output=True,
         )
-        assert executor.acontinue_run.call_args.kwargs["run_context"] is run_context
+        self._assert_step_context(executor.acontinue_run.call_args.kwargs["run_context"], run_context)
 
 
 # =============================================================================

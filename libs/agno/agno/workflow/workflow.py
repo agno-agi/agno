@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 from os import getenv
@@ -7609,7 +7610,7 @@ class Workflow:
         with running_as_workflow_step(executor, self.id):
             continued_response = executor.continue_run(
                 run_response=paused_run_response,
-                run_context=run_context,
+                run_context=copy(run_context),
             )
 
         # Store executor response for potential chained HITL
@@ -7672,7 +7673,7 @@ class Workflow:
         with running_as_workflow_step(executor, self.id):
             response_stream = executor.continue_run(
                 run_response=paused_run_response,
-                run_context=run_context,
+                run_context=copy(run_context),
                 stream=True,
                 stream_events=True,
                 yield_run_output=True,
@@ -7765,7 +7766,7 @@ class Workflow:
         with running_as_workflow_step(executor, self.id):
             response_stream = executor.acontinue_run(
                 run_response=paused_run_response,
-                run_context=run_context,
+                run_context=copy(run_context),
                 stream=True,
                 stream_events=True,
                 yield_run_output=True,
@@ -7856,7 +7857,7 @@ class Workflow:
         with running_as_workflow_step(executor, self.id):
             continued_response = await executor.acontinue_run(
                 run_response=paused_run_response,
-                run_context=run_context,
+                run_context=copy(run_context),
             )
 
         # Store executor response for potential chained HITL
