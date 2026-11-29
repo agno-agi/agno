@@ -259,10 +259,11 @@ class CompanyTaskTools(Toolkit):
         When the work sends, publishes, pushes or spends, say what it involves and ask the person before
         calling this, unless the executor is a coding agent in a sandbox: its Task waits for the
         person's confirmation, which is the ask. A request gets a new Task, also when an existing Task
-        covers similar work: attach that one as context when it has a result. Only when the person
-        points to an existing Task, start that Task instead of adding another, unless
-        its executor cannot do the work or is not the one the person asked for: then add this one, and
-        tell the person the old Task is unchanged and is cancelled in the Company pages.
+        covers similar work: attach that one as context when the request repeats or builds on it and
+        it has a result. Only when the person points to an existing Task, start that Task instead of
+        adding another, unless its executor cannot do the work or is not the one the person asked for:
+        then add this one and tell the person the old Task is unchanged. While that Task is queued or
+        running, ask the person before adding this one.
 
         Some Tasks are recorded as proposals instead, and the result says so: a Task for an executor
         that pushes code, and every Task after the fifth accepted in one run. Call accept_company_task
@@ -686,12 +687,12 @@ class CompanyTaskTools(Toolkit):
 
             def confirmed(why: str) -> str:
                 """What to do with a message the person confirms: in review, the send-back that pauses for them."""
-                if status == "in_review" and not ended:
+                if status == "in_review":
                     return (
-                        f"Held for the person's confirmation: {why}. Now call review_company_task with outcome "
-                        f"send_back, the message as the reason and reviewed_run_id {answered}, which pauses for "
-                        "their confirmation, then start it with start_company_task. Ask nothing in words: the "
-                        "pause is the ask."
+                        f"Held for the person's confirmation: {why}. Now call review_company_task with task_title "
+                        f"'{title}', outcome send_back, the message as the reason and reviewed_run_id {answered}, "
+                        "which pauses for their confirmation, then start it with start_company_task. Ask nothing "
+                        "in words: the pause is the ask."
                     )
                 return (
                     f"Not sent: {why}, so the person confirms it: retry it unchanged with start_company_task, "
@@ -980,9 +981,11 @@ class CompanyTaskTools(Toolkit):
         plan, list or summarize work is not a request to accept it. Pass every Task the person named in
         one call, so they confirm once. Each Task's Project must be active. Name the executor the person
         named. With none named, pass the executor the Task's proposal suggests, which is the Task's own
-        executor_type and executor_id. When it suggests none, pass agent and miniagent: Mini Agent does
-        the work itself or runs the components the person may run. Tasks that take different executors
-        need one call each. Accepting does not start a Task; use start_company_task when the person asks.
+        executor_type and executor_id. When it suggests none, pass a coding agent for that repository
+        when the work changes files in one, and agent and miniagent for other work: Mini Agent does the
+        work itself or runs the components the person may run. It cannot change a repository or run an
+        agent that works in a sandbox. Tasks that take different executors need one call each.
+        Accepting does not start a Task; use start_company_task when the person asks.
 
         Args:
             tasks: The Tasks to accept, each as {"title": the stored title, "task_id": the id,
@@ -1036,9 +1039,8 @@ class CompanyTaskTools(Toolkit):
                 ]
                 return (
                     "Not done: the call names no executor, and the person confirms the executor. Call again with "
-                    f"the executor the Task suggests, or agent {MINI_AGENT_ID} when it suggests none: "
-                    + "; ".join(suggested)
-                    + "."
+                    f"the executor the Task suggests, or agent {MINI_AGENT_ID} when it suggests none (a coding "
+                    "agent when the work changes files in a repository): " + "; ".join(suggested) + "."
                 )
             # The transition route's decision: the person must be allowed to run the executor themselves.
             caller = _StartCaller.for_authority(getattr(agent_os, "_company_app", None), authority, user_id)

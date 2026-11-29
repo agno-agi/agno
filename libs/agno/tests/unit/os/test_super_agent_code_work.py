@@ -83,9 +83,10 @@ def test_super_agent_is_told_to_report_the_recorded_executor_and_to_recover_with
     said = " ".join(COMPANY_INSTRUCTIONS.split())
     assert "A Task's executor is the one the tool result names, never one written in its brief" in said
     assert (
-        "When a Task is with an executor that cannot do it, or the person asks for another, add a new Task "
-        "for the right executor, which is no duplicate, and say the old Task is unchanged and is cancelled "
-        "in the Company pages."
+        "When a Task is with an executor that cannot do it, or the person asks for another, check it with "
+        "get_company_task_status. While it is queued or running, add no Task: say it is still running and "
+        "that a second Task would do the work twice, and ask. Otherwise add a new Task for the right "
+        "executor, which is no duplicate, and say the old Task is unchanged."
     ) in said
 
 
@@ -96,6 +97,16 @@ def test_add_company_task_describes_the_executor_the_same_way():
     assert "It cannot change a repository or run an agent that works in a sandbox." in described
     assert (
         "start that Task instead of adding another, unless its executor cannot do the work or is not the "
-        "one the person asked for: then add this one, and tell the person the old Task is unchanged and "
-        "is cancelled in the Company pages."
+        "one the person asked for: then add this one and tell the person the old Task is unchanged. While "
+        "that Task is queued or running, ask the person before adding this one."
     ) in described
+
+
+def test_accept_company_task_describes_the_executor_the_same_way():
+    described = " ".join(inspect.getdoc(CompanyTaskTools.aaccept_company_task).split())
+    assert "When it suggests none, pass agent and miniagent" not in described
+    assert (
+        "When it suggests none, pass a coding agent for that repository when the work changes files in "
+        "one, and agent and miniagent for other work"
+    ) in described
+    assert "It cannot change a repository or run an agent that works in a sandbox." in described

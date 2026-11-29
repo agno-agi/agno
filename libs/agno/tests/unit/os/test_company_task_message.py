@@ -551,21 +551,25 @@ def test_an_executor_that_pushes_code_keeps_the_confirmed_path(system, monkeypat
     reply = message(agent_os, context(), task["id"])
     assert reply.startswith("Held for the person's confirmation: agent writer runs in a sandbox"), reply
     # The result names the confirmed step and the run it reviews, so it is taken in the same turn.
-    assert "review_company_task with outcome send_back" in reply
+    assert "review_company_task with task_title 'Draft', outcome send_back" in reply
     assert f"reviewed_run_id {db.get_task(task['id'])['job_id']}" in reply
     assert state(db) == before and jobs(queue) == queued
     assert review(agent_os, context(), task, "send_back", MESSAGE).startswith("Sent 'Draft'")
 
 
-def test_an_executor_that_pushes_code_and_failed_is_not_sent_through_review(system, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("how", ["failed", "cancelled"])
+def test_a_failed_run_of_an_executor_that_pushes_code_takes_the_confirmed_path_too(system, monkeypatch, how):  # noqa: F811
     client, db, agent_os, queue = system
     _, task = records(client)
-    ended(client, db, queue, task["id"], "failed")
+    # A run that failed or was cancelled leaves its Task in review, where a send-back is confirmed.
+    ended(client, db, queue, task["id"], how)
     before, queued = state(db), jobs(queue)
     monkeypatch.setattr("agno.company.sandbox._is_sandboxed", lambda component: True)
     reply = message(agent_os, context(), task["id"])
-    assert reply.startswith("Not sent: agent writer runs in a sandbox") and "review_company_task" not in reply
+    assert reply.startswith("Held for the person's confirmation: agent writer runs in a sandbox"), reply
     assert state(db) == before and jobs(queue) == queued
+    assert review(agent_os, context(), task, "send_back", MESSAGE).startswith("Sent 'Draft'")
+    assert _review_feedback(db.get_task(task["id"])) == MESSAGE
 
 
 # ----------------------------------------------------------------- context sent with the message
@@ -777,9 +781,8 @@ def test_a_task_a_policy_accepted_keeps_the_confirmed_path(system, stage):  # no
     accepted_by_policy(db, task["id"])
     before, queued = state(db), jobs(queue)
     reply = message(agent_os, context(), task["id"])
-    opening = "Held for the person's confirmation" if stage == "review" else "Not sent"
-    assert reply.startswith(f"{opening}: a Routine's policy accepted 'Draft'"), reply
-    assert ("review_company_task" in reply) is (stage == "review")
+    assert reply.startswith("Held for the person's confirmation: a Routine's policy accepted 'Draft'"), reply
+    assert "review_company_task" in reply
     assert state(db) == before and jobs(queue) == queued
     # A person who sent it back themselves has accepted it, and may message it from then on.
     if stage == "review":

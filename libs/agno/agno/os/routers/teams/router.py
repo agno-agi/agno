@@ -101,6 +101,7 @@ from agno.os.utils import (
 )
 from agno.registry import Registry
 from agno.run.agent import RunOutput
+from agno.run.background import turn_from_run_route
 from agno.run.base import RunStatus
 from agno.run.team import RunErrorEvent as TeamRunErrorEvent
 from agno.run.team import TeamRunOutput
@@ -661,6 +662,7 @@ def get_team_router(
             if "metadata" in kwargs:
                 log_warning("Metadata parameter passed in both request state and kwargs, using request state")
             kwargs["metadata"] = metadata
+        turn_from_run_route.set(True)
 
         # No raw message content in logs: user input can carry PII/secrets
         # and belongs in the run record, not the log stream
@@ -1414,6 +1416,7 @@ def get_team_router(
             if "metadata" in kwargs:
                 log_warning("Metadata parameter passed in both request state and kwargs, using request state")
             kwargs["metadata"] = metadata
+        turn_from_run_route.set(True)
 
         # Parse the JSON string manually
         try:
