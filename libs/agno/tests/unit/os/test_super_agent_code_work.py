@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import json
 
 import pytest
 
@@ -49,6 +50,93 @@ def test_catalog_says_which_agents_are_coding_agents_and_for_which_repository(tm
     ]
 
 
+def test_published_and_code_defined_repositories_reach_both_catalogs(tmp_path, monkeypatch):
+    from agno.agents.codex import CodexAgent
+    from agno.registry import Registry
+    from agno.sandbox.docker import DockerSandbox
+
+    sandbox = DockerSandbox("unused", id="shared", network="isolated")
+    reviewer = CodexAgent(
+        id="reviewer",
+        sandbox=sandbox,
+        repository=Repository(URL),
+        sandbox_mode="read-only",
+        approval_policy="never",
+        db=PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:1/ai"),
+    )
+    os, model = build(tmp_path, agents=[reviewer], company=True, registry=Registry(sandboxes=[sandbox]))
+    stored = ClaudeAgent(id="published", sandbox=sandbox, repository=Repository(URL))
+    stored.save(db=os.db)
+    stored.repository = Repository("https://github.com/acme/draft-only")
+    stored.save(db=os.db, stage="draft")
+    os.manager.run("hello")
+    lines = catalog(model.system[0])
+    assert any(f"read-only agent for {URL}, id reviewer" in line for line in lines)
+    assert any(f"coding agent for {URL}, id published" in line for line in lines)
+    runner = os.manager.instructions.runner
+    rows = {row["id"]: row for row in json.loads(runner.list_agents())["agents"]}
+    assert rows["reviewer"]["repository_access"] == "read-only"
+    assert (rows["published"]["repository_access"], rows["published"]["repository_url"]) == ("edit", URL)
+    monkeypatch.setattr("agno.os.manager.manager._CATALOG_LIMIT", 1)
+    os.manager.run("Which agents can run?")
+    assert any("call list_agents" in line for line in catalog(model.system[-1]))
+    assert all("id published" not in line for line in catalog(model.system[-1]))
+    full = json.loads(asyncio.run(runner.alist_agents()))["agents"]
+    assert any(row["id"] == "published" and row["repository_url"] == URL for row in full)
+
+
+@pytest.mark.parametrize(
+    ("settings", "access"),
+    [
+        ({"thread_options": {"sandbox": "read-only"}}, "read-only"),
+        ({"thread_options": {"sandbox": "workspace-write"}, "turn_options": {"sandbox": "read-only"}}, "read-only"),
+        ({"sandbox_mode": "workspace-write", "turn_options": {"sandbox": "read-only"}}, "edit"),
+    ],
+)
+def test_codex_sandbox_options_reach_both_catalogs(tmp_path, settings, access):
+    from agno.agents.codex import CodexAgent
+    from agno.registry import Registry
+    from agno.sandbox.docker import DockerSandbox
+
+    sandbox = DockerSandbox("unused", id="shared", network="isolated")
+    agent = CodexAgent(
+        id="registered",
+        sandbox=sandbox,
+        repository=Repository(URL),
+        db=PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:1/ai"),
+        **settings,
+    )
+    os, model = build(tmp_path, agents=[agent], company=True, registry=Registry(sandboxes=[sandbox]))
+    CodexAgent(id="published", sandbox=sandbox, repository=Repository(URL), **settings).save(db=os.db)
+    os.manager.run("hello")
+    lines = catalog(model.system[0])
+    rows = {row["id"]: row for row in json.loads(os.manager.instructions.runner.list_agents())["agents"]}
+    label = "read-only agent" if access == "read-only" else "coding agent"
+    for agent_id in ("registered", "published"):
+        assert rows[agent_id]["repository_access"] == access
+        assert any(f"{label} for {URL}, id {agent_id}" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("settings", "access"),
+    [
+        ({"tools": ["Read", "Grep"]}, "read-only"),
+        ({"permission_mode": "plan"}, "read-only"),
+        ({"allowed_tools": ["Read"]}, "edit"),
+    ],
+)
+def test_claude_repository_access_uses_tool_availability_and_permission_mode(tmp_path, settings, access):
+    from agno.registry import Registry
+    from agno.sandbox.docker import DockerSandbox
+
+    sandbox = DockerSandbox("unused", id="shared", network="isolated")
+    os, model = build(tmp_path, company=True, registry=Registry(sandboxes=[sandbox]))
+    ClaudeAgent(id="published", sandbox=sandbox, repository=Repository(URL), **settings).save(db=os.db)
+    os.manager.run("hello")
+    role = "coding agent" if access == "edit" else "read-only agent"
+    assert any(f"{role} for {URL}, id published" in line for line in catalog(model.system[0]))
+
+
 def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
     said = " ".join(COMPANY_INSTRUCTIONS.split())
     # The executor the person names still wins.
@@ -57,8 +145,7 @@ def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
     assert (
         "When they named none, work that changes files in a repository (code, docs or configuration kept "
         "there, a pull request) goes to a component that can change it: a coding agent for that repository "
-        'in "Components you can run", else one whose description says it works on it. Name it as the '
-        "executor and say which in a phrase."
+        'in "Components you can run", else one whose description says it can edit it.'
     ) in said
     assert (
         "Mini Agent cannot change a repository or run a coding agent listed for one: with none named and "
@@ -67,23 +154,18 @@ def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
     assert "Other work with none named takes no executor." in said
 
 
-def test_super_agent_is_told_to_report_the_recorded_executor_and_to_recover_with_a_new_task():
-    said = " ".join(COMPANY_INSTRUCTIONS.split())
-    assert "A Task's executor is the one the tool result names, never one written in its brief" in said
-    assert (
-        "When a Task is with an executor that cannot do it, or the person asks for another, add a new Task "
-        "for the right executor, which is no duplicate, and say the old Task is unchanged and is cancelled "
-        "in the Company pages."
-    ) in said
+def test_worker_changes_use_the_existing_task():
+    instructions = " ".join(COMPANY_INSTRUCTIONS.split())
+    add_help = " ".join(inspect.getdoc(CompanyTaskTools.aadd_company_task).split())
+    assert "A Task's executor is the one the tool result names" in instructions
+    for text in (instructions, add_help):
+        assert "Never add a second Task to change workers." in text
+        assert "that Task in the Company pages" in text
 
 
-def test_add_company_task_describes_the_executor_the_same_way():
-    described = " ".join(inspect.getdoc(CompanyTaskTools.aadd_company_task).split())
-    assert "only when the person named a component" not in described
-    assert "or a coding agent for work that changes files in a repository" in described
-    assert "It cannot change a repository or run an agent that works in a sandbox." in described
-    assert (
-        "start that Task instead of adding another, unless its executor cannot do the work or is not the "
-        "one the person asked for: then add this one, and tell the person the old Task is unchanged and "
-        "is cancelled in the Company pages."
-    ) in described
+def test_accept_and_add_describe_repository_work_consistently():
+    add_help = " ".join(inspect.getdoc(CompanyTaskTools.aadd_company_task).split())
+    accept_help = " ".join(inspect.getdoc(CompanyTaskTools.aaccept_company_task).split())
+    assert "or a coding agent for work that changes files in a repository" in add_help
+    assert "choose a coding agent that can edit the repository" in accept_help
+    assert "leave the Task in Backlog" in accept_help

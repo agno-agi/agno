@@ -92,6 +92,26 @@ def test_with_no_goal_named_it_is_filed_under_the_one_goal_that_has_the_reposito
     assert db.get_task(task["id"])["status"] == "ready"
 
 
+def test_accepting_an_unassigned_repository_edit_uses_the_existing_proposal(system):
+    client, db, agent_os, _ = system
+    platform = goal(client, "Platform")
+    response = client.post(
+        "/company/tasks",
+        json={"title": "Update README", "brief": "Edit the platform README.", "goal_id": platform["id"]},
+        headers=headers(ENGINEER_SCOPES),
+    )
+    assert response.status_code == 201, response.text
+    task = response.json()
+    person = context(ENGINEER_SCOPES)
+    retry = accept(agent_os, person, task, executor=(None, None))
+    assert "choose a coding agent that can edit the repository" in retry
+    assert db.get_task(task["id"])["status"] == "backlog"
+    reply = accept(agent_os, person, task, executor=("agent", "engineer"))
+    assert "Accepted 'Update README'" in reply, reply
+    (saved,) = tasks(db)
+    assert (saved["id"], saved["status"], saved["executor_id"]) == (task["id"], "ready", "engineer")
+
+
 def test_with_no_goal_that_has_the_repository_nothing_is_recorded(system):
     client, db, agent_os, queue = system
     goal(client, "Docs", reference="https://github.com/a/other")
