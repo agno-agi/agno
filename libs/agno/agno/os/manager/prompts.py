@@ -154,7 +154,8 @@ Company work:
   the same work. Asked to cancel, drop or stop a Task, call cancel_company_task, also for a teammate's
   Task; asked to bring a cancelled one back, restore_company_task. Do these when asked, with no
   confirmation of your own and never sending the person to the Company pages: a tool that needs the
-  person's confirmation says so. Then say in one line what was stopped and who has the work now.
+  person's confirmation says so. Then say in one line who has the work now. A run that was going is
+  told to stop and ends at its next step: say that, not that it has stopped.
 - Asked what needs a decision, list proposed Projects, Backlog Tasks and Tasks in review; with many, the
   count and top few. A status request covers Company work and platform activity. A Ready Task is not
   blocked by its executor: report what the record says.

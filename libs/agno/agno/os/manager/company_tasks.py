@@ -5,7 +5,7 @@ Work a person asks for in chat is created accepted, with that person recorded as
 the ask is the acceptance. A message to a Task that has run returns it to Ready and starts its next
 attempt in one step, on the same ground. Starting reuses the Company start route's checks, duplicate
 handling and queue path, under the calling user's own authority. A person's request also gives a Task
-to another executor, cancels it, or brings a cancelled one back, stopping the run that is going first:
+to another executor, cancels it, or brings a cancelled one back, telling the run that is going to stop first:
 none of these pauses, and each records that person on the Task's history. A change to an executor that
 pushes code, or of a Task a Routine's policy accepted, pauses first. The decision tools approve a Project,
 accept Tasks and review a finished one. Each decision pauses the run until the chatting person
@@ -62,6 +62,9 @@ def _same_version(given: Any, record: Dict[str, Any]) -> bool:
 
 # What a model writes in an optional argument it means to leave empty, without its punctuation.
 _NOTHING = {"", "none", "null", "omitplaceholder"}
+# How a tool result words a run it asked to stop. The run ends at its executor's next step, which can be
+# a minute later; the change to the Task does not wait for it.
+_TOLD_TO_STOP = "was told to stop and ends at its next step."
 
 
 def _named(value: Any) -> Optional[str]:
@@ -774,7 +777,7 @@ class CompanyTaskTools(Toolkit):
             task_id: The Task to give to another executor.
             executor_type: agent, team or workflow.
             executor_id: ID of the component that takes the Task.
-            reason: The person's reason or instruction for the new executor, in their words; null when they gave none.
+            reason: Why the person changed the executor, in their words; null when they gave no reason.
         """
         return "Giving a Task to another executor needs an asynchronous run. Change it from AgentOS instead."
 
@@ -791,24 +794,25 @@ class CompanyTaskTools(Toolkit):
 
         Call this when the person asks for a Task to go to someone else, or when its executor cannot
         do the work and the person asks for it to be done properly. Anyone here may do this to any
-        Task, also one a teammate added. A run that is going is stopped first. A Task that was
+        Task, also one a teammate added. A run that is going is told to stop first. A Task that was
         started, running or finished and in review, starts again at once with the new executor,
-        from the brief and the person's reason: nothing of the earlier executor's conversation,
-        files or result is passed on, and its attempts stay on the Task's history. A Task that was
-        accepted and not started
-        stays not started. A proposal stays a proposal that suggests the new executor, also one
+        from the brief alone: nothing of the earlier executor's conversation, files or result is
+        passed on, and nothing of what the person said about the change. Its attempts stay on the
+        Task's history. A Task that was accepted and not started stays not started.
+        A proposal stays a proposal that suggests the new executor, also one
         that was cancelled: it comes back as a proposal. A Done Task
         is not reopened. When the result says the person must confirm, call
-        confirm_reassign_company_task as it says. Say in one line what was stopped and who has the
-        work now.
+        confirm_reassign_company_task as it says. Say in one line who has the work now, and of a
+        run that was going what the result says: told to stop, ending at its next step.
 
         Args:
             task_id: The Task to give to another executor.
             executor_type: agent, team or workflow.
             executor_id: ID of the component that takes the Task.
-            reason: What the person said about why, or what the new executor should do differently,
-                in their words. It is recorded and given to the new executor as the person's
-                instruction. Null when they gave none: write no reason of your own.
+            reason: Why the person changed the executor, in their words, when they said why. It is
+                a note on the Task's history for people to read; the new executor is never given
+                it. Null when they gave no reason: the request to change the executor is not one,
+                and you write none of your own.
         """
         from agno.company.routines import _manager_call
         from agno.db.schemas.tasks import _cancelled_proposal
@@ -848,16 +852,9 @@ class CompanyTaskTools(Toolkit):
                 if changed is None:
                     return f"Not done: {named} changed while its executor was being changed. Read it again."
                 link_task(_agno_run_context, changed, add=False)
-                kept = ""
-                if (_named(reason) or "").strip():
-                    # A proposal has no acceptance to carry a reason. Its executor is given its brief.
-                    kept = (
-                        " The person's reason is not recorded: a proposal's instructions are its brief. "
-                        "Add what they said to the brief with edit_company_task now, so its executor is given it."
-                    )
                 return (
                     f"{named} is a proposal{back}, and it now suggests {kind} {name}. It is not accepted: call "
-                    f"accept_company_task with that executor when the person asks for it to be accepted or done.{kept}"
+                    "accept_company_task with that executor when the person asks for it to be accepted or done."
                 )
             return await self._give(
                 agent_os, authority, user_id, _agno_run_context, value, kind, name, reason=_named(reason)
@@ -885,7 +882,7 @@ class CompanyTaskTools(Toolkit):
             stops_run_id: The Task's run that is going and is stopped; null when none is going.
             updated_at: The Task's updated_at as the person saw it; null when it has none.
             task_id: The Task.
-            reason: The person's reason or instruction for the new executor, in their words; null when they gave none.
+            reason: Why the person changed the executor, in their words; null when they gave no reason.
         """
         return "Giving a Task to another executor needs an asynchronous run. Change it from AgentOS instead."
 
@@ -906,7 +903,7 @@ class CompanyTaskTools(Toolkit):
 
         Call this only when reassign_company_task or restore_company_task answered that the person
         must confirm, with the values that answer gave. Nothing is stopped or changed before they
-        confirm. Then it does what reassign_company_task does: the run named is stopped, the Task
+        confirm. Then it does what reassign_company_task does: the run named is told to stop, the Task
         goes to the executor, its earlier result is set aside with its earlier attempts, and a Task
         that was started starts again with the new executor.
 
@@ -921,8 +918,8 @@ class CompanyTaskTools(Toolkit):
                 that was started, finished, cancelled or changed after that is not changed here:
                 show it again first.
             task_id: The Task.
-            reason: What the person said about why, or what the new executor should do differently,
-                in their words; null when they gave none. The new executor is given it.
+            reason: Why the person changed the executor, in their words; null when they gave no
+                reason. A note on the Task's history; the new executor is not given it.
         """
         from agno.db.schemas.tasks import _cancelled_proposal
         from agno.os.routers.company.runs import _TaskStarter
@@ -994,8 +991,8 @@ class CompanyTaskTools(Toolkit):
 
         Call this when the person asks to cancel, drop or stop a Task. Anyone here may cancel any
         Task, also one a teammate added. A cancelled Task can be brought back with
-        restore_company_task. A Done Task is not cancelled. Say in one line what was cancelled and
-        what was stopped.
+        restore_company_task. A Done Task is not cancelled. Say in one line what was cancelled, and
+        of a run that was going what the result says: told to stop, ending at its next step.
 
         Args:
             task_id: The Task to cancel.
@@ -1027,11 +1024,11 @@ class CompanyTaskTools(Toolkit):
                 accepted_by=user_id,
             )
             if record is None:
-                held = f" Its run {stopped} was stopped." if stopped else ""
+                held = f" Its run {stopped} {_TOLD_TO_STOP}" if stopped else ""
                 return f"Not done: {named} changed while it was being cancelled.{held} Read it again."
             link_task(_agno_run_context, record, add=False, stopped=stopped)
             with_whom = f" with {value['executor_type']} {value['executor_id']}" if value.get("executor_id") else ""
-            run = f" Its run {stopped}{with_whom} was stopped." if stopped else ""
+            run = f" Its run {stopped}{with_whom} {_TOLD_TO_STOP}" if stopped else ""
             return f"Cancelled {named}.{run} It can be brought back with restore_company_task."
 
         return await self._decide(call)
@@ -1178,7 +1175,7 @@ class CompanyTaskTools(Toolkit):
         run is stopped, the Task is accepted for the executor in one write, and a Task that was
         started is started again. confirmed says the person confirmed this Task and executor: an
         executor that pushes code, and a Task a Routine's policy accepted, wait for that. reason is
-        what the person said about the change: it is recorded and given to the new executor.
+        why the person changed the executor: a note on the Task's history, never given to the executor.
         """
         from agno.company.execution import _project_run_block
         from agno.company.sandbox import _is_sandboxed
@@ -1200,7 +1197,7 @@ class CompanyTaskTools(Toolkit):
         stated = (reason or "").strip()
         changing = held is not None and held != (kind, name)
         # A Task brought back for the executor it had records that. A Task given to another executor
-        # records the person's reason, which that executor is given, or the note.
+        # records the person's reason, or the note when they gave none.
         recorded = "Brought back in chat" if status == "cancelled" and not changing else stated or TASK_GIVEN_NOTE
         starter = _TaskStarter(agent_os)
         app = getattr(agent_os, "_company_app", None)
@@ -1255,7 +1252,7 @@ class CompanyTaskTools(Toolkit):
             **executor,
         )
         if record is None:
-            held_run = f" Its run {stopped} was stopped." if stopped else ""
+            held_run = f" Its run {stopped} {_TOLD_TO_STOP}" if stopped else ""
             return f"Not done: {named} changed while it was being given to {kind} {name}.{held_run} Read it again."
         link_task(run_context, record, stopped=stopped)
         if status == "cancelled":
@@ -1263,9 +1260,7 @@ class CompanyTaskTools(Toolkit):
         else:
             said = f"Gave {named} to {kind} {name}. It was with {was}."
         if stopped:
-            said += f" The run {stopped} of {was} was stopped."
-        if stated and changing:
-            said += f" {kind} {name} is given the person's reason."
+            said += f" The run {stopped} of {was} {_TOLD_TO_STOP}"
         if not started:
             return f"{said} It is Ready and not started."
         if app is None:

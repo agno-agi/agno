@@ -665,23 +665,14 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
                 "State what you checked and how. If a person must decide before you can continue, "
                 "end with your recommendation and the one question they need to answer."
                 + (
-                    ""
-                    if not feedback
-                    else " This Task was with another executor before: act on review_feedback, the "
-                    "person's instruction to you."
-                    if _given_by_a_person(task)
-                    else " This continues the same Task: act on review_feedback, a person's reply to "
+                    " This continues the same Task: act on review_feedback, a person's reply to "
                     + ("previous_result." if "previous_result" in payload else "its last attempt.")
+                    if feedback
+                    else ""
                 )
             ),
         }
     return json.dumps(payload, ensure_ascii=False)
-
-
-def _given_by_a_person(task: Dict[str, Any]) -> bool:
-    """Whether the Task's latest acceptance gave it to another executor than the one it was with."""
-    acceptances = [entry for entry in task.get("transitions") or [] if entry.get("target") == "ready"]
-    return bool(acceptances and acceptances[-1].get("worker_changed"))
 
 
 def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
@@ -695,27 +686,19 @@ def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
     or was cancelled also moves the Task to review, with ended_run on that entry: it acted on no reply,
     so the replies are kept for the next attempt.
 
-    A change of executor ends the earlier replies: they answered another executor's results. The
-    reason a person gave for the change is their instruction to the new executor, so it starts the
-    replies again, whichever accepted stage the Task was in, and also when a cancelled Task is
-    brought back for another executor. The note recorded when they gave none is not a reply.
+    A change of executor starts the work again from the brief. The replies before it answered
+    another executor's results, and the reason recorded with the change says why the work changed
+    hands: it is a note for people who read the Task's history, never an instruction to the new
+    executor.
     """
-    from agno.db.schemas.tasks import TASK_GIVEN_NOTE
-
     replies: List[str] = []
     for entry in task.get("transitions") or []:
         origin, target = entry.get("from"), entry.get("target")
-        changed = bool(entry.get("worker_changed"))
-        if target == "backlog" or changed or (target == "in_review" and not entry.get("ended_run")):
+        if target == "backlog" or entry.get("worker_changed") or (target == "in_review" and not entry.get("ended_run")):
             replies = []
-        if target != "ready" or not entry.get("reason"):
-            continue
-        if changed:
-            given = origin in ("ready", "in_progress", "in_review", "cancelled")
-            if given and entry["reason"] != TASK_GIVEN_NOTE:
+        elif target == "ready" and (origin == "in_review" or (origin == "in_progress" and entry.get("ended_run"))):
+            if entry.get("reason"):
                 replies.append(entry["reason"])
-        elif origin == "in_review" or (origin == "in_progress" and entry.get("ended_run")):
-            replies.append(entry["reason"])
     return "\n\n".join(replies) or None
 
 
