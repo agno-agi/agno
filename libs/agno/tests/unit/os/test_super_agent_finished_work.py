@@ -3,6 +3,7 @@ changes nothing."""
 
 import asyncio
 import json
+import os
 import time
 
 import pytest
@@ -777,6 +778,7 @@ REFUSED = {
     "start_company_task",
     "message_company_task",
     "reassign_company_task",
+    "confirm_reassign_company_task",
     "cancel_company_task",
     "restore_company_task",
     "approve_company_project",
@@ -2018,3 +2020,29 @@ def test_the_guard_is_linked_works_own_check():
     unlisted = ScriptedModel()
     unlisted.unlisted = True
     assert linked_work._delivers(unlisted) is False
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Requires POSIX process locks")
+def test_finished_work_is_reported_after_a_foreground_worker_exits(system, tmp_path):
+    import multiprocessing
+
+    from tests.unit.os.test_super_agent_interrupted_turn import _hold_worker_turn
+
+    async def steps():
+        run_id = await system.start()
+        ctx = multiprocessing.get_context("spawn")
+        entered, finish = ctx.Event(), ctx.Event()
+        worker_tmp = tmp_path / "worker-tmp"
+        worker_tmp.mkdir()
+        worker = ctx.Process(target=_hold_worker_turn, args=(system.db.db_file, entered, finish, None, worker_tmp))
+        worker.start()
+        try:
+            assert await asyncio.to_thread(entered.wait, 30)
+        finally:
+            worker.kill()
+            worker.join(10)
+        await system.finish()
+        assert system.row(run_id)["status"] == "COMPLETED"
+        assert len(system.reports_stored()) == 1
+
+    scenario(steps)

@@ -474,6 +474,7 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
         "run_workflow",
         "start_background_run",
         "check_background_run",
+        "stop_background_run",
     }
     assert isinstance(agentos, AgentOSTools) and set(agentos.functions) == {"get_run_activity", "list_schedules"}
     assert set(schedule_control.functions) == {"pause_schedule", "resume_schedule", "delete_schedule"}
@@ -496,6 +497,10 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
             "move_company_task",
             "start_company_task",
             "message_company_task",
+            "reassign_company_task",
+            "confirm_reassign_company_task",
+            "cancel_company_task",
+            "restore_company_task",
             "get_company_task_status",
             "approve_company_project",
             "accept_company_task",
@@ -2478,8 +2483,10 @@ def test_super_agent_is_told_to_read_the_company_rules_before_it_records_or_appr
     assert "applies when the person names none: the executor the person names does the work" in rule
     assert "say so once and ask, then do what the person says, and never reroute or split the work yourself" in rule
     # A rule that names an approver or reviewer is said, and does not hold the step.
-    assert "at that step, do what the person here asked and say once that the rule asks for that approval or" in rule
-    assert "Never add it to a Task's brief, or to a reply about adding or starting work." in rule
+    # It is said when the step it names is at hand, which for work that sends is before the send.
+    assert "speaks at the step it names, such as sending, publishing, completing or approving" in rule
+    assert "when the person asks for that step, or the work asked for takes it, do what the person here asked" in rule
+    assert "Never add it to a Task's brief, or say it for work that does not take that step yet." in rule
     assert "hold that step" not in rule and "only from the person the rule names" not in rule
     # Work that leaves no record does not pay for the read.
     assert "An answer, draft or summary that leaves no record needs no read." in rule
@@ -2500,19 +2507,33 @@ def test_super_agent_asks_before_work_that_pushes_whatever_starts_it():
 
 @pytest.mark.parametrize("reports", [True, False])
 def test_super_agent_says_work_will_be_reported_only_where_reports_are_on(db, reports):
-    from agno.os.manager.prompts import FINISHED_WORK_REPORTS_INSTRUCTIONS, MANAGER_INSTRUCTIONS
+    from agno.os.manager.prompts import (
+        COMPANY_INSTRUCTIONS,
+        FINISHED_WORK_ON_ASKING_INSTRUCTIONS,
+        FINISHED_WORK_REPORTS_INSTRUCTIONS,
+        MANAGER_INSTRUCTIONS,
+    )
 
     os = AgentOS(db=db, manager=OSManager(model=OfflineModel(), report_finished_work=reports), telemetry=False)
     assert (FINISHED_WORK_REPORTS_INSTRUCTIONS in os.manager.instructions.base) is reports
+    assert FINISHED_WORK_ON_ASKING_INSTRUCTIONS in os.manager.instructions.base
     told = " ".join(FINISHED_WORK_REPORTS_INSTRUCTIONS.split())
     assert "When the person asks to be told, say only that it will be reported here." in told
-    said = " ".join(MANAGER_INSTRUCTIONS.split())
-    # What it cannot do is said beside what it can: a Routine works on a schedule and messages nobody.
-    assert "You cannot act later" not in said and "Never say you cannot do something you do." in said
-    assert (
-        "offer a Routine, and say in the same sentence that it does the work on a schedule and messages nobody" in said
+    assert "say only that its result will be here when they next ask" in " ".join(
+        FINISHED_WORK_ON_ASKING_INSTRUCTIONS.split()
     )
-    assert "or to message a person once at a later time, say plainly that you cannot" in said
+    said = " ".join(MANAGER_INSTRUCTIONS.split())
+    assert "You cannot act later" not in said and "Never say you cannot do something you do." in said
+    assert "or to message or remind a person later, say plainly that you cannot" in said
+    # A Routine exists only with Company, so it is offered only there.
+    assert "offer a Routine" not in said
+    company = " ".join(COMPANY_INSTRUCTIONS.split())
+    # The offer answers a request to remind or notify. Asked to set up a recurring job, it creates one.
+    assert "A recurring Goal job is a Routine, which you create. Asked instead to remind or notify people" in company
+    assert (
+        "offer a Routine, and say in the same sentence that it does the work on a schedule and messages nobody"
+        in company
+    )
 
 
 def test_super_agent_builds_a_named_component_without_asking_again():

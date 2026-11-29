@@ -8,20 +8,21 @@ never run again here: it may have started work.
 """
 
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agno.db.base import AsyncBaseDb
 from agno.db.schemas.scheduler import FINISHED_WORK_REPORT_METADATA_KEY
 from agno.os.manager.linked_work import _entries
-from agno.run._checkpoint_owner import checkpoint_owner, checkpoint_owner_exited
+from agno.run._checkpoint_owner import (
+    INTERRUPTED_REPLY as INTERRUPTED_REPLY,
+)
+from agno.run._checkpoint_owner import (
+    acheckpoint_owner_exited,
+    checkpoint_owner_exited,
+)
 from agno.run.authorization import in_finished_work_report
 from agno.run.base import RunStatus
 from agno.utils.log import log_warning
-
-# The stored reply of a cut turn. It is also how a later turn recognizes one already stored as failed.
-INTERRUPTED_REPLY = (
-    "This message was not answered: the server stopped or restarted while Super Agent was working on it."
-)
 
 # Cut turns named in one note, newest first. Older ones are stored as failed and not named.
 _NAMED = 3
@@ -49,15 +50,11 @@ def _is_report(run: Any) -> bool:
     return (_input_text(run) or "").startswith(FINISHED_WORK_LABEL)
 
 
-def _cut_turns(session: Any, run_context: Any, team_id: Any, active: Set[str]) -> List[Tuple[Any, bool]]:
-    """The person's turns at the end of the conversation that were cut, newest first, each with
-    whether it is still stored as running.
-
-    Only classify a foreground run when its recorded worker has exited. An absent registry
-    entry alone can also mean the run belongs to another API worker.
-    """
+def _cut_turns(session: Any, run_context: Any, team_id: Any) -> List[Tuple[Any, bool]]:
+    """Find candidate turns, newest first. Running candidates still need an owner check."""
     current = getattr(run_context, "run_id", None)
     found: List[Tuple[Any, bool]] = []
+    include_reported = True
     for run in reversed(getattr(session, "runs", None) or []):
         if getattr(run, "parent_run_id", None) is not None or getattr(run, "team_id", None) != team_id:
             continue
@@ -68,15 +65,17 @@ def _cut_turns(session: Any, run_context: Any, team_id: Any, active: Set[str]) -
             if (
                 status == "RUNNING"
                 and getattr(run, "queue_attempt", None) is None
-                and run.run_id not in active
-                and checkpoint_owner_exited(getattr(run, "checkpoint_owner", None))
+                and getattr(run, "checkpoint_owner", None)
             ):
                 found.append((run, True))
             continue
         if status == "ERROR" and getattr(run, "content", None) == INTERRUPTED_REPLY:
-            found.append((run, False))
+            if include_reported:
+                found.append((run, False))
             continue
-        break
+        # A later answer acknowledges earlier notices. An older run can still die after that answer.
+        if status == "COMPLETED":
+            include_reported = False
     return found
 
 
@@ -85,12 +84,12 @@ def _one_line(text: str) -> str:
     return cleaned if len(cleaned) <= _INPUT_LENGTH else cleaned[: _INPUT_LENGTH - 3] + "..."
 
 
-def _started(run_context: Any, run_id: Any) -> List[str]:
+def _started(run: Any) -> List[str]:
     """The Tasks and background runs a tool of that turn returned a result for: the turn added,
     started, acted on or only read each one. The state does not record which."""
     named = []
-    for entry in _entries(run_context):
-        if entry.get("receipt_in") != run_id:
+    for entry in _entries(run):
+        if entry.get("receipt_in") != run.run_id:
             continue
         if entry.get("kind") == "task":
             named.append(f"Task {entry['id']}")
@@ -100,7 +99,7 @@ def _started(run_context: Any, run_id: Any) -> List[str]:
     return named
 
 
-def _note(run_context: Any, runs: List[Any]) -> Optional[str]:
+def _note(runs: List[Any]) -> Optional[str]:
     lines = []
     for run in runs[:_NAMED]:
         text = _input_text(run)
@@ -111,7 +110,7 @@ def _note(run_context: Any, runs: List[Any]) -> Optional[str]:
             if isinstance(at, (int, float)) and not isinstance(at, bool)
             else ""
         )
-        started = _started(run_context, run.run_id)
+        started = _started(run)
         work = (
             "Recorded as added, started or read by it before it was cut: "
             + "; ".join(started)
@@ -142,13 +141,6 @@ class InterruptedTurns:
     def __init__(self, team: Callable[[], Any]):
         self.team = team
 
-    def _find(self, run_context: Any, session: Any, active: Set[str]) -> List[Tuple[Any, bool]]:
-        # Nobody is present in a finished-work report: the person's next message is told.
-        if session is None or in_finished_work_report(run_context):
-            return []
-        run_context._checkpoint_owner = checkpoint_owner()
-        return _cut_turns(session, run_context, getattr(self.team(), "id", None), active)
-
     @staticmethod
     def _end(run: Any) -> None:
         run.checkpoint_owner = None
@@ -171,41 +163,49 @@ class InterruptedTurns:
 
     def read(self, run_context: Any, session: Any = None) -> Optional[str]:
         try:
-            from agno.run.cancel import get_active_runs
-
-            found = self._find(run_context, session, set(get_active_runs()))
-            db = self.team().db
+            if session is None or in_finished_work_report(run_context):
+                return None
+            team = self.team()
+            db = team.db
             update = getattr(db, "update_run_if_matches", None)
+            if not callable(update):
+                return None
+            found = _cut_turns(session, run_context, team.id)
             cut = []
             for run, running in found:
                 if running:
-                    if isinstance(db, AsyncBaseDb) or not callable(update) or not update(**self._update(session, run)):
+                    if not checkpoint_owner_exited(run.checkpoint_owner, db):
+                        continue
+                    if isinstance(db, AsyncBaseDb) or not update(**self._update(session, run)):
                         continue
                     self._end(run)
                 cut.append(run)
-            return _note(run_context, cut)
+            return _note(cut)
         except Exception as exc:
             log_warning(f"Could not read the turns a restart cut in this conversation: {exc}")
             return None
 
     async def aread(self, run_context: Any, session: Any = None) -> Optional[str]:
         try:
-            from agno.run.cancel import aget_active_runs
-
-            found = self._find(run_context, session, set(await aget_active_runs()))
-            db = self.team().db
+            if session is None or in_finished_work_report(run_context):
+                return None
+            team = self.team()
+            db = team.db
             update = getattr(db, "update_run_if_matches", None)
+            if not callable(update):
+                return None
+            found = _cut_turns(session, run_context, team.id)
             cut = []
             for run, running in found:
                 if running:
-                    if not callable(update):
+                    if not await acheckpoint_owner_exited(run.checkpoint_owner, db):
                         continue
                     result = update(**self._update(session, run))
                     if not (await result if isinstance(db, AsyncBaseDb) else result):
                         continue
                     self._end(run)
                 cut.append(run)
-            return _note(run_context, cut)
+            return _note(cut)
         except Exception as exc:
             log_warning(f"Could not read the turns a restart cut in this conversation: {exc}")
             return None

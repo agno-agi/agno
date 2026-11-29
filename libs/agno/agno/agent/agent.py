@@ -1742,7 +1742,10 @@ class Agent:
         yield_run_output: bool = False,
         **kwargs,
     ) -> Union[RunOutput, Iterator[Union[RunOutputEvent, RunOutput]]]:
-        return _run.continue_run_dispatch(
+        from functools import partial
+
+        dispatch = partial(
+            _run.continue_run_dispatch,
             self,
             run_response=run_response,
             run_id=run_id,
@@ -1765,6 +1768,15 @@ class Agent:
             yield_run_output=yield_run_output,
             **kwargs,
         )
+        if self.checkpoint == "tool-batch" and (stream if stream is not None else self.stream):
+
+            def resume_stream() -> Iterator[Union[RunOutputEvent, RunOutput]]:
+                result = dispatch(stream=True)
+                assert not isinstance(result, RunOutput)
+                yield from result
+
+            return resume_stream()
+        return dispatch()
 
     @overload
     def acontinue_run(

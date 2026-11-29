@@ -7,6 +7,7 @@ from importlib.metadata import version
 from threading import RLock
 from typing import (
     Any,
+    Awaitable,
     Callable,
     Dict,
     List,
@@ -17,6 +18,7 @@ from typing import (
     Tuple,
     Type,
     TypeVar,
+    Union,
     get_args,
     get_origin,
     get_type_hints,
@@ -1188,6 +1190,7 @@ RUNTIME_ONLY_FIELDS = (
     "skip_entrypoint_processing",
     "show_result",
     "stop_after_tool_call",
+    "prepare_confirmation",
     "pre_hook",
     "post_hook",
     "tool_hooks",
@@ -1321,6 +1324,11 @@ class Function(BaseModel):
 
     # If True, the function will require confirmation before execution
     requires_confirmation: Optional[bool] = None
+
+    # Resolve the arguments shown for confirmation before pausing. A string refuses the call.
+    prepare_confirmation: Optional[
+        Callable[[Dict[str, Any], Optional[RunContext]], Awaitable[Union[Dict[str, Any], str]]]
+    ] = Field(default=None, exclude=True, repr=False)
 
     # If True, the function will require user input before execution
     requires_user_input: Optional[bool] = None

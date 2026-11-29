@@ -47,6 +47,8 @@ from agno.models.fallback import acall_model_with_fallback, call_model_with_fall
 from agno.models.message import Message
 from agno.models.response import ModelResponse
 from agno.run import CancellationStage, RunContext, RunStatus
+from agno.run._checkpoint_claim import CheckpointClaim, aclaim_checkpoint, checkpoint_source_for, claim_checkpoint
+from agno.run._checkpoint_owner import prepare_checkpoint_owner
 from agno.run.agent import (
     RunCancelledEvent,
     RunCompletedEvent,
@@ -424,6 +426,7 @@ def _run(
     try:
         # Set up retry logic
         num_attempts = agent.retries + 1
+        initial_checkpoint_written = False
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -517,8 +520,10 @@ def _run(
                     tools=_tools,
                     **kwargs,
                 )
-                if attempt == 0:
-                    checkpoint_run(agent, run_response, agent_session, run_context, initial_messages=run_messages)
+                if not initial_checkpoint_written:
+                    initial_checkpoint_written = checkpoint_run(
+                        agent, run_response, agent_session, run_context, initial_messages=run_messages
+                    )
                 if len(run_messages.messages) == 0:
                     log_error("No messages to be sent to the model.")
 
@@ -834,6 +839,7 @@ def _run_stream(
     try:
         # Set up retry logic
         num_attempts = agent.retries + 1
+        initial_checkpoint_written = False
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -928,8 +934,10 @@ def _run_stream(
                     tools=_tools,
                     **kwargs,
                 )
-                if attempt == 0:
-                    checkpoint_run(agent, run_response, agent_session, run_context, initial_messages=run_messages)
+                if not initial_checkpoint_written:
+                    initial_checkpoint_written = checkpoint_run(
+                        agent, run_response, agent_session, run_context, initial_messages=run_messages
+                    )
                 if len(run_messages.messages) == 0:
                     log_error("No messages to be sent to the model.")
 
@@ -1247,7 +1255,11 @@ def _run_stream(
                     )
                 yield run_error
                 break
-            except KeyboardInterrupt:
+            except (KeyboardInterrupt, GeneratorExit) as exc:
+                if isinstance(exc, GeneratorExit) and (
+                    agent.checkpoint != "tool-batch" or run_response.status != RunStatus.running
+                ):
+                    raise
                 run_response = _handle_run_cancellation(run_response, KeyboardInterrupt(), run_messages)
                 cancelled_event, completed_event = _build_cancel_terminal_events(
                     agent,
@@ -1266,6 +1278,8 @@ def _run_stream(
                         )
                 except Exception as store_err:
                     log_warning(f"Failed to persist cancelled run: {store_err}")
+                if isinstance(exc, GeneratorExit):
+                    raise
                 yield cancelled_event  # type: ignore
                 yield completed_event  # type: ignore
                 if yield_run_output:
@@ -1573,6 +1587,7 @@ async def _arun(
 
     # Set up retry logic
     num_attempts = agent.retries + 1
+    initial_checkpoint_written = False
 
     try:
         for attempt in range(num_attempts):
@@ -1672,8 +1687,8 @@ async def _arun(
                     tools=_tools,
                     **kwargs,
                 )
-                if attempt == 0:
-                    await acheckpoint_run(
+                if not initial_checkpoint_written:
+                    initial_checkpoint_written = await acheckpoint_run(
                         agent, run_response, agent_session, run_context, initial_messages=run_messages
                     )
                 if len(run_messages.messages) == 0:
@@ -2185,6 +2200,7 @@ async def _arun_stream(
 
     # Set up retry logic
     num_attempts = agent.retries + 1
+    initial_checkpoint_written = False
     try:
         for attempt in range(num_attempts):
             if attempt > 0:
@@ -2293,8 +2309,8 @@ async def _arun_stream(
                     tools=_tools,
                     **kwargs,
                 )
-                if attempt == 0:
-                    await acheckpoint_run(
+                if not initial_checkpoint_written:
+                    initial_checkpoint_written = await acheckpoint_run(
                         agent, run_response, agent_session, run_context, initial_messages=run_messages
                     )
                 if len(run_messages.messages) == 0:
@@ -3047,6 +3063,7 @@ def _fork_run(run_response: RunOutput, message_index: int) -> RunOutput:
 
     forked = copy.deepcopy(run_response)
     forked.run_id = str(uuid4())
+    forked.checkpoint_owner = None
     forked.forked_from_run_id = run_response.run_id
     forked.forked_from_message_index = message_index
     # A new run of this session, counted here: only runs copied from the session it was forked from are counted there
@@ -3316,9 +3333,17 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
 
 
 def continue_run_dispatch(
+    agent: Agent, run_response: Optional[RunOutput] = None, **kwargs: Any
+) -> Union[RunOutput, Iterator[Union[RunOutputEvent, RunOutput]]]:
+    with contextlib.ExitStack() as setup:
+        return _prepare_continue_run(agent, run_response, claim_cleanup=setup, **kwargs)
+
+
+def _prepare_continue_run(
     agent: Agent,
     run_response: Optional[RunOutput] = None,
     *,
+    claim_cleanup: contextlib.ExitStack,
     run_id: Optional[str] = None,  # type: ignore
     requirements: Optional[List[RunRequirement]] = None,
     input: Optional[str] = None,
@@ -3461,6 +3486,15 @@ def continue_run_dispatch(
         metadata_provided=metadata is not None,
         user_id=user_id,
     )
+
+    claim = None
+    if isinstance(_stored_run, RunOutput):
+        source = checkpoint_source_for(
+            _stored_run, agent_session, fork=fork, regenerate=regenerate, replace_original=replace_original
+        )
+        if source:
+            claim, run_response = claim_checkpoint(agent.db, _stored_run, run_context, source)
+            claim_cleanup.enter_context(claim.preparing())
 
     # Run can be continued from previous run response or from passed run_response context
     if run_response is not None:
@@ -3646,6 +3680,8 @@ def continue_run_dispatch(
     # Reset the run state
     run_response.status = RunStatus.running
 
+    if claim:
+        claim.started = True
     if opts.stream:
         response_iterator = _continue_run_stream(
             agent,
@@ -4171,7 +4207,11 @@ def _continue_run_stream(
                 )
                 yield run_error
                 break
-            except KeyboardInterrupt:
+            except (KeyboardInterrupt, GeneratorExit) as exc:
+                if isinstance(exc, GeneratorExit) and (
+                    agent.checkpoint != "tool-batch" or run_response.status != RunStatus.running
+                ):
+                    raise
                 run_response = _handle_run_cancellation(run_response, KeyboardInterrupt(), run_messages)
                 cancelled_event, completed_event = _build_cancel_terminal_events(
                     agent,
@@ -4185,6 +4225,8 @@ def _continue_run_stream(
                     )
                 except Exception as store_err:
                     log_warning(f"Failed to persist cancelled run: {store_err}")
+                if isinstance(exc, GeneratorExit):
+                    raise
                 yield cancelled_event  # type: ignore
                 yield completed_event  # type: ignore
                 if yield_run_output:
@@ -4504,19 +4546,27 @@ async def _acontinue_run_background_stream(
     # loaded run is used ONLY for the status persists - the continue dispatch
     # below still receives the caller's run_response untouched.
     persist_run = run_response or cast(Optional[RunOutput], agent_session.get_run(_run_id))
-    if persist_run:
+    claim = None
+    if isinstance(persist_run, RunOutput):
+        source = checkpoint_source_for(
+            persist_run, agent_session, fork=fork, regenerate=regenerate, replace_original=replace_original
+        )
+        if source:
+            claim, run_response = await aclaim_checkpoint(agent.db, persist_run, run_context, source)
+    if persist_run and claim is None:
         persist_run.status = RunStatus.pending
         storage_run = await abuild_offloaded_storage_copy(agent, persist_run, session_id) or persist_run
         agent_session.upsert_run(run=storage_run)
         # v3 substrate: the run persists via the O(1) per-run save
         await asave_run(agent, run=storage_run, session_id=session_id, user_id=user_id)
-    await asave_session(agent, session=agent_session)
+    if claim is None:
+        await asave_session(agent, session=agent_session)
 
     # Pre-register with the event buffer so reconnecting clients can attach and
     # wait while the continue-run is still queued (no events buffered yet).
     with contextlib.suppress(Exception):
         # Fail-open: a Redis blip must not strand an accepted run
-        await get_event_stream().register_run(_run_id, RunStatus.pending)
+        await get_event_stream().register_run(_run_id, RunStatus.running if claim else RunStatus.pending)
 
     log_info(f"Background continue-run stream {_run_id} persisted with PENDING status")
 
@@ -4539,7 +4589,7 @@ async def _acontinue_run_background_stream(
 
             # Transition to RUNNING now that a slot is held (atomic helper).
             # persist_run covers the run-ID-only continue (loaded above).
-            if persist_run:
+            if persist_run and claim is None:
                 persist_run.status = RunStatus.running
                 await apersist_run_transition(agent, "agent", session_id, persist_run, user_id=user_id)
             with contextlib.suppress(Exception):
@@ -4548,6 +4598,7 @@ async def _acontinue_run_background_stream(
 
             async for event in _acontinue_run_stream(
                 agent,
+                claim=claim,
                 run_response=run_response,
                 run_context=run_context,
                 requirements=requirements,
@@ -4641,6 +4692,9 @@ async def _acontinue_run_background_stream(
         except Exception:
             log_error(f"Background continue-run stream {_run_id} failed", exc_info=True)
             producer_terminal = RunStatus.error
+            if claim and not claim.started:
+                await claim.arestore()
+                return
             # Persist ERROR status (loading from session when run_response is None)
             try:
                 errored_run = run_response
@@ -4726,6 +4780,7 @@ async def _acontinue_run(
     response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
+    claim: Optional[CheckpointClaim] = None,
     **kwargs,
 ) -> RunOutput:
     """Continue a previous run.
@@ -4764,6 +4819,8 @@ async def _acontinue_run(
     agent_session: Optional[AgentSession] = None
 
     # Resolve retry parameters
+    registered = False
+    checkpoint_source: Optional[Dict[str, Any]] = None
     try:
         num_attempts = agent.retries + 1
         for attempt in range(num_attempts):
@@ -4817,6 +4874,19 @@ async def _acontinue_run(
                     session_id=session_id,
                     run_id=run_context.run_id,
                 )
+
+                if claim is None and isinstance(dependency_run, RunOutput):
+                    checkpoint_source = checkpoint_source_for(
+                        dependency_run,
+                        agent_session,
+                        fork=fork,
+                        regenerate=regenerate,
+                        replace_original=replace_original,
+                    )
+                    if checkpoint_source:
+                        claim, run_response = await aclaim_checkpoint(
+                            agent.db, dependency_run, run_context, checkpoint_source
+                        )
 
                 # 4. Prepare run response
                 if run_response is not None:
@@ -4985,6 +5055,9 @@ async def _acontinue_run(
 
                 # Register run for cancellation tracking
                 await aregister_run(run_response.run_id)  # type: ignore
+                registered = True
+                if claim:
+                    claim.started = True
 
                 # 7. Handle the updated tools
                 await ahandle_tool_call_updates(
@@ -5149,6 +5222,9 @@ async def _acontinue_run(
 
                 return run_response
             except (KeyboardInterrupt, asyncio.CancelledError) as cancel_exc:
+                if checkpoint_source and claim is None:
+                    # Cancellation during the ownership check cannot terminate the other writer.
+                    raise
                 if run_response is None:
                     run_response = RunOutput(run_id=run_id)
                 run_response = _handle_run_cancellation(run_response, KeyboardInterrupt(), run_messages)
@@ -5175,14 +5251,12 @@ async def _acontinue_run(
                 if isinstance(cancel_exc, asyncio.CancelledError):
                     raise
                 return run_response
-            except (ValueError, RunNotFoundError):
-                # Validation errors (e.g. cancelled run, unknown run id, missing
-                # args) propagate to the caller. RunNotFoundError must NOT fall
-                # through to the generic handler below: that one stamps a terminal
-                # ERROR run row, which for an unresolvable run_id overwrites the
-                # target run (owner, status and content) or fabricates a junk row.
-                raise
             except Exception as e:
+                if claim and not claim.started:
+                    await claim.arestore()
+                    raise
+                if claim is None and isinstance(e, (ValueError, RunNotFoundError)):
+                    raise
                 run_response = cast(RunOutput, run_response)
                 # Check if this is the last attempt
                 if attempt < num_attempts - 1:
@@ -5230,7 +5304,7 @@ async def _acontinue_run(
         await disconnect_mcp_tools(agent)
 
         # Always clean up the run tracking
-        if run_response is not None and run_response.run_id:
+        if registered and run_response is not None and run_response.run_id:
             await acleanup_run(run_response.run_id)
     return run_response  # type: ignore
 
@@ -5254,6 +5328,7 @@ async def _acontinue_run_stream(
     yield_run_output: bool = False,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
+    claim: Optional[CheckpointClaim] = None,
     **kwargs,
 ) -> AsyncIterator[Union[RunOutputEvent, RunOutput]]:
     """Continue a previous run.
@@ -5289,6 +5364,8 @@ async def _acontinue_run_stream(
     agent_session: Optional[AgentSession] = None
 
     # Resolve retry parameters
+    registered = False
+    checkpoint_source: Optional[Dict[str, Any]] = None
     try:
         num_attempts = agent.retries + 1
         for attempt in range(num_attempts):
@@ -5339,6 +5416,19 @@ async def _acontinue_run_stream(
                 )
 
                 # 3. Resolve dependencies
+
+                if claim is None and isinstance(dependency_run, RunOutput):
+                    checkpoint_source = checkpoint_source_for(
+                        dependency_run,
+                        agent_session,
+                        fork=fork,
+                        regenerate=regenerate,
+                        replace_original=replace_original,
+                    )
+                    if checkpoint_source:
+                        claim, run_response = await aclaim_checkpoint(
+                            agent.db, dependency_run, run_context, checkpoint_source
+                        )
 
                 # 4. Prepare run response
                 if run_response is not None:
@@ -5508,6 +5598,9 @@ async def _acontinue_run_stream(
 
                 # Register run for cancellation tracking
                 await aregister_run(run_response.run_id)  # type: ignore
+                registered = True
+                if claim:
+                    claim.started = True
 
                 # Start the Run by yielding a RunContinued event
                 if stream_events:
@@ -5775,6 +5868,9 @@ async def _acontinue_run_stream(
                 yield run_error
                 break
             except (KeyboardInterrupt, asyncio.CancelledError, GeneratorExit) as cancel_exc:
+                if checkpoint_source and claim is None:
+                    # Cancellation during the ownership check cannot terminate the other writer.
+                    raise
                 if run_response is None:
                     run_response = RunOutput(run_id=run_id)
                 run_response = _handle_run_cancellation(run_response, KeyboardInterrupt(), run_messages)
@@ -5814,14 +5910,12 @@ async def _acontinue_run_stream(
                     yield run_response
                 break
 
-            except (ValueError, RunNotFoundError):
-                # Validation errors (e.g. cancelled run, unknown run id, missing
-                # args) propagate to the caller. RunNotFoundError must NOT fall
-                # through to the generic handler below: that one stamps a terminal
-                # ERROR run row, which for an unresolvable run_id overwrites the
-                # target run (owner, status and content) or fabricates a junk row.
-                raise
             except Exception as e:
+                if claim and not claim.started:
+                    await claim.arestore()
+                    raise
+                if claim is None and isinstance(e, (ValueError, RunNotFoundError)):
+                    raise
                 if run_response is None:
                     run_response = RunOutput(run_id=run_id)
                 run_response = cast(RunOutput, run_response)
@@ -5870,7 +5964,7 @@ async def _acontinue_run_stream(
 
         # Always clean up the run tracking
         cleanup_run_id = run_response.run_id if run_response and run_response.run_id is not None else run_id
-        if cleanup_run_id is not None:
+        if registered and cleanup_run_id is not None:
             await acleanup_run(cleanup_run_id)
 
 
@@ -6067,7 +6161,7 @@ def persist_run_in_session(
     session: AgentSession,
     run_context: Optional[RunContext] = None,
     storage_copy: Optional[RunOutput] = None,
-) -> None:
+) -> bool:
     """Persist the current run state into the session and save the session.
 
     Shared by terminal cleanup (cleanup_and_store) and mid-run checkpointing
@@ -6106,7 +6200,7 @@ def persist_run_in_session(
 
     # Persist the session row and this single run (both O(1))
     _session.save_session(agent, session=session)
-    _session.save_run(
+    return _session.save_run(
         agent,
         run=storage_copy,
         session_id=session.session_id,
@@ -6121,7 +6215,7 @@ async def apersist_run_in_session(
     session: AgentSession,
     run_context: Optional[RunContext] = None,
     storage_copy: Optional[RunOutput] = None,
-) -> None:
+) -> bool:
     """Async variant of :func:`persist_run_in_session`."""
     from agno.agent import _session
 
@@ -6144,7 +6238,7 @@ async def apersist_run_in_session(
             session.session_data = {"session_state": run_context.session_state}
 
     await _session.asave_session(agent, session=session)
-    await _session.asave_run(
+    return await _session.asave_run(
         agent,
         run=storage_copy,
         session_id=session.session_id,
@@ -6283,7 +6377,6 @@ def _persist_cancelled_run_in_background(
     run. Scheduling it on _background_tasks runs the write to completion outside that
     scope.
     """
-    from agno.run.concurrency import is_worker_managed
 
     if run_response.run_id and is_worker_managed(run_response.run_id):
         # Worker-claimed durable run: every caller reaches this helper via a
@@ -6368,6 +6461,7 @@ def _mark_run_regenerated(
             # would surface mid-flight on another reader's session.
             flipped = shallow_copy(r)
             flipped.status = RunStatus.regenerated
+            flipped.checkpoint_owner = None
             session.runs[i] = flipped  # type: ignore[index]
             save_run(
                 agent,
@@ -6396,6 +6490,7 @@ async def _amark_run_regenerated(
             # would surface mid-flight on another reader's session.
             flipped = shallow_copy(r)
             flipped.status = RunStatus.regenerated
+            flipped.checkpoint_owner = None
             session.runs[i] = flipped  # type: ignore[index]
             await asave_run(
                 agent,
@@ -6414,7 +6509,7 @@ def checkpoint_run(
     run_context: Optional[RunContext] = None,
     *,
     initial_messages: Optional["RunMessages"] = None,
-) -> None:
+) -> bool:
     """Persist a mid-run checkpoint when ``agent.checkpoint == "tool-batch"``.
 
     Sets ``RunStatus.running`` and ``last_checkpoint_at_message_index``, then
@@ -6425,15 +6520,16 @@ def checkpoint_run(
     ``run_response.tools`` reflect the state to persist (see
     :func:`_sync_run_response_with_model_response`).
     """
-    if agent.checkpoint != "tool-batch" or (
-        initial_messages is not None and is_worker_managed(run_response.run_id or "")
-    ):
-        return
+    if agent.checkpoint != "tool-batch":
+        return False
     try:
+        if not prepare_checkpoint_owner(agent.db, run_response.run_id, run_context, initial_messages is not None):
+            return False
         run_response, session, run_context = checkpoint_snapshot(run_response, session, run_context, initial_messages)
-        persist_run_in_session(agent, run_response, session, run_context)
+        return persist_run_in_session(agent, run_response, session, run_context)
     except Exception as exc:
         log_warning(f"Could not save a checkpoint for run {run_response.run_id}: {exc}")
+        return False
 
 
 async def acheckpoint_run(
@@ -6443,17 +6539,20 @@ async def acheckpoint_run(
     run_context: Optional[RunContext] = None,
     *,
     initial_messages: Optional["RunMessages"] = None,
-) -> None:
+) -> bool:
     """Async variant of :func:`checkpoint_run`."""
-    if agent.checkpoint != "tool-batch" or (
-        initial_messages is not None and is_worker_managed(run_response.run_id or "")
-    ):
-        return
+    if agent.checkpoint != "tool-batch":
+        return False
     try:
+        if not await asyncio.to_thread(
+            prepare_checkpoint_owner, agent.db, run_response.run_id, run_context, initial_messages is not None
+        ):
+            return False
         run_response, session, run_context = checkpoint_snapshot(run_response, session, run_context, initial_messages)
-        await apersist_run_in_session(agent, run_response, session, run_context)
+        return await apersist_run_in_session(agent, run_response, session, run_context)
     except Exception as exc:
         log_warning(f"Could not save a checkpoint for run {run_response.run_id}: {exc}")
+        return False
 
 
 def build_after_tool_results_callback(
@@ -6527,6 +6626,7 @@ def _build_forked_session(source_session: AgentSession, new_user_id: Optional[st
     forked_runs = copy.deepcopy(source_session.runs or [])
 
     for run in forked_runs:
+        run.checkpoint_owner = None
         run.run_id = str(uuid4())
         run.session_id = new_session_id
         if not run.forked_from_session_id:

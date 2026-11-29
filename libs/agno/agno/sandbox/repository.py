@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -20,13 +21,17 @@ from urllib.parse import urlsplit, urlunsplit
 
 from agno.sandbox.base import SandboxError
 
-# Variables a GitHub token is read from, first one set wins.
+# Variables a GitHub token is read from. The clone step takes the first one set in this order.
 TOKEN_VARIABLES = ("GITHUB_READ_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
+# The agent's own git also pushes, so it takes a token that can write first.
+AGENT_TOKEN_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN", "GITHUB_READ_TOKEN")
 # The longest one git command may take while a repository is made ready.
 _GIT_SECONDS = 300
-# The most repositories of a workspace a turn reports, and the longest one git command may take for the report.
+# The most repositories of a workspace a turn reports, the longest one git command may take for the
+# report, and the longest the whole report may take.
 _REPORTED = 20
 _REPORT_SECONDS = 10
+REPORT_BUDGET_SECONDS = 15.0
 
 
 @dataclass(frozen=True)
@@ -152,8 +157,8 @@ def _exclude_uploads(checkout: Path) -> None:
             handle.write(("" if not existing or existing.endswith("\n") else "\n") + "/.agno/\n")
 
 
-def _token(environment: Mapping[str, str]) -> Optional[str]:
-    return next((environment[name] for name in TOKEN_VARIABLES if environment.get(name)), None)
+def _token(environment: Mapping[str, str], order: Sequence[str] = TOKEN_VARIABLES) -> Optional[str]:
+    return next((environment[name] for name in order if environment.get(name)), None)
 
 
 def _git_environment(token: Optional[str]) -> Dict[str, str]:
@@ -164,7 +169,8 @@ def _git_environment(token: Optional[str]) -> Dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     for name in TOKEN_VARIABLES:
         env.pop(name, None)
-    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    # git's own wording decides what a failure is, so it speaks one language here.
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C")
     settings = [("http.followRedirects", "false"), ("credential.helper", ""), ("core.hooksPath", os.devnull)]
     if token:
         encoded = base64.b64encode(("x-access-token:" + token).encode()).decode()
@@ -177,7 +183,7 @@ def _git_environment(token: Optional[str]) -> Dict[str, str]:
 
 
 # What git runs when it needs a user name and password for github.com: the sandbox's token, read from the
-# environment at that moment. A token that can write is asked for first, since the agent also pushes.
+# environment at that moment, in the order of AGENT_TOKEN_VARIABLES.
 _CREDENTIAL_KEY = "credential.https://github.com.helper"
 _CREDENTIAL_HELPER = (
     '!f() { test "$1" = get || exit 0; t="${GH_TOKEN:-${GITHUB_TOKEN:-$GITHUB_READ_TOKEN}}"; '
@@ -221,21 +227,31 @@ def git_sign_in(home: Path) -> None:
 class _GitFailed(Exception):
     """One git command failed: the last line git said, or why it could not run."""
 
+    # Whether GitHub refused the sign-in itself, and whether git ran out of its time.
+    sign_in = False
+    timed_out = False
+
 
 def _git(cwd: Path, env: Dict[str, str], *args: str, seconds: int = _GIT_SECONDS) -> str:
     try:
         result = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=seconds)
     except subprocess.TimeoutExpired:
-        raise _GitFailed(f"git took over {seconds} seconds and was stopped") from None
+        late = _GitFailed(f"git took over {seconds} seconds and was stopped")
+        late.timed_out = True
+        raise late from None
     except OSError as error:
         raise _GitFailed(f"git could not run: {type(error).__name__}") from None
     if result.returncode:
         lines = [line.strip() for line in result.stderr.splitlines() if line.strip()]
         said = lines[-1] if lines else "git gave no reason"
-        if any(sign in said for sign in ("could not read Username", "Authentication failed", "not found")):
+        refused = any(sign in said for sign in ("could not read Username", "Authentication failed"))
+        # A repository that is not there, as git and GitHub word it. A branch that is not there is said as it is.
+        if refused or re.search(r"[Rr]epository( '[^']*')? not found", said):
             said = "it is private or missing, or the sandbox's token does not reach it"
         # What git says goes into the agent's instructions: one short line of plain characters.
-        raise _GitFailed("".join(c for c in said if c.isprintable())[:200])
+        failure = _GitFailed("".join(c for c in said if c.isprintable())[:200])
+        failure.sign_in = refused
+        raise failure
     return result.stdout.strip()
 
 
@@ -250,34 +266,44 @@ def _clone(
     url = str(repository["url"])
     commit = (override or {}).get("commit")
     token = _token(os.environ)
-    # A token that GitHub rejects also fails a public repository, which needs none.
-    attempts = [_git_environment(token), _git_environment(None)] if token else [_git_environment(None)]
-    for index, env in enumerate(attempts):
+
+    def attempt(env: Dict[str, str]) -> Tuple[Optional[str], str]:
+        cloned = branch
         if staging.exists():
             shutil.rmtree(staging)
+        if commit is None:
+            named = ["--branch", cloned] if cloned else []
+            _git(staging.parent, env, "clone", "--quiet", "--depth=1", *named, url, staging.name)
+            if not cloned:
+                cloned = _git(staging, env, "symbolic-ref", "--quiet", "--short", "HEAD")
+        else:
+            # A commit is fetched by its id: the branch it was on may be gone.
+            staging.mkdir(parents=True)
+            _git(staging, env, "init", "--quiet")
+            _git(staging, env, "remote", "add", "origin", url)
+            _git(staging, env, "fetch", "--quiet", "--depth=1", "origin", commit)
+            _git(staging, env, "checkout", "--quiet", "--detach", commit)
+        # A clone of one branch fetches only that branch afterwards. The agent works in this clone as
+        # in any other, so later fetches bring every branch it asks for.
+        _git(staging, env, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        head = _git(staging, env, "rev-parse", "HEAD")
+        staging.rename(target)
+        return cloned, head
+
+    try:
+        return attempt(_git_environment(token))
+    except _GitFailed as first:
+        # A token that GitHub rejects, or that an organisation does not allow, also fails a public
+        # repository, which needs none. So any failure but running out of time is tried once without it.
+        if not token or first.timed_out:
+            raise
         try:
-            if commit is None:
-                named = ["--branch", branch] if branch else []
-                _git(staging.parent, env, "clone", "--quiet", "--depth=1", *named, url, staging.name)
-                if not branch:
-                    branch = _git(staging, env, "symbolic-ref", "--quiet", "--short", "HEAD")
-            else:
-                # A commit is fetched by its id: the branch it was on may be gone.
-                staging.mkdir(parents=True)
-                _git(staging, env, "init", "--quiet")
-                _git(staging, env, "remote", "add", "origin", url)
-                _git(staging, env, "fetch", "--quiet", "--depth=1", "origin", commit)
-                _git(staging, env, "checkout", "--quiet", "--detach", commit)
-            # A clone of one branch fetches only that branch afterwards. The agent works in this clone as
-            # in any other, so later fetches bring every branch it asks for.
-            _git(staging, env, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
-            head = _git(staging, env, "rev-parse", "HEAD")
-            staging.rename(target)
-            return branch, head
-        except _GitFailed:
-            if index == len(attempts) - 1:
-                raise
-    raise _GitFailed("git gave no reason")
+            return attempt(_git_environment(None))
+        except _GitFailed as second:
+            # Without the token git says what is really wrong, such as a branch that does not exist. When
+            # it only asks for a sign-in, the repository is private and the first answer is the reason;
+            # so it is when the second try ran out of time.
+            raise (first if second.sign_in or second.timed_out else second) from None
 
 
 def _legacy(workspace: Path, native: Path) -> Optional[Dict[str, Any]]:
@@ -395,11 +421,17 @@ def without_credentials(url: str) -> str:
         return url.rsplit("@", 1)[-1] if "://" in url else url
 
 
-def _workspace_repositories(workspace: Path) -> List[Dict[str, str]]:
+def _workspace_repositories(workspace: Path, budget: float = REPORT_BUDGET_SECONDS) -> List[Dict[str, str]]:
     """The git repositories in the workspace as a turn left them: folder, remote, branch and commit.
 
-    Looks at the workspace, its own folders and the folders inside them.
+    Looks at the workspace, its own folders and the folders inside them, for no longer than ``budget``
+    seconds: what it has found by then is what it returns.
     """
+    end = time.monotonic() + budget
+
+    def left() -> int:
+        return max(1, min(_REPORT_SECONDS, int(end - time.monotonic())))
+
     env = _git_environment(None)
     found: List[Dict[str, str]] = []
     try:
@@ -421,8 +453,10 @@ def _workspace_repositories(workspace: Path) -> List[Dict[str, str]]:
         except OSError:
             continue
     for folder in candidates[:_REPORTED]:
+        if time.monotonic() >= end:
+            break
         try:
-            entry = {"path": str(folder), "commit": _git(folder, env, "rev-parse", "HEAD", seconds=_REPORT_SECONDS)}
+            entry = {"path": str(folder), "commit": _git(folder, env, "rev-parse", "HEAD", seconds=left())}
         except _GitFailed:
             continue
         for key, args in (
@@ -430,17 +464,13 @@ def _workspace_repositories(workspace: Path) -> List[Dict[str, str]]:
             ("url", ("config", "--get", "remote.origin.url")),
         ):
             try:
-                value = _git(folder, env, *args, seconds=_REPORT_SECONDS)
+                value = _git(folder, env, *args, seconds=left())
             except _GitFailed:
                 continue
             if value:
                 entry[key] = without_credentials(value) if key == "url" else value
         found.append(entry)
     return found
-
-
-async def _aworkspace_repositories(workspace: Path) -> List[Dict[str, str]]:
-    return await asyncio.to_thread(_workspace_repositories, workspace)
 
 
 def agent_note(state: Mapping[str, Any], workspace: str = "/workspace") -> str:
@@ -469,6 +499,10 @@ def agent_note(state: Mapping[str, Any], workspace: str = "/workspace") -> str:
         "pull request. Before you work in a repository, read its AGENTS.md or CLAUDE.md when it has one. "
         "Make a change on a new branch. Use a git worktree only for two pieces of work side by "
         "side: every file here counts toward the sandbox's memory, and a worktree is a second copy of them."
+    )
+    lines.append(
+        "Nothing keeps running between turns, so finish or stop background commands before you end a turn, "
+        "and wait for a clone to finish."
     )
     return " ".join(lines)
 
@@ -541,9 +575,14 @@ def _git_advertised(slug: str, service: str, token: Optional[str]) -> int:
         return int(error.code)
 
 
-def check_access(repository: Repository, token: Optional[str]) -> RepositoryAccess:
-    """Ask GitHub whether the token can clone the repository and push to it. Never raises."""
+def check_access(repository: Repository, token: Optional[str], push_token: Optional[str] = None) -> RepositoryAccess:
+    """Ask GitHub whether the token can clone the repository and push to it. Never raises.
+
+    ``push_token`` is the token the agent's own git pushes with, when it is another one than the clone
+    step's.
+    """
     slug = repository.slug
+    push_token = push_token or token
     try:
         status = _git_advertised(slug, "upload-pack", token)
         if status != 200 and token:
@@ -552,18 +591,26 @@ def check_access(repository: Repository, token: Optional[str]) -> RepositoryAcce
                 return RepositoryAccess(slug, True, False, "the repository is public; the token does not reach it")
         if status != 200:
             return RepositoryAccess(slug, False, False, "private or missing")
-        push = bool(token) and _git_advertised(slug, "receive-pack", token) == 200
+        push = bool(push_token) and _git_advertised(slug, "receive-pack", push_token) == 200
     except (OSError, ValueError) as error:
         return RepositoryAccess(slug, None, False, f"GitHub could not be asked: {type(error).__name__}")
     return RepositoryAccess(slug, True, push)
 
 
-async def acheck_access(repository: Repository, token: Optional[str]) -> RepositoryAccess:
-    return await asyncio.to_thread(check_access, repository, token)
+async def acheck_access(
+    repository: Repository, token: Optional[str], push_token: Optional[str] = None
+) -> RepositoryAccess:
+    return await asyncio.to_thread(check_access, repository, token, push_token)
 
 
-def _access_lines(names: str, token: Optional[str], repositories: Sequence[Repository]) -> List[Tuple[str, str]]:
-    """The log lines for one token and the repositories listed with it, each with its level."""
+def _access_lines(
+    names: str, token: Optional[str], repositories: Sequence[Repository], push_token: Optional[str] = None
+) -> List[Tuple[str, str]]:
+    """The log lines for a sandbox's token and the repositories listed with it, each with its level.
+
+    ``token`` is the one the clone step uses. ``push_token`` is the one the agent's own git uses, said
+    only when it is another one: the push line of each repository is about that token.
+    """
     lines: List[Tuple[str, str]] = []
     if not token:
         lines.append(
@@ -583,8 +630,20 @@ def _access_lines(names: str, token: Optional[str], repositories: Sequence[Repos
             )
         else:
             lines.append(("debug", f"{names}: GitHub could not be asked about the sandbox's token."))
+    if push_token and push_token != token:
+        accepted, account = check_token(push_token)
+        if accepted:
+            lines.append(
+                (
+                    "info",
+                    f"{names}: a second GitHub token, the one its own git pushes with, is accepted"
+                    + (f" (account {account})." if account else "."),
+                )
+            )
+        elif accepted is False:
+            lines.append(("error", f"{names}: GitHub rejected the token its own git pushes with."))
     for repository in repositories:
-        access = check_access(repository, token)
+        access = check_access(repository, token, push_token)
         if access.read and access.push:
             lines.append(("info", f"{names}: {access.slug} can be cloned and pushed to."))
         elif access.read and token:
@@ -617,19 +676,19 @@ async def alog_access(agents: Sequence[Any]) -> None:
     from agno.utils.log import log_debug, log_error, log_info
 
     try:
-        groups: Dict[Tuple[Optional[str], Tuple[str, ...]], Tuple[List[str], List[Repository]]] = {}
+        groups: Dict[Tuple[Optional[str], Optional[str], Tuple[str, ...]], Tuple[List[str], List[Repository]]] = {}
         for agent in agents:
             sandbox = getattr(agent, "sandbox", None)
             if sandbox is None:
                 continue
             ready = ready_repositories(getattr(agent, "repository", None), getattr(agent, "repositories", None))
-            token = _token(dict(sandbox.env or {}))
-            key = (token, tuple(item.url for item in ready))
+            environment = dict(sandbox.env or {})
+            key = (_token(environment), _token(environment, AGENT_TOKEN_VARIABLES), tuple(item.url for item in ready))
             groups.setdefault(key, ([], ready))[0].append(str(agent.get_id()))
         write = {"info": log_info, "error": log_error, "debug": log_debug}
-        for (token, _), (ids, ready) in groups.items():
+        for (token, push_token, _), (ids, ready) in groups.items():
             names = ("Coding agent " if len(ids) == 1 else "Coding agents ") + ", ".join(sorted(set(ids)))
-            for level, line in await asyncio.to_thread(_access_lines, names, token, ready):
+            for level, line in await asyncio.to_thread(_access_lines, names, token, ready, push_token):
                 write[level](line)
     except Exception as error:
         log_debug(f"GitHub access of sandboxed agents was not checked: {type(error).__name__}")

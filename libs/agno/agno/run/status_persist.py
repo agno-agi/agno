@@ -293,6 +293,9 @@ async def apersist_worker_owned_run(
     if not callable(method):
         return False
     fields = dict(run.to_dict())
+    if hasattr(run, "checkpoint_owner"):
+        # Clear foreground ownership on older queue checkpoints, including merge-style updates.
+        fields["checkpoint_owner"] = None
     kwargs: Dict[str, Any] = dict(
         session_id=session_id,
         run_id=run_id,
@@ -359,6 +362,9 @@ def persist_worker_owned_run(
     if not callable(method) or inspect.iscoroutinefunction(method):
         return False
     fields = dict(run.to_dict())
+    if hasattr(run, "checkpoint_owner"):
+        # Clear foreground ownership on older queue checkpoints, including merge-style updates.
+        fields["checkpoint_owner"] = None
     kwargs: Dict[str, Any] = dict(
         session_id=session_id,
         run_id=run_id,

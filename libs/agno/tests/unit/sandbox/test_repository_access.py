@@ -138,3 +138,33 @@ def test_a_listed_clone_url_ending_in_dot_git_is_asked_about_by_its_name(monkeyp
     lines = logged(monkeypatch, [agent("claude-1", {"GH_TOKEN": "good"}, repository=listed)])
     assert lines[1] == ("info", "Coding agent claude-1: acme/platform can be cloned and pushed to.")
     assert ("acme/platform", "upload-pack", "good") in github
+
+
+def test_the_push_line_is_about_the_token_the_agents_own_git_uses(monkeypatch):
+    """With two tokens set, the clone step uses the read token and the agent's git pushes with the other."""
+    asked = []
+
+    def user(path, token):
+        return (200, {"login": "reader" if token == "read" else "writer"})
+
+    def advertised(slug, service, token):
+        asked.append((service, token))
+        return 200 if service == "upload-pack" or token == "write" else 403
+
+    monkeypatch.setattr(repository, "_github_get", user)
+    monkeypatch.setattr(repository, "_git_advertised", advertised)
+    env = {"GITHUB_READ_TOKEN": "read", "GH_TOKEN": "write"}
+    lines = logged(monkeypatch, [agent("claude-1", env, repository=PLATFORM)])
+    assert lines == [
+        ("info", "Coding agent claude-1: GitHub token accepted (account reader)."),
+        (
+            "info",
+            "Coding agent claude-1: a second GitHub token, the one its own git pushes with, is accepted "
+            "(account writer).",
+        ),
+        ("info", "Coding agent claude-1: acme/platform can be cloned and pushed to."),
+    ]
+    assert asked == [("upload-pack", "read"), ("receive-pack", "write")]
+    assert "read" not in str([text for _, text in lines]).replace("reader", "") and "write" not in str(lines).replace(
+        "writer", ""
+    )

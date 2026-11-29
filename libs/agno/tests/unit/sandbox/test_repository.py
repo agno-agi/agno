@@ -270,6 +270,11 @@ def test_no_repository_starts_in_an_empty_workspace(tmp_path):
     assert "Clone any other repository the work needs under /workspace" in note
     # Only the folder a harness starts in has its rules given to it, so the agent is told to read the others.
     assert "Before you work in a repository, read its AGENTS.md or CLAUDE.md when it has one." in note
+    # A command left in the background is stopped with the turn, and the next turn starts with a notice of it.
+    assert note.endswith(
+        "Nothing keeps running between turns, so finish or stop background commands before you end a turn, "
+        "and wait for a clone to finish."
+    )
 
 
 def test_several_repositories_are_cloned_side_by_side_and_one_that_fails_is_noted(tmp_path, local_repository):
@@ -501,6 +506,9 @@ async def test_a_turn_reports_what_was_cloned_and_what_the_workspace_holds(tmp_p
     missing = {"url": "https://github.com/example/missing", "branch": "main"}
     request = dict(sdk="fixture", input="inspect", agent_id="a", session_id="s", run_id="r")
     result = await runtime._execute(directory, {**request, "config": {"repositories": [SPEC, missing]}})
+    # What the workspace holds is added after the turn, outside its time limit.
+    assert "repositories" not in result
+    runtime._report_workspace(result)
     assert seen["cwd"] == str(workspace) and "could not be cloned" in seen["note"]
     assert result["repository"] == {**SPEC, "commit": sha}
     assert result["repositories"] == [
@@ -597,25 +605,184 @@ def test_a_clone_made_in_the_workspace_itself_is_reported(tmp_path, local_reposi
     ]
 
 
-@pytest.mark.asyncio
-async def test_a_report_that_fails_after_the_turn_does_not_lose_the_turn(tmp_path, monkeypatch):
+def test_a_report_that_fails_after_the_turn_does_not_lose_the_turn(tmp_path, monkeypatch):
     from agno.sandbox import runtime
 
-    directory = tmp_path / "runtime/jobs/first"
-    directory.mkdir(parents=True)
-    monkeypatch.setenv("AGNO_SANDBOX_WORKSPACE", str(tmp_path / "workspace"))
-
-    async def harness(directory, request, *rest):
-        return {"type": "execution_finished", "run": {"content": "the answer"}}
-
-    async def broken(workspace):
+    def broken(workspace, budget=None):
         raise RuntimeError("the report met something it did not expect")
 
-    monkeypatch.setattr(runtime, "_execute_harness", harness)
-    monkeypatch.setattr(repository, "_aworkspace_repositories", broken)
-    request = dict(sdk="fixture", input="inspect", agent_id="a", session_id="s", run_id="r", config={})
-    result = await runtime._execute(directory, request)
-    assert result["run"]["content"] == "the answer" and "repositories" not in result
+    monkeypatch.setattr(repository, "_workspace_repositories", broken)
+    result = {"type": "execution_finished", "run": {"content": "the answer"}}
+    runtime._report_workspace(result)
+    assert result == {"type": "execution_finished", "run": {"content": "the answer"}}
+    # A turn that ended in an error of its own gets no report.
+    failed = {"type": "execution_error", "error": "boom"}
+    runtime._report_workspace(failed)
+    assert failed == {"type": "execution_error", "error": "boom"}
+
+
+def test_the_report_stops_when_its_own_time_is_up(tmp_path, local_repository, monkeypatch):
+    _, _, _, git = local_repository
+    workspace = tmp_path / "workspace"
+    repository._prepare([SPEC], workspace, tmp_path / "runtime/native")
+    assert repository._workspace_repositories(workspace, budget=0) == []
+    assert len(repository._workspace_repositories(workspace)) == 1
+
+
+def test_a_branch_that_does_not_exist_is_said_as_that_and_not_as_a_token_problem(
+    tmp_path, monkeypatch, local_repository
+):
+    workspace, native = tmp_path / "workspace", tmp_path / "runtime/native"
+    wrong = {**SPEC, "branch": "nope"}
+    for token in (None, "a-token"):
+        if token:
+            monkeypatch.setenv("GH_TOKEN", token)
+        state = repository._prepare([wrong], workspace / str(bool(token)), native / str(bool(token)))
+        reason = state["repositories"][0]["error"]
+        assert "nope" in reason and "not found" in reason, reason
+        assert "private or missing" not in reason and "token" not in reason
+
+
+def test_a_repository_that_is_not_there_is_still_said_as_private_or_missing(tmp_path, monkeypatch, local_repository):
+    real = repository.subprocess.run
+    said = iter(
+        [
+            "remote: Repository not found.\nfatal: repository 'https://github.com/example/application/' not found",
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        ]
+    )
+
+    def refused(args, **kwargs):
+        if "clone" in args:
+            return subprocess.CompletedProcess(args, 128, "", next(said))
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(repository.subprocess, "run", refused)
+    for name in ("first", "second"):
+        state = repository._prepare([SPEC], tmp_path / name / "workspace", tmp_path / name / "native")
+        assert state["repositories"][0]["error"] == "it is private or missing, or the sandbox's token does not reach it"
+
+
+def clone_answers(monkeypatch, with_token, without_token):
+    """Make git clone fail with these words: with the token, then on the try without it. None lets it clone."""
+    real = repository.subprocess.run
+    clones = []
+
+    def answered(args, **kwargs):
+        if "clone" not in args:
+            return real(args, **kwargs)
+        signed_in = int(kwargs["env"]["GIT_CONFIG_COUNT"]) == 4
+        clones.append("with the token" if signed_in else "without it")
+        said = with_token if signed_in else without_token
+        return real(args, **kwargs) if said is None else subprocess.CompletedProcess(args, 128, "", said)
+
+    monkeypatch.setattr(repository.subprocess, "run", answered)
+    return clones
+
+
+BRANCH = "fatal: Remote branch main not found in upstream origin"
+SIGN_IN = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+REJECTED = "fatal: Authentication failed for 'https://github.com/example/application/'"
+FORBIDDEN = "fatal: unable to access 'https://github.com/example/application/': The requested URL returned error: 403"
+PRIVATE = "it is private or missing, or the sandbox's token does not reach it"
+
+
+@pytest.mark.parametrize(
+    "with_token, without_token, reason",
+    [
+        # A private repository and a wrong branch: without the token git only asks for a sign-in.
+        (BRANCH, SIGN_IN, BRANCH),
+        # A public repository and a wrong branch: the same answer both times.
+        (BRANCH, BRANCH, BRANCH),
+        # A rejected token and a wrong branch: the try without the token says what is really wrong.
+        (REJECTED, BRANCH, BRANCH),
+        # A rejected token and a private repository.
+        (REJECTED, SIGN_IN, PRIVATE),
+        # A token an organisation does not allow, on a private repository: git's own words are kept.
+        (FORBIDDEN, SIGN_IN, FORBIDDEN),
+    ],
+)
+def test_the_reason_kept_is_the_true_one(tmp_path, monkeypatch, local_repository, with_token, without_token, reason):
+    monkeypatch.setenv("GH_TOKEN", "a-token")
+    clones = clone_answers(monkeypatch, with_token, without_token)
+    state = repository._prepare([SPEC], tmp_path / "workspace", tmp_path / "runtime/native")
+    assert clones == ["with the token", "without it"]
+    assert state["repositories"][0]["error"] == reason
+
+
+@pytest.mark.parametrize("with_token", [REJECTED, FORBIDDEN, "fatal: unable to access: Could not resolve host"])
+def test_a_public_repository_is_cloned_without_the_token_when_the_token_fails(
+    tmp_path, monkeypatch, local_repository, with_token
+):
+    monkeypatch.setenv("GH_TOKEN", "a-token")
+    clones = clone_answers(monkeypatch, with_token, None)
+    state = repository._prepare([SPEC], tmp_path / "workspace", tmp_path / "runtime/native")
+    assert clones == ["with the token", "without it"] and state["repositories"][0]["commit"]
+
+
+def test_git_that_ran_out_of_time_is_not_tried_again(tmp_path, monkeypatch, local_repository):
+    monkeypatch.setenv("GH_TOKEN", "a-token")
+    real = repository.subprocess.run
+    clones = []
+
+    def slow(args, **kwargs):
+        if "clone" in args:
+            clones.append(args)
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(repository.subprocess, "run", slow)
+    state = repository._prepare([SPEC], tmp_path / "workspace", tmp_path / "runtime/native")
+    assert len(clones) == 1 and "was stopped" in state["repositories"][0]["error"]
+
+
+def test_a_retry_that_runs_out_of_time_keeps_the_first_reason(tmp_path, monkeypatch, local_repository):
+    monkeypatch.setenv("GH_TOKEN", "a-token")
+    real = repository.subprocess.run
+
+    def answered(args, **kwargs):
+        if "clone" not in args:
+            return real(args, **kwargs)
+        if int(kwargs["env"]["GIT_CONFIG_COUNT"]) == 4:
+            return subprocess.CompletedProcess(args, 128, "", BRANCH)
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(repository.subprocess, "run", answered)
+    state = repository._prepare([SPEC], tmp_path / "workspace", tmp_path / "runtime/native")
+    assert state["repositories"][0]["error"] == BRANCH
+
+
+def test_git_is_asked_in_one_language(monkeypatch):
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    monkeypatch.setenv("LANG", "de_DE.UTF-8")
+    assert repository._git_environment(None)["LC_ALL"] == "C"
+
+
+def test_a_storing_git_helper_cannot_put_the_token_in_a_checkpoint(tmp_path, monkeypatch):
+    from agno.sandbox.checkpoint import CheckpointArchive
+    from agno.sandbox.transfer import DEFAULT_NATIVE_EXCLUSIONS
+
+    for name in repository.TOKEN_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GH_TOKEN", "a-token")
+    workspace, native = tmp_path / "workspace", tmp_path / "native"
+    workspace.mkdir()
+    repository.git_sign_in(native)
+    env = {"PATH": os.environ["PATH"], "HOME": str(native), "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": "a-token"}
+    # An image, or the agent, also sets a helper that stores what it is given. git hands it the token.
+    subprocess.run(["git", "config", "--global", "--add", "credential.helper", "store"], env=env, check=True)
+    approved = "protocol=https\nhost=github.com\nusername=x-access-token\npassword=a-token\n\n"
+    subprocess.run(["git", "credential", "approve"], input=approved, env=env, text=True, check=True)
+    assert "a-token" in (native / ".git-credentials").read_text()
+    archive = tmp_path / "checkpoint.tar"
+    CheckpointArchive().capture(
+        {"workspace": workspace, "native": native}, archive, state={}, exclude=DEFAULT_NATIVE_EXCLUSIONS
+    )
+    restored = tmp_path / "restored"
+    CheckpointArchive().restore(archive, restored)
+    assert (restored / "native" / ".gitconfig").is_file()
+    assert not (restored / "native" / ".git-credentials").exists()
+    assert all("a-token" not in path.read_text(errors="replace") for path in restored.rglob("*") if path.is_file())
 
 
 def credential(home, extra_env):

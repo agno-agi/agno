@@ -1239,7 +1239,11 @@ def get_chat_history_json(
     """
     import json
 
-    messages = session.get_messages(team_id=team_id, last_n_runs=num_chats, skip_roles=["system", "tool"])
+    from agno.session._utils import continue_history_session
+
+    messages = continue_history_session(session, None).get_messages(
+        team_id=team_id, last_n_runs=num_chats, skip_roles=["system", "tool"]
+    )
     history = [message.to_dict() for message in messages if message.role == "user" or message.content]
     return json.dumps(history, ensure_ascii=False)
 

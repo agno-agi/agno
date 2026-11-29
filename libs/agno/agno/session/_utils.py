@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from agno.session.workflow import WorkflowSession
 
 CheckpointRunT = TypeVar("CheckpointRunT", "RunOutput", "TeamRunOutput")
-HistorySessionT = TypeVar("HistorySessionT", "AgentSession", "TeamSession")
+HistorySessionT = TypeVar("HistorySessionT", bound=Union["AgentSession", "TeamSession"])
 
 
 def resolve_run_index(
@@ -54,15 +54,20 @@ def continue_history_session(
     session: HistorySessionT,
     run: Optional[Union["RunOutput", "TeamRunOutput"]],
 ) -> HistorySessionT:
-    """Return a copy of ``session`` without the continued run.
+    """Exclude the current run and unfinished checkpoints before selecting model history.
 
     The continued run's messages are its input, so it must not also come back as history, whatever
     its stored status. The original session and its runs are left untouched, including cached sessions.
     """
-    if run is None:
-        return session
+    from agno.run.base import RunStatus
+
     history_session = copy(session)
-    history_session.runs = [r for r in session.runs or [] if r.run_id != run.run_id]
+    history_session.runs = [
+        r
+        for r in session.runs or []
+        if (run is None or r.run_id != run.run_id)
+        and not (r.status == RunStatus.running and r.last_checkpoint_at_message_index is not None)
+    ]
     return history_session
 
 
@@ -76,6 +81,8 @@ def checkpoint_snapshot(
     from time import time
 
     from agno.run.base import RunStatus
+    from agno.run.concurrency import is_worker_managed
+    from agno.utils.media_offload import offload_cache_for
 
     # Tool-result boundaries are also shown on the completed run's timeline.
     if initial_messages is None:
@@ -84,7 +91,12 @@ def checkpoint_snapshot(
         if run.messages:
             run.messages[-1].checkpoint_status = RunStatus.running.value
             run.messages[-1].checkpoint_created_at = int(time())
+    # All snapshots and the terminal write reuse the references created by the first upload.
+    offload_cache_for(run)
     run = copy(run)
+    run.checkpoint_owner = (
+        run_context._checkpoint_owner if run_context and not is_worker_managed(run.run_id or "") else None
+    )
     if initial_messages is not None:
         run.status = RunStatus.running
         run.messages = [m for m in initial_messages.messages if m.add_to_agent_memory]

@@ -243,6 +243,7 @@ def test_accept_with_no_executor_named_takes_the_one_the_proposal_suggests(syste
     assert reply.startswith("Not done"), reply
     assert "'Suggested' suggests agent writer" in reply and "'Draft' suggests none" in reply, reply
     assert f"agent {MINI_AGENT_ID} when it suggests none" in reply and state(db) == before
+    assert "a coding agent when the work changes files in a repository" in reply, reply
 
     assert accept(agent_os, context(), suggested, executor=("agent", "writer")).startswith("Accepted 'Suggested'")
     reply = accept(agent_os, context(), plain, executor=("agent", MINI_AGENT_ID))
@@ -517,9 +518,7 @@ def test_decisions_refuse_a_record_in_the_wrong_stage(system):
     )
     before = state(db)
     assert "only a proposed Project" in approve(agent_os, context(), active)
-    # An accepted Task is accepted again only to give it to another executor, in the version the person saw.
-    assert "changed since the person saw it" in accept(agent_os, context(), ready)
-    assert "is already with agent writer" in accept(agent_os, context(), db.get_task(ready["id"]))
+    assert "only a proposal" in accept(agent_os, context(), ready)
     for task in (ids["backlog"], ready):
         assert "only a Task in review" in review(agent_os, context(), task, "complete", "ok")
     missing = {"id": "missing", "name": "Release", "title": "Draft"}

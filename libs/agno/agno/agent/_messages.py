@@ -141,6 +141,7 @@ def _history_for_run(
 
     See :func:`agno.compaction._conversation.history_for_run` for what each of the three is.
     """
+    session = continue_history_session(session, run_response)
     return _conversation.history_for_run(
         agent,
         session,
@@ -1834,9 +1835,7 @@ def _build_continue_run_messages(
             agent.system_message_role if agent.system_message_role not in ["user", "assistant", "tool"] else None
         )
 
-        history, stored_record, replay_ids = _history_for_run(
-            agent, continue_history_session(session, run_response), run_response, skip_role
-        )
+        history, stored_record, replay_ids = _history_for_run(agent, session, run_response, skip_role)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]

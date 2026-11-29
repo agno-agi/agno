@@ -47,7 +47,13 @@ class System:
         asyncio.run(_ensure_automation_schedule(self.db))
 
     def call(self, tool, run_context, **arguments):
-        method = getattr(ScheduleControlTools(self.os), "a" + tool)
+        tools = ScheduleControlTools(self.os)
+        if tool == "delete_schedule":
+            prepared = asyncio.run(tools._prepare_delete(arguments, run_context))
+            if isinstance(prepared, str):
+                return prepared
+            arguments = prepared
+        method = getattr(tools, "a" + tool)
         return asyncio.run(method(**arguments, _agno_run_context=run_context))
 
     def routine(self, name="review", cron="0 9 * * *", goal="Docs"):
@@ -250,11 +256,12 @@ def test_a_name_means_the_persons_own_schedule_and_another_users_is_said_to_be_t
     # sam owns no schedule of that name. The one found is lee's, and the answer says so.
     paused = system.call("pause_schedule", member("sam"), schedule="daily-report")
     assert paused.startswith(f"Paused user lee's schedule 'daily-report' ({lees})"), paused
-    # A confirmed name does not say whose schedule it is, so another user's is deleted by its ID.
-    refused = system.call("delete_schedule", member("sam"), schedule_id="daily-report", name="daily-report")
-    assert refused.startswith("Not done") and "user lee's schedule 'daily-report'" in refused and lees in refused
+    # The confirmation identifies the other owner and binds the delete to their ID.
+    args = {"schedule_id": "daily-report", "name": "daily-report"}
+    prepared = asyncio.run(ScheduleControlTools(system.os)._prepare_delete(args, member("sam")))
+    assert prepared["schedule_id"] == lees and "user lee's schedule" in prepared["details"]
     assert system.db.get_schedule(lees) is not None
-    deleted = system.call("delete_schedule", member("sam"), schedule_id=lees, name="daily-report")
+    deleted = system.call("delete_schedule", member("sam"), **args)
     assert deleted.startswith("Deleted user lee's schedule 'daily-report'"), deleted
 
     # With a schedule of their own by that name, the name is their own.
@@ -320,7 +327,10 @@ def test_an_administrator_by_a_stored_role_stops_what_a_member_cannot(tmp_path):
             return RunContext(run_id="chat-run", session_id="chat-session", user_id=user, authorization=authority)
 
         refused = built.call("pause_schedule", signed_in("sam"), schedule=COMPANY_AUTOMATION_SCHEDULE_ID)
-        assert refused.startswith("Not done") and "Only an administrator" in refused, refused
+        # This subject can neither read nor change schedules.
+        assert refused.replace(COMPANY_AUTOMATION_SCHEDULE_ID, "missing") == built.call(
+            "pause_schedule", signed_in("sam"), schedule="missing"
+        )
         assert built.enabled(COMPANY_AUTOMATION_SCHEDULE_ID) is True
 
         paused = built.call("pause_schedule", signed_in("ada"), schedule=COMPANY_AUTOMATION_SCHEDULE_ID)
@@ -377,7 +387,7 @@ def test_only_a_person_changes_a_schedule(system, caller):
     assert answer.startswith("Not done") and system.enabled(schedule_id) is True, answer
 
 
-def test_delete_pauses_for_confirmation_and_the_sync_tools_change_nothing(system):
+def test_only_delete_requires_confirmation(system):
     schedule_id = system.persons_schedule(user="sam")
     tools = ScheduleControlTools(system.os)
     functions = tools.get_async_functions()
@@ -386,8 +396,8 @@ def test_delete_pauses_for_confirmation_and_the_sync_tools_change_nothing(system
     assert "name" in functions["delete_schedule"].parameters["properties"]["schedule_id"]["description"]
     assert not functions["pause_schedule"].requires_confirmation
 
-    assert "asynchronous run" in tools.pause_schedule(schedule_id, _agno_run_context=admin())
-    assert "asynchronous run" in tools.delete_schedule(schedule_id, "nightly", _agno_run_context=admin())
+    assert tools.pause_schedule(schedule_id, _agno_run_context=admin()).startswith("Paused")
+    assert tools.resume_schedule(schedule_id, _agno_run_context=admin()).startswith("Resumed")
     assert system.enabled(schedule_id) is True
 
 
@@ -434,7 +444,7 @@ def test_without_authorization_chat_looks_up_schedules_for_the_declared_user(tmp
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_platform_builder_says_a_schedule_is_another_users_and_not_missing(system, tool, asynchronous):
     schedule_id = system.persons_schedule(user="sam")
-    tools = SchedulerTools(db=system.db)
+    tools = SchedulerTools(db=system.db, user_isolation=False)
     lee = context(MEMBER, user="lee")
 
     def answer(identifier):
@@ -622,3 +632,165 @@ def test_platform_builder_keeps_hidden_and_missing_schedules_indistinguishable(t
             assert db.get_schedule(schedule.id)["enabled"] is True
     finally:
         db.close()
+
+
+def test_spoken_name_cannot_change_a_teammates_schedule_when_the_caller_has_a_match(system):
+    own = system.persons_schedule(name="weekly-digest")
+    other = system.persons_schedule(user="lee", name="weekly digest")
+    for tool, key in (("pause_schedule", "schedule"), ("delete_schedule", "schedule_id")):
+        answer = system.call(tool, member(), **{key: "weekly digest"})
+        assert own in answer and other in answer
+        assert system.enabled(own) and system.enabled(other)
+
+
+def test_choices_only_include_schedules_the_caller_can_read_or_change(system):
+    own = system.persons_schedule(name="review")
+    _, routine = system.routine(name="review", goal="Private Goal")
+    nobody = context([], user="sam")
+    for key in ("review", routine, own):
+        reply = system.call("pause_schedule", nobody, schedule=key)
+        assert reply.replace(key, "input") == system.call("pause_schedule", nobody, schedule="input")
+        assert "Private Goal" not in reply
+    writer = context(["schedules:write"], user="sam")
+    reply = system.call("pause_schedule", writer, schedule="review")
+    assert reply.startswith("Paused schedule") and not system.enabled(own) and system.enabled(routine)
+    assert "Private Goal" not in reply
+
+
+@pytest.mark.parametrize("studio", [False, True])
+def test_standalone_schedule_toolkits_keep_the_default_owner_filter(system, studio):
+    from agno.tools.studio import StudioTools
+
+    schedule_id = system.persons_schedule(user="lee")
+    tools = (
+        StudioTools(registry=system.os.registry, db=system.db, schedules=True)
+        if studio
+        else SchedulerTools(db=system.db)
+    )
+    for asynchronous in (False, True):
+        functions = tools.get_async_functions() if asynchronous else tools.get_functions()
+        call = functions["get_schedule"].entrypoint
+
+        def answer(identifier):
+            result = call(schedule_id=identifier, run_context=member())
+            return asyncio.run(result) if asynchronous else result
+
+        assert answer(schedule_id).replace(schedule_id, "missing") == answer("missing")
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_direct_manager_schedule_control_and_confirmation(tmp_path, asynchronous):
+    from agno.os import OSManager
+    from agno.scheduler import ScheduleManager
+    from tests.unit.os.test_manager_tool_permissions import OneToolModel
+
+    db = SqliteDb(db_file=str(tmp_path / "direct.db"))
+    try:
+        schedules = ScheduleManager(db)
+        first = schedules.create("weekly", "0 9 * * *", "/agents/reader/runs", user_id="sam")
+        other = schedules.create("weekly", "0 9 * * *", "/agents/reader/runs", user_id="lee")
+        model = OneToolModel("pause_schedule", {"schedule": "weekly"})
+        os = AgentOS(db=db, manager=OSManager(model=model, access_docs=False), telemetry=False)
+
+        def run(tool, args):
+            os.manager.model = OneToolModel(tool, args)
+            if asynchronous:
+                return asyncio.run(os.manager.arun("Execute", user_id="sam"))
+            return os.manager.run("Execute", user_id="sam")
+
+        assert run("pause_schedule", {"schedule": "weekly"}).content.startswith("Paused")
+        assert not schedules.get(first.id).enabled and schedules.get(other.id).enabled
+        assert run("resume_schedule", {"schedule": first.id}).content.startswith("Resumed")
+        assert schedules.get(first.id).enabled
+        refused = run("delete_schedule", {"schedule_id": other.id})
+        assert not refused.is_paused and "Not done" in refused.content
+        paused = run("delete_schedule", {"schedule_id": "weekly"})
+        assert paused.is_paused and len(paused.requirements) == 1
+        requirement = paused.requirements[0]
+        args = requirement.tool_execution.tool_args
+        assert args["schedule_id"] == first.id and args["name"] == "weekly" and "Owner: sam" in args["details"]
+        requirement.confirm()
+        # Reload the paused run from storage as a separate confirmation request does.
+        resume = dict(run_id=paused.run_id, session_id=paused.session_id, requirements=[requirement], user_id="sam")
+        if asynchronous:
+            result = asyncio.run(os.manager.acontinue_run(**resume))
+        else:
+            result = os.manager.continue_run(**resume)
+        assert result.content.startswith("Deleted") and schedules.get(first.id) is None
+        assert schedules.get(other.id).enabled
+    finally:
+        db.close()
+
+
+def test_declaration_warning_and_identity_survive_confirmation(system):
+    from agno.company.bootstrap import _start_company
+    from agno.company.declarations import Goal, Routine
+
+    system.os.company.goals = [
+        Goal(
+            name="Operations",
+            routines=[
+                Routine(
+                    name="declared",
+                    executor_type="agent",
+                    executor_id="reader",
+                    instructions="Review",
+                    cron_expr="0 9 * * *",
+                )
+            ],
+        )
+    ]
+    asyncio.run(_start_company(system.os))
+    tools = ScheduleControlTools(system.os)
+    prepared = asyncio.run(tools._prepare_delete({"schedule_id": "declared"}, admin()))
+    assert "will recreate it at startup" in prepared["details"] and "stopped across restarts" in prepared["details"]
+    answer = asyncio.run(tools.adelete_schedule(**prepared, _agno_run_context=admin()))
+    assert answer.startswith("Deleted") and "will recreate" in answer
+    asyncio.run(_start_company(system.os))
+    replacement = asyncio.run(tools._prepare_delete({"schedule_id": "declared"}, admin()))
+    assert replacement["schedule_id"] != prepared["schedule_id"] and system.enabled(replacement["schedule_id"])
+    assert asyncio.run(tools.adelete_schedule(**prepared, _agno_run_context=admin())).startswith("Not done")
+    assert system.enabled(replacement["schedule_id"])
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_manager_disambiguates_before_confirmation_and_rechecks_access(system, asynchronous):
+    from agno.os import OSManager
+    from agno.run.authorization import authorization_scope
+    from tests.unit.os.test_manager_tool_permissions import OneToolModel
+
+    sam = system.persons_schedule(user="sam", name="weekly")
+    lee = system.persons_schedule(user="lee", name="weekly")
+    model = OneToolModel("delete_schedule", {"schedule_id": "weekly"})
+    os = AgentOS(
+        db=system.db,
+        manager=OSManager(model=model, access_docs=False),
+        authorization=Authorization(verification_keys=[SECRET], algorithm="HS256"),
+        telemetry=False,
+    )
+    os._manager_app = os.get_app()
+
+    def run(args, scopes):
+        os.manager.model = OneToolModel("delete_schedule", args)
+        with authorization_scope(lambda: context(scopes, user="ada").authorization):
+            if asynchronous:
+                return asyncio.run(os.manager.arun("Delete weekly", user_id="ada"))
+            return os.manager.run("Delete weekly", user_id="ada")
+
+    ambiguous = run({"schedule_id": "weekly"}, MEMBER)
+    assert not ambiguous.is_paused and sam in ambiguous.content and lee in ambiguous.content
+    hidden = run({"schedule_id": "weekly"}, [])
+    assert not hidden.is_paused and sam not in hidden.content and lee not in hidden.content
+    assert "Not done" in hidden.content
+    paused = run({"schedule_id": lee}, MEMBER)
+    assert paused.is_paused and len(paused.requirements) == 1
+    requirement = paused.requirements[0]
+    args = requirement.tool_execution.tool_args
+    assert args["schedule_id"] == lee and "Owner: lee" in args["details"]
+    requirement.confirm()
+    with authorization_scope(lambda: context(["schedules:read"], user="ada").authorization):
+        if asynchronous:
+            result = asyncio.run(os.manager.acontinue_run(run_response=paused, user_id="ada"))
+        else:
+            result = os.manager.continue_run(run_response=paused, user_id="ada")
+    assert "schedules:delete" in result.content and system.enabled(sam) and system.enabled(lee)

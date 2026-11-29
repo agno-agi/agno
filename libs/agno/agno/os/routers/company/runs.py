@@ -1,5 +1,6 @@
 """Task run routes: authorize, then enter the existing executor route and queue."""
 
+import json
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote, unquote
@@ -183,13 +184,31 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
     if result and result.get("run_id") == value.get("job_id"):
         content = result.get("content")
         state["run_status"] = result.get("status") or state.get("run_status")
-        state["result"] = {"content": content[:1500] if isinstance(content, str) else content}
+        # The whole saved result. A caller that shows part of it says so.
+        state["result"] = {"content": content}
         if result.get("invoked"):
             state["invoked"] = result["invoked"]
         if value["status"] == "in_review" and result.get("status") in ("ERROR", "CANCELLED"):
             # The run did not finish the work. The Task waits for a person to retry it or close it.
             state["meaning"] = "its run failed or was cancelled, waiting for a person"
     return state
+
+
+def _named_task(run: Dict[str, Any]) -> Optional[str]:
+    """The Task a stored attempt says it is an attempt of, from its metadata or else its input."""
+    data = run.get("run_data") or {}
+    named = (data.get("metadata") or {}).get(COMPANY_TASK_METADATA_KEY)
+    if not isinstance(named, str):
+        sent = data.get("input")
+        content = sent.get("input_content") if isinstance(sent, dict) else sent
+        # An executor with an input schema stores the Task input as an object, any other as text.
+        try:
+            payload = json.loads(content) if isinstance(content, str) else content
+        except ValueError:
+            payload = None
+        context = payload.get("execution_context") if isinstance(payload, dict) else None
+        named = context.get("task_id") if isinstance(context, dict) else None
+    return named if isinstance(named, str) and named else None
 
 
 class _TaskStarter:
@@ -323,9 +342,11 @@ class _TaskStarter:
     async def _task_of_run(self, store: Any, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """The Task a stored run belongs to, or None.
 
-        A run in the Task's current session is found by that session. A run of an earlier session is
-        found through the attempt it belongs to, which names its Task, and only when the Task's own
-        history lists that session.
+        A run in the Task's current session is found by that session. A run of a session the Task
+        left is found through the attempt it belongs to. That attempt names its Task: in its
+        metadata when it executed, and in its input, which also a run cancelled while queued and a
+        run stored before attempts carried the metadata hold. The Task's own history decides: it
+        must list the session, and the attempt's run id must be the one an attempt of that Task has.
         """
         tasks, _ = await _call(self.db, "get_tasks", session_id=row["session_id"], limit=1)
         if tasks:
@@ -335,11 +356,15 @@ class _TaskStarter:
             if top is None or not top.get("parent_run_id"):
                 break
             top = await _call(store, "get_run", top["parent_run_id"], deserialize=False)
-        task_id = (((top or {}).get("run_data") or {}).get("metadata") or {}).get(COMPANY_TASK_METADATA_KEY)
-        if not isinstance(task_id, str):
+        task_id = _named_task(top or {})
+        if task_id is None:
             return None
         value = await _call(self.db, "get_task", task_id)
-        return value if value is not None and row["session_id"] in task_sessions(value) else None
+        if value is None or row["session_id"] not in task_sessions(value):
+            return None
+        attempts = [entry["attempt"] for entry in value.get("transitions") or [] if entry.get("attempt")]
+        mine = (top or {}).get("run_id") in {task_run_id(task_id, attempt) for attempt in attempts}
+        return value if mine else None
 
     async def run_task(self, run_id: str, app: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """A Task run's queue ticket, or what its stored run says once the ticket is gone, and its Task."""
@@ -352,8 +377,8 @@ class _TaskStarter:
         task_id = (job.get("payload") or {}).get("company_task_id") if job else None
         if job is not None and task_id:
             return job, await self.task(task_id)
-        # Ordinary run rows outlive their queue tickets. Resolve their owning
-        # Task through its indexed session, without introducing a run ledger.
+        # Ordinary run rows outlive their queue tickets. Resolve their owning Task from the run:
+        # by its session, or by the attempt it belongs to, without introducing a run ledger.
         stores = {id(store): store for group in self.os.dbs.values() for store in group}
         for store in stores.values():
             row = await _call(store, "get_run", run_id, deserialize=False)
@@ -427,8 +452,9 @@ class _TaskStarter:
         self.executor(value)
         if _automatic_task.get() is None:
             await caller.require_accept(self.endpoint(value))
-        # A sandboxed executor is queued like any other. Each Task has its own session, so its own
-        # sandbox, checkout and checkpoints; the queue's max_concurrency bounds how many run at once.
+        # A sandboxed executor is queued like any other. Each executor of a Task has its own session on
+        # it, so its own sandbox, checkout and checkpoints; the queue's max_concurrency bounds how many
+        # run at once.
         return await self.dispatch(task_id, caller, attempt, value, message)
 
     async def dispatch(
