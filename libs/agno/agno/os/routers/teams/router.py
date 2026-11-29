@@ -1416,7 +1416,6 @@ def get_team_router(
             if "metadata" in kwargs:
                 log_warning("Metadata parameter passed in both request state and kwargs, using request state")
             kwargs["metadata"] = metadata
-        turn_from_run_route.set(True)
 
         # Parse the JSON string manually
         try:

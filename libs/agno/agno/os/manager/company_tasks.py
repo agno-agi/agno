@@ -688,8 +688,11 @@ class CompanyTaskTools(Toolkit):
             def confirmed(why: str) -> str:
                 """What to do with a message the person confirms: in review, the send-back that pauses for them."""
                 if status == "in_review":
+                    # The send-back takes no context, and the Task's own context goes with its next attempt.
+                    attach = "Nothing is attached yet: first call update_company_task_context with the context. "
                     return (
-                        f"Held for the person's confirmation: {why}. Now call review_company_task with task_title "
+                        f"Held for the person's confirmation: {why}. {attach if context else ''}"
+                        f"Now call review_company_task with task_title "
                         f"'{title}', outcome send_back, the message as the reason and reviewed_run_id {answered}, "
                         "which pauses for their confirmation, then start it with start_company_task. Ask nothing "
                         "in words: the pause is the ask."

@@ -1229,6 +1229,22 @@ def test_the_prompt_describes_the_block_only_to_a_model_that_is_sent_it(plain):
     assert REPORTS not in hidden and ON_ASKING in hidden
 
 
+def test_a_turn_posted_to_the_run_route_is_promised_a_report(tmp_path):
+    from fastapi.testclient import TestClient
+
+    value = System(tmp_path, authorization=False)
+    with TestClient(value.app) as client:
+        response = client.post(
+            f"/teams/{value.os.manager.id}/runs",
+            data={"message": "Hello", "stream": "false", "session_id": "chat-route", "user_id": "alice"},
+        )
+        assert response.status_code == 200, response.text
+        run = value.os.manager.get_run_output(run_id=response.json()["run_id"], session_id="chat-route")
+    system_message = next(str(message.content) for message in run.messages if message.role == "system")
+    assert REPORTS in system_message and ON_ASKING not in system_message
+    value.db.close()
+
+
 def test_a_report_is_promised_only_on_a_turn_that_comes_through_the_run_route(plain):
     from agno.run.background import turn_from_run_route
 

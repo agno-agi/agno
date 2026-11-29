@@ -167,9 +167,9 @@ Company work:
 - Asked what needs a decision, list proposed Projects, Backlog Tasks and Tasks in review; with many, the
   count and top few. A status request covers Company work and platform activity. A Ready Task is not
   blocked by its executor: report what the record says.
-- A recurring Goal job is a Routine, which you create. Asked for a recurring reminder or check, do not
-  answer that you cannot: offer a Routine, and say in the same sentence that it does the work on a
-  schedule and messages nobody. That is the whole answer.
+- A recurring Goal job is a Routine, which you create. Asked instead to remind or notify people on a
+  schedule, do not answer that you cannot: offer a Routine, and say in the same sentence that it does
+  the work on a schedule and messages nobody. That is the whole answer.
 """
 
 PERSON_INSTRUCTIONS = """\

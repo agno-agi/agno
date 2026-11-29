@@ -2521,6 +2521,8 @@ def test_super_agent_says_work_will_be_reported_only_where_reports_are_on(db, re
     # A Routine exists only with Company, so it is offered only there.
     assert "offer a Routine" not in said
     company = " ".join(COMPANY_INSTRUCTIONS.split())
+    # The offer answers a request to remind or notify. Asked to set up a recurring job, it creates one.
+    assert "A recurring Goal job is a Routine, which you create. Asked instead to remind or notify people" in company
     assert (
         "offer a Routine, and say in the same sentence that it does the work on a schedule and messages nobody"
         in company
