@@ -1,8 +1,8 @@
 # Team Checkpointing & Crash Recovery
 
 Direct parity with the agent surface — same verbs, same flags, same
-auto-fork-on-COMPLETED semantics. `Team(checkpoint="tool-batch")` writes the
-team run after each team-level tool batch (a delegation to a member **is** a tool
+auto-fork-on-COMPLETED semantics. With SQLite or PostgreSQL, `Team(checkpoint="tool-batch")` writes the
+fresh foreground run before its first model call and after each team-level tool batch (a delegation to a member **is** a tool
 batch), giving mid-run durability and crash recovery.
 
 Members are out of scope of the team's checkpoint: from the team's perspective a
@@ -27,8 +27,26 @@ The three `/continue` capabilities live in sibling folders:
 ## Checkpoint policies (`Team(checkpoint=...)`)
 
 - `"runs"` (default) — write only at terminal states. Same as agent default.
-- `"tool-batch"` — write after each team-level tool batch. Enables crash recovery.
+- `"tool-batch"` — write at the start and after each team-level tool batch. Enables crash recovery.
 - `"tools"` — reserved for 3.0 (raises `NotImplementedError`).
+
+## Foreground recovery across workers
+
+Super Agent enables startup checkpoints on SQLite and PostgreSQL. On other
+run stores, including Redis, it saves turns when they finish. Teams explicitly
+configured with `checkpoint="tool-batch"` on those stores also save tool batches.
+
+Foreground Agent and Team checkpoints on SQLite and PostgreSQL use a file lock
+held for the lifetime of the worker. With
+PostgreSQL the lock directory defaults to `~/.agno/checkpoint-owners`. Set
+`AGNO_CHECKPOINT_OWNER_DIR` to a persistent directory on a volume shared by all
+replicas to recover across hosts or container replacements. The filesystem must
+support POSIX `flock` across those workers. Run them with the same UID and give
+the directory mode `0700`. File-backed SQLite uses a directory alongside the database.
+
+A database disconnect leaves a live worker's lock in place. If the lock file
+is unavailable, or a checkpoint carries an older PostgreSQL advisory-lock
+token, Super Agent leaves the run in place because it cannot verify worker exit.
 
 ## Running
 

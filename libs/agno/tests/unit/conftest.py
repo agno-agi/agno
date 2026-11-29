@@ -60,3 +60,15 @@ def unavailable_manager_docs(monkeypatch):
         raise OSError("Docs server unavailable in offline tests")
 
     monkeypatch.setattr(MCPTools, "_connect", unavailable)
+
+
+@pytest.fixture(scope="session")
+def stopped_checkpoint_worker():
+    """A real owner token whose worker has exited, for tests that interrupt a model in-process."""
+    import subprocess
+    import sys
+
+    return subprocess.check_output(
+        [sys.executable, "-c", "from agno.run._checkpoint_owner import checkpoint_owner; print(checkpoint_owner())"],
+        text=True,
+    ).strip()

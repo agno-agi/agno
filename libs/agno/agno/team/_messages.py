@@ -35,6 +35,7 @@ from agno.run.team import (
     TeamRunOutput,
 )
 from agno.session import TeamSession
+from agno.session._utils import continue_history_session
 from agno.tools import Toolkit
 from agno.tools.function import Function
 from agno.utils.agent import (
@@ -1101,55 +1102,16 @@ def _get_run_messages(
             else:
                 run_response.additional_input.extend(messages_to_add_to_run_response)
 
-    # 3. Add history to run_messages
-    if add_history_to_context:
-        from agno.team import _compaction
-
-        history, stored_record, replay_ids = _compaction.history_for_run(team, session, run_response)
-
-        if len(history) > 0:
-            history_copy = [copy_history_message(msg) for msg in history]
-
-            # Refresh pre-signed URLs for media loaded from history
-            if team.media_storage is not None:
-                from agno.utils.media_offload import refresh_messages_media
-
-                refresh_messages_media(history_copy, team.media_storage)
-
-            # Filter tool calls from history messages
-            if team.max_tool_calls_from_history is not None:
-                filter_tool_calls(history_copy, team.max_tool_calls_from_history)
-
-            # Replace the older part of the leader's history with a summary once it has grown
-            # past the configured threshold. Without compaction the history comes back as it is.
-            history_copy = _compaction.apply_compaction(
-                team,
-                session,
-                history_copy,
-                stored_record,
-                run_response,
-                events=run_messages.events,
-                context_prefix=run_messages.messages,
-                tools=tools,
-                replay_ids=replay_ids,
-            )
-
-            log_debug(f"Adding {len(history_copy)} messages from history")
-
-            # Extend the messages with the history
-            run_messages.messages += history_copy
-
-    # 5. Add user message to run_messages (message second as per Dirk's requirement)
     input_start = len(run_messages.messages)
     if _is_roleful_message_list(input_message):
-        # 5.1 A list of Message/role dicts is provider input in its own right: keep
+        # A list of Message/role dicts is provider input in its own right: keep
         # every message and its role, as the Agent builder does, instead of
         # flattening the list into one user string.
         _append_input_messages(
             team, run_messages, input_message, images=images, audio=audio, videos=videos, files=files
         )
     else:
-        # 5.2 Build user message if message is None, str or list
+        # Build user message if message is None, str or list
         user_message = _get_user_message(
             team,
             run_response=run_response,
@@ -1178,6 +1140,45 @@ def _get_run_messages(
                 # A fold after a refused request leaves it out: team/_compaction.py knows it by
                 # being a user message that is not stored and not from history.
                 run_messages.messages.insert(index, Message(role="user", content=text, add_to_agent_memory=False))
+
+    # The context read reconciles interrupted turns before they can use a place in history.
+    if add_history_to_context:
+        from agno.team import _compaction
+
+        history, stored_record, replay_ids = _compaction.history_for_run(
+            team, continue_history_session(session, run_response), run_response
+        )
+
+        if len(history) > 0:
+            history_copy = [copy_history_message(msg) for msg in history]
+
+            # Refresh pre-signed URLs for media loaded from history
+            if team.media_storage is not None:
+                from agno.utils.media_offload import refresh_messages_media
+
+                refresh_messages_media(history_copy, team.media_storage)
+
+            # Filter tool calls from history messages
+            if team.max_tool_calls_from_history is not None:
+                filter_tool_calls(history_copy, team.max_tool_calls_from_history)
+
+            # Replace the older part of the leader's history with a summary once it has grown
+            # past the configured threshold. Without compaction the history comes back as it is.
+            history_copy = _compaction.apply_compaction(
+                team,
+                session,
+                history_copy,
+                stored_record,
+                run_response,
+                events=run_messages.events,
+                context_prefix=run_messages.messages[:input_start],
+                tools=tools,
+                replay_ids=replay_ids,
+            )
+
+            log_debug(f"Adding {len(history_copy)} messages from history")
+
+            run_messages.messages[input_start:input_start] = history_copy
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
@@ -1262,55 +1263,16 @@ async def _aget_run_messages(
             else:
                 run_response.additional_input.extend(messages_to_add_to_run_response)
 
-    # 3. Add history to run_messages
-    if add_history_to_context:
-        from agno.team import _compaction
-
-        history, stored_record, replay_ids = _compaction.history_for_run(team, session, run_response)
-
-        if len(history) > 0:
-            history_copy = [copy_history_message(msg) for msg in history]
-
-            # Refresh pre-signed URLs for media loaded from history
-            if team.media_storage is not None:
-                from agno.utils.media_offload import arefresh_messages_media
-
-                await arefresh_messages_media(history_copy, team.media_storage)
-
-            # Filter tool calls from history messages
-            if team.max_tool_calls_from_history is not None:
-                filter_tool_calls(history_copy, team.max_tool_calls_from_history)
-
-            # Replace the older part of the leader's history with a summary once it has grown
-            # past the configured threshold. Without compaction the history comes back as it is.
-            history_copy = await _compaction.aapply_compaction(
-                team,
-                session,
-                history_copy,
-                stored_record,
-                run_response,
-                events=run_messages.events,
-                context_prefix=run_messages.messages,
-                tools=tools,
-                replay_ids=replay_ids,
-            )
-
-            log_debug(f"Adding {len(history_copy)} messages from history")
-
-            # Extend the messages with the history
-            run_messages.messages += history_copy
-
-    # 5. Add user message to run_messages (message second as per Dirk's requirement)
     input_start = len(run_messages.messages)
     if _is_roleful_message_list(input_message):
-        # 5.1 A list of Message/role dicts is provider input in its own right: keep
+        # A list of Message/role dicts is provider input in its own right: keep
         # every message and its role, as the Agent builder does, instead of
         # flattening the list into one user string.
         _append_input_messages(
             team, run_messages, input_message, images=images, audio=audio, videos=videos, files=files
         )
     else:
-        # 5.2 Build user message if message is None, str or list
+        # Build user message if message is None, str or list
         user_message = await _aget_user_message(
             team,
             run_response=run_response,
@@ -1339,6 +1301,45 @@ async def _aget_run_messages(
                 # A fold after a refused request leaves it out: team/_compaction.py knows it by
                 # being a user message that is not stored and not from history.
                 run_messages.messages.insert(index, Message(role="user", content=text, add_to_agent_memory=False))
+
+    # The context read reconciles interrupted turns before they can use a place in history.
+    if add_history_to_context:
+        from agno.team import _compaction
+
+        history, stored_record, replay_ids = _compaction.history_for_run(
+            team, continue_history_session(session, run_response), run_response
+        )
+
+        if len(history) > 0:
+            history_copy = [copy_history_message(msg) for msg in history]
+
+            # Refresh pre-signed URLs for media loaded from history
+            if team.media_storage is not None:
+                from agno.utils.media_offload import arefresh_messages_media
+
+                await arefresh_messages_media(history_copy, team.media_storage)
+
+            # Filter tool calls from history messages
+            if team.max_tool_calls_from_history is not None:
+                filter_tool_calls(history_copy, team.max_tool_calls_from_history)
+
+            # Replace the older part of the leader's history with a summary once it has grown
+            # past the configured threshold. Without compaction the history comes back as it is.
+            history_copy = await _compaction.aapply_compaction(
+                team,
+                session,
+                history_copy,
+                stored_record,
+                run_response,
+                events=run_messages.events,
+                context_prefix=run_messages.messages[:input_start],
+                tools=tools,
+                replay_ids=replay_ids,
+            )
+
+            log_debug(f"Adding {len(history_copy)} messages from history")
+
+            run_messages.messages[input_start:input_start] = history_copy
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages

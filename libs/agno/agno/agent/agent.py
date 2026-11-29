@@ -155,7 +155,7 @@ class Agent:
     # --- Checkpointing ---
     # When to persist run state to the database.
     #   "runs"  — default, write only at terminal states (today's behavior)
-    #   "tool-batch" — write after each model turn (post-gather barrier)
+    #   "tool-batch" — write before the first model call and after each batch of tool results
     #   "tools" — reserved for 3.0; raises NotImplementedError in 2.x
     # None during construction means "fall back to OS-level setting, else 'runs'".
     checkpoint: Optional[Literal["runs", "tool-batch", "tools"]] = None
@@ -1742,7 +1742,10 @@ class Agent:
         yield_run_output: bool = False,
         **kwargs,
     ) -> Union[RunOutput, Iterator[Union[RunOutputEvent, RunOutput]]]:
-        return _run.continue_run_dispatch(
+        from functools import partial
+
+        dispatch = partial(
+            _run.continue_run_dispatch,
             self,
             run_response=run_response,
             run_id=run_id,
@@ -1765,6 +1768,15 @@ class Agent:
             yield_run_output=yield_run_output,
             **kwargs,
         )
+        if self.checkpoint == "tool-batch" and (stream if stream is not None else self.stream):
+
+            def resume_stream() -> Iterator[Union[RunOutputEvent, RunOutput]]:
+                result = dispatch(stream=True)
+                assert not isinstance(result, RunOutput)
+                yield from result
+
+            return resume_stream()
+        return dispatch()
 
     @overload
     def acontinue_run(
