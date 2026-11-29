@@ -2168,7 +2168,7 @@ def _echo(uuid: Optional[str]) -> UserMessage:
     return message
 
 
-def _run(agent: ClaudeAgent, stream: bool, **kwargs: Any) -> Any:
+def _follow_up(agent: ClaudeAgent, stream: bool, **kwargs: Any) -> Any:
     if not stream:
         return agent.run("add the sentence", session_id="s", **kwargs)
     events = list(agent.run("add the sentence", session_id="s", stream=True, yield_run_output=True, **kwargs))
@@ -2188,7 +2188,7 @@ def test_the_result_of_a_notice_is_not_taken_as_the_answer(fake_sdk, tmp_db, mon
             ],
         ],
     )
-    run = _run(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
     assert run.status == RunStatus.completed
     assert run.content == ("Checked on release day." if stream else "done")
     assert seen["reads"] == 2
@@ -2210,7 +2210,7 @@ def test_a_prompt_answered_inside_a_turn_claude_code_started_is_the_answer(
     if named == "echoed":
         response.insert(1, _echo)
     seen = _scripted_client(monkeypatch, [response, [AssistantMessage([TextBlock("never read")])]])
-    run = _run(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
     assert (run.status, run.content, seen["reads"]) == (RunStatus.completed, "done", 1)
 
 
@@ -2222,7 +2222,7 @@ def test_a_turn_with_no_reply_and_no_tool_call_is_stored_as_failed(fake_sdk, tmp
         monkeypatch, [[SystemMessage("init", {"session_id": "sdk-1"}), ResultMessage("sdk-1", "", num_turns=turns)]]
     )
     agent = ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db)
-    run = _run(agent, stream)
+    run = _follow_up(agent, stream)
     assert run.status == RunStatus.error
     assert run.content == (
         "Claude 1 ended this turn without a reply, a tool call or any other output. "
@@ -2241,7 +2241,7 @@ def test_a_tool_call_without_a_reply_is_work_done(fake_sdk, tmp_db, monkeypatch,
         monkeypatch,
         [[SystemMessage("init", {"session_id": "sdk-1"}), AssistantMessage([tool]), ResultMessage("sdk-1", "")]],
     )
-    run = _run(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
     assert run.status == RunStatus.completed
     assert [t.tool_name for t in run.tools] == ["Edit"]
 
@@ -2261,7 +2261,7 @@ def test_output_that_is_neither_text_nor_a_tool_call_is_work_done(fake_sdk, tmp_
             ]
         ],
     )
-    assert _run(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream).status == RunStatus.completed
+    assert _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream).status == RunStatus.completed
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -2270,7 +2270,7 @@ def test_a_stream_that_ends_before_the_answer_is_stored_as_failed(fake_sdk, tmp_
         monkeypatch,
         [[SystemMessage("init", {"session_id": "sdk-1"}), AssistantMessage([TextBlock("I'll start by")])]],
     )
-    run = _run(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
     assert run.status == RunStatus.error
     assert run.content.startswith("Claude Code stopped before it answered this prompt.")
 
