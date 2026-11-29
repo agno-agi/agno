@@ -3,6 +3,10 @@
 from typing import Any, Dict, Optional, Tuple
 
 
+class SandboxGoalSourceMissing(ValueError):
+    """The Task's Goal has no git Source matching the sandboxed executor."""
+
+
 def _is_sandboxed(component: Any) -> bool:
     from agno.agents.base import BaseExternalAgent
 
@@ -36,7 +40,9 @@ def _accept_sandbox(component: Any, sources: list) -> Dict[str, Any]:
         raise ValueError("Sandboxed executor requires repository=Repository(url, branch)")
     matches = _repository_sources(component, sources)
     if not matches:
-        raise ValueError("Sandboxed executor requires a Goal git Source matching repository URL " + repository.url)
+        raise SandboxGoalSourceMissing(
+            "Sandboxed executor requires a Goal git Source matching repository URL " + repository.url
+        )
     # A public repository needs no credential. The runtime reads only this variable.
     usable = [source for source in matches if source.get("credential_ref") in {None, "GITHUB_READ_TOKEN"}]
     if not usable:

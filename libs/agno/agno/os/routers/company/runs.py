@@ -28,7 +28,13 @@ from agno.company.execution import (
 )
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.db.base import AsyncBaseDb, BaseDb
-from agno.db.schemas.tasks import TASK_STATUS_MEANING, task_next_attempt, task_run_fields, task_run_id
+from agno.db.schemas.tasks import (
+    TASK_STATUS_MEANING,
+    task_next_attempt,
+    task_run_fields,
+    task_run_id,
+    task_start_on_request,
+)
 from agno.os.auth import get_authentication_dependency
 from agno.os.job_queue import ticket_status_to_api, validate_seam_input
 from agno.os.middleware.user_scope import get_scoped_user_id, resolve_run_user_id
@@ -161,6 +167,8 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
         "started_by": latest.get("started_by"),
         "requested_from": latest.get("requested_from"),
     }
+    if value["status"] == "ready":
+        state["start_on_request"] = task_start_on_request(value)
     if latest.get("context_sent"):
         # What the latest attempt was shown of the Task's context, with the version of each entry.
         state["context_sent"] = latest["context_sent"]

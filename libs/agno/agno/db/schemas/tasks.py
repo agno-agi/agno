@@ -15,6 +15,15 @@ class OpenTaskLimitError(ValueError):
 # An accepted Task is open until it is Done or Cancelled.
 OPEN_TASK_STATUSES = ("ready", "in_progress", "in_review")
 
+
+def task_start_on_request(task: Dict[str, Any]) -> bool:
+    """Whether the latest acceptance holds this Task until a person starts it."""
+    for entry in reversed(task.get("transitions") or []):
+        if entry.get("target") == "ready" and not entry.get("action"):
+            return bool(entry.get("start_on_request"))
+    return False
+
+
 # The stages in which a Task may change Project. In progress is left out: a queued or running attempt
 # is fenced against the Task's history, and its input was built from the Project it started in.
 # Cancelled work is closed.

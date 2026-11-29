@@ -242,8 +242,8 @@ def test_accept_with_no_executor_named_takes_the_one_the_proposal_suggests(syste
     reply = accept(agent_os, context(), suggested, plain, executor=(None, None))
     assert reply.startswith("Not done"), reply
     assert "'Suggested' suggests agent writer" in reply and "'Draft' suggests none" in reply, reply
-    assert f"agent {MINI_AGENT_ID} when it suggests none" in reply and state(db) == before
-    assert "a coding agent when the work changes files in a repository" in reply, reply
+    assert f"agent {MINI_AGENT_ID} for other work" in reply and state(db) == before
+    assert "use a coding agent for that repository if the work changes its files" in reply, reply
 
     assert accept(agent_os, context(), suggested, executor=("agent", "writer")).startswith("Accepted 'Suggested'")
     reply = accept(agent_os, context(), plain, executor=("agent", MINI_AGENT_ID))

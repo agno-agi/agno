@@ -70,12 +70,9 @@ def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
 def test_super_agent_is_told_to_report_the_recorded_executor_and_to_recover_with_a_new_task():
     said = " ".join(COMPANY_INSTRUCTIONS.split())
     assert "A Task's executor is the one the tool result names, never one written in its brief" in said
-    assert (
-        "When a Task is with an executor that cannot do it, or the person asks for another, check it with "
-        "get_company_task_status. While it is queued or running, add no Task: say it is still running and "
-        "that a second Task would do the work twice, and ask. Otherwise add a new Task for the right "
-        "executor, which is no duplicate, and say the old Task is unchanged."
-    ) in said
+    assert "start_on_request false can start automatically" in said
+    assert "queued, running or paused" in said
+    assert "pass the original ID as replaces_task_id" in said
 
 
 def test_add_company_task_describes_the_executor_the_same_way():
@@ -83,11 +80,7 @@ def test_add_company_task_describes_the_executor_the_same_way():
     assert "only when the person named a component" not in described
     assert "or a coding agent for work that changes files in a repository" in described
     assert "It cannot change a repository or run an agent that works in a sandbox." in described
-    assert (
-        "start that Task instead of adding another, unless its executor cannot do the work or is not the "
-        "one the person asked for: then add this one and tell the person the old Task is unchanged. While "
-        "that Task is queued or running, ask the person before adding this one."
-    ) in described
+    assert "pass the original Task ID in replaces_task_id" in described
 
 
 def test_accept_company_task_describes_the_executor_the_same_way():

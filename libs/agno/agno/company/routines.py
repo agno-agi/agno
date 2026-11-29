@@ -9,7 +9,7 @@ from agno.company.declarations import Routine
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
 from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
-from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
+from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError, task_start_on_request
 from agno.guardrails.base import BaseGuardrail
 from agno.skills import LocalSkills, Skills
 
@@ -944,12 +944,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                 if task["status"] != "ready":
                     continue
                 # A Task a person added to be started later is held until someone starts it.
-                acceptances = [
-                    entry
-                    for entry in task.get("transitions") or []
-                    if entry.get("target") == "ready" and not entry.get("action")
-                ]
-                if acceptances and acceptances[-1].get("start_on_request"):
+                if task_start_on_request(task):
                     continue
                 result = await self._dispatch(task)
                 outcomes.append({"task_id": task["id"], **result})

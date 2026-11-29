@@ -164,6 +164,21 @@ def _requested_from(run_context: Any) -> Dict[str, str]:
     return {key: item for key, item in conversation.items() if isinstance(item, str)}
 
 
+def _replacement_refusal(state: Dict[str, Any]) -> Optional[str]:
+    task_id = state["task_id"]
+    if state["status"] == "backlog":
+        return f"Task {task_id} is a proposal. Use that Task with the new executor at acceptance."
+    if state["status"] == "ready" and not state["start_on_request"]:
+        return f"Task {task_id} can still start automatically. Cancel it before adding a replacement."
+    run_status = state.get("run_status")
+    if run_status in {"PENDING", "RUNNING", "PAUSED"} or (state["status"] == "in_progress" and run_status is None):
+        return (
+            f"Task {task_id} still has an unfinished run. A paused run can resume. "
+            "Wait for the run to end or have the person stop it before adding a replacement."
+        )
+    return None
+
+
 # The most Tasks one chat run creates already accepted. Past it a Task is recorded as a proposal,
 # which the person accepts through accept_company_task and its confirmation.
 ACCEPTED_TASKS_PER_RUN = 5
@@ -248,6 +263,8 @@ class CompanyTaskTools(Toolkit):
         executor_id: _OptionalString = None,
         context: _OptionalContext = None,
         _agno_run_context: Optional[Any] = None,
+        *,
+        replaces_task_id: _OptionalString = None,
     ) -> str:
         """Add a Company Task the person asked for, already accepted, and start it when they asked for it to be done.
 
@@ -260,6 +277,7 @@ class CompanyTaskTools(Toolkit):
             executor_type: agent, team or workflow; null with a null executor_id uses Mini Agent.
             executor_id: ID of that component; null with a null executor_type.
             context: What the run is given beside the brief; null attaches nothing.
+            replaces_task_id: The existing Task whose work is being given to another executor.
         """
         return "Adding accepted work needs an asynchronous run. Add the Task from AgentOS instead."
 
@@ -274,6 +292,8 @@ class CompanyTaskTools(Toolkit):
         executor_id: _OptionalString = None,
         context: _OptionalContext = None,
         _agno_run_context: Optional[Any] = None,
+        *,
+        replaces_task_id: _OptionalString = None,
     ) -> str:
         """Add a Company Task the person asked for, already accepted, and start it when they asked for it
         to be done. The person's request is the acceptance: the Task is Ready, with that person recorded
@@ -284,10 +304,10 @@ class CompanyTaskTools(Toolkit):
         with start true instead of doing the work in the conversation or running a component. Work
         you suggest yourself is a proposal: use propose_company_task.
         When the work sends, publishes, pushes or spends, say what it involves and ask the person before
-        calling this. For work a Task already covers, start that Task instead of adding another, unless
-        its executor cannot do the work or is not the one the person asked for: then add this one and
-        tell the person the old Task is unchanged. While that Task is queued or running, ask the person
-        before adding this one.
+        calling this. For work a Task already covers, use that Task. When changing workers requires a
+        replacement, pass the original Task ID in replaces_task_id. Wait for active runs to end and
+        ask the person before replacing a Task that can still start or resume. A Backlog proposal
+        can take the new executor at acceptance.
 
         Some Tasks are recorded as proposals instead, and the result says so: a Task for an executor
         that pushes code, and every Task after the fifth accepted in one run. Call accept_company_task
@@ -315,6 +335,8 @@ class CompanyTaskTools(Toolkit):
                 repository.
             context: What the run is given beside the brief; null attaches nothing. With start true the
                 run is queued by this call, so attach here: there is no later moment. CONTEXT_KINDS
+            replaces_task_id: The original Task ID whenever this work is being reassigned, even if the
+                title or brief changes. Null for new work.
         """
         from dataclasses import replace
 
@@ -341,6 +363,15 @@ class CompanyTaskTools(Toolkit):
                 for resource, action in read_permissions(context):
                     await authority.arequire(resource, action)
             starter = _TaskStarter(agent_os)
+            app = getattr(agent_os, "_company_app", None)
+            original_id = _named(replaces_task_id)
+            if original_id:
+                if authority is not None:
+                    await authority.arequire("tasks", "read")
+                original = await starter.task(original_id)
+                refusal = _replacement_refusal(await starter.state(original, app))
+                if refusal:
+                    return f"Not added: {refusal}"
             project = _named(project_id)
             if project is not None and not is_default_project(project):
                 stored = await _manager_call(starter.manager, "get_project", project)
@@ -353,7 +384,6 @@ class CompanyTaskTools(Toolkit):
                         "Default Project."
                     )
             # The acceptance route's decision: the person must be allowed to run the executor themselves.
-            app = getattr(agent_os, "_company_app", None)
             caller = _StartCaller.for_authority(app, authority, user_id)
             executor = {"executor_type": kind, "executor_id": name}
             await caller.require_accept(starter.endpoint(executor))
@@ -459,7 +489,8 @@ class CompanyTaskTools(Toolkit):
         """Move a Company Task into another Project, or file it under a Goal. The move is the person's
         and is recorded on the Task's history with their name. It does not pause.
 
-        Call this only when the person asked to move this Task or to put it under a Goal. A Task
+        Call this when the person asked to move or file this Task, or to accept an unfiled Default
+        Project proposal for a sandboxed agent under its single matching Goal. A Task
         moves while it is Backlog, Ready, In review or Done, and not while it is In progress or once
         it is cancelled. An accepted Task moves only into an active Project. A Task with a Goal
         keeps it and moves only into a Project of that Goal or the Default Project; a Task with no
@@ -802,15 +833,20 @@ class CompanyTaskTools(Toolkit):
 
         return await self._decide(call)
 
-    def get_company_task_status(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
+    def get_company_task_status(
+        self, task_id: str, _agno_run_context: Optional[Any] = None, *, sandbox_executor_id: _OptionalString = None
+    ) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 
         Args:
             task_id: The Task to inspect.
+            sandbox_executor_id: For an unfiled Default Project proposal, list Goals this agent can use.
         """
         return "Reading Task status needs an asynchronous run. Open the Task in AgentOS instead."
 
-    async def aget_company_task_status(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
+    async def aget_company_task_status(
+        self, task_id: str, _agno_run_context: Optional[Any] = None, *, sandbox_executor_id: _OptionalString = None
+    ) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 
         Reports what is recorded: the Task status, the latest attempt and its run, the reviewer's
@@ -820,26 +856,49 @@ class CompanyTaskTools(Toolkit):
 
         Args:
             task_id: The Task to inspect.
+            sandbox_executor_id: For an unfiled Default Project proposal, list Goals this agent can use.
         """
         from fastapi import HTTPException
 
-        from agno.os.routers.company.runs import _task_state, _TaskStarter
+        from agno.company.routines import _manager_call
+        from agno.db.schemas.projects import is_default_project
+        from agno.os.routers.company.runs import _StartCaller, _task_state, _TaskStarter
 
         agent_os = self._agent_os()
         if agent_os is None:
             return "Company is not running here."
-        authority, _ = _run_context_identity(_agno_run_context)
+        authority, user_id = _run_context_identity(_agno_run_context)
+        app = getattr(agent_os, "_company_app", None)
         try:
             if authority is not None:
                 await authority.arequire("tasks", "read")
             starter = _TaskStarter(agent_os)
             value = await starter.task(task_id)
-        except PermissionError as exc:
+            state = await starter.state(value, app) if app is not None else _task_state(value)
+            if value["status"] == "backlog":
+                state.update(
+                    goal_id=value["goal_id"],
+                    default_project=is_default_project(value["project_id"]),
+                    updated_at=value.get("updated_at"),
+                )
+                executor_id = _named(sandbox_executor_id)
+                if executor_id and value["goal_id"] is None and state["default_project"]:
+                    caller = _StartCaller.for_authority(app, authority, user_id)
+                    await caller.require_accept(
+                        starter.endpoint({"executor_type": "agent", "executor_id": executor_id})
+                    )
+                    if authority is not None:
+                        await authority.arequire("goals", "read")
+                        await authority.arequire("sources", "read")
+                    goals = await _manager_call(starter.manager, "sandbox_goals", "agent", executor_id)
+                    if goals is not None:
+                        state["matching_goals"] = [
+                            {"id": g["id"], "name": g["name"]} for g in goals if g["sandbox_refusal"] is None
+                        ]
+        except (PermissionError, ValueError) as exc:
             return f"Cannot read the Task: {exc}"
         except HTTPException as exc:
             return f"Cannot read the Task: {exc.detail}"
-        app = getattr(agent_os, "_company_app", None)
-        state = await starter.state(value, app) if app is not None else _task_state(value)
         state.update(await starter.run_evidence(value))
         return json.dumps(state, ensure_ascii=False, default=str)
 
@@ -1025,6 +1084,11 @@ class CompanyTaskTools(Toolkit):
         agent that works in a sandbox. Tasks that take different executors need one call each.
         Accepting does not start a Task; use start_company_task when the person asks.
 
+        For a sandboxed executor, a proposal in the Default Project with no Goal needs filing before
+        confirmation. Call get_company_task_status with sandbox_executor_id and use move_company_task
+        with the single matching Goal's ID, or ask which one when several fit.
+        Read the Task's updated_at again after filing.
+
         Args:
             tasks: The Tasks to accept, each as {"title": the stored title, "task_id": the id,
                 "updated_at": the Task's updated_at as the person saw it, null when it has none}. A Task
@@ -1035,6 +1099,8 @@ class CompanyTaskTools(Toolkit):
         from dataclasses import replace
 
         from agno.company.routines import _manager_call
+        from agno.company.sandbox import SandboxGoalSourceMissing
+        from agno.db.schemas.projects import is_default_project
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
         from agno.registry._reserved import MINI_AGENT_ID
         from agno.run.authorization import authorization_scope
@@ -1077,8 +1143,10 @@ class CompanyTaskTools(Toolkit):
                 ]
                 return (
                     "Not done: the call names no executor, and the person confirms the executor. Call again with "
-                    f"the executor the Task suggests, or agent {MINI_AGENT_ID} when it suggests none (a coding "
-                    "agent when the work changes files in a repository): " + "; ".join(suggested) + "."
+                    "the executor the Task suggests. When it suggests none, use a coding agent for that "
+                    f"repository if the work changes its files, or agent {MINI_AGENT_ID} for other work. "
+                    + "; ".join(suggested)
+                    + "."
                 )
             # The transition route's decision: the person must be allowed to run the executor themselves.
             caller = _StartCaller.for_authority(getattr(agent_os, "_company_app", None), authority, user_id)
@@ -1102,6 +1170,15 @@ class CompanyTaskTools(Toolkit):
                         )
                 except HTTPException as exc:
                     lines.append(f"Not done: '{title}' (Task {value['id']}): {exc.detail}")
+                except SandboxGoalSourceMissing as exc:
+                    detail = str(exc)
+                    if value["goal_id"] is None and is_default_project(value["project_id"]):
+                        detail += (
+                            f". Read this Task with get_company_task_status and sandbox_executor_id {name}. "
+                            "File this proposal under a matching Goal with move_company_task, then read its "
+                            "updated_at before asking for confirmation again."
+                        )
+                    lines.append(f"Not done: '{title}' (Task {value['id']}): {detail}")
                 except (PermissionError, LookupError, ValueError) as exc:
                     lines.append(f"Not done: '{title}' (Task {value['id']}): {exc}")
                 else:

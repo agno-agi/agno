@@ -1,5 +1,7 @@
 """A Task for an executor that works in a sandbox is filed under the Goal that has its repository."""
 
+import json
+
 import pytest
 
 from agno.db.schemas.projects import DEFAULT_PROJECT_ID
@@ -77,6 +79,33 @@ def add(agent_os, **arguments):
 
 def tasks(db):
     return db.get_tasks(limit=100)[0]
+
+
+def test_file_an_existing_proposal_before_confirming_its_sandbox_executor(system):
+    client, db, agent_os, _ = system
+    platform = goal(client, "Platform")
+    locked = goal(client, "Private", reference=None)
+    locked_source(db, locked["id"])
+    response = client.post("/company/tasks", json={"title": "Fix the README"}, headers=headers(ENGINEER_SCOPES))
+    assert response.status_code == 201
+    proposal = response.json()
+    caller = context([*ENGINEER_SCOPES, "sources:read"])
+    executor = ("agent", "engineer")
+    refusal = accept(agent_os, caller, proposal, executor=executor)
+    assert "get_company_task_status and sandbox_executor_id engineer" in refusal
+    query = {"task_id": proposal["id"], "sandbox_executor_id": "engineer"}
+    assert "Cannot read" in call(agent_os, "get_company_task_status", context(ENGINEER_SCOPES), **query)
+    status = json.loads(call(agent_os, "get_company_task_status", caller, **query))
+    assert status["goal_id"] is None and status["default_project"] is True
+    assert status["matching_goals"] == [{"id": platform["id"], "name": "Platform"}]
+    call(agent_os, "move_company_task", caller, task_id=proposal["id"], project_id=None, goal_id=platform["id"])
+    assert "changed" in accept(agent_os, caller, proposal, executor=executor)
+    fresh = json.loads(call(agent_os, "get_company_task_status", context(ENGINEER_SCOPES), **query))
+    assert fresh["goal_id"] == platform["id"]
+    assert "matching_goals" not in fresh
+    assert "Accepted" in accept(agent_os, caller, {**proposal, "updated_at": fresh["updated_at"]}, executor=executor)
+    (saved,) = tasks(db)
+    assert (saved["id"], saved["status"], saved["executor_id"]) == (proposal["id"], "ready", "engineer")
 
 
 def test_with_no_goal_named_it_is_filed_under_the_one_goal_that_has_the_repository(system):
