@@ -1289,15 +1289,18 @@ class CompanyTaskTools(Toolkit):
             return f"{said} {receipt}"
         return f"{said} {receipt} It is Ready with {kind} {name}: start it with start_company_task."
 
-    def get_company_task_status(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
+    def get_company_task_status(self, task_id: str, offset: int = 0, _agno_run_context: Optional[Any] = None) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 
         Args:
             task_id: The Task to inspect.
+            offset: Where in a long result to read from, as a count of characters.
         """
         return "Reading Task status needs an asynchronous run. Open the Task in AgentOS instead."
 
-    async def aget_company_task_status(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
+    async def aget_company_task_status(
+        self, task_id: str, offset: int = 0, _agno_run_context: Optional[Any] = None
+    ) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 
         Reports what is recorded: the Task status, the latest attempt and its run, the reviewer's
@@ -1305,11 +1308,18 @@ class CompanyTaskTools(Toolkit):
         actually ran, read from the run. Report that evidence, and say when there is none. A finished run is not proof
         the outcome was achieved.
 
+        The saved result is whole. A long one comes in parts: the result's 'note' says how much was
+        returned and the offset to read on from. Read the rest before you show or judge a result whose
+        end you have not seen.
+
         Args:
             task_id: The Task to inspect.
+            offset: Where in a long result to read from, as a count of characters. Leave it out to
+                read from the start.
         """
         from fastapi import HTTPException
 
+        from agno.os.manager.background_runs import result_part
         from agno.os.routers.company.runs import _task_state, _TaskStarter
 
         agent_os = self._agent_os()
@@ -1328,6 +1338,11 @@ class CompanyTaskTools(Toolkit):
         app = getattr(agent_os, "_company_app", None)
         state = await starter.state(value, app) if app is not None else _task_state(value)
         state.update(await starter.run_evidence(value))
+        result = state.get("result")
+        if result and isinstance(result.get("content"), str):
+            result["content"], note = result_part(result["content"], offset)
+            if note:
+                result["note"] = note
         return json.dumps(state, ensure_ascii=False, default=str)
 
     def _person(self, agent_os: Any, run_context: Any, operation: str = "decide Company work") -> Any:

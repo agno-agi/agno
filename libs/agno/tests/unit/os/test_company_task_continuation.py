@@ -19,6 +19,7 @@ from agno.os.authz import Authorization
 from agno.os.authz.provider import AuthorizationContext
 from agno.os.authz.scope_provider import ScopeAuthorizationProvider
 from agno.os.job_queue import QueueWorker
+from agno.os.manager.background_runs import RESULT_LENGTH
 from agno.os.manager.company_tasks import CompanyTaskTools
 from agno.os.routers.company.runs import _task_state
 from agno.registry import Registry
@@ -109,6 +110,9 @@ def test_state_reports_waiting_runs_and_recorded_results():
     )
     assert finished["meaning"] == "finished, waiting for review" and finished["run_status"] == "COMPLETED"
     assert finished["result"] == {"content": "Done"}
+    # The state holds the saved result whole, however long.
+    long = task_row(status="in_review", result={"run_id": "r2", "status": "COMPLETED", "content": "x" * 20000})
+    assert _task_state(long)["result"] == {"content": "x" * 20000}
 
     # A reviewer's reason stays on the state until the next attempt reaches review again.
     sent_back = task_row(
@@ -231,6 +235,52 @@ def test_a_sent_back_task_starts_again_with_the_reply_and_its_previous_result(sy
     assert state["attempt"] == 2 and state["review_feedback"] == "Go with A" and state["run_status"] == "PENDING"
     # Evidence is read from the run when asked; attempt 2 is queued and has recorded nothing yet.
     assert state["evidence"] == [] and state["evidence_note"] == NO_EVIDENCE
+
+
+def saved_result(system, monkeypatch, content):
+    """Read a reviewed Task whose saved result is this text, at each offset asked for."""
+    from agno.os.routers.company.runs import _TaskStarter
+
+    client, db, agent_os, queue = system
+    task = reviewed_task(client, db, queue)
+    read = _TaskStarter.task
+
+    async def with_result(self, task_id):
+        value = await read(self, task_id)
+        return {**value, "result": {**value["result"], "content": content}}
+
+    monkeypatch.setattr(_TaskStarter, "task", with_result)
+    tools = CompanyTaskTools(agent_os)
+
+    def result(**arguments):
+        status = asyncio.run(tools.aget_company_task_status(task["id"], _agno_run_context=context(), **arguments))
+        return json.loads(status)["result"]
+
+    return result
+
+
+def test_a_result_that_fits_one_read_is_returned_whole_with_no_note(system, monkeypatch):
+    report = "Five sources.\n" + "x" * 4000 + "\nLast line."
+    assert saved_result(system, monkeypatch, report)() == {"content": report}
+
+
+def test_a_long_result_says_it_is_part_of_a_longer_one_and_the_offset_reads_the_rest(system, monkeypatch):
+    report = "a" * RESULT_LENGTH + "b" * 500 + "Verdict: merge-ready."
+    result = saved_result(system, monkeypatch, report)
+
+    first = result()
+    assert first["content"] == "a" * RESULT_LENGTH
+    assert first["note"] == (
+        f"The result is long: this is the first {RESULT_LENGTH} of {len(report)} characters. "
+        f"Read on with offset={RESULT_LENGTH}."
+    )
+    rest = result(offset=RESULT_LENGTH)
+    assert rest["content"] == "b" * 500 + "Verdict: merge-ready."
+    assert rest["note"] == (
+        f"The result is long: this is characters {RESULT_LENGTH} to {len(report)} of {len(report)} characters. "
+        "This is the end of the result."
+    )
+    assert first["content"] + rest["content"] == report
 
 
 def test_a_first_attempt_has_no_reply_or_previous_result(system):
