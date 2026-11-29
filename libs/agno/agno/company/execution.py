@@ -697,8 +697,8 @@ def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
 
     A change of executor ends the earlier replies: they answered another executor's results. The
     reason a person gave for the change is their instruction to the new executor, so it starts the
-    replies again, whichever accepted stage the Task was in. The note recorded when they gave none
-    is not a reply.
+    replies again, whichever accepted stage the Task was in, and also when a cancelled Task is
+    brought back for another executor. The note recorded when they gave none is not a reply.
     """
     from agno.db.schemas.tasks import TASK_GIVEN_NOTE
 
@@ -711,7 +711,8 @@ def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
         if target != "ready" or not entry.get("reason"):
             continue
         if changed:
-            if origin in ("ready", "in_progress", "in_review") and entry["reason"] != TASK_GIVEN_NOTE:
+            given = origin in ("ready", "in_progress", "in_review", "cancelled")
+            if given and entry["reason"] != TASK_GIVEN_NOTE:
                 replies.append(entry["reason"])
         elif origin == "in_review" or (origin == "in_progress" and entry.get("ended_run")):
             replies.append(entry["reason"])

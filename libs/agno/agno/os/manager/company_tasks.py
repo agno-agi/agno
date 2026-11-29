@@ -860,6 +860,7 @@ class CompanyTaskTools(Toolkit):
         executor_type: str,
         executor_id: str,
         stops_run_id: _OptionalString,
+        updated_at: _OptionalInt,
         task_id: str,
         reason: _OptionalString = None,
         _agno_run_context: Optional[Any] = None,
@@ -871,6 +872,7 @@ class CompanyTaskTools(Toolkit):
             executor_type: agent, team or workflow.
             executor_id: ID of the component that takes the Task.
             stops_run_id: The Task's run that is going and is stopped; null when none is going.
+            updated_at: The Task's updated_at as the person saw it; null when it has none.
             task_id: The Task.
             reason: The person's reason or instruction for the new executor, in their words; null when they gave none.
         """
@@ -882,13 +884,14 @@ class CompanyTaskTools(Toolkit):
         executor_type: str,
         executor_id: str,
         stops_run_id: _OptionalString,
+        updated_at: _OptionalInt,
         task_id: str,
         reason: _OptionalString = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
         """Give a Company Task to another executor, or bring a cancelled one back for an executor,
-        with the person's confirmation. The run pauses for the person to confirm the Task by title
-        and ID, the executor, and the run that is stopped.
+        with the person's confirmation. The run pauses for the person to confirm the Task by title,
+        ID and version, the executor, and the run that is stopped.
 
         Call this only when reassign_company_task or restore_company_task answered that the person
         must confirm, with the values that answer gave. Nothing is stopped or changed before they
@@ -903,6 +906,9 @@ class CompanyTaskTools(Toolkit):
             stops_run_id: The Task's run that is going now and is stopped, as the answer named it;
                 null when none is going. A Task whose run started or ended after that is not
                 changed: show it again first.
+            updated_at: The Task's updated_at as the answer gave it; null when it has none. A Task
+                that was started, finished, cancelled or changed after that is not changed here:
+                show it again first.
             task_id: The Task.
             reason: What the person said about why, or what the new executor should do differently,
                 in their words; null when they gave none. The new executor is given it.
@@ -929,6 +935,14 @@ class CompanyTaskTools(Toolkit):
                 return (
                     f"Not done: the run of '{title}' (Task {task_id}) changed since the person saw it: now {now}. "
                     "Read the Task again, then ask for their confirmation with that."
+                )
+            # A confirmation left open covers the Task as it was shown. One that ran, finished or was
+            # cancelled since holds a result or a decision the person has not seen.
+            if not _same_version(updated_at, value):
+                words = TASK_STATUS_MEANING.get(value["status"], value["status"])
+                return (
+                    f"Not done: '{title}' (Task {task_id}) changed since the person saw it: it is now {words}. "
+                    "Show it to them again, then ask for their confirmation with its updated_at."
                 )
             return await self._give(
                 agent_os,
@@ -1152,6 +1166,7 @@ class CompanyTaskTools(Toolkit):
         from agno.company.execution import _project_run_block
         from agno.company.sandbox import _is_sandboxed
         from agno.db.schemas.tasks import TASK_GIVEN_NOTE, task_next_attempt, task_worker
+        from agno.os.job_queue import validate_seam_input
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
 
         task_id, status = value["id"], value["status"]
@@ -1166,6 +1181,7 @@ class CompanyTaskTools(Toolkit):
         if status != "cancelled" and held == (kind, name):
             return f"{named} is already with {kind} {name}."
         stated = (reason or "").strip()
+        changing = held is not None and held != (kind, name)
         starter = _TaskStarter(agent_os)
         app = getattr(agent_os, "_company_app", None)
         executor = {"executor_type": kind, "executor_id": name}
@@ -1193,8 +1209,9 @@ class CompanyTaskTools(Toolkit):
                 return (
                     f"Not done, and nothing changed: {why}, so the person confirms it. Now call "
                     f"confirm_reassign_company_task with task_title '{value.get('title')}', task_id {task_id}, "
-                    f"executor {kind} {name}, stops_run_id {going or 'null'}{same}: it pauses for their "
-                    f"confirmation, then gives the Task to {kind} {name}{stops}."
+                    f"executor {kind} {name}, stops_run_id {going or 'null'}, updated_at "
+                    f"{value.get('updated_at') or 'null'}{same}: it pauses for their confirmation, then gives "
+                    f"the Task to {kind} {name}{stops}."
                 )
         started = status in ("in_progress", "in_review")
         if started and app is not None:
@@ -1202,6 +1219,7 @@ class CompanyTaskTools(Toolkit):
             if authority is not None:
                 await authority.arequire("wiki", "read")
             starter.worker(app)
+            validate_seam_input(component, await starter.task_message({**value, **executor, "result": None}))
         stopped, failed = await self._stop_run(starter, caller, value)
         if failed is not None:
             return f"Not done: the run of {named} could not be stopped, so the Task stays with {was}: {failed}"
@@ -1210,7 +1228,9 @@ class CompanyTaskTools(Toolkit):
             authority,
             value,
             target="ready",
-            reason="Brought back in chat" if status == "cancelled" else stated or TASK_GIVEN_NOTE,
+            # A Task brought back for the executor it had records that. A Task given to another
+            # executor records the person's reason, which that executor is given, or the note.
+            reason="Brought back in chat" if status == "cancelled" and not changing else stated or TASK_GIVEN_NOTE,
             accepted_by=user_id,
             **executor,
         )
@@ -1224,7 +1244,7 @@ class CompanyTaskTools(Toolkit):
             said = f"Gave {named} to {kind} {name}. It was with {was}."
         if stopped:
             said += f" The run {stopped} of {was} was stopped."
-        if stated and status != "cancelled":
+        if stated and changing:
             said += f" {kind} {name} is given the person's reason."
         if not started:
             return f"{said} It is Ready and not started."

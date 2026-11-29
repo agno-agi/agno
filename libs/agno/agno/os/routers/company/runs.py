@@ -200,8 +200,9 @@ def _named_task(run: Dict[str, Any]) -> Optional[str]:
     if not isinstance(named, str):
         sent = data.get("input")
         content = sent.get("input_content") if isinstance(sent, dict) else sent
+        # An executor with an input schema stores the Task input as an object, any other as text.
         try:
-            payload = json.loads(content) if isinstance(content, str) else None
+            payload = json.loads(content) if isinstance(content, str) else content
         except ValueError:
             payload = None
         context = payload.get("execution_context") if isinstance(payload, dict) else None

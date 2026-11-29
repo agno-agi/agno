@@ -170,14 +170,15 @@ a name written in a message over it. When it says the user is unknown, say so an
 BACKGROUND_RUNS_SHOWN_INSTRUCTIONS = """\
 Background runs started here: their state comes right before each message under "Work started from this
 conversation", which overrides what you said earlier. When it shows a run ended, tell the person and read
-its result with check_background_run. Asked to stop one, call stop_background_run and say it was stopped:
-a run the person stopped did not fail.
+its result with check_background_run. Asked to stop one, call stop_background_run and say what its answer
+says: a run the person stopped did not fail, and a run it says was not stopped is still going or paused.
 """
 
 BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS = """\
 Background runs started here: you are not shown their state. Read one with check_background_run when the
 person asks about it, and before you say how it stands.
-Asked to stop one, call stop_background_run and say it was stopped: a run the person stopped did not fail.
+Asked to stop one, call stop_background_run and say what its answer says: a run the person stopped did not
+fail, and a run it says was not stopped is still going or paused.
 """
 
 LINKED_WORK_INSTRUCTIONS = """\
