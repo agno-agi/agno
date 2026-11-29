@@ -1586,7 +1586,7 @@ class Model(ABC):
                         log_error(f"after_tool_results callback failed: {e}")
 
                 # If we have any tool calls that require confirmation, break the loop
-                if any(fc.function.requires_confirmation for fc in function_calls_to_run):
+                if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
                     break
 
                 # If we have any tool calls that require external execution, break the loop
@@ -1867,7 +1867,7 @@ class Model(ABC):
                         log_error(f"after_tool_results callback failed: {e}")
 
                 # If we have any tool calls that require confirmation, break the loop
-                if any(fc.function.requires_confirmation for fc in function_calls_to_run):
+                if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
                     break
 
                 # If we have any tool calls that require external execution, break the loop
@@ -2427,6 +2427,31 @@ class Model(ABC):
         # Add function call to function call results
         function_call_results.append(function_call_result)
 
+    async def _prepare_confirmation(self, fc: FunctionCall) -> Optional[Message]:
+        """Bind this call to the arguments the person will see and the resumed run will execute."""
+        prepare = fc.function.prepare_confirmation
+        if prepare is None:
+            return None
+        try:
+            result = await prepare(fc.arguments or {}, fc.function._run_context)
+        except RunCancelledException:
+            raise
+        except Exception as exc:
+            log_error(f"Could not prepare confirmation for {fc.function.name}: {exc}")
+            result = "Could not prepare this action for confirmation. Please try again."
+        if isinstance(result, dict):
+            fc.arguments = result
+            return None
+        fc.error = result
+        return Message(
+            role=self.tool_message_role,
+            tool_call_id=fc.call_id,
+            tool_name=fc.function.name,
+            tool_args=fc.arguments,
+            tool_call_error=True,
+            content=result,
+        )
+
     def run_function_calls(
         self,
         function_calls: List[FunctionCall],
@@ -2462,6 +2487,13 @@ class Model(ABC):
 
             # The function requires user confirmation (HITL)
             if fc.function.requires_confirmation:
+                if fc.function.prepare_confirmation is not None:
+                    from agno.agents.base import run_coroutine_sync
+
+                    refusal = run_coroutine_sync(self._prepare_confirmation(fc))
+                    if refusal is not None:
+                        function_call_results.append(refusal)
+                        continue
                 paused_tool_executions.append(
                     ToolExecution(
                         tool_call_id=fc.call_id,
@@ -2679,6 +2711,11 @@ class Model(ABC):
             paused_tool_executions = []
             # The function cannot be executed without user confirmation
             if fc.function.requires_confirmation and not skip_pause_check:
+                if fc.function.prepare_confirmation is not None:
+                    refusal = await self._prepare_confirmation(fc)
+                    if refusal is not None:
+                        function_call_results.append(refusal)
+                        continue
                 paused_tool_executions.append(
                     ToolExecution(
                         tool_call_id=fc.call_id,

@@ -204,6 +204,9 @@ Super Agent holds these tools:
 
 - Run tools: `list_agents`, `run_agent`, `list_teams`, `run_team`, `list_workflows`, `run_workflow`.
 - Platform tools: `get_run_activity`, `list_schedules`, `run_diagnostics`.
+- Schedule controls include `pause_schedule`, `resume_schedule`, and `delete_schedule`. For example,
+  ask “Pause my weekly digest.” If several schedules match, choose one by ID. A deletion asks
+  you to confirm the selected schedule and tells you if a deployment declaration will recreate it.
 - Docs tools when `access_docs` is on, and `list_files`, `read_file`, `search_content` when `root` is set.
 - Company tools when `company=CompanyConfig(...)` is set: company details, Goals,
   Projects, Tasks, Sources, playbook, Routines and decisions. See `30_company`.
