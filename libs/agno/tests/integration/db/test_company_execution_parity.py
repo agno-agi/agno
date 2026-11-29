@@ -4141,3 +4141,62 @@ async def test_filing_confirmation_compares_the_exact_proposal_under_lock(system
     )
     assert saved["goal_id"] == goal["id"] and saved["status"] == "ready"
     assert saved["transitions"][-2]["goal"]["to"] == goal["id"]
+
+
+@pytest.mark.asyncio
+async def test_superseded_task_actions_archive_and_project_completion(system):
+    from agno.company.execution import _call
+    from agno.os.routers.company.runs import _TaskStarter
+
+    client, _, worker, os, _ = system
+    goal = (await client.post("/company/goals", json={"name": "Release"})).json()
+    project = (await client.post("/company/projects", json={"name": "Handoff", "goal_id": goal["id"]})).json()
+    project_path = f"/company/projects/{project['id']}"
+    assert (
+        await client.post(project_path + "/transitions", json={"target": "active", "reason": "Approved"})
+    ).status_code == 200
+    manager = _TaskStarter(os).manager
+    assignment = dict(project_id=project["id"], executor_type="agent", executor_id="writer", start_on_request=True)
+    original = await _call(manager, "create_task", **assignment, title="Original", status="ready")
+    replacement = await _call(
+        manager, "create_task", **assignment, title="Replacement", replaces_task_id=original["id"]
+    )
+    old_path = f"/company/tasks/{original['id']}"
+    new_path = f"/company/tasks/{replacement['id']}"
+    approval = {"target": "ready", "reason": "Confirm replacement", "executor_type": "agent", "executor_id": "writer"}
+
+    async def start_action():
+        row = (await client.get(old_path)).json()
+        return next(action for action in row["allowed_transitions"] if action["target"] == "in_progress")
+
+    assert (await start_action())["allowed"]
+    assert (await client.delete(old_path)).status_code == 204
+    refused = await client.post(new_path + "/transitions", json=approval)
+    assert refused.status_code == 409, refused.text
+    assert (await client.post(old_path + "/restore")).status_code == 200
+    accepted = await client.post(new_path + "/transitions", json=approval)
+    assert accepted.status_code == 200, accepted.text
+    action = await start_action()
+    assert not action["allowed"] and replacement["id"] in action["reason"]
+    assert (await client.post(old_path + "/runs")).status_code == 409
+    close = {"target": "done", "reason": "Handoff complete"}
+    open_project = await client.post(project_path + "/transitions", json=close)
+    assert open_project.status_code == 409
+    assert replacement["id"] in open_project.text and original["id"] not in open_project.text
+
+    assert (await client.delete(old_path)).status_code == 204
+    assert (await client.get(old_path)).status_code == 404
+    started = await client.post(new_path + "/runs")
+    assert started.status_code == 202, started.text
+    await execute(worker)
+    assert (await client.post(new_path + "/transitions", json=close)).status_code == 200
+    assert (await client.post(old_path + "/restore")).status_code == 200
+    refreshed = await _call(manager, "refresh", goal["id"])
+    (proposal,) = refreshed["completion_proposals"]
+    assert proposal["project_id"] == project["id"]
+    wiki = await _call(manager, "get_wiki", goal["id"])
+    page = await wiki.backend.filesystem.aread_with_meta(proposal["path"])
+    assert f"{original['id']}: replaced by {replacement['id']}" in page.content
+    completed = await client.post(project_path + "/transitions", json=close)
+    assert completed.status_code == 200, completed.text
+    assert (await client.delete(project_path)).status_code == 204

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from agno.company.execution import _call
 from agno.company.playbook import _require_goal_scope
 from agno.db.schemas.goals import goal_metadata
+from agno.db.schemas.projects import task_blocks_project_completion
 from agno.utils.string import hash_string_sha256
 
 
@@ -32,20 +33,26 @@ def _generated_page(path: str, content: str) -> bool:
 def _completion_proposal(project: Dict[str, Any], tasks: List[Dict[str, Any]]) -> Tuple[str, str]:
     """Render the same server facts for Refresh and automatic acceptance."""
     path = "project-completion/" + hash_string_sha256(project["id"]) + ".md"
+    visible = [task for task in tasks if task.get("deleted_at") is None]
+    # Existing completion pages are compared verbatim before automatic acceptance.
+    summary = "Every Task is terminal."
+    lines = []
+    for task in sorted(visible, key=lambda task: task["id"]):
+        successor = (task.get("metadata") or {}).get("superseded_by")
+        if successor:
+            summary = "The Project has no outstanding Tasks."
+        label = f"replaced by {successor}" if successor else task["status"]
+        lines.append(f"- {task['id']}: {label}")
     content = (
         "<!-- Company completion proposal -->\n# Complete "
         + project["name"]
         + "\n\n"
-        + "Proposed transition: Done. Every Task is terminal. A human must review and accept this proposal "
+        + f"Proposed transition: Done. {summary} A human must review and accept this proposal "
         + "through the Project transition API. Refresh has not changed the Project's status.\n\n"
         + "Project: "
         + project["id"]
         + "\n\n"
-        + "\n".join(
-            "- " + task["id"] + ": " + task["status"]
-            for task in sorted(tasks, key=lambda task: task["id"])
-            if task.get("deleted_at") is None
-        )
+        + "\n".join(lines)
         + "\n"
     )
     return path, content
@@ -111,9 +118,7 @@ async def arefresh_goal(manager: Any, goal_id: str, user_id: Optional[str] = Non
     projects = await _records(manager, "list_projects", goal_id=goal_id, status="active")
     for project in projects:
         tasks = await _records(manager, "list_tasks", project_id=project["id"], include_deleted=True)
-        if not tasks or any(
-            task["status"] not in {"done", "cancelled"} for task in tasks if task.get("deleted_at") is None
-        ):
+        if not tasks or any(task_blocks_project_completion(task) for task in tasks):
             continue
         path, content = _completion_proposal(project, tasks)
         existing = await filesystem.aread_with_meta(path)

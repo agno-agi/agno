@@ -412,7 +412,7 @@ class CompanyTaskTools(Toolkit):
                         metadata.get("superseded_by")
                         or (prior["status"] != "cancelled" and prior["deleted_at"] is None)
                     ):
-                        return str(ExistingTaskReplacement(prior))
+                        return str(ExistingTaskReplacement(original, prior))
                 refusal = _replacement_refusal(await starter.state(original, app))
                 if refusal:
                     return f"Not added: {refusal}"

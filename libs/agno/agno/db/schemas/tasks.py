@@ -17,11 +17,27 @@ class OpenTaskLimitError(ValueError):
 class ExistingTaskReplacement(ValueError):
     """A retry found the replacement already recorded for the original Task."""
 
-    def __init__(self, task: Dict[str, Any]):
+    def __init__(self, original: Dict[str, Any], task: Dict[str, Any]):
         super().__init__(
-            f"The existing replacement is Task {task['id']} for {task['executor_id']} "
+            stale_replacement_reason(original, task)
+            or f"The existing replacement is Task {task['id']} for {task['executor_id']} "
             f"({task['status']}). Use that Task."
         )
+
+
+def stale_replacement_reason(original: Dict[str, Any], replacement: Dict[str, Any]) -> Optional[str]:
+    metadata = original.get("metadata") or {}
+    if (
+        metadata.get("replacement_task_id") == replacement["id"]
+        and not metadata.get("superseded_by")
+        and replacement["status"] == "backlog"
+        and original["job_id"] != replacement["metadata"]["replaces_job_id"]
+    ):
+        return (
+            f"Task {original['id']} started another attempt. Cancel the stale replacement proposal "
+            f"{replacement['id']} in the Company pages before asking to reassign Task {original['id']} again."
+        )
+    return None
 
 
 def proposal_version(task: Dict[str, Any]) -> str:
@@ -130,6 +146,9 @@ def task_context_after(
 
 def task_transition_blocker(task: Dict[str, Any], target: str, run_holding: bool = False) -> Optional[str]:
     """Name the error a move to target raises, or None when the Task allows it."""
+    successor = (task.get("metadata") or {}).get("superseded_by")
+    if successor and target in {"ready", "in_progress"}:
+        return f"Task {task['id']} was replaced by Task {successor}. Use that Task."
     attempted = any("attempt" in entry for entry in task.get("transitions") or [])
     if target == "in_progress":
         if task["status"] not in {"ready", "in_progress", "in_review"} or not task.get("executor_id"):

@@ -213,11 +213,11 @@ class _TaskStarter:
             else None
         )
 
-    async def task(self, task_id: str) -> Dict[str, Any]:
+    async def task(self, task_id: str, *, include_deleted: bool = False) -> Dict[str, Any]:
         if self.db is None:
             raise HTTPException(503, "Company requires a database")
         try:
-            value = await _call(self.db, "get_task", task_id)
+            value = await _call(self.db, "get_task", task_id, include_deleted=include_deleted)
         except NotImplementedError:
             raise HTTPException(503, "Company execution is not supported by the configured database")
         if value is None:
@@ -330,7 +330,7 @@ class _TaskStarter:
         if metadata.get("superseded_by"):
             raise HTTPException(409, f"This Task was replaced by Task {metadata['superseded_by']}. Use that Task.")
         if metadata.get("replaces_task_id"):
-            original = await self.task(metadata["replaces_task_id"])
+            original = await self.task(metadata["replaces_task_id"], include_deleted=True)
             if (
                 original["job_id"] != metadata["replaces_job_id"]
                 or (original.get("metadata") or {}).get("superseded_by") != task_id

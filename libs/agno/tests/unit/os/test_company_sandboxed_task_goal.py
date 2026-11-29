@@ -12,7 +12,7 @@ from agno.registry._reserved import MINI_AGENT_ID
 from agno.sandbox import Repository
 from agno.sandbox.docker import DockerSandbox
 from agno.sandbox.fixture import FixtureAgent
-from tests.unit.os.test_company_decision_tools import SCOPES, accept, build, call, context, headers
+from tests.unit.os.test_company_decision_tools import SCOPES, accept, build, call, context, finish, headers
 from tests.unit.os.test_mini_agent_tasks import ScriptedModel
 
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
@@ -198,11 +198,15 @@ def test_backlog_under_an_incompatible_goal_can_be_replaced(system):
     assert "was replaced" in accept(
         agent_os, context(ENGINEER_SCOPES), db.get_task(proposal["id"]), executor=("agent", "writer")
     )
+    row = client.get(f"/company/tasks/{original['id']}", headers=headers(ENGINEER_SCOPES)).json()
+    actions = {action["target"]: action for action in row["allowed_transitions"]}
+    for target in ("ready", "in_progress"):
+        assert not actions[target]["allowed"] and replacement["id"] in actions[target]["reason"]
     assert db.get_tasks(limit=10)[1] == 2
 
 
 def test_starting_the_original_while_its_replacement_waits_blocks_acceptance(system):
-    client, db, agent_os, _ = system
+    client, db, agent_os, queue = system
     goal(client, "Platform")
     add(agent_os, start=False, executor_type="agent", executor_id="writer")
     (original,) = tasks(db)
@@ -210,8 +214,23 @@ def test_starting_the_original_while_its_replacement_waits_blocks_acceptance(sys
     successor = db.get_task(db.get_task(original["id"])["metadata"]["replacement_task_id"])
     assert client.post(f"/company/tasks/{original['id']}/runs", headers=headers(ENGINEER_SCOPES)).status_code == 202
     answer = accept(agent_os, context(ENGINEER_SCOPES), successor, executor=("agent", "engineer"))
-    assert "started another attempt" in answer
+    assert "started another attempt" in answer and successor["id"] in answer
     assert db.get_task(successor["id"])["status"] == "backlog" and db.get_task(successor["id"])["job_id"] is None
+
+    finish(db, queue, original["id"])
+    repeated = add(agent_os, replaces_task_id=original["id"], **ENGINEER)
+    assert f"Cancel the stale replacement proposal {successor['id']}" in repeated and original["id"] in repeated
+    assert len(tasks(db)) == 2
+    cancelled = client.post(
+        f"/company/tasks/{successor['id']}/transitions",
+        json={"target": "cancelled", "reason": "Withdraw the stale proposal"},
+        headers=headers(ENGINEER_SCOPES),
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    assert add(agent_os, replaces_task_id=original["id"], **ENGINEER).startswith("Recorded")
+    fresh = db.get_task(db.get_task(original["id"])["metadata"]["replacement_task_id"])
+    assert fresh["id"] != successor["id"]
+    assert accept(agent_os, context(ENGINEER_SCOPES), fresh, executor=("agent", "engineer")).startswith("Accepted")
 
 
 def test_with_no_goal_named_it_is_filed_under_the_one_goal_that_has_the_repository(system):

@@ -2313,10 +2313,10 @@ class StudioRunnerTools(Toolkit):
             return []
 
     @staticmethod
-    def _repository_fields(url: str, sdk: str, mode: Optional[str]) -> Dict[str, Any]:
+    def _repository_fields(url: str, sdk: str, config: Dict[str, Any]) -> Dict[str, Any]:
         from agno.agents.codex import CodexAgent
 
-        read_only = sdk == "codex" and mode is not None and CodexAgent._sandbox_mode_name(mode) == "read-only"
+        read_only = sdk == "codex" and CodexAgent._effective_sandbox_mode(config) == "read-only"
         return {"repository_url": url, "repository_access": "read-only" if read_only else "edit"}
 
     def _list_db_component_rows(
@@ -2367,7 +2367,7 @@ class StudioRunnerTools(Toolkit):
                     and sandbox.get("id")
                     and self.registry.get_sandbox(sandbox["id"]) is not None
                 ):
-                    entry.update(self._repository_fields(repository["url"], config["sdk"], config.get("sandbox_mode")))
+                    entry.update(self._repository_fields(repository["url"], config["sdk"], config))
             summaries.append(entry)
         return summaries, total
 
@@ -2565,11 +2565,7 @@ class StudioRunnerTools(Toolkit):
                 from agno.company.sandbox import _is_sandboxed
 
                 if _is_sandboxed(component) and component.repository is not None:
-                    row.update(
-                        self._repository_fields(
-                            component.repository.url, component.sdk, getattr(component, "sandbox_mode", None)
-                        )
-                    )
+                    row.update(self._repository_fields(component.repository.url, component.sdk, vars(component)))
             rows.append(row)
         return rows
 

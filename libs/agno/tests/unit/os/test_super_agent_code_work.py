@@ -85,6 +85,38 @@ def test_published_and_code_defined_repositories_reach_both_catalogs(tmp_path, m
     assert any(row["id"] == "published" and row["repository_url"] == URL for row in full)
 
 
+@pytest.mark.parametrize(
+    ("settings", "access"),
+    [
+        ({"thread_options": {"sandbox": "read-only"}}, "read-only"),
+        ({"thread_options": {"sandbox": "workspace-write"}, "turn_options": {"sandbox": "read-only"}}, "read-only"),
+        ({"sandbox_mode": "workspace-write", "turn_options": {"sandbox": "read-only"}}, "edit"),
+    ],
+)
+def test_codex_sandbox_options_reach_both_catalogs(tmp_path, settings, access):
+    from agno.agents.codex import CodexAgent
+    from agno.registry import Registry
+    from agno.sandbox.docker import DockerSandbox
+
+    sandbox = DockerSandbox("unused", id="shared")
+    agent = CodexAgent(
+        id="registered",
+        sandbox=sandbox,
+        repository=Repository(URL),
+        db=PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:1/ai"),
+        **settings,
+    )
+    os, model = build(tmp_path, agents=[agent], company=True, registry=Registry(sandboxes=[sandbox]))
+    CodexAgent(id="published", sandbox=sandbox, repository=Repository(URL), **settings).save(db=os.db)
+    os.manager.run("hello")
+    lines = catalog(model.system[0])
+    rows = {row["id"]: row for row in json.loads(os.manager.instructions.runner.list_agents())["agents"]}
+    label = "read-only agent" if access == "read-only" else "coding agent"
+    for agent_id in ("registered", "published"):
+        assert rows[agent_id]["repository_access"] == access
+        assert any(f"{label} for {URL}, id {agent_id}" in line for line in lines)
+
+
 def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
     said = " ".join(COMPANY_INSTRUCTIONS.split())
     # The executor the person names still wins.

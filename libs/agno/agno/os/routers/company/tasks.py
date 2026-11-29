@@ -175,12 +175,13 @@ def get_tasks_router(
             for target in get_args(TaskStatus) if task.get("deleted_at") is None else ():
                 if target != "in_progress" and target not in TASK_TRANSITIONS[task["status"]]:
                     continue
-                reason = task_transition_blocker(task, target, run_holding=holding)
-                if target == "in_progress" and task["status"] == "backlog":
-                    # A direct start accepts a Backlog Task when the request names its executor.
-                    reason = None
-                elif (
-                    target == "in_progress" and ticket is not None and ticket["status"] in {"queued", *HOLDING_STATUSES}
+                # A direct start accepts a Backlog Task when the request names its executor.
+                transition = "ready" if target == "in_progress" and task["status"] == "backlog" else target
+                reason = task_transition_blocker(task, transition, run_holding=holding)
+                if (
+                    transition == "in_progress"
+                    and ticket is not None
+                    and ticket["status"] in {"queued", *HOLDING_STATUSES}
                 ):
                     # Starting again would only return the run that is already going.
                     reason = "A run is already in progress"
