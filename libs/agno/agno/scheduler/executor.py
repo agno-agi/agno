@@ -1,10 +1,11 @@
 """Schedule executor -- fires HTTP requests for due schedules."""
 
 import asyncio
+import inspect
 import json
 import time
 from contextvars import ContextVar
-from inspect import iscoroutinefunction, signature
+from inspect import signature
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote
 

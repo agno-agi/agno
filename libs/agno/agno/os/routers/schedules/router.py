@@ -1,6 +1,5 @@
 """Schedule API router -- CRUD + trigger for cron schedules."""
 
-import asyncio
 import inspect
 import time
 from typing import Any, Dict, Literal, Optional, Sequence
