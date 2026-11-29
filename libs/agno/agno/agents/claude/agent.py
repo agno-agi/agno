@@ -286,6 +286,7 @@ class ClaudeAgent(BaseExternalAgent):
     _warn_unstable_project_key: bool = field(default=False, init=False, repr=False)
     _store_skipped_logged: bool = field(default=False, init=False, repr=False)
     _supports_output_schema: ClassVar[bool] = True
+    _reports_all_output: ClassVar[bool] = True
     _STRUCTURED_OUTPUT_TOOL = "StructuredOutput"
     # Message.provider_data key holding the SDK session id and transcript uuid behind a message.
     _MESSAGE_REF_KEY = "claude_sdk"
@@ -646,7 +647,8 @@ class ClaudeAgent(BaseExternalAgent):
                 streaming=streaming, resume=resume, session_store=store, output_schema=kwargs.get("output_schema")
             )
             prompt = self._build_prompt(input, history, resumed=resume is not None)
-            request = self._prompt_with_media(prompt, kwargs.get("inline_media"))
+            prompt_uuid = str(uuid4())
+            request = self._prompt_message(prompt, kwargs.get("inline_media"), prompt_uuid)
             received = False
             assistant_error: Optional[str] = None
             # The last rate limit report that said a limit is reached, when Claude Code sent one.
@@ -658,7 +660,7 @@ class ClaudeAgent(BaseExternalAgent):
                 await araise_if_cancelled(run_id)
                 await client.query(request)
                 self._set_run_handle(run_id, client)
-                async for message in client.receive_response():
+                async for message in self._aprompt_response(sdk, client, prompt_uuid, run_id):
                     self._record_message_ref(sdk, message, run_state)
                     if isinstance(message, sdk.UserMessage) and not self._tool_result_ids(sdk, message):
                         # The echoed prompt is bookkeeping only; adapters never see it.
@@ -680,6 +682,8 @@ class ClaudeAgent(BaseExternalAgent):
                             raise limited from None
                     if not isinstance(message, sdk.SystemMessage):
                         received = True
+                    if run_state is not None and self._is_other_output(sdk, message):
+                        run_state["other_output"] = True
                     sdk_session_id = None
                     if isinstance(message, sdk.SystemMessage) and getattr(message, "subtype", None) == "init":
                         sdk_session_id = (getattr(message, "data", {}) or {}).get("session_id")
@@ -718,17 +722,82 @@ class ClaudeAgent(BaseExternalAgent):
     # ---------------------------------------------------------------------------
 
     @staticmethod
-    def _prompt_with_media(prompt: str, blocks: Optional[List[Dict[str, Any]]]) -> Any:
-        """The prompt as the SDK takes it: a string, or with attachments one user message whose
-        content is the text followed by the image and document blocks."""
-        if not blocks:
-            return prompt
+    def _prompt_message(prompt: str, blocks: Optional[List[Dict[str, Any]]], prompt_uuid: str) -> Any:
+        """The prompt as one user message that carries ``prompt_uuid``. Claude Code echoes the message
+        back with that id when it takes the prompt in. With attachments the content is the text
+        followed by the image and document blocks."""
 
         async def stream() -> AsyncIterator[Dict[str, Any]]:
-            content: List[Dict[str, Any]] = [{"type": "text", "text": prompt}, *blocks]
-            yield {"type": "user", "message": {"role": "user", "content": content}}
+            content: Any = [{"type": "text", "text": prompt}, *blocks] if blocks else prompt
+            yield {
+                "type": "user",
+                "message": {"role": "user", "content": content},
+                "parent_tool_use_id": None,
+                "uuid": prompt_uuid,
+            }
 
         return stream()
+
+    async def _aprompt_response(self, sdk: Any, client: Any, prompt_uuid: str, run_id: str) -> AsyncIterator[Any]:
+        """The messages of the run, ending with the result that answers the prompt sent as ``prompt_uuid``.
+
+        Claude Code also runs turns it starts itself, and each ends with a result of its own. On a
+        resumed conversation it first reports a background command that did not outlive the process
+        that started it; the result of that notice is a success with no turn and no text, sent before
+        the prompt is taken in. Such a result is not the answer: it is left out and reading goes on.
+        """
+        echoed = False
+        while True:
+            result: Any = None
+            async for message in client.receive_response():
+                if isinstance(message, sdk.UserMessage) and getattr(message, "uuid", None) == prompt_uuid:
+                    echoed = True
+                if isinstance(message, sdk.ResultMessage):
+                    result = message
+                    if self._started_by_claude_code(message, prompt_uuid, echoed):
+                        break
+                yield message
+            if result is None:
+                raise ClaudeResultError(
+                    "Claude Code stopped before it answered this prompt. Anything it did before stopping is "
+                    "recorded in this run. Run it again."
+                )
+            if not self._started_by_claude_code(result, prompt_uuid, echoed):
+                return
+            # A cancel that arrived during that turn ends the run here; the prompt is not waited for.
+            await araise_if_cancelled(run_id)
+            log_debug(f"Claude Code ended a turn it started itself before the prompt of run {run_id}; reading on")
+
+    @staticmethod
+    def _started_by_claude_code(result: Any, prompt_uuid: str, echoed: bool) -> bool:
+        """Whether a result ends a turn Claude Code started itself, before it took the prompt in.
+
+        Claude Code names what started a turn in the result's ``origin``. A turn that took the prompt
+        in echoes the prompt first, and newer versions also name it in the result.
+        """
+        origin = getattr(result, "origin", None)
+        kind = origin.get("kind") if isinstance(origin, dict) else None
+        if kind is None or kind == "human" or echoed:
+            return False
+        named = list(getattr(result, "user_message_uuids", None) or [])
+        named.append(getattr(result, "user_message_uuid", None))
+        return prompt_uuid not in named
+
+    @staticmethod
+    def _is_other_output(sdk: Any, message: Any) -> bool:
+        """Whether a message holds output that reaches the run as neither content nor a tool call:
+        an assistant block that is not text, a tool call or thinking, such as the result of a tool
+        Anthropic runs, or text only the result carries, such as a local command's output."""
+        if isinstance(message, sdk.ResultMessage):
+            return bool(str(getattr(message, "result", None) or "").strip())
+        if not isinstance(message, sdk.AssistantMessage) or not isinstance(getattr(message, "content", None), list):
+            return False
+        known = tuple(
+            cls
+            for cls in (sdk.TextBlock, sdk.ToolUseBlock, getattr(sdk, "ThinkingBlock", None))
+            if isinstance(cls, type)
+        )
+        return any(not isinstance(block, known) for block in message.content)
 
     @staticmethod
     def _tool_result_ids(sdk: Any, message: Any) -> List[str]:

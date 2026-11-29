@@ -129,6 +129,10 @@ def run_coroutine_sync(coro: Awaitable[Any]) -> Any:
     return asyncio.run(coro)  # type: ignore[arg-type]
 
 
+class EmptyRunError(RuntimeError):
+    """A turn that ended with no reply, no tool call and no other output."""
+
+
 @dataclass
 class ExternalRunWarningEvent(CustomEvent):
     """Nonfatal adapter warning emitted to streaming consumers."""
@@ -290,6 +294,9 @@ class BaseExternalAgent:
 
     # Adapters that pass output_schema to their framework set this; others reject the option.
     _supports_output_schema: ClassVar[bool] = False
+    # Adapters that report everything a turn produces set this: a turn of theirs that reports no reply,
+    # no tool call and no other output did nothing, and its run ends in error.
+    _reports_all_output: ClassVar[bool] = False
     # A second concurrent turn on a session is refused, so the durable queue always serializes these.
     one_turn_per_session: ClassVar[bool] = True
     # Adapters whose settings are plain data can be stored as component configs (to_dict / save).
@@ -1553,6 +1560,22 @@ class BaseExternalAgent:
         run.content = parsed
         run.content_type = content_type
 
+    def _check_not_empty(self, content: Any, tools: Any, structured_output: Any, run_state: Dict[str, Any]) -> None:
+        """Raise for a turn that did nothing, so its run is stored as failed and never as completed.
+
+        Text, a tool call and structured output each count as work done, and so does any other
+        output the adapter marks in ``run_state["other_output"]``, such as an image it made.
+        """
+        if not self._reports_all_output:
+            return
+        replied = bool(content.strip()) if isinstance(content, str) else content is not None
+        if replied or tools or structured_output is not None or run_state.get("other_output"):
+            return
+        raise EmptyRunError(
+            f"{self.name or self.get_id()} ended this turn without a reply, a tool call or any other output. "
+            "It recorded no work, so the run is stored as failed. Run it again."
+        )
+
     def _retry_delay(self, attempt: int) -> int:
         if self.exponential_backoff:
             return self.delay_between_retries * (2**attempt)
@@ -2345,6 +2368,10 @@ class BaseExternalAgent:
                             content = await self._arun_adapter(
                                 prompt, history=history, run_id=run_id, session=session, run_state=run_state, **kwargs
                             )
+                            result = content if isinstance(content, ExternalRunResult) else ExternalRunResult(content)
+                            self._check_not_empty(
+                                result.content, result.tools or carried_tools, result.structured_output, run_state
+                            )
                             break
                         except RunCancelledException:
                             raise
@@ -2625,6 +2652,7 @@ class BaseExternalAgent:
                             finally:
                                 if bridge is not None:
                                     await source.aclose()  # type: ignore[attr-defined]
+                            self._check_not_empty(accumulated_content, tools, structured_output, run_state)
                             break
                         except RunCancelledException:
                             raise
