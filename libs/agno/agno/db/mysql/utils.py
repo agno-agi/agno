@@ -149,7 +149,8 @@ def create_schema(session: Session, db_schema: str) -> None:
     try:
         log_debug(f"Creating database if not exists: {db_schema}")
         # MySQL uses CREATE DATABASE instead of CREATE SCHEMA
-        session.execute(text(f"CREATE DATABASE IF NOT EXISTS {db_schema};"))
+        safe_schema = db_schema.replace("`", "``")
+        session.execute(text(f"CREATE DATABASE IF NOT EXISTS `{safe_schema}`;"))
     except Exception as e:
         log_warning(f"Could not create database {db_schema}: {str(e)}")
 
