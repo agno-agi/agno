@@ -1,6 +1,5 @@
 """Service accounts API router - mint, list, and revoke opaque machine tokens."""
 
-import asyncio
 import inspect
 import time
 from typing import Any, List, Literal, Optional

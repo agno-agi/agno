@@ -1,6 +1,5 @@
 """Approval API router -- list, resolve, and delete human approvals."""
 
-import asyncio
 import inspect
 import time
 from typing import Any, Dict, Literal, Optional
