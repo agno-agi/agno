@@ -1586,6 +1586,8 @@ class CompanyTaskTools(Toolkit):
                             executor_type=kind,
                             executor_id=name,
                             expected_updated_at=value["updated_at"],
+                            # The answer says the Task is not started, so the automation tick leaves it alone.
+                            start_on_request=True,
                         )
                 except HTTPException as exc:
                     lines.append(f"Not done: '{title}' (Task {value['id']}): {exc.detail}")
