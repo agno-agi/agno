@@ -18,8 +18,11 @@ from agno.db.schemas.tasks import (
     OPEN_TASK_STATUSES,
     TASK_MOVE_REFUSAL,
     CancelledProjectError,
+    ExistingTaskReplacement,
     OpenTaskLimitError,
     task_context_after,
+    task_start_on_request,
+    task_transition_fields,
 )
 
 
@@ -200,8 +203,105 @@ def require_move(
     return changed
 
 
-def existing_task_proposal(sess: Any, tasks: Any, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """A completed proposal remains idempotent even after its Project is completed."""
+def _locked_task(sess: Any, tasks: Any, task_id: str) -> Dict[str, Any]:
+    row = sess.execute(select(tasks).where(tasks.c.id == task_id).with_for_update()).mappings().first()
+    if row is None or row["deleted_at"] is not None:
+        raise ValueError(f"Task {task_id} is missing or archived")
+    return dict(row)
+
+
+def _check_original(original: Dict[str, Any], replacement: Dict[str, Any]) -> None:
+    metadata = original.get("metadata") or {}
+    if metadata.get("superseded_by") not in (None, replacement["id"]):
+        raise ValueError(f"Task {original['id']} was replaced by Task {metadata['superseded_by']}")
+    if original["job_id"] != replacement["metadata"]["replaces_job_id"]:
+        raise ValueError(f"Task {original['id']} started another attempt. Reconsider the replacement.")
+    if original["status"] == "ready" and not task_start_on_request(original):
+        raise ValueError(f"Task {original['id']} can still start automatically")
+    if original["status"] == "in_progress" and (original.get("result") or {}).get("status") not in (
+        "COMPLETED",
+        "ERROR",
+        "CANCELLED",
+    ):
+        raise ValueError(f"Task {original['id']} still has an unfinished run")
+
+
+def require_current_assignment(sess: Any, tasks: Any, task: Dict[str, Any]) -> None:
+    """Serialize acceptance and run reservation with reassignment, including across different Goals."""
+    metadata = task.get("metadata") or {}
+    original_id = metadata.get("replaces_task_id")
+    if original_id:
+        original = _locked_task(sess, tasks, original_id)
+        if (original.get("metadata") or {}).get("replacement_task_id") != task["id"]:
+            raise ValueError(f"Task {task['id']} is no longer the replacement of {original_id}")
+        _check_original(original, task)
+    current = _locked_task(sess, tasks, task["id"])
+    successor = (current.get("metadata") or {}).get("superseded_by")
+    if successor:
+        raise ValueError(f"Task {task['id']} was replaced by Task {successor}. Use that Task.")
+
+
+def accept_replacement(sess: Any, tasks: Any, task: Dict[str, Any]) -> None:
+    """The accepted worker owns future starts. A pending proposal leaves the original available."""
+    original_id = (task.get("metadata") or {}).get("replaces_task_id")
+    if original_id:
+        original = _locked_task(sess, tasks, original_id)
+        metadata = {**(original.get("metadata") or {}), "superseded_by": task["id"]}
+        sess.execute(tasks.update().where(tasks.c.id == original_id).values(metadata=metadata))
+
+
+def confirmed_transition_fields(
+    sess: Any,
+    goals: Any,
+    projects: Any,
+    tasks: Any,
+    existing: Dict[str, Any],
+    target: str,
+    reason: str,
+    accepted_by: Optional[str],
+    executor_type: Optional[str],
+    executor_id: Optional[str],
+    filing_goal_id: Optional[str],
+    expected_proposal_version: Optional[str],
+) -> Dict[str, Any]:
+    """File and accept in one update. The acceptance history includes the person's filing decision."""
+    filing = {}
+    if filing_goal_id is not None:
+        if (
+            expected_proposal_version is None
+            or target != "ready"
+            or existing["status"] != "backlog"
+            or existing["goal_id"] is not None
+            or not is_default_project(existing["project_id"])
+        ):
+            raise ValueError("Filing requires confirmation of an unfiled Default Project proposal")
+        filing = require_move(sess, goals, projects, existing, existing["project_id"], accepted_by, filing_goal_id)
+    if target == "ready":
+        require_current_assignment(sess, tasks, existing)
+    return {
+        **filing,
+        **task_transition_fields({**existing, **filing}, target, reason, accepted_by, executor_type, executor_id),
+    }
+
+
+def prepare_task_creation(sess: Any, tasks: Any, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Link new replacements under the original row lock and deduplicate Routine proposals."""
+    original_id = (data.get("metadata") or {}).get("replaces_task_id")
+    if original_id:
+        original = _locked_task(sess, tasks, original_id)
+        metadata = original.get("metadata") or {}
+        prior_id = metadata.get("replacement_task_id")
+        if prior_id:
+            prior = sess.execute(select(tasks).where(tasks.c.id == prior_id)).mappings().one()
+            if metadata.get("superseded_by") or (prior["status"] != "cancelled" and prior["deleted_at"] is None):
+                raise ExistingTaskReplacement(dict(prior))
+        if metadata.get("replaces_task_id") and original["status"] == "backlog":
+            raise ValueError("Cancel this pending replacement and select the new worker on its original Task")
+        _check_original(original, data)
+        metadata = {**metadata, "replacement_task_id": data["id"]}
+        if data["status"] == "ready":
+            metadata["superseded_by"] = data["id"]
+        sess.execute(tasks.update().where(tasks.c.id == original_id).values(metadata=metadata))
     if data.get("dedupe_key") is None:
         return None
     row = sess.execute(

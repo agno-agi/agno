@@ -2260,6 +2260,8 @@ class BaseDb(ABC):
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        filing_goal_id: Optional[str] = None,
+        expected_proposal_version: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -4463,6 +4465,8 @@ class AsyncBaseDb(ABC):
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        filing_goal_id: Optional[str] = None,
+        expected_proposal_version: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 

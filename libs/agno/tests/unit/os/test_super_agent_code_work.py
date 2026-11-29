@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import json
 
 import pytest
 
@@ -47,6 +48,41 @@ def test_catalog_says_which_agents_are_coding_agents_and_for_which_repository(tm
         "- Claude 3 (agent, id claude-3): Local helper.",
         "- Notes (agent, id notes)",
     ]
+
+
+def test_published_and_code_defined_repositories_reach_both_catalogs(tmp_path, monkeypatch):
+    from agno.agents.codex import CodexAgent
+    from agno.registry import Registry
+    from agno.sandbox.docker import DockerSandbox
+
+    sandbox = DockerSandbox("unused", id="shared")
+    reviewer = CodexAgent(
+        id="reviewer",
+        sandbox=sandbox,
+        repository=Repository(URL),
+        sandbox_mode="read-only",
+        approval_policy="never",
+        db=PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:1/ai"),
+    )
+    os, model = build(tmp_path, agents=[reviewer], company=True, registry=Registry(sandboxes=[sandbox]))
+    stored = ClaudeAgent(id="published", sandbox=sandbox, repository=Repository(URL))
+    stored.save(db=os.db)
+    stored.repository = Repository("https://github.com/acme/draft-only")
+    stored.save(db=os.db, stage="draft")
+    os.manager.run("hello")
+    lines = catalog(model.system[0])
+    assert any(f"read-only agent for {URL}, id reviewer" in line for line in lines)
+    assert any(f"coding agent for {URL}, id published" in line for line in lines)
+    runner = os.manager.instructions.runner
+    rows = {row["id"]: row for row in json.loads(runner.list_agents())["agents"]}
+    assert rows["reviewer"]["repository_access"] == "read-only"
+    assert (rows["published"]["repository_access"], rows["published"]["repository_url"]) == ("edit", URL)
+    monkeypatch.setattr("agno.os.manager.manager._CATALOG_LIMIT", 1)
+    os.manager.run("Which agents can run?")
+    assert any("call list_agents" in line for line in catalog(model.system[-1]))
+    assert all("id published" not in line for line in catalog(model.system[-1]))
+    full = json.loads(asyncio.run(runner.alist_agents()))["agents"]
+    assert any(row["id"] == "published" and row["repository_url"] == URL for row in full)
 
 
 def test_super_agent_is_told_who_gets_work_that_changes_a_repository():

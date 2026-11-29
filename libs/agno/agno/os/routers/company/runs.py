@@ -167,6 +167,11 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
         "started_by": latest.get("started_by"),
         "requested_from": latest.get("requested_from"),
     }
+    for key in ("replaces_task_id", "replacement_task_id", "superseded_by"):
+        if (value.get("metadata") or {}).get(key):
+            state[key] = value["metadata"][key]
+    if state.get("superseded_by"):
+        state["meaning"] = f"replaced by Task {state['superseded_by']}"
     if value["status"] == "ready":
         state["start_on_request"] = task_start_on_request(value)
     if latest.get("context_sent"):
@@ -321,6 +326,16 @@ class _TaskStarter:
         observed = _automatic_task.get()
         if observed is not None and any(value[key] != observed[key] for key in ("id", "status", "updated_at")):
             raise HTTPException(409, "Task acceptance changed before automatic dispatch")
+        metadata = value.get("metadata") or {}
+        if metadata.get("superseded_by"):
+            raise HTTPException(409, f"This Task was replaced by Task {metadata['superseded_by']}. Use that Task.")
+        if metadata.get("replaces_task_id"):
+            original = await self.task(metadata["replaces_task_id"])
+            if (
+                original["job_id"] != metadata["replaces_job_id"]
+                or (original.get("metadata") or {}).get("superseded_by") != task_id
+            ):
+                raise HTTPException(409, f"Task {original['id']} changed before the replacement could start")
         component = self.executor(value)
         path = self.endpoint(value)
         if observed is not None:

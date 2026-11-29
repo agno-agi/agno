@@ -4038,3 +4038,106 @@ async def test_terminal_reconciliation_preserves_task_and_session_guards(system,
     else:
         assert await _reconcile_task_run(db, db, reserved, run, None) is False
     assert await _call(db, "get_task", task["id"]) == before
+
+
+@pytest.mark.asyncio
+async def test_one_replacement_wins_concurrent_requests_and_starts(system):
+    from agno.company.execution import _call
+    from agno.company.routines import _manager_call
+    from agno.db.schemas.tasks import ExistingTaskReplacement
+    from agno.os.routers.company.runs import _TaskStarter
+
+    client, db, _, os, _ = system
+    original_goal = (await client.post("/company/goals", json={"name": "Original"})).json()["id"]
+    replacement_goal = (await client.post("/company/goals", json={"name": "Replacement"})).json()["id"]
+    manager = _TaskStarter(os).manager
+    original = await _call(
+        manager,
+        "create_task",
+        title="Fix README",
+        executor_type="agent",
+        executor_id="writer",
+        goal_id=original_goal,
+        status="ready",
+        start_on_request=True,
+    )
+    create = dict(
+        title="Fix README",
+        executor_type="agent",
+        executor_id="writer",
+        goal_id=replacement_goal,
+        replaces_task_id=original["id"],
+    )
+    results = await asyncio.gather(
+        _call(manager, "create_task", **create), _call(manager, "create_task", **create), return_exceptions=True
+    )
+    (replacement,) = [result for result in results if isinstance(result, dict)]
+    assert any(isinstance(result, ExistingTaskReplacement) and replacement["id"] in str(result) for result in results)
+    assert (await _call(db, "get_tasks"))[1] == 2
+    # Acceptance and the original's run reservation race across two different Goal locks.
+    reserved, accepted = await asyncio.gather(
+        _call(db, "start_task_run", original["id"], 1, original["transitions"]),
+        _manager_call(
+            manager,
+            "transition_task",
+            task_id=replacement["id"],
+            target="ready",
+            reason="Confirm",
+            executor_type="agent",
+            executor_id="writer",
+        ),
+        return_exceptions=True,
+    )
+    if isinstance(reserved, dict):
+        assert isinstance(accepted, ValueError) and "started another attempt" in str(accepted)
+        assert (await _call(db, "get_task", replacement["id"]))["status"] == "backlog"
+    else:
+        assert reserved is None and isinstance(accepted, dict)
+        assert await _call(db, "start_task_run", replacement["id"], 1, accepted["transitions"])
+        assert (await _call(db, "get_task", original["id"]))["job_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_filing_confirmation_compares_the_exact_proposal_under_lock(system, monkeypatch):
+    from agno.company.execution import _call
+    from agno.db.schemas.tasks import proposal_version
+
+    client, db, *_ = system
+    goal = (await client.post("/company/goals", json={"name": "Platform"})).json()
+    task = (await client.post("/company/tasks", json={"title": "Fix README"})).json()
+    now = int(time.time())
+    monkeypatch.setattr(time, "time", lambda: now)
+    seen = await _call(db, "update_task", task["id"], brief="Fix one link")
+    newer = await _call(db, "update_task", task["id"], brief="Fix two links")
+    assert newer["updated_at"] == seen["updated_at"]
+    arguments = dict(
+        executor_type="agent",
+        executor_id="writer",
+        accepted_by="alice",
+        expected_updated_at=seen["updated_at"],
+        filing_goal_id=goal["id"],
+    )
+    assert (
+        await _call(
+            db,
+            "transition_task",
+            task["id"],
+            "ready",
+            "Confirm",
+            expected_proposal_version=proposal_version(seen),
+            **arguments,
+        )
+        is None
+    )
+    assert (await _call(db, "get_task", task["id"])) == newer
+    saved = await _call(
+        db,
+        "transition_task",
+        task["id"],
+        "ready",
+        "Confirm",
+        expected_proposal_version=proposal_version(newer),
+        **arguments,
+    )
+    assert saved["goal_id"] == goal["id"] and saved["status"] == "ready"
+    assert saved["transitions"][-2]["goal"]["to"] == goal["id"]

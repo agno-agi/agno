@@ -160,6 +160,9 @@ def approve(agent_os, run_context, project):
 
 def accept(agent_os, run_context, *tasks, executor=("agent", "writer")):
     named = [{"title": task["title"], "task_id": task["id"], "updated_at": task.get("updated_at")} for task in tasks]
+    for item, task in zip(named, tasks):
+        if "proposal_version" in task:
+            item["proposal_version"] = task["proposal_version"]
     return call(
         agent_os, "accept_company_task", run_context, tasks=named, executor_type=executor[0], executor_id=executor[1]
     )
@@ -636,7 +639,22 @@ def test_accept_covers_only_the_version_of_the_task_the_person_confirmed(system)
     assert state(db) == before and db.get_task(task["id"])["brief"] == "Publish them twice"
     # The person reads the Task again and confirms that version. The model may send the number as text.
     latest = db.get_task(task["id"])
-    assert accept(agent_os, context(), {**latest, "updated_at": str(latest["updated_at"])}).startswith("Accepted")
+    status = json.loads(call(agent_os, "get_company_task_status", context(), task_id=task["id"]))
+    assert call(
+        agent_os,
+        "accept_company_task",
+        context(),
+        tasks=[
+            {
+                "task_id": task["id"],
+                "title": latest["title"],
+                "updated_at": str(latest["updated_at"]),
+                "proposal_version": status["proposal_version"],
+            }
+        ],
+        executor_type="agent",
+        executor_id="writer",
+    ).startswith("Accepted")
 
 
 def test_approve_covers_only_the_version_of_the_project_the_person_confirmed(system):

@@ -192,6 +192,14 @@ def _task_goal(goal_id: Optional[str], project: Dict[str, Any]) -> Optional[str]
     return project["goal_id"]
 
 
+def _proposal_for_acceptance(task: Dict[str, Any], filing_goal_id: Optional[str]) -> Dict[str, Any]:
+    if filing_goal_id is None:
+        return task
+    if task["status"] != "backlog" or task["goal_id"] is not None or not is_default_project(task["project_id"]):
+        raise ValueError("Only an unfiled Default Project proposal can take a Goal on acceptance")
+    return {**task, "goal_id": filing_goal_id}
+
+
 def _require_goal_consent(task: Dict[str, Any], project: Dict[str, Any], moved_by: Optional[str]) -> bool:
     """Refuse a move that gives a Ready Task a Goal unless its accepter makes it.
 
@@ -615,6 +623,8 @@ class CompanyManager:
         accepted_by: Optional[str] = None,
         context: Optional[List[Any]] = None,
         start_on_request: bool = False,
+        replaces_task_id: Optional[str] = None,
+        replaces_job_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Create a Task. With no project_id it goes into the Default Project.
 
@@ -684,6 +694,12 @@ class CompanyManager:
             # Kept on the Task, so every acceptance from Backlog is held: the first one of a Task
             # recorded as a proposal, and a later one after a return to Backlog.
             task["metadata"] = {"start_on_request": True}
+        if replaces_task_id is not None:
+            task["metadata"] = {
+                **(task.get("metadata") or {}),
+                "replaces_task_id": replaces_task_id,
+                "replaces_job_id": replaces_job_id,
+            }
         return self.db.create_task(task)
 
     def get_task(
@@ -902,6 +918,8 @@ class CompanyManager:
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        filing_goal_id: Optional[str] = None,
+        expected_proposal_version: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -915,7 +933,7 @@ class CompanyManager:
             existing = self.db.get_task(task_id, user_id=user_id)
             if existing is None:
                 return None
-            self._accept_task(existing, executor_type, executor_id)
+            self._accept_task(_proposal_for_acceptance(existing, filing_goal_id), executor_type, executor_id)
         return self.db.transition_task(
             task_id,
             target,
@@ -928,6 +946,12 @@ class CompanyManager:
             auto_accept=auto_accept,
             expected_status=expected_status,
             expected_job_id=expected_job_id,
+            **({"filing_goal_id": filing_goal_id} if filing_goal_id is not None else {}),
+            **(
+                {"expected_proposal_version": expected_proposal_version}
+                if expected_proposal_version is not None
+                else {}
+            ),
         )
 
     def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -1785,6 +1809,8 @@ class AsyncCompanyManager:
         accepted_by: Optional[str] = None,
         context: Optional[List[Any]] = None,
         start_on_request: bool = False,
+        replaces_task_id: Optional[str] = None,
+        replaces_job_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Create a Task. With no project_id it goes into the Default Project.
 
@@ -1854,6 +1880,12 @@ class AsyncCompanyManager:
             # Kept on the Task, so every acceptance from Backlog is held: the first one of a Task
             # recorded as a proposal, and a later one after a return to Backlog.
             task["metadata"] = {"start_on_request": True}
+        if replaces_task_id is not None:
+            task["metadata"] = {
+                **(task.get("metadata") or {}),
+                "replaces_task_id": replaces_task_id,
+                "replaces_job_id": replaces_job_id,
+            }
         return await self.db.create_task(task)
 
     async def get_task(
@@ -2078,6 +2110,8 @@ class AsyncCompanyManager:
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        filing_goal_id: Optional[str] = None,
+        expected_proposal_version: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -2091,7 +2125,7 @@ class AsyncCompanyManager:
             existing = await self.db.get_task(task_id, user_id=user_id)
             if existing is None:
                 return None
-            await self._accept_task(existing, executor_type, executor_id)
+            await self._accept_task(_proposal_for_acceptance(existing, filing_goal_id), executor_type, executor_id)
         return await self.db.transition_task(
             task_id,
             target,
@@ -2104,6 +2138,12 @@ class AsyncCompanyManager:
             auto_accept=auto_accept,
             expected_status=expected_status,
             expected_job_id=expected_job_id,
+            **({"filing_goal_id": filing_goal_id} if filing_goal_id is not None else {}),
+            **(
+                {"expected_proposal_version": expected_proposal_version}
+                if expected_proposal_version is not None
+                else {}
+            ),
         )
 
     async def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:

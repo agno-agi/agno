@@ -1,5 +1,7 @@
 """Validation and explicit lifecycle rules for Company tasks."""
 
+import hashlib
+import json
 import time
 from typing import Any, Dict, List, Optional
 
@@ -10,6 +12,22 @@ class CancelledProjectError(ValueError):
 
 class OpenTaskLimitError(ValueError):
     """An automatic acceptance would exceed its Routine's limit on open Tasks."""
+
+
+class ExistingTaskReplacement(ValueError):
+    """A retry found the replacement already recorded for the original Task."""
+
+    def __init__(self, task: Dict[str, Any]):
+        super().__init__(
+            f"The existing replacement is Task {task['id']} for {task['executor_id']} "
+            f"({task['status']}). Use that Task."
+        )
+
+
+def proposal_version(task: Dict[str, Any]) -> str:
+    """Identify the exact stored proposal, including edits within one timestamp second."""
+    encoded = json.dumps(task, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 # An accepted Task is open until it is Done or Cancelled.

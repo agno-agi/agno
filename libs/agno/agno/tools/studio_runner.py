@@ -2312,6 +2312,13 @@ class StudioRunnerTools(Toolkit):
         except NotImplementedError:
             return []
 
+    @staticmethod
+    def _repository_fields(url: str, sdk: str, mode: Optional[str]) -> Dict[str, Any]:
+        from agno.agents.codex import CodexAgent
+
+        read_only = sdk == "codex" and mode is not None and CodexAgent._sandbox_mode_name(mode) == "read-only"
+        return {"repository_url": url, "repository_access": "read-only" if read_only else "edit"}
+
     def _list_db_component_rows(
         self, component_type: str, limit: Optional[int] = None, user_id: Optional[str] = None
     ) -> Tuple[List[Dict[str, Any]], int]:
@@ -2346,6 +2353,21 @@ class StudioRunnerTools(Toolkit):
             # the refusal it hits is its first sign the row was a draft.
             if r.get("current_version") is None:
                 entry["status"] = "draft"
+            elif component_type == "agent" and (r.get("metadata") or {}).get("sdk") and self.registry is not None:
+                # Use the published version, even when a newer draft changes the repository.
+                stored = self.db.get_config(component_id=r["component_id"], version=r["current_version"])
+                config = (stored or {}).get("config") or {}
+                sandbox = config.get("sandbox") or {}
+                repository = config.get("repository") or {}
+                if (
+                    isinstance(sandbox, dict)
+                    and isinstance(repository, dict)
+                    and repository.get("url")
+                    and config.get("sdk") in {"codex", "claude-agent-sdk"}
+                    and sandbox.get("id")
+                    and self.registry.get_sandbox(sandbox["id"]) is not None
+                ):
+                    entry.update(self._repository_fields(repository["url"], config["sdk"], config.get("sandbox_mode")))
             summaries.append(entry)
         return summaries, total
 
@@ -2362,9 +2384,8 @@ class StudioRunnerTools(Toolkit):
         registry under include_all_components). What can be run can be found.
 
         Returns:
-            str: JSON object with 'agents' (each {id, name, description}; a row
-                with status 'draft' has no published version yet, so it will
-                not dispatch until published), 'count' (returned), 'total'
+            str: JSON object with 'agents' (each has id, name and description; sandboxed repository
+                agents also have repository_url and repository_access, either edit or read-only; a draft row cannot dispatch until published), 'count' (returned), 'total'
                 (every component this runner can run; total > count means the
                 list is capped -- components beyond the cap still run by
                 exact id) and 'other_components' (how many runnable teams and
@@ -2535,13 +2556,21 @@ class StudioRunnerTools(Toolkit):
             if not isinstance(component_id, str) or component_id in seen_ids:
                 continue
             seen_ids.add(component_id)
-            rows.append(
-                {
-                    "id": component_id,
-                    "name": getattr(component, "name", None),
-                    "description": self._listing_description(component_id, getattr(component, "description", None)),
-                }
-            )
+            row = {
+                "id": component_id,
+                "name": getattr(component, "name", None),
+                "description": self._listing_description(component_id, getattr(component, "description", None)),
+            }
+            if component_type == "agent":
+                from agno.company.sandbox import _is_sandboxed
+
+                if _is_sandboxed(component) and component.repository is not None:
+                    row.update(
+                        self._repository_fields(
+                            component.repository.url, component.sdk, getattr(component, "sandbox_mode", None)
+                        )
+                    )
+            rows.append(row)
         return rows
 
     # ------------------------------------------------------------------
@@ -3169,9 +3198,8 @@ class StudioRunnerTools(Toolkit):
         registry under include_all_components). What can be run can be found.
 
         Returns:
-            str: JSON object with 'agents' (each {id, name, description}; a row
-                with status 'draft' has no published version yet, so it will
-                not dispatch until published), 'count' (returned), 'total'
+            str: JSON object with 'agents' (each has id, name and description; sandboxed repository
+                agents also have repository_url and repository_access, either edit or read-only; a draft row cannot dispatch until published), 'count' (returned), 'total'
                 (every component this runner can run; total > count means the
                 list is capped -- components beyond the cap still run by
                 exact id) and 'other_components' (how many runnable teams and

@@ -723,8 +723,12 @@ class CodexAgent(BaseExternalAgent):
             yield codex
 
     @staticmethod
+    def _sandbox_mode_name(value: str) -> str:
+        return _SANDBOX_ALIASES.get(value.lower(), value.lower())
+
+    @staticmethod
     def _to_sandbox(sdk: Any, value: str) -> Any:
-        normalized = _SANDBOX_ALIASES.get(value.lower(), value.lower())
+        normalized = CodexAgent._sandbox_mode_name(value)
         try:
             return sdk.Sandbox(normalized)
         except ValueError as e:
