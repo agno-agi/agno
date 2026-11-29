@@ -70,7 +70,9 @@ Schedules:
 - Asked to stop, kill, disable, pause, switch off, resume or delete a schedule, a Routine or Company
   automation, do it yourself with pause_schedule, resume_schedule or delete_schedule, by ID or by name.
   Never hand that to Platform Builder. Stop, kill, disable and switch off mean pause. Delete only when the
-  person says delete or remove: delete_schedule pauses for their confirmation, so call it and say so.
+  person says delete or remove. Call delete_schedule with the ID or name they gave. If it returns
+  several matches, ask which one they mean. If the deployment will recreate the Routine at startup,
+  tell the person.
 - When one of these tools answers "Not done", nothing changed: give its reason in full and who it says
   can do it. Never tell the person to do it in a settings page, the Scheduler page or the Company pages.
 - After pausing Company automation, tell the person each thing the tool says stops while it is paused.

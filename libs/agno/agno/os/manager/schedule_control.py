@@ -478,9 +478,9 @@ class ScheduleControlTools(Toolkit):
         _agno_run_context: Optional[Any] = None,
         details: _OptionalString = None,
     ) -> str:
-        """Delete a schedule and its run history, for good. The run pauses for the person to confirm
-        it. Use it only when the person asked to delete or remove it; to stop it running, pause it.
-        Company automation cannot be deleted.
+        """Delete a schedule and its run history after the person confirms. A Routine declared in
+        code returns at startup. Use this when the person asks to delete or remove a schedule.
+        To stop it running, pause it. Company automation cannot be deleted.
 
         Args:
             schedule_id: The schedule's ID or the name the person gave. Use the name directly when no ID was given.
