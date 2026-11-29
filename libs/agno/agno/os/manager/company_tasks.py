@@ -796,7 +796,8 @@ class CompanyTaskTools(Toolkit):
         from the brief and the person's reason: nothing of the earlier executor's conversation,
         files or result is passed on, and its attempts stay on the Task's history. A Task that was
         accepted and not started
-        stays not started. A proposal stays a proposal that suggests the new executor. A Done Task
+        stays not started. A proposal stays a proposal that suggests the new executor, also one
+        that was cancelled: it comes back as a proposal. A Done Task
         is not reopened. When the result says the person must confirm, call
         confirm_reassign_company_task as it says. Say in one line what was stopped and who has the
         work now.
@@ -810,6 +811,7 @@ class CompanyTaskTools(Toolkit):
                 instruction. Null when they gave none: write no reason of your own.
         """
         from agno.company.routines import _manager_call
+        from agno.db.schemas.tasks import _cancelled_proposal
         from agno.os.routers.company.runs import _TaskStarter
 
         async def call(agent_os: Any) -> str:
@@ -821,10 +823,19 @@ class CompanyTaskTools(Toolkit):
                 await authority.arequire("tasks", "write")
             starter = _TaskStarter(agent_os)
             value = await starter.task(task_id)
-            if value["status"] == "backlog":
+            if value["status"] == "backlog" or _cancelled_proposal(value):
                 named = f"'{value.get('title') or task_id}' (Task {task_id})"
                 # The executor must exist; a proposal accepts nothing, so nobody's permission to run it is asked.
                 starter.executor({"executor_type": kind, "executor_id": name})
+                back = ""
+                if value["status"] == "cancelled":
+                    # A proposal that was cancelled comes back as a proposal. Giving it to someone accepts nothing.
+                    returned = await self._transition(
+                        starter, authority, value, target="backlog", reason="Brought back in chat", accepted_by=user_id
+                    )
+                    if returned is None:
+                        return f"Not done: {named} changed while it was being brought back. Read it again."
+                    back = ", brought back from Cancelled"
                 changed = await _manager_call(
                     starter.manager,
                     "update_task",
@@ -845,7 +856,7 @@ class CompanyTaskTools(Toolkit):
                         "Add what they said to the brief with edit_company_task now, so its executor is given it."
                     )
                 return (
-                    f"{named} is a proposal, and it now suggests {kind} {name}. It is not accepted: call "
+                    f"{named} is a proposal{back}, and it now suggests {kind} {name}. It is not accepted: call "
                     f"accept_company_task with that executor when the person asks for it to be accepted or done.{kept}"
                 )
             return await self._give(
@@ -913,6 +924,7 @@ class CompanyTaskTools(Toolkit):
             reason: What the person said about why, or what the new executor should do differently,
                 in their words; null when they gave none. The new executor is given it.
         """
+        from agno.db.schemas.tasks import _cancelled_proposal
         from agno.os.routers.company.runs import _TaskStarter
 
         async def call(agent_os: Any) -> str:
@@ -928,6 +940,11 @@ class CompanyTaskTools(Toolkit):
                 return f"Not done: Task {task_id} is titled '{title}'. Call again with that title."
             if value["status"] == "backlog":
                 return f"Not done: '{title}' is a proposal. Accept it for {kind} {name} with accept_company_task."
+            if _cancelled_proposal(value):
+                return (
+                    f"Not done: '{title}' is a cancelled proposal. Bring it back with restore_company_task, "
+                    f"then accept it for {kind} {name} with accept_company_task."
+                )
             # The person confirmed the run that is stopped. One that started or ended since is not theirs to decide yet.
             going = value.get("job_id") if value["status"] == "in_progress" else None
             if _named(stops_run_id) != going:
@@ -1165,7 +1182,7 @@ class CompanyTaskTools(Toolkit):
         """
         from agno.company.execution import _project_run_block
         from agno.company.sandbox import _is_sandboxed
-        from agno.db.schemas.tasks import TASK_GIVEN_NOTE, task_next_attempt, task_worker
+        from agno.db.schemas.tasks import TASK_GIVEN_NOTE, task_next_attempt, task_transition_fields, task_worker
         from agno.os.job_queue import validate_seam_input
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
 
@@ -1182,6 +1199,9 @@ class CompanyTaskTools(Toolkit):
             return f"{named} is already with {kind} {name}."
         stated = (reason or "").strip()
         changing = held is not None and held != (kind, name)
+        # A Task brought back for the executor it had records that. A Task given to another executor
+        # records the person's reason, which that executor is given, or the note.
+        recorded = "Brought back in chat" if status == "cancelled" and not changing else stated or TASK_GIVEN_NOTE
         starter = _TaskStarter(agent_os)
         app = getattr(agent_os, "_company_app", None)
         executor = {"executor_type": kind, "executor_id": name}
@@ -1219,7 +1239,9 @@ class CompanyTaskTools(Toolkit):
             if authority is not None:
                 await authority.arequire("wiki", "read")
             starter.worker(app)
-            validate_seam_input(component, await starter.task_message({**value, **executor, "result": None}))
+            # The input the new executor's run is sent: the Task as the acceptance below leaves it.
+            given = task_transition_fields(value, "ready", recorded, user_id, kind, name)
+            validate_seam_input(component, await starter.task_message({**value, **given}))
         stopped, failed = await self._stop_run(starter, caller, value)
         if failed is not None:
             return f"Not done: the run of {named} could not be stopped, so the Task stays with {was}: {failed}"
@@ -1228,9 +1250,7 @@ class CompanyTaskTools(Toolkit):
             authority,
             value,
             target="ready",
-            # A Task brought back for the executor it had records that. A Task given to another
-            # executor records the person's reason, which that executor is given, or the note.
-            reason="Brought back in chat" if status == "cancelled" and not changing else stated or TASK_GIVEN_NOTE,
+            reason=recorded,
             accepted_by=user_id,
             **executor,
         )

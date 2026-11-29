@@ -485,6 +485,46 @@ def test_a_proposal_given_to_someone_stays_a_proposal(system):
     assert "The person's reason is not recorded" in reply and "edit_company_task" in reply, reply
 
 
+def test_a_cancelled_proposal_given_to_someone_comes_back_as_a_proposal(system, monkeypatch):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    cancel(agent_os, person("bob"), task["id"])
+    reply = reassign(agent_os, person("carol"), task["id"], reason="Include every date")
+    assert reply.startswith(
+        f"'Draft' (Task {task['id']}) is a proposal, brought back from Cancelled, and it now suggests agent editor."
+    ), reply
+    # Nothing is accepted without the person's confirmation, and the instruction has a place to go.
+    assert "It is not accepted" in reply and "edit_company_task" in reply
+    stored = db.get_task(task["id"])
+    assert (stored["status"], stored["executor_id"], stored["accepted_by"]) == ("backlog", "editor", None)
+    last = stored["transitions"][-1]
+    assert (last["from"], last["target"], last["user_id"]) == ("cancelled", "backlog", "carol")
+    assert not queue.store._jobs
+    # The confirmed tool does not accept one either.
+    cancel(agent_os, person("bob"), task["id"])
+    before = db.get_task(task["id"])
+    assert "is a cancelled proposal" in confirm(agent_os, person("carol"), before, None)
+    assert db.get_task(task["id"]) == before
+
+
+@pytest.mark.parametrize("state", ["running", "queued", "in review"])
+def test_the_input_checked_before_the_stop_is_the_input_the_new_executor_is_sent(system, monkeypatch, state):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    if state == "running":
+        running(client, queue, task["id"])
+    else:
+        queued(client, task["id"])
+        if state == "in review":
+            finish(db, queue, task["id"])
+    checked = []
+    monkeypatch.setattr("agno.os.job_queue.validate_seam_input", lambda component, sent: checked.append(sent))
+    reassign(agent_os, person("bob"), task["id"], reason="Keep it to one page")
+    sent = ticket(queue, task_run_id(task["id"], 2))["payload"]["input"]
+    assert checked == [sent]
+    assert json.loads(sent)["review_feedback"] == "Keep it to one page" and "previous_result" not in sent
+
+
 def test_what_reassign_refuses_changes_nothing(system):
     client, db, agent_os, queue = system
     _, task = records(client)
