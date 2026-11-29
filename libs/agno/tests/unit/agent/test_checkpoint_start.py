@@ -1,17 +1,22 @@
 """A fresh run is durable while the first model call is still in progress."""
 
 import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest.mock import patch
 
 import pytest
 
 from agno.agent import Agent
 from agno.db.base import SessionType
 from agno.db.sqlite import SqliteDb
+from agno.exceptions import RunNotContinuableError
 from agno.run.base import RunStatus
 from agno.run.concurrency import worker_managed_execution
 from agno.team import Team
 from agno.team.mode import TeamMode
-from tests.unit.os.test_super_agent_interrupted_turn import MODES, Killed, KilledAfter, turn
+from tests.unit.os.test_super_agent_interrupted_turn import MODES, Killed, KilledAfter, resume_component, turn
 
 
 @pytest.mark.parametrize("kind", ["agent", "team", "task-team"])
@@ -63,8 +68,8 @@ def test_queue_keeps_ownership_of_the_start_transition(tmp_path, kind, mode):
 
 
 @pytest.mark.parametrize("kind", ["agent", "team"])
-@pytest.mark.parametrize("mode", ["sync", "async"])
-def test_explicit_continue_uses_initial_checkpoint(tmp_path, kind, mode):
+@pytest.mark.parametrize("mode", [*MODES, "background"])
+def test_explicit_continue_uses_initial_checkpoint(tmp_path, kind, mode, stopped_checkpoint_worker):
     from tests.unit.os.test_super_agent_linked_work import Scripted
 
     db = SqliteDb(db_file=str(tmp_path / "resume.db"))
@@ -74,17 +79,16 @@ def test_explicit_continue_uses_initial_checkpoint(tmp_path, kind, mode):
         else Team(members=[], model=KilledAfter(), db=db, checkpoint="tool-batch")
     )
     try:
-        with pytest.raises(Killed):
-            turn(component, "The original question", mode)
+        with (
+            patch("agno.run._checkpoint_owner.checkpoint_owner", return_value=stopped_checkpoint_worker),
+            pytest.raises(Killed),
+        ):
+            turn(component, "The original question", "sync" if mode == "background" else mode)
         session_type = SessionType.AGENT if kind == "agent" else SessionType.TEAM
         (initial,) = db.get_session("chat", session_type).runs
         model = Scripted()
         component.model = model
-        options = dict(run_id=initial.run_id, session_id="chat", user_id="alice")
-        if mode == "async":
-            asyncio.run(component.acontinue_run(**options))
-        else:
-            component.continue_run(**options)
+        resume_component(component, mode, run_id=initial.run_id)
         (completed,) = db.get_session("chat", session_type).runs
         assert (completed.run_id, completed.status) == (initial.run_id, RunStatus.completed)
         assert [content for role, content, old in model.requests[0] if role == "user"] == ["The original question"]
@@ -262,16 +266,71 @@ def test_unfinished_checkpoint_does_not_displace_completed_history(tmp_path, kin
     from tests.unit.os.test_super_agent_linked_work import Scripted
 
     db = SqliteDb(db_file=str(tmp_path / "budget.db"))
-    options = dict(db=db, model=Scripted(), checkpoint="tool-batch", add_history_to_context=True, num_history_runs=1)
+    options = dict(
+        db=db,
+        model=Scripted(),
+        checkpoint="tool-batch",
+        add_history_to_context=True,
+        num_history_runs=1,
+        read_chat_history=True,
+    )
     component = Agent(**options) if kind == "agent" else Team(members=[], **options)
     try:
         turn(component, "The budget is 42", "sync")
         component.model = KilledAfter()
         with pytest.raises(Killed):
             turn(component, "A separate slow request", "sync")
-        model = Scripted()
+        model = Scripted([("get_chat_history", {"num_chats": 1})])
         component.model = model
-        turn(component, "What is the budget?", "sync")
+        reply = turn(component, "What is the budget?", "sync")
+        history = json.loads(reply.content)
+        assert [entry["content"] for entry in history if entry["role"] == "user"] == ["The budget is 42"]
         assert [content for role, content, old in model.requests[0] if role == "user" and old] == ["The budget is 42"]
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("kind", ["agent", "team"])
+@pytest.mark.parametrize("mode", ["sync", "async", "sync stream", "async stream", "background"])
+def test_continue_refuses_a_live_foreground_checkpoint(tmp_path, kind, mode):
+    from tests.unit.os.test_super_agent_linked_work import Scripted
+
+    waiting, release = Event(), Event()
+    actions = []
+
+    def record_action() -> str:
+        """Record the requested action."""
+        actions.append("done")
+        return "recorded"
+
+    class Waiting(Scripted):
+        def invoke(self, *args, **kwargs):
+            if not self.requests:
+                waiting.set()
+                assert release.wait(10)
+            return super().invoke(*args, **kwargs)
+
+    db = SqliteDb(db_file=str(tmp_path / "live.db"))
+    script = [("record_action", {})]
+
+    def component(model):
+        options = dict(id="invoices", model=model, db=db, checkpoint="tool-batch", tools=[record_action])
+        return Agent(**options) if kind == "agent" else Team(**options, members=[])
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(turn, component(Waiting(script)), "Record action", "sync", run_id="live")
+            try:
+                assert waiting.wait(10)
+                model = Scripted(script)
+                with pytest.raises(RunNotContinuableError, match="owner"):
+                    resume_component(component(model), mode, run_id="live")
+                assert not model.requests
+                assert db.get_run("live").status == RunStatus.running
+            finally:
+                release.set()
+            assert first.result().status == RunStatus.completed
+        assert actions == ["done"]
+        assert db.get_run("live").checkpoint_owner is None
     finally:
         db.close()

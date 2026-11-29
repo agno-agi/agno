@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from typing import Optional
+from unittest.mock import patch
 
 import pytest
 
@@ -925,7 +926,7 @@ class TestTeamRunningResumeCallsModel:
 
 @pytest.mark.parametrize("mode", ["sync", "async", "sync stream", "async stream"])
 @pytest.mark.parametrize("planned", [False, True], ids=["startup", "after-task-creation"])
-def test_resuming_task_checkpoint_completes_planned_work(tmp_path, mode, planned):
+def test_resuming_task_checkpoint_completes_planned_work(tmp_path, mode, planned, stopped_checkpoint_worker):
     import asyncio
     import json
     import re
@@ -966,7 +967,10 @@ def test_resuming_task_checkpoint_completes_planned_work(tmp_path, mode, planned
     create = [("create_task", {"title": "Check invoices"})]
     team = Team(members=[], db=db, model=KilledAfter(create if planned else []), mode="tasks", checkpoint="tool-batch")
     try:
-        with pytest.raises(Killed):
+        with (
+            patch("agno.run._checkpoint_owner.checkpoint_owner", return_value=stopped_checkpoint_worker),
+            pytest.raises(Killed),
+        ):
             turn(team, "Check invoices", mode, run_id="interrupted")
         team.model = PlanThenFinish(create)
         options = dict(session_id="chat", user_id="alice", run_id="interrupted")
@@ -986,5 +990,38 @@ def test_resuming_task_checkpoint_completes_planned_work(tmp_path, mode, planned
         assert db.get_run("interrupted").status == RunStatus.completed
         (task,) = load_task_list(team.get_session_state(session_id="chat")).tasks
         assert task.title == "Check invoices" and task.status.value == "completed"
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_resumed_task_tools_receive_current_ids(tmp_path, mode, stopped_checkpoint_worker):
+    import asyncio
+
+    from agno.db.sqlite import SqliteDb
+    from tests.unit.os.test_super_agent_interrupted_turn import Killed, KilledAfter, turn
+    from tests.unit.os.test_super_agent_linked_work import Scripted
+
+    seen = []
+
+    def read_ids(run_context) -> str:
+        """Read the current session."""
+        state = run_context.session_state
+        seen.append((state["current_user_id"], state["current_session_id"], state["current_run_id"]))
+        return "Read IDs"
+
+    db = SqliteDb(db_file=str(tmp_path / "ids.db"))
+    team = Team(members=[], db=db, model=KilledAfter(), tools=[read_ids], mode="tasks", checkpoint="tool-batch")
+    try:
+        with (
+            patch("agno.run._checkpoint_owner.checkpoint_owner", return_value=stopped_checkpoint_worker),
+            pytest.raises(Killed),
+        ):
+            turn(team, "Read the session", mode, run_id="context")
+        team.model = Scripted([("read_ids", {})])
+        options = dict(run_id="context", session_id="chat", user_id="alice")
+        run = team.continue_run(**options) if mode == "sync" else asyncio.run(team.acontinue_run(**options))
+        assert run.status == RunStatus.completed
+        assert seen == [("alice", "chat", "context")]
     finally:
         db.close()

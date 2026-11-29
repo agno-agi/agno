@@ -1,7 +1,7 @@
 # Team Checkpointing & Crash Recovery
 
 Direct parity with the agent surface — same verbs, same flags, same
-auto-fork-on-COMPLETED semantics. `Team(checkpoint="tool-batch")` writes the
+auto-fork-on-COMPLETED semantics. With SQLite or PostgreSQL, `Team(checkpoint="tool-batch")` writes the
 fresh foreground run before its first model call and after each team-level tool batch (a delegation to a member **is** a tool
 batch), giving mid-run durability and crash recovery.
 
@@ -30,9 +30,14 @@ The three `/continue` capabilities live in sibling folders:
 - `"tool-batch"` — write at the start and after each team-level tool batch. Enables crash recovery.
 - `"tools"` — reserved for 3.0 (raises `NotImplementedError`).
 
-## Super Agent recovery across workers
+## Foreground recovery across workers
 
-A foreground Super Agent holds a file lock for the lifetime of its worker. With
+Super Agent enables startup checkpoints on SQLite and PostgreSQL. On other
+run stores, including Redis, it saves turns when they finish. Teams explicitly
+configured with `checkpoint="tool-batch"` on those stores also save tool batches.
+
+Foreground Agent and Team checkpoints on SQLite and PostgreSQL use a file lock
+held for the lifetime of the worker. With
 PostgreSQL the lock directory defaults to `~/.agno/checkpoint-owners`. Set
 `AGNO_CHECKPOINT_OWNER_DIR` to a persistent directory on a volume shared by all
 replicas to recover across hosts or container replacements. The filesystem must

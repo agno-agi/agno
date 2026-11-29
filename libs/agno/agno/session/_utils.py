@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from agno.session.workflow import WorkflowSession
 
 CheckpointRunT = TypeVar("CheckpointRunT", "RunOutput", "TeamRunOutput")
-HistorySessionT = TypeVar("HistorySessionT", "AgentSession", "TeamSession")
+HistorySessionT = TypeVar("HistorySessionT", bound=Union["AgentSession", "TeamSession"])
 
 
 def resolve_run_index(
@@ -81,6 +81,7 @@ def checkpoint_snapshot(
     from time import time
 
     from agno.run.base import RunStatus
+    from agno.run.concurrency import is_worker_managed
     from agno.utils.media_offload import offload_cache_for
 
     # Tool-result boundaries are also shown on the completed run's timeline.
@@ -93,6 +94,9 @@ def checkpoint_snapshot(
     # All snapshots and the terminal write reuse the references created by the first upload.
     offload_cache_for(run)
     run = copy(run)
+    run.checkpoint_owner = (
+        run_context._checkpoint_owner if run_context and not is_worker_managed(run.run_id or "") else None
+    )
     if initial_messages is not None:
         run.status = RunStatus.running
         run.messages = [m for m in initial_messages.messages if m.add_to_agent_memory]

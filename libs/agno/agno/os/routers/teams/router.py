@@ -285,29 +285,29 @@ async def _resume_stream_generator(
 
     # A replica-local stream never advances a run another replica's worker executes.
     elsewhere = buffer_status in (RunStatus.pending, RunStatus.running) and not await run_stream_served_here(run_id)
-    if (
-        not elsewhere
-        and buffer_status in (RunStatus.pending, RunStatus.running)
-        and isinstance(team, Team)
-        and team.checkpoint == "tool-batch"
-        and team.db is not None
-    ):
-        # A recovery on another worker can finish the durable run while Redis still has its live prefix.
-        # Keep that prefix for replay, but close this response at the recovered status.
+    recovery_db = team.db if isinstance(team, Team) and team.checkpoint == "tool-batch" else None
+
+    async def was_recovered() -> bool:
+        # Recovery can finish the stored run while Redis still considers the stream active.
+        if recovery_db is None:
+            return False
         from agno.os.manager.linked_work import aget_stored_run
         from agno.run._checkpoint_owner import INTERRUPTED_REPLY
 
         with contextlib.suppress(Exception):
-            row = await aget_stored_run([team.db], run_id)
-            if (
+            row = await aget_stored_run([recovery_db], run_id)
+            return bool(
                 row
                 and row.get("team_id") == team.id
                 and (session_id is None or row.get("session_id") == session_id)
                 and (user_id is None or row.get("user_id") == user_id)
                 and row.get("status") == RunStatus.error.value
                 and (row.get("run_data") or {}).get("content") == INTERRUPTED_REPLY
-            ):
-                buffer_status = RunStatus.error
+            )
+        return False
+
+    if not elsewhere and buffer_status in (RunStatus.pending, RunStatus.running) and await was_recovered():
+        buffer_status = RunStatus.error
     if buffer_status is None or elsewhere:
         # PATH 3: Not in buffer, or executed elsewhere -- fall back to database
         if session_id and not isinstance(team, RemoteTeam):
@@ -405,8 +405,17 @@ async def _resume_stream_generator(
     log_debug(f"SSE client subscribed to team run {run_id} (last_event_index: {last_event_index})")
 
     # queued_run_tail_streamer also ends on a settled ticket or a claim by another replica.
-    async for frame in queued_run_tail_streamer(run_id, last_replayed_index, keepalive=": heartbeat\n\n"):
-        yield frame
+    heartbeat = ": heartbeat\n\n"
+    tail = queued_run_tail_streamer(run_id, last_replayed_index, keepalive=heartbeat)
+    try:
+        async for frame in tail:
+            if frame == heartbeat and await was_recovered():
+                meta = {"event": "replay", "run_id": run_id, "status": RunStatus.error.value, "total_events": 0}
+                yield f"event: replay\ndata: {json.dumps(meta)}\n\n"
+                return
+            yield frame
+    finally:
+        await tail.aclose()
 
 
 async def team_continue_response_streamer(

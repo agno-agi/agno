@@ -85,7 +85,6 @@ def cut(chat, message, mode, calls=(), session="chat"):  # noqa: F811
     chat.os.manager.model = KilledAfter(calls)
     with (
         patch("agno.run._checkpoint_owner.checkpoint_owner", return_value=EXITED_OWNER),
-        patch("agno.os.manager.interrupted_turn.checkpoint_owner", return_value=EXITED_OWNER),
         pytest.raises(Killed),
     ):
         turn(chat.os.manager, message, mode, session)
@@ -528,19 +527,22 @@ def test_checkpoint_taken_over_after_the_session_read_is_preserved(chat, mode): 
 
 
 def resume(chat, run_id, mode, **options):  # noqa: F811
-    manager = chat.os.manager
-    kwargs = dict(run_id=run_id, session_id="chat", user_id="alice", **options)
+    return resume_component(chat.os.manager, mode, run_id=run_id, **options)
+
+
+def resume_component(component, mode, **options):
+    kwargs = dict(session_id="chat", user_id="alice", **options)
     with authorization_scope(lambda: person(None)):
         if mode == "sync":
-            return manager.continue_run(**kwargs)
+            return component.continue_run(**kwargs)
         if mode == "sync stream":
-            return list(manager.continue_run(stream=True, **kwargs))
+            return list(component.continue_run(stream=True, **kwargs))
         if mode == "async":
-            return asyncio.run(manager.acontinue_run(**kwargs))
+            return asyncio.run(component.acontinue_run(**kwargs))
 
         async def consume():
             return [
-                event async for event in manager.acontinue_run(stream=True, background=mode == "background", **kwargs)
+                event async for event in component.acontinue_run(stream=True, background=mode == "background", **kwargs)
             ]
 
         return asyncio.run(consume())
@@ -595,7 +597,6 @@ def test_checkpoint_without_a_verifiable_worker_cannot_be_taken_over(chat, mode)
     chat.os.manager.model = KilledAfter()
     with (
         patch("agno.run._checkpoint_owner.checkpoint_owner", return_value=None),
-        patch("agno.os.manager.interrupted_turn.checkpoint_owner", return_value=None),
         pytest.raises(Killed),
     ):
         turn(chat.os.manager, "First question", mode)
@@ -745,7 +746,8 @@ def test_model_failure_keeps_the_interrupted_turn_and_its_task_receipt(chat, ret
     assert say(chat, "Thanks", "async") == ""
 
 
-def test_resume_stream_replays_a_recovered_turn_as_terminal(chat, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("already_subscribed", [False, True])
+def test_resume_stream_replays_a_recovered_turn_as_terminal(chat, monkeypatch, already_subscribed):  # noqa: F811
     import json
 
     import fakeredis
@@ -757,14 +759,17 @@ def test_resume_stream_replays_a_recovered_turn_as_terminal(chat, monkeypatch): 
     (run,) = stored(chat)
 
     async def reconnect():
-        stream = event_streams.RedisEventStream(fakeredis.FakeAsyncRedis())
+        stream = event_streams.RedisEventStream(fakeredis.FakeAsyncRedis(), block_ms=30)
         monkeypatch.setattr(event_streams, "_event_stream", stream)
+        monkeypatch.setattr("agno.os.utils._TAIL_IDLE_RECHECK_SECONDS", 0.08)
         await stream.register_run(run.run_id, RunStatus.running)
-        chat.os.manager.model = Scripted()
-        await chat.os.manager.arun("What happened?", session_id="chat", user_id="alice")
-        assert stored(chat)[0].status == RunStatus.error
         response = _resume_stream_generator(chat.os.manager, run.run_id, None, "chat", "alice")
         try:
+            if already_subscribed:
+                assert "event: subscribed" in await response.__anext__()
+            chat.os.manager.model = Scripted()
+            await chat.os.manager.arun("What happened?", session_id="chat", user_id="alice")
+            assert stored(chat)[0].status == RunStatus.error
             frame = await response.__anext__()
             assert json.loads(frame.split("data: ", 1)[1])["status"] == "ERROR"
             with pytest.raises(StopAsyncIteration):
@@ -800,3 +805,70 @@ def test_continuation_sends_fresh_context_after_a_chained_tool_result(chat, monk
     assert tool_result["type"] == "function_call_output"
     assert context["role"] == "user" and "Who you are talking to" in context["content"]
     assert task["id"] in context["content"]
+
+
+@pytest.mark.parametrize("mode", [*MODES, "background"])
+def test_resume_from_an_early_snapshot_keeps_completed_tools(tmp_path, mode):
+    db = SqliteDb(db_file=str(tmp_path / "snapshot.db"))
+    observed, actions = [], []
+
+    def record_action() -> str:
+        """Record the requested action."""
+        actions.append("done")
+        return "recorded"
+
+    class SnapshotThenCrash(KilledAfter):
+        def invoke(self, messages, tools=None, **kwargs):
+            if not observed:
+                observed.append(db.get_run("target"))
+            return super().invoke(messages, tools=tools, **kwargs)
+
+    script = [("record_action", {})]
+    manager = AgentOS(
+        db=db,
+        manager=OSManager(model=SnapshotThenCrash(script), tools=[record_action], access_docs=False),
+        telemetry=False,
+    ).manager
+    try:
+        with patch("agno.run._checkpoint_owner.checkpoint_owner", return_value=EXITED_OWNER), pytest.raises(Killed):
+            turn(manager, "Record the action", "sync", run_id="target")
+        assert not observed[0].tools and db.get_run("target").tools
+        manager.model = Scripted(script)
+        resume_component(manager, mode, run_response=observed[0])
+        assert actions == ["done"]
+        assert db.get_run("target").status == RunStatus.completed
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("mode", ["async", "async stream"])
+def test_invalid_model_response_releases_the_resumed_checkpoint(chat, mode):  # noqa: F811
+    class Invalid(Scripted):
+        def invoke(self, *args, **kwargs):
+            raise ValueError("invalid model response")
+
+    cut(chat, "Generate report", "sync")
+    (interrupted,) = stored(chat)
+    chat.os.manager.model = Invalid()
+    resume(chat, interrupted.run_id, mode)
+    saved = chat.db.get_run(interrupted.run_id)
+    assert saved.status == RunStatus.error and saved.checkpoint_owner is None
+    assert "invalid model response" in saved.content
+    chat.os.manager.model = Scripted()
+    resume(chat, interrupted.run_id, mode)
+    assert chat.db.get_run(interrupted.run_id).status == RunStatus.completed
+
+
+def test_manager_on_redis_persists_completed_chat_without_starting_unclaimable_runs():
+    import fakeredis
+
+    from agno.db.redis import RedisDb
+
+    db = RedisDb(redis_client=fakeredis.FakeRedis(decode_responses=True), db_prefix="chat")
+    manager = AgentOS(db=db, manager=OSManager(model=Scripted(), access_docs=False), telemetry=False).manager
+    turn(manager, "First ordinary message", "sync", run_id="completed")
+    manager.model = KilledAfter()
+    with pytest.raises(Killed):
+        turn(manager, "Interrupted message", "sync", run_id="interrupted")
+    assert db.get_run("completed").status == RunStatus.completed
+    assert db.get_run("interrupted") is None

@@ -5,8 +5,12 @@ import os
 import tempfile
 from pathlib import Path
 from threading import Lock
-from typing import Any, BinaryIO, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, BinaryIO, Dict, Optional, Tuple
 from uuid import UUID, uuid4
+
+if TYPE_CHECKING:
+    from agno.run.base import RunContext
+
 
 # The stored reply of a cut turn. It is also how a later turn recognizes one already stored as failed.
 INTERRUPTED_REPLY = (
@@ -86,6 +90,17 @@ def _file_owner(db: Any) -> Optional[str]:
             return owner
     except (ImportError, OSError, AttributeError):
         return None
+
+
+def prepare_checkpoint_owner(db: Any, run_id: Optional[str], context: Optional["RunContext"], at_start: bool) -> bool:
+    """Reserve the initial write for foreground runs that can be claimed after a restart."""
+    from agno.run.concurrency import is_worker_managed
+
+    if is_worker_managed(run_id or "") or not callable(getattr(db, "update_run_if_matches", None)):
+        return not at_start
+    if context is not None and not context._checkpoint_owner:
+        context._checkpoint_owner = checkpoint_owner(db) or "unverified"
+    return True
 
 
 def checkpoint_owner(db: Any = None) -> Optional[str]:

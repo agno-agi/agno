@@ -500,7 +500,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
 
     team = Team(
         id=config.id,
-        checkpoint="tool-batch",
+        checkpoint="tool-batch" if callable(getattr(db, "update_run_if_matches", None)) else "runs",
         metadata={"_agno": {"internal": True, "id": config.id}},
         name=config.name,
         model=model,
