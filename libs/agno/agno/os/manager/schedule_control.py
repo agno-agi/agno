@@ -1,0 +1,491 @@
+"""Super Agent pauses, resumes and deletes schedules for the person in chat.
+
+Every change goes through the handler of the API route that makes it, as the chatting person. The
+rules are the API's: a person changes their own schedules, a person with the Routine permissions
+pauses and resumes a Routine, and an administrator pauses, resumes and deletes any schedule and
+pauses and resumes Company automation. A refusal says why, and what works.
+"""
+
+import re
+from dataclasses import dataclass, replace
+from typing import Any, Dict, List, Optional, Tuple
+from weakref import ReferenceType, ref
+
+from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, Schedule
+from agno.run import RunContext
+from agno.tools.company import _OptionalString
+from agno.tools.toolkit import Toolkit
+
+# What a person is told when Company automation is paused. The Scheduler page says the same.
+AUTOMATION_PAUSED_EFFECT = (
+    "While Company automation is paused, nothing happens on its own in Company: Ready Tasks that nobody started are not "
+    "started, Tasks a Routine proposed are not accepted by auto-accept, and Projects are not completed by "
+    "auto-accept. Routines still run on their own schedules and propose work, and people can still accept "
+    "and start Tasks."
+)
+_ADMIN_ONLY = "Only an administrator can {action} it. Ask an administrator to ask here."
+
+
+@dataclass(frozen=True)
+class _Caller:
+    agent_os: Any
+    app: Any
+    authority: Any
+    user_id: Optional[str]
+    scoped: Optional[str]
+    admin: bool
+
+    def visible(self, schedule: Schedule) -> bool:
+        if self.agent_os._manager_app is None and _kind(schedule) == "person":
+            return schedule.user_id == self.user_id
+        shared_routine = (
+            schedule.managed_by == "company"
+            and schedule.id != COMPANY_AUTOMATION_SCHEDULE_ID
+            and self.agent_os._routine_api_pause is not None
+        )
+        return self.scoped is None or schedule.user_id == self.scoped or shared_routine
+
+
+@dataclass(frozen=True)
+class _Route:
+    route: str
+    base: str
+    routine: bool
+
+    @classmethod
+    def for_schedule(cls, agent_os: Any, schedule: Schedule, action: str) -> "_Route":
+        routine = _kind(schedule) == "routine" and agent_os._routine_api_pause is not None
+        route = action if routine else {"pause": "disable", "resume": "enable", "delete": "delete"}[action]
+        base = f"/company/routines/{schedule.id}" if routine else f"/schedules/{schedule.id}"
+        return cls(route, base, routine)
+
+    @property
+    def method_path(self) -> Tuple[str, str]:
+        return ("DELETE", self.base) if self.route == "delete" else ("POST", f"{self.base}/{self.route}")
+
+
+def _kind(schedule: Schedule) -> str:
+    """automation, routine (a Company Routine with a Goal), company (Company's, with no Goal) or person."""
+    if schedule.id == COMPANY_AUTOMATION_SCHEDULE_ID:
+        return "automation"
+    if schedule.managed_by != "company":
+        return "person"
+    return "routine" if _goal_id(schedule) else "company"
+
+
+def _goal_id(schedule: Schedule) -> Optional[str]:
+    if schedule.managed_by != "company":
+        return None
+    metadata = (schedule.payload or {}).get("metadata")
+    goal_id = metadata.get("goal_id") if isinstance(metadata, dict) else None
+    return goal_id if isinstance(goal_id, str) and goal_id else None
+
+
+def _routine_name(schedule: Schedule) -> str:
+    goal_id = _goal_id(schedule)
+    return schedule.name.removeprefix(goal_id + ".") if goal_id else schedule.name
+
+
+class ScheduleControlTools(Toolkit):
+    """Pause, resume or delete one schedule, named by ID or by name."""
+
+    def __init__(self, agent_os: Any):
+        self._agent_os: ReferenceType[Any] = ref(agent_os)
+        names = ["pause_schedule", "resume_schedule", "delete_schedule"]
+        super().__init__(
+            name="schedule_control",
+            tools=[getattr(self, name) for name in names],
+            async_tools=[(getattr(self, "a" + name), name) for name in names],
+            # A deleted schedule and its run history cannot be brought back, so the person confirms it.
+            requires_confirmation_tools=["delete_schedule"],
+        )
+
+        for functions in (self.functions, self.async_functions):
+            functions["delete_schedule"].prepare_confirmation = self._prepare_delete
+
+    # ------------------------------------------------------------------ the person and their rights
+
+    async def _person(self, run_context: Any, operation: str) -> _Caller:
+        """The OS, its app, and the chatting person's authority and identity. Raises for every other caller."""
+        from agno.company.routines import _person_request
+        from agno.os.auth import _authorization_enforced
+        from agno.os.manager.company_tasks import _run_context_identity, _unsigned
+        from agno.os.middleware.user_scope import get_scoped_user_id
+        from agno.tools.company import _require_human_creation
+
+        agent_os = self._agent_os()
+        if agent_os is None:
+            raise LookupError("The Scheduler API is not running here")
+        # Direct manager.run()/arun() has no serving lifespan. Use the same configured
+        # routes and policies without starting workers or the scheduler.
+        app = agent_os._manager_app or agent_os._schedule_app or agent_os.get_app()
+        if agent_os._schedule_api_disable is None:
+            raise LookupError("The Scheduler API is not running here")
+        _require_human_creation(run_context, operation)
+        authority, user_id = _run_context_identity(run_context)
+
+        if _unsigned(agent_os, authority, user_id) or (authority is None and _authorization_enforced(app)):
+            raise PermissionError(f"A signed-in person is required to {operation}")
+        request = _person_request(app, authority, user_id, "POST", "/schedules")
+        admin = await self._administers(agent_os, app, request)
+        scoped = None if request.state.authenticated and admin else get_scoped_user_id(request)
+        return _Caller(agent_os, app, authority, user_id, scoped, admin)
+
+    @staticmethod
+    async def _administers(agent_os: Any, app: Any, request: Any) -> bool:
+        """The Scheduler API's own rule for who may stop any schedule."""
+        from agno.os.auth import _authorization_enforced
+        from agno.os.middleware.user_scope import caller_is_admin
+        from agno.os.router import _caller_is_admin
+
+        if caller_is_admin(request) or not _authorization_enforced(app):
+            return True
+        # An administrator can also hold the admin scope through a stored role, with none on the token.
+        return await _caller_is_admin(agent_os, request)
+
+    @staticmethod
+    async def _denied_scopes(app: Any, authority: Any, method: str, path: str) -> List[str]:
+        """Check the same route policies as HTTP, using the chat caller's effective identity."""
+        from agno.os.auth import _authorization_middlewares
+        from agno.os.middleware.jwt import _route_action
+        from agno.os.scopes import AgentOSScope, get_required_scopes_for_route, get_resource_context_from_path
+
+        if authority is None:
+            return []
+        resource, resource_id = get_resource_context_from_path(path)
+        policies = [
+            (mw.cls._route_scope_mappings(mw.kwargs.get("scope_mappings")), mw.kwargs.get("admin_scope"))
+            for mw in _authorization_middlewares(app)
+        ]
+        for mappings, admin_scope in policies or [(app.state.scope_mappings, authority.context.admin_scope)]:
+            scopes = get_required_scopes_for_route(mappings, method, path)
+            ctx = replace(
+                authority.context,
+                resource_type=resource,
+                resource_id=resource_id,
+                action=_route_action(scopes),
+                admin_scope=admin_scope or AgentOSScope.ADMIN.value,
+            )
+            if scopes and not await authority.aauthorizes_route(ctx, scopes):
+                return scopes
+        return []
+
+    async def _goal_names(self, agent_os: Any, schedules: List[Schedule]) -> Dict[str, Dict[str, Any]]:
+        from agno.company.execution import _call
+
+        company_db = getattr(agent_os, "_company_db", None)
+        goals: Dict[str, Dict[str, Any]] = {}
+        if company_db is None:
+            return goals
+        for goal_id in {_goal_id(schedule) for schedule in schedules} - {None}:
+            try:
+                goal = await _call(company_db, "get_goal", goal_id, include_deleted=True)
+            except Exception as exc:
+                raise LookupError("Could not read the Routine's Goal. Try again.") from exc
+            if goal is not None:
+                goals[str(goal_id)] = goal
+        return goals
+
+    @staticmethod
+    def _another_users(schedule: Schedule, user_id: Any) -> bool:
+        """Whether this is a person's schedule and that person is not the one asking."""
+        return _kind(schedule) == "person" and bool(schedule.user_id) and schedule.user_id != user_id
+
+    @staticmethod
+    def _own_or_companys(schedule: Schedule, user_id: Any) -> bool:
+        """Whether the person asking owns this schedule, or Company manages it. A schedule with no owner is neither."""
+        return _kind(schedule) != "person" or (bool(schedule.user_id) and schedule.user_id == user_id)
+
+    @classmethod
+    def _label(cls, schedule: Schedule, goals: Dict[str, Dict[str, Any]], user_id: Any = None) -> str:
+        """What the schedule is called in an answer. Another user's schedule is named with its owner."""
+        kind = _kind(schedule)
+        if kind == "automation":
+            return "Company automation, the built-in hourly schedule"
+        if kind == "company":
+            return f"Company schedule '{schedule.name}', which names no Goal"
+        if kind == "routine":
+            goal = goals.get(str(_goal_id(schedule)))
+            if goal is None:
+                return f"Routine '{_routine_name(schedule)}', whose Goal is not stored"
+            archived = ", which is archived" if goal.get("deleted_at") is not None else ""
+            return f"Routine '{_routine_name(schedule)}' of Goal '{goal['name']}'{archived}"
+        if cls._another_users(schedule, user_id):
+            return f"user {schedule.user_id}'s schedule '{schedule.name}'"
+        return f"schedule '{schedule.name}'"
+
+    @staticmethod
+    def _spoken(name: str) -> str:
+        return re.sub(r"[\s-]+", " ", name.casefold()).strip()
+
+    @staticmethod
+    def _owner(schedule: Schedule) -> Tuple[str, Optional[str]]:
+        if schedule.managed_by == "company":
+            return "company", _goal_id(schedule)
+        return "person", schedule.user_id
+
+    async def _find(
+        self, caller: _Caller, given: str, action: str, *, id_only: bool = False
+    ) -> Tuple[Schedule, _Route, bool, List[str]]:
+        from agno.scheduler import ScheduleManager
+
+        manager = ScheduleManager(caller.agent_os.db)
+        identifier = given.strip()
+        row = await manager.aget(identifier)
+        by_name = row is None
+        if row is not None:
+            matches = [row] if caller.visible(row) else []
+        elif id_only:
+            matches = []
+        else:
+            try:
+                schedules = await manager.alist_all()
+            except Exception as exc:
+                raise LookupError("Could not read the schedule list. Try again.") from exc
+            spoken = self._spoken(given)
+            matches = [
+                s
+                for s in schedules
+                if caller.visible(s)
+                and (
+                    given in (s.name, _routine_name(s))
+                    or spoken
+                    and spoken in (self._spoken(s.name), self._spoken(_routine_name(s)))
+                )
+            ]
+
+        accessible = []
+        for schedule in matches:
+            route = _Route.for_schedule(caller.agent_os, schedule, action)
+            denied = await self._denied_scopes(caller.app, caller.authority, *route.method_path)
+            kind = _kind(schedule)
+            restricted = (kind in ("automation", "company") and not caller.admin) or (
+                (kind == "automation" and action == "delete") or (kind == "company" and action == "resume")
+            )
+            if denied or restricted:
+                read_path = route.base
+                if kind == "company" and caller.agent_os._routine_api_pause is not None:
+                    read_path = f"/company/routines/{schedule.id}"
+                elif (
+                    read_path.startswith("/schedules/")
+                    and caller.scoped is not None
+                    and schedule.user_id != caller.scoped
+                ):
+                    continue
+                if await self._denied_scopes(caller.app, caller.authority, "GET", read_path):
+                    continue
+            accessible.append((schedule, route, by_name, denied))
+        if by_name:
+            exact = [item for item in accessible if given in (item[0].name, _routine_name(item[0]))]
+            if exact:
+                preferred = [item for item in exact if self._own_or_companys(item[0], caller.user_id)]
+                best = preferred or exact
+                # Respect literal spelling within an owner's schedules. Across owners, a
+                # different spelling can still be how the caller says their own schedule.
+                owners = {self._owner(item[0]) for item in best}
+                other_owners = [
+                    item
+                    for item in accessible
+                    if item not in exact and (len(owners) > 1 or self._owner(item[0]) not in owners)
+                ]
+                accessible = best + other_owners
+        if len(accessible) == 1:
+            return accessible[0]
+        if not accessible:
+            raise LookupError(
+                f"no schedule has the ID or the name '{given}' that you can access. Ask the person for its ID."
+            )
+        choices = [item[0] for item in accessible]
+        goals = await self._goal_names(caller.agent_os, choices)
+        listed = "; ".join(f"{s.id} is {self._label(s, goals, caller.user_id)}" for s in choices)
+        raise ValueError(f"{len(choices)} schedules are named '{given}': {listed}. Ask the person to choose one ID.")
+
+    @staticmethod
+    def _declaration_warning(agent_os: Any, schedule: Schedule, goals: Dict[str, Dict[str, Any]]) -> str:
+        from agno.company.bootstrap import _declared_goal_id
+        from agno.company.declarations import Goal
+
+        goal_id = _goal_id(schedule)
+        goal = goals.get(str(goal_id))
+        if goal_id and (goal is None or goal.get("deleted_at") is None):
+            for declaration in getattr(agent_os.company, "goals", ()):
+                declared = declaration if isinstance(declaration, Goal) else Goal.model_validate(declaration)
+                if _declared_goal_id(declared) == goal_id and any(
+                    r.name == _routine_name(schedule) for r in declared.routines
+                ):
+                    return (
+                        "The deployment declares this Routine and will recreate it at startup without its run history."
+                    )
+        return ""
+
+    async def _prepare_delete(self, args: Dict[str, Any], run_context: Optional[RunContext]) -> Any:
+        return await self._change(
+            "delete", args.get("schedule_id", ""), run_context, confirmed_name=args.get("name") or None, prepare=True
+        )
+
+    async def _change(
+        self,
+        action: str,
+        given: str,
+        run_context: Any,
+        confirmed_name: Optional[str] = None,
+        *,
+        prepare: bool = False,
+        details: Optional[str] = None,
+    ) -> Any:
+        from fastapi import HTTPException
+
+        from agno.company.routines import _person_request
+        from agno.run.authorization import authorization_scope
+        from agno.tools.agentos import _epoch_to_iso
+
+        try:
+            caller = await self._person(run_context, f"{action} a schedule")
+            confirmed = action == "delete" and not prepare
+            schedule, route, by_name, denied = await self._find(caller, given, action, id_only=confirmed)
+            goals = await self._goal_names(caller.agent_os, [schedule])
+            label, kind = self._label(schedule, goals, caller.user_id), _kind(schedule)
+            what = f"{label} ({schedule.id})"
+            if kind == "automation" and action == "delete":
+                return (
+                    "Not done: Company automation cannot be deleted. An administrator can pause it with pause_schedule."
+                )
+            if kind == "company" and action == "resume":
+                return f"Not done: {what} names no Goal, so it cannot run. It can be paused or deleted."
+            if kind in ("company", "automation") and not caller.admin:
+                return f"Not done: {what} is managed by Company. {_ADMIN_ONLY.format(action=action)}"
+            if denied:
+                if route.routine and action == "delete" and denied == ["agent_os:admin"]:
+                    pause = ""
+                    if not await self._denied_scopes(caller.app, caller.authority, "POST", f"{route.base}/pause"):
+                        pause = " You can pause it with pause_schedule."
+                    return f"Not done: {what} is managed by Company. {_ADMIN_ONLY.format(action=action)}{pause}"
+                return (
+                    f"Not done: to {action} {what} you need the following permissions: {', '.join(denied)}. "
+                    "Ask an administrator for access."
+                )
+            if action == "delete":
+                warning = self._declaration_warning(caller.agent_os, schedule, goals)
+                summary = f"Delete {label} and its run history."
+                if kind == "person":
+                    summary += f" Owner: {schedule.user_id or 'no user'}."
+                if warning:
+                    from agno.scheduler.cron import is_on_demand
+
+                    summary += f" {warning}"
+                    if not is_on_demand(schedule.cron_expr):
+                        summary += " Pausing it instead keeps it stopped across restarts."
+                if prepare:
+                    if (
+                        confirmed_name is not None
+                        and confirmed_name not in (schedule.name, _routine_name(schedule))
+                        and not (by_name and confirmed_name == given)
+                    ):
+                        try:
+                            named, _, used_name, _ = await self._find(caller, confirmed_name, action)
+                            matches_name = used_name and named.id == schedule.id
+                        except (LookupError, ValueError):
+                            matches_name = False
+                        if not matches_name:
+                            return f"Not done: schedule {schedule.id} is named '{_routine_name(schedule)}'. Call again with that name."
+                    return {"schedule_id": schedule.id, "name": _routine_name(schedule), "details": summary}
+                if details != summary or confirmed_name != _routine_name(schedule):
+                    return "Not done: the schedule details need a fresh confirmation. Call delete_schedule again."
+            handler = getattr(
+                caller.agent_os, f"_routine_api_{route.route}" if route.routine else f"_schedule_api_{route.route}"
+            )
+            request = _person_request(caller.app, caller.authority, caller.user_id, *route.method_path)
+            saved = replace(caller.authority, enforce_tools=False) if caller.authority is not None else None
+            with authorization_scope(lambda: saved):
+                result = await handler(schedule.id, request)
+        except HTTPException as exc:
+            return f"Not done: {exc.detail}"
+        except (LookupError, PermissionError, ValueError) as exc:
+            return f"Not done: {exc}"
+        if action == "delete":
+            return f"Deleted {what} and its run history." + (f" {warning}" if warning else "")
+        if action == "pause":
+            if kind == "automation":
+                return (
+                    f"Paused {what}, until it is resumed. Tell the person what this stops: {AUTOMATION_PAUSED_EFFECT}"
+                )
+            return f"Paused {what}. It does not run until it is resumed with resume_schedule."
+        next_run = _epoch_to_iso((result or {}).get("next_run_at")) if isinstance(result, dict) else None
+        return f"Resumed {what}." + (f" Its next run is at {next_run}." if next_run else "")
+
+    def pause_schedule(self, schedule: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Pause a schedule so it stops running.
+
+        Args:
+            schedule: The schedule's ID, or its name.
+        """
+        from agno.agents.base import run_coroutine_sync
+
+        return run_coroutine_sync(self.apause_schedule(schedule, _agno_run_context))
+
+    async def apause_schedule(self, schedule: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Pause a schedule so it stops running, until it is resumed. Works for a person's schedule,
+        a Company Routine, a Company schedule left with no Goal, and Company automation. Use it when
+        a person asks to stop, kill, disable, pause or switch off a schedule or a Routine. When the
+        person may not, the answer says why and who can.
+
+        Args:
+            schedule: The schedule's ID, or its name. Company automation's ID is agno-company-automation.
+        """
+        return await self._change("pause", schedule, _agno_run_context)
+
+    def resume_schedule(self, schedule: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Resume a paused schedule.
+
+        Args:
+            schedule: The schedule's ID, or its name.
+        """
+        from agno.agents.base import run_coroutine_sync
+
+        return run_coroutine_sync(self.aresume_schedule(schedule, _agno_run_context))
+
+    async def aresume_schedule(self, schedule: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Resume a paused schedule, so it runs again on its cron. A Routine resumes only while its
+        Goal is active and its executor exists.
+
+        Args:
+            schedule: The schedule's ID, or its name. Company automation's ID is agno-company-automation.
+        """
+        return await self._change("resume", schedule, _agno_run_context)
+
+    def delete_schedule(
+        self,
+        schedule_id: str,
+        name: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
+        details: _OptionalString = None,
+    ) -> str:
+        """Delete a schedule and its run history.
+
+        Args:
+            schedule_id: The schedule's ID or the name the person gave. Use the name directly when no ID was given.
+            name: The schedule's name when known.
+            details: Leave empty. AgentOS fills this in for the person confirming the deletion.
+        """
+        from agno.agents.base import run_coroutine_sync
+
+        return run_coroutine_sync(self.adelete_schedule(schedule_id, name, _agno_run_context, details))
+
+    async def adelete_schedule(
+        self,
+        schedule_id: str,
+        name: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
+        details: _OptionalString = None,
+    ) -> str:
+        """Delete a schedule and its run history after the person confirms. A Routine declared in
+        code returns at startup. Use this when the person asks to delete or remove a schedule.
+        To stop it running, pause it. Company automation cannot be deleted.
+
+        Args:
+            schedule_id: The schedule's ID or the name the person gave. Use the name directly when no ID was given.
+            name: The schedule name the person is confirming. Null when the person
+                gave only the ID and the name is not known: never put the ID here.
+            details: Leave empty. AgentOS fills this in for the person confirming the deletion.
+        """
+        return await self._change("delete", schedule_id, _agno_run_context, confirmed_name=name, details=details)
