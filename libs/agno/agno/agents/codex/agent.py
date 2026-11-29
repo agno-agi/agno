@@ -101,6 +101,10 @@ class CodexTurnError(RuntimeError):
         self.codex_error_info = codex_error_info
 
 
+# Thread items a turn holds without producing them: the person's message, a hook's prompt and reasoning.
+_NOT_OUTPUT_ITEMS = frozenset({"userMessage", "hookPrompt", "reasoning"})
+
+
 def _item_root(item: Any) -> Any:
     """Unwrap a pydantic RootModel (ThreadItem) to the concrete item."""
     return getattr(item, "root", item)
@@ -154,6 +158,8 @@ class _StreamState:
     # The turn's answer by the SDK's final_response rule, for output_schema parsing.
     final_answer: Optional[str] = None
     final_answer_phased: bool = False
+    # The turn produced an item that is neither text nor a tool call, such as an image.
+    other_output: bool = False
 
 
 @dataclass
@@ -286,6 +292,7 @@ class CodexAgent(BaseExternalAgent):
     turn_kwargs: Dict[str, Any] = field(default_factory=dict)
 
     _supports_output_schema: ClassVar[bool] = True
+    _reports_all_output: ClassVar[bool] = True
     _sdk_name: ClassVar[str] = "codex"
     _compacts_own_conversation: ClassVar[bool] = True
     _sandbox_runtime: ClassVar[Optional[str]] = "codex"
@@ -1067,6 +1074,8 @@ class CodexAgent(BaseExternalAgent):
                     if tool is not None:
                         self._finish_tool(tool, _item_root(item))
                         run_state.setdefault("tools", {})[tool.tool_call_id or str(uuid4())] = tool
+                    elif self._is_other_output(_item_root(item)):
+                        run_state["other_output"] = True
             elif method == "turn/completed":
                 turn = getattr(payload, "turn", None)
                 status = getattr(turn, "status", None)
@@ -1152,6 +1161,8 @@ class CodexAgent(BaseExternalAgent):
                         yield event
             finally:
                 self._clear_run_handle(run_id)
+            if state.other_output and kwargs.get("run_state") is not None:
+                kwargs["run_state"]["other_output"] = True
             # While Codex is still running: it is asked which usage limit was reached and when it resets.
             failure = await self._aturn_failure(codex, state.error, state.error_info) if state.error else None
 
@@ -1292,6 +1303,7 @@ class CodexAgent(BaseExternalAgent):
                 return
             tool = self._tool_from_item(item)
             if tool is None:
+                state.other_output = state.other_output or self._is_other_output(item)
                 return
             if (tool.tool_call_id or "") not in state.tool_info:
                 # No item/started arrived for this tool; emit it so args are visible
@@ -1326,6 +1338,13 @@ class CodexAgent(BaseExternalAgent):
             else:
                 state.error = message
                 state.error_info = _error_info(error) or state.error_info
+
+    @staticmethod
+    def _is_other_output(item: Any) -> bool:
+        """Whether a completed thread item is output that is neither text nor a tool call, such as an
+        image Codex made or a plan it wrote."""
+        item_type = getattr(item, "type", None)
+        return item_type is not None and item_type != "agentMessage" and item_type not in _NOT_OUTPUT_ITEMS
 
     @staticmethod
     def _tool_from_item(item: Any) -> Optional[ToolExecution]:
