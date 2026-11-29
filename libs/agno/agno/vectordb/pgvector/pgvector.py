@@ -501,10 +501,10 @@ class PgVector(VectorDb):
                         for doc in batch_docs:
                             try:
                                 cleaned_content = self._clean_content(doc.content)
-                                # Include content_hash in ID to ensure uniqueness across different content hashes
-                                # This allows the same URL/content to be inserted with different descriptions
+                                # The row id is stable per document id: the same document re-ingested
+                                # under a new content hash must map to the same row so upsert replaces it.
                                 base_id = doc.id or md5(cleaned_content.encode()).hexdigest()
-                                record_id = self._scoped_record_id(base_id, content_hash, user_id)
+                                record_id = self._scoped_record_id(base_id, user_id)
 
                                 meta_data = doc.meta_data or {}
                                 if filters:
@@ -565,7 +565,10 @@ class PgVector(VectorDb):
         """
         Upsert documents by content hash.
         First delete all documents with the same content hash.
-        Then upsert the new documents.
+        Then upsert the new documents. A document whose id already exists is
+        replaced in place even when it arrives under a new content hash: the
+        row id is derived from the document id alone, so the ON CONFLICT on id
+        matches the existing row instead of inserting a duplicate.
 
         ``user_id`` is the owner of these chunks; ``None`` means shared. See ``insert``.
         """
@@ -666,14 +669,19 @@ class PgVector(VectorDb):
             log_error(f"Error upserting documents: {str(e)}")
             raise
 
-    def _scoped_record_id(self, base_id: str, content_hash: str, user_id: Optional[str]) -> str:
-        """Fold the owner into the deterministic record id so two users upserting the same content
-        get distinct primary keys. ``None`` keeps the stable base id.
+    def _scoped_record_id(self, base_id: str, user_id: Optional[str]) -> str:
+        """Derive the stable row id for a document.
+
+        The id depends only on the document's base id (and the owner, so two
+        users upserting the same content get distinct primary keys). It must
+        NOT fold in the content hash: the same document re-ingested under a
+        new content hash has to map to the same row, or ``upsert``'s
+        ``ON CONFLICT (id)`` never fires and a duplicate ghost row is inserted.
 
         ``base_id`` is collapsed into a fixed-length digest first, else the '_' boundary moves and
         ('doc_1', 'alice') collides with ('doc', '1_alice').
         """
-        record_id = md5(f"{base_id}_{content_hash}".encode()).hexdigest()
+        record_id = md5(base_id.encode()).hexdigest()
         if user_id is None:
             return record_id
         return md5(f"{record_id}_{user_id}".encode()).hexdigest()
@@ -690,10 +698,10 @@ class PgVector(VectorDb):
         if not prepared or not doc.embedding:
             doc.embed(embedder=self.embedder)
         cleaned_content = self._clean_content(doc.content)
-        # Include content_hash in ID to ensure uniqueness across different content hashes
-        # This allows the same URL/content to be inserted with different descriptions
+        # The row id is stable per document id: the same document re-ingested
+        # under a new content hash must map to the same row so upsert replaces it.
         base_id = doc.id or md5(cleaned_content.encode()).hexdigest()
-        record_id = self._scoped_record_id(base_id, content_hash, user_id)
+        record_id = self._scoped_record_id(base_id, user_id)
 
         meta_data = doc.meta_data or {}
         if filters:
@@ -832,10 +840,10 @@ class PgVector(VectorDb):
                         for idx, doc in enumerate(batch_docs):
                             try:
                                 cleaned_content = self._clean_content(doc.content)
-                                # Include content_hash in ID to ensure uniqueness across different content hashes
-                                # This allows the same URL/content to be inserted with different descriptions
+                                # The row id is stable per document id: the same document re-ingested
+                                # under a new content hash must map to the same row so upsert replaces it.
                                 base_id = doc.id or md5(cleaned_content.encode()).hexdigest()
-                                record_id = self._scoped_record_id(base_id, content_hash, user_id)
+                                record_id = self._scoped_record_id(base_id, user_id)
 
                                 if (
                                     doc.embedding is not None
