@@ -329,7 +329,7 @@ class StudioTools(Toolkit):
         denied_tools: Optional[List[str]] = None,
         max_dispatch_depth: int = 2,
         self_dispatch: Literal["never", "once"] = "never",
-        user_isolation: Union[bool, Callable[[], bool]] = False,
+        user_isolation: Union[bool, Callable[[], bool]] = True,
         **kwargs: Any,
     ):
         self.registry = registry

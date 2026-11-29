@@ -492,6 +492,8 @@ class SchedulerTools(Toolkit):
             owner is taken from the run's ``user_id`` (injected via
             ``run_context``), so each user's agent only sees and edits that
             user's schedules.
+        user_isolation: Keep an owner-scoped miss private. Set False on a shared deployment
+            to identify the owner of a schedule the caller cannot manage through this toolkit.
         include_agents: Optional live list (e.g. ``agent_os.agents``) of the
             code-defined agents this process serves. Schedules aimed at one are
             exempt from the draft-only refusal: run routes resolve code-defined
@@ -515,7 +517,7 @@ class SchedulerTools(Toolkit):
         include_teams: Optional[Sequence[Any]] = None,
         include_workflows: Optional[Sequence[Any]] = None,
         db_resolver: Optional[Callable[[], Any]] = None,
-        user_isolation: Union[bool, Callable[[], bool]] = False,
+        user_isolation: Union[bool, Callable[[], bool]] = True,
         **kwargs: Any,
     ):
         # With a resolver and no db yet, the manager is built lazily on first

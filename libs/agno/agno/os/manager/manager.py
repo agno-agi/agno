@@ -372,7 +372,8 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     def schedule_user_isolation() -> bool:
         from agno.os.utils import resolve_ws_deployment_scope_config
 
-        app = getattr(os_ref(), "_manager_app", None)
+        os = os_ref()
+        app = (os._manager_app or os._schedule_app or os.base_app) if os is not None else None
         return configured_isolation or (app is not None and resolve_ws_deployment_scope_config(app)[1])
 
     builder = Agent(

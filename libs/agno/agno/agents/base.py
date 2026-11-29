@@ -1,7 +1,7 @@
 import asyncio
 import json
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from copy import copy
 from dataclasses import dataclass, field
 from functools import partial
@@ -125,7 +125,7 @@ def run_coroutine_sync(coro: Awaitable[Any]) -> Any:
         import concurrent.futures
 
         with concurrent.futures.ThreadPoolExecutor() as pool:
-            return pool.submit(asyncio.run, coro).result()  # type: ignore[arg-type]
+            return pool.submit(copy_context().run, asyncio.run, coro).result()  # type: ignore[arg-type]
     return asyncio.run(coro)  # type: ignore[arg-type]
 
 
