@@ -1723,6 +1723,24 @@ class Workflow:
         self._workflow_session = session
         self._cached_session_db = self.db
 
+    def _session_for_continue(self, session_id: str, store_run: Optional[bool]) -> Optional[WorkflowSession]:
+        """The paused run's session, as a private copy when the continuation is temporary."""
+        from agno.session._utils import transient_copy
+
+        session = self.get_session(session_id=session_id)
+        if session is None or store_run is not False:
+            return session
+        return transient_copy(session)
+
+    async def _asession_for_continue(self, session_id: str, store_run: Optional[bool]) -> Optional[WorkflowSession]:
+        """The paused run's session, as a private copy when the continuation is temporary."""
+        from agno.session._utils import transient_copy
+
+        session = await self.aget_session(session_id=session_id)
+        if session is None or store_run is not False:
+            return session
+        return transient_copy(session)
+
     def read_or_create_session(
         self,
         session_id: str,
@@ -6658,6 +6676,7 @@ class Workflow:
         step_requirements: Optional[List[StepRequirement]] = None,
         stream: Literal[False] = False,
         stream_events: Optional[bool] = None,
+        store_run: Optional[bool] = None,
     ) -> WorkflowRunOutput: ...
 
     @overload
@@ -6670,6 +6689,7 @@ class Workflow:
         step_requirements: Optional[List[StepRequirement]] = None,
         stream: Literal[True] = True,
         stream_events: Optional[bool] = None,
+        store_run: Optional[bool] = None,
     ) -> Iterator[WorkflowRunOutputEvent]: ...
 
     def continue_run(
@@ -6681,6 +6701,7 @@ class Workflow:
         step_requirements: Optional[List[StepRequirement]] = None,
         stream: Optional[bool] = None,
         stream_events: Optional[bool] = None,
+        store_run: Optional[bool] = None,
         **kwargs: Any,
     ) -> Union[WorkflowRunOutput, Iterator[WorkflowRunOutputEvent]]:
         """Continue a paused workflow run after step confirmation.
@@ -6700,6 +6721,8 @@ class Workflow:
                 If not provided, uses the requirements from run_response.
             stream: Whether to stream the response. Defaults to workflow's stream setting.
             stream_events: Whether to stream events. Defaults to workflow's stream_events setting.
+            store_run: False continues the run temporarily: it is returned but not saved, and the
+                session is not written back.
 
         Returns:
             WorkflowRunOutput if stream=False, Iterator[WorkflowRunOutputEvent] if stream=True.
@@ -6824,7 +6847,7 @@ class Workflow:
                     )
                     session_id = run_response.session_id or self.session_id
                     if session_id:
-                        _session = self.get_session(session_id=session_id)
+                        _session = self._session_for_continue(session_id, store_run)
                         if _session:
                             _session.upsert_run(run=run_response)
                             self._persist_session_and_run(session=_session, run=run_response)
@@ -6878,7 +6901,7 @@ class Workflow:
                 # Save and return
                 session_id = run_response.session_id or self.session_id
                 if session_id:
-                    session = self.get_session(session_id=session_id)
+                    session = self._session_for_continue(session_id, store_run)
                     if session:
                         session.upsert_run(run=run_response)
                         self._persist_session_and_run(session=session, run=run_response)
@@ -6957,7 +6980,7 @@ class Workflow:
         stream_events = stream_events or self.stream_events
 
         # Load session
-        session = self.get_session(session_id=session_id)
+        session = self._session_for_continue(session_id, store_run)
         if session is None:
             raise ValueError(f"Could not find session with id {session_id}")
 
@@ -6976,6 +6999,7 @@ class Workflow:
             workflow_id=self.id,
             workflow_name=self.name,
             metadata=run_response.metadata,
+            store_run=store_run is not False,
         )
 
         # Media comes off the paused run; WorkflowRunOutput.input carries none of its own.
@@ -8709,6 +8733,7 @@ class Workflow:
         step_requirements: Optional[List[StepRequirement]] = None,
         stream: Literal[False] = False,
         stream_events: Optional[bool] = None,
+        store_run: Optional[bool] = None,
         background: Optional[bool] = False,
         websocket: Optional[WebSocket] = None,
         enable_websocket: bool = False,
@@ -8724,6 +8749,7 @@ class Workflow:
         step_requirements: Optional[List[StepRequirement]] = None,
         stream: Literal[True] = True,
         stream_events: Optional[bool] = None,
+        store_run: Optional[bool] = None,
         background: Optional[bool] = False,
         websocket: Optional[WebSocket] = None,
         enable_websocket: bool = False,
@@ -8738,6 +8764,7 @@ class Workflow:
         step_requirements: Optional[List[StepRequirement]] = None,
         stream: Optional[bool] = None,
         stream_events: Optional[bool] = None,
+        store_run: Optional[bool] = None,
         background: Optional[bool] = False,
         websocket: Optional[WebSocket] = None,
         enable_websocket: bool = False,
@@ -8760,6 +8787,8 @@ class Workflow:
                 If not provided, uses the requirements from run_response.
             stream: Whether to stream the response. Defaults to workflow's stream setting.
             stream_events: Whether to stream events. Defaults to workflow's stream_events setting.
+            store_run: False continues the run temporarily: it is returned but not saved, and the
+                session is not written back.
 
         Returns:
             WorkflowRunOutput if stream=False, AsyncIterator[WorkflowRunOutputEvent] if stream=True.
@@ -8794,6 +8823,11 @@ class Workflow:
             run_response = await self.aget_run_output(run_id=run_id, session_id=session_id)
             if run_response is None:
                 raise ValueError(f"Could not find run with id {run_id} in session {session_id}")
+
+        if background and store_run is False:
+            raise ValueError(
+                "store_run=False cannot be combined with background=True: a background run is polled from its stored run row"
+            )
 
         # Validate the run is paused
         if run_response.status != RunStatus.paused:
@@ -8876,7 +8910,7 @@ class Workflow:
                     )
                     session_id = run_response.session_id or self.session_id
                     if session_id:
-                        _session = await self.aget_session(session_id=session_id)
+                        _session = await self._asession_for_continue(session_id, store_run)
                         if _session:
                             _session.upsert_run(run=run_response)
                             await self._apersist_session_and_run(session=_session, run=run_response)
@@ -8928,7 +8962,7 @@ class Workflow:
                 # Save and return
                 session_id = run_response.session_id or self.session_id
                 if session_id:
-                    session = await self.aget_session(session_id=session_id)
+                    session = await self._asession_for_continue(session_id, store_run)
                     if session:
                         session.upsert_run(run=run_response)
                         await self._apersist_session_and_run(session=session, run=run_response)
@@ -9007,7 +9041,7 @@ class Workflow:
         stream_events = stream_events or self.stream_events
 
         # Load session
-        session = await self.aget_session(session_id=session_id)
+        session = await self._asession_for_continue(session_id, store_run)
         if session is None:
             raise ValueError(f"Could not find session with id {session_id}")
 
@@ -9031,6 +9065,7 @@ class Workflow:
             workflow_id=self.id,
             workflow_name=self.name,
             metadata=run_response.metadata,
+            store_run=store_run is not False,
         )
 
         # Media comes off the paused run; WorkflowRunOutput.input carries none of its own.

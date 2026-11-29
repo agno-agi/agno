@@ -13,6 +13,7 @@ import pytest
 from agno.agent.agent import Agent
 from agno.agents.base import BaseExternalAgent
 from agno.approval import approval
+from agno.compaction import Compaction
 from agno.db.base import SessionType
 from agno.db.sqlite import SqliteDb
 from agno.media import Image
@@ -29,7 +30,7 @@ from agno.session.workflow import WorkflowSession
 from agno.team.team import Team
 from agno.tools import tool
 from agno.workflow.step import Step
-from agno.workflow.types import StepOutput
+from agno.workflow.types import HumanReview, StepOutput
 from agno.workflow.workflow import Workflow
 
 
@@ -679,6 +680,52 @@ class TestWorkflow:
         with pytest.raises(ValueError, match="store_run=False"):
             workflow.arun("hi", session_id="s1", background=True, store_run=False)
 
+    def _confirm_workflow(self, db: SqliteDb) -> Workflow:
+        def step(step_input) -> StepOutput:
+            return StepOutput(content="confirmed step done")
+
+        review = HumanReview(requires_confirmation=True)
+        return Workflow(id="w", name="W", steps=[Step(name="s1", executor=step, human_review=review)], db=db)
+
+    def test_temporary_continuation_writes_nothing(self, db: SqliteDb):
+        workflow = self._confirm_workflow(db)
+        stored = workflow.run("stored", session_id="s1")
+        for requirement in stored.active_step_requirements:
+            requirement.confirm()
+        workflow.continue_run(stored)
+        assert _runs(db, "s1") == 1
+
+        paused = workflow.run("private", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.active_step_requirements:
+            requirement.confirm()
+        done = workflow.continue_run(paused, store_run=False)
+
+        assert done.status == RunStatus.completed
+        assert done.content == "confirmed step done"
+        assert _runs(db, "s1") == 1
+        assert workflow.get_run_output(paused.run_id, session_id="s1") is None
+
+    @pytest.mark.asyncio
+    async def test_temporary_continuation_writes_nothing_async(self, db: SqliteDb):
+        workflow = self._confirm_workflow(db)
+        stored = await workflow.arun("stored", session_id="s1")
+        for requirement in stored.active_step_requirements:
+            requirement.confirm()
+        await workflow.acontinue_run(stored)
+        assert _runs(db, "s1") == 1
+
+        paused = await workflow.arun("private", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.active_step_requirements:
+            requirement.confirm()
+        done = await workflow.acontinue_run(paused, store_run=False)
+
+        assert done.status == RunStatus.completed
+        assert _runs(db, "s1") == 1
+        with pytest.raises(ValueError, match="background"):
+            await workflow.acontinue_run(paused, store_run=False, background=True)
+
 
 @dataclass
 class EchoExternalAgent(BaseExternalAgent):
@@ -744,3 +791,66 @@ class TestTransientMarkerStaysOutOfStorage:
         assert "transient" not in session.to_dict()
         restored = session_cls.from_dict(session.to_dict())
         assert restored is not None and restored.transient is False
+
+
+def _compaction_rows(db: SqliteDb, session_id: str) -> List[Dict[str, Any]]:
+    return db.get_compactions_for_session(session_id)
+
+
+class TestCompaction:
+    """A fold made during a temporary run stays in memory: its record and archived messages are never written."""
+
+    def _compaction(self) -> Compaction:
+        return Compaction(compact_at_tokens=5, uncompacted_runs=1, model=RecordingModel("SUMMARY"))
+
+    def _agent(self, db: SqliteDb) -> Agent:
+        return Agent(
+            id="a", name="A", model=RecordingModel(), db=db, add_history_to_context=True, compaction=self._compaction()
+        )
+
+    def _team(self, db: SqliteDb) -> Team:
+        member = Agent(id="m", name="M", model=RecordingModel())
+        return Team(
+            id="t",
+            name="T",
+            members=[member],
+            model=RecordingModel(),
+            db=db,
+            add_history_to_context=True,
+            compaction=self._compaction(),
+        )
+
+    @pytest.mark.parametrize("make", ["_agent", "_team"])
+    def test_temporary_run_folds_without_writing_a_record(self, db: SqliteDb, make: str):
+        runner = getattr(self, make)(db)
+        for text in ("first stored turn", "second stored turn"):
+            runner.run(text, session_id="s1")
+        before = _compaction_rows(db, "s1")
+
+        output = runner.run("private question", session_id="s1", store_run=False)
+
+        assert output.compaction is not None
+        assert _compaction_rows(db, "s1") == before
+        assert _runs(db, "s1") == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("make", ["_agent", "_team"])
+    async def test_temporary_run_folds_without_writing_a_record_async(self, db: SqliteDb, make: str):
+        runner = getattr(self, make)(db)
+        for text in ("first stored turn", "second stored turn"):
+            await runner.arun(text, session_id="s1")
+        before = _compaction_rows(db, "s1")
+
+        output = await runner.arun("private question", session_id="s1", store_run=False)
+
+        assert output.compaction is not None
+        assert _compaction_rows(db, "s1") == before
+        assert _runs(db, "s1") == 2
+
+    def test_stored_run_still_writes_its_record(self, db: SqliteDb):
+        agent = self._agent(db)
+        for text in ("first stored turn", "second stored turn", "third stored turn"):
+            output = agent.run(text, session_id="s1")
+
+        assert output.compaction is not None
+        assert len(_compaction_rows(db, "s1")) >= 1
