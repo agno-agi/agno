@@ -301,8 +301,9 @@ def _clone(
             return attempt(_git_environment(None))
         except _GitFailed as second:
             # Without the token git says what is really wrong, such as a branch that does not exist. When
-            # it only asks for a sign-in, the repository is private and the first answer is the reason.
-            raise (first if second.sign_in else second) from None
+            # it only asks for a sign-in, the repository is private and the first answer is the reason;
+            # so it is when the second try ran out of time.
+            raise (first if second.sign_in or second.timed_out else second) from None
 
 
 def _legacy(workspace: Path, native: Path) -> Optional[Dict[str, Any]]:

@@ -731,6 +731,22 @@ def test_git_that_ran_out_of_time_is_not_tried_again(tmp_path, monkeypatch, loca
     assert len(clones) == 1 and "was stopped" in state["repositories"][0]["error"]
 
 
+def test_a_retry_that_runs_out_of_time_keeps_the_first_reason(tmp_path, monkeypatch, local_repository):
+    monkeypatch.setenv("GH_TOKEN", "a-token")
+    real = repository.subprocess.run
+
+    def answered(args, **kwargs):
+        if "clone" not in args:
+            return real(args, **kwargs)
+        if int(kwargs["env"]["GIT_CONFIG_COUNT"]) == 4:
+            return subprocess.CompletedProcess(args, 128, "", BRANCH)
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(repository.subprocess, "run", answered)
+    state = repository._prepare([SPEC], tmp_path / "workspace", tmp_path / "runtime/native")
+    assert state["repositories"][0]["error"] == BRANCH
+
+
 def test_git_is_asked_in_one_language(monkeypatch):
     monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
     monkeypatch.setenv("LANG", "de_DE.UTF-8")

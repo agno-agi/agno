@@ -172,9 +172,18 @@ def _log_records(log: Path, inside: Path) -> List[Tuple[str, str, str, str]]:
         fields = moved.split()
         if len(fields) < 2 or not _is_commit_id(fields[1]):
             continue
-        action, _, detail = message.partition(":")
-        records.append((fields[0], fields[1], action.strip(), detail.strip()))
+        records.append((fields[0], fields[1], *_action(message)))
     return records
+
+
+def _action(message: str) -> Tuple[str, str]:
+    """git's name for the action of a log record, and what it says after it.
+
+    The two are divided by the first colon that a space follows. A pull that names a URL has a colon in
+    the action itself, as in ``pull https://github.com/owner/name main: Fast-forward``.
+    """
+    action, divided, detail = message.partition(": ")
+    return (action.strip(), detail.strip()) if divided else (message.strip().rstrip(":"), "")
 
 
 def _is_commit_id(text: str) -> bool:
@@ -418,7 +427,8 @@ def _workspace_changes(
                 # the commits before.
                 shallow = shared / "shallow"
                 if shallow.is_file() and not shallow.is_symlink():
-                    ends = set(shallow.read_text(errors="replace").split())
+                    with shallow.open(errors="replace") as stream:
+                        ends = set(stream.read(_LOG_BYTES).split())
                     # A commit amended from one of these stops in the same place.
                     grown = True
                     while grown:
@@ -437,10 +447,8 @@ def _workspace_changes(
                 elif history.head is not None:
                     # The nearest commit in the history of where the clone is now that the agent did not make.
                     # A commit the agent amended is compared with that commit as it was before.
-                    try:
-                        walked = git("rev-list", f"--max-count={_HISTORY_READ}", history.head).split()
-                    except _Unreadable:
-                        walked = [history.head]
+                    # A history git cannot read leaves the repository not compared, with git's reason.
+                    walked = git("rev-list", f"--max-count={_HISTORY_READ}", history.head).split()
                     for candidate in walked:
                         original = history.before_amends(candidate)
                         if original not in history.made_here:
@@ -1298,9 +1306,9 @@ class BackgroundRunTools(StudioRunnerTools):
             )
         if files and selected.get("rebased_others"):
             notes.append(
-                "The agent rebased this branch, and some of the commits it moved were not its own. Their changes "
-                "are in this diff too: it is everything on the branch since base_commit, not only what the agent "
-                "wrote."
+                "The agent rebased this branch, and some of the commits on it were not its own. Their changes may "
+                "be in this diff too: it is everything on the branch since base_commit, which can be more than "
+                "the agent wrote."
             )
         if files and path and not length:
             notes.append(f"{path} is not among the changed files.")
