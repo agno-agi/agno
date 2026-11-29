@@ -615,7 +615,7 @@ def test_every_optional_argument_of_the_chat_tools_is_nullable_in_the_schema(sys
                     optional.setdefault(name, set()).add(parameter)
     assert optional == {
         "add_company_task": {"project_id", "goal_id", "executor_type", "executor_id", "context"},
-        "move_company_task": {"project_id"},
+        "move_company_task": {"project_id", "goal_id"},
         "message_company_task": {"context"},
         "approve_company_project": {"updated_at"},
         "accept_company_task": {"executor_type", "executor_id"},
@@ -1489,7 +1489,7 @@ def test_a_person_retries_a_task_whose_last_attempt_failed_from_chat(system):
     task = system.proposal()
     system.accept(task["id"])
     failed = system.execute(task["id"], model=FailingModel())
-    assert failed["status"] == "in_progress" and failed["result"]["status"] == "ERROR", failed["result"]
+    assert failed["status"] == "in_review" and failed["result"]["status"] == "ERROR", failed["result"]
 
     reply = start_from_chat(system, task["id"])
     assert reply.startswith("Queued 'Notes'") and task_run_id(task["id"], 2) in reply, reply

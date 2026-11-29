@@ -7413,6 +7413,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         has_goal: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
+        from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
         from agno.db.sql.company import active_parents
 
         sort_by, sort_order = company_sort(sort_by, sort_order)
@@ -7427,10 +7428,10 @@ class AsyncSqliteDb(AsyncBaseDb):
         if failed is not None:
             result_status = table.c.result["status"].as_string()
             stmt = stmt.where(
-                and_(table.c.status == "in_progress", result_status.in_(["ERROR", "CANCELLED"]))
+                and_(table.c.status.in_(FAILED_RUN_TASK_STATUSES), result_status.in_(["ERROR", "CANCELLED"]))
                 if failed
                 else or_(
-                    table.c.status != "in_progress",
+                    table.c.status.not_in(FAILED_RUN_TASK_STATUSES),
                     result_status.is_(None),
                     result_status.not_in(["ERROR", "CANCELLED"]),
                 )
@@ -7466,6 +7467,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         user_id: Optional[str] = None,
         expected_status: Optional[str] = None,
         moved_by: Optional[str] = None,
+        goal_id: Optional[str] = None,
         **fields: Any,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.tasks import MOVABLE_TASK_STATUSES, validate_task_fields
@@ -7502,7 +7504,7 @@ class AsyncSqliteDb(AsyncBaseDb):
             )
             if current is not None and fields.get("project_id") is not None:
                 fields.update(
-                    await sess.run_sync(require_move, goals, projects, current, fields["project_id"], moved_by)
+                    await sess.run_sync(require_move, goals, projects, current, fields["project_id"], moved_by, goal_id)
                 )
             result = (
                 await sess.execute(stmt.values(**fields, updated_at=int(time.time())).returning(table))
@@ -7632,7 +7634,7 @@ class AsyncSqliteDb(AsyncBaseDb):
     ) -> Optional[Dict[str, Any]]:
         from sqlalchemy import JSON, or_
 
-        from agno.db.schemas.tasks import task_transition_fields
+        from agno.db.schemas.tasks import task_run_end_fields
 
         table = await self._get_table(table_type="tasks")
         if table is None:
@@ -7654,11 +7656,7 @@ class AsyncSqliteDb(AsyncBaseDb):
             existing = dict(row._mapping)
             if expected_transitions is not None and existing["transitions"] != expected_transitions:
                 return None
-            fields: Dict[str, Any] = (
-                task_transition_fields(existing, "in_review", "Execution completed; human review required")
-                if result.get("status") == "COMPLETED"
-                else {"updated_at": int(time.time())}
-            )
+            fields: Dict[str, Any] = task_run_end_fields(existing, result)
             if checkout is not None:
                 fields["metadata"] = {**(existing.get("metadata") or {}), "checkout": checkout}
             stmt = (

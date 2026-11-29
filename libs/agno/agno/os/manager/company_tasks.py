@@ -17,7 +17,7 @@ from weakref import ReferenceType, ref
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agno.db.schemas.tasks import TASK_STATUS_MEANING
+from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING
 from agno.os.manager.linked_work import link_task
 from agno.run.authorization import FINISHED_WORK_REPORT_REFUSAL, in_finished_work_report
 from agno.tools import Toolkit
@@ -116,6 +116,33 @@ def _policy_line(policy: Any) -> str:
     if policy.complete_projects:
         parts.append("completes Projects")
     return "; ".join(parts)
+
+
+def _no_sandbox_goal(
+    executor: str, url: str, has: str, goals: List[Dict[str, Any]], unusable: List[Dict[str, Any]], in_project: bool
+) -> str:
+    """Why a sandboxed executor's Task is not recorded, with the Goals it can be filed under."""
+    held = "".join(
+        f" Goal '{row['name']}' ({row['id']}) has one that cannot be used: {row['sandbox_refusal']}."
+        for row in unusable[:10]
+    )
+    if goals:
+        names = ", ".join(f"'{row['name']}' ({row['id']})" for row in goals[:10])
+        then = "Ask the person which Goal it belongs to, then pass that goal_id"
+        if in_project:
+            # Another goal_id with the same Project is refused the same way.
+            then += (
+                " and leave project_id out, or use a Project of that Goal: a Task in a Project takes the Project's Goal"
+            )
+        way = f"Goals that have one: {names}. {then}"
+    elif unusable:
+        way = "No Goal has one that can be used: fix that, then add the Task under that Goal"
+    else:
+        way = f"No Goal has one: add {url} as a git Source to the Goal this work belongs to, then add the Task"
+    return (
+        f"Not done, and nothing was recorded: {executor} works in a sandbox on {url}, so its Task needs a "
+        f"Goal with a git Source for that repository, and {has}.{held} {way}."
+    )
 
 
 def _refusal(authority: Any) -> Optional[str]:
@@ -273,8 +300,10 @@ class CompanyTaskTools(Toolkit):
             project_id: The active Project this Task is part of: check list_company_projects for the one
                 it serves. Null when none fits, which puts the Task in the Default Project. A proposed
                 Project cannot hold accepted work.
-            goal_id: The Goal this Task belongs to; null for none. In a Project, null takes the
-                Project's Goal and another Goal is refused.
+            goal_id: The Goal this Task serves: check list_company_goals. Its executor reads that
+                Goal's Sources, and none with no Goal. Null only when it serves no Goal. In a Project,
+                null takes the Project's Goal and another Goal is refused. For an executor that works
+                in a sandbox, null files the Task under the Goal that has its repository as a git Source.
             executor_type: agent, team or workflow, only when the person named a component. Null with a
                 null executor_id runs it on Mini Agent, which does the work itself or runs the components
                 the person may run.
@@ -327,8 +356,31 @@ class CompanyTaskTools(Toolkit):
             # Tasks in one run than a person reads in one request.
             run_id = getattr(_agno_run_context, "run_id", None)
             waits = None
-            if _is_sandboxed(starter.executor(executor)):
+            goal, filed = _named(goal_id), ""
+            component = starter.executor(executor)
+            if _is_sandboxed(component):
                 waits = f"{kind} {name} runs in a sandbox and can push code"
+                # A sandboxed executor accepts a Task only under a Goal with a git Source for its
+                # repository. A Task that could never be accepted is not recorded; one with no Goal
+                # named is filed under the only Goal that fits.
+                in_default = project is None or is_default_project(project)
+                wanted = goal if in_default else stored["goal_id"]
+                found = await _manager_call(starter.manager, "sandbox_goals", kind, name)
+                goals = [row for row in found if row["sandbox_refusal"] is None]
+                unusable = [row for row in found if row["sandbox_refusal"] is not None]
+                url = component.repository.url
+                if wanted is None and in_default and len(goals) == 1:
+                    goal = goals[0]["id"]
+                    filed = f" It is filed under Goal '{goals[0]['name']}' ({goal}), which has {url} as a git Source."
+                elif wanted not in [row["id"] for row in goals]:
+                    has = "its Project has no Goal" if not in_default else "no Goal was named"
+                    if wanted is not None:
+                        row = await _manager_call(starter.manager, "get", wanted)
+                        if row is None:
+                            return "Not done: Goal not found"
+                        held = wanted in [item["id"] for item in unusable]
+                        has = f"Goal '{row['name']}' " + ("has none it can use" if held else "has none")
+                    return _no_sandbox_goal(f"{kind} {name}", url, has, goals, unusable, not in_default)
             elif not _take_acceptance(run_id):
                 waits = f"this run already added {ACCEPTED_TASKS_PER_RUN} accepted Tasks"
             # Asked only to add it, the Task is held for a person to start: the tick leaves it alone.
@@ -344,7 +396,7 @@ class CompanyTaskTools(Toolkit):
                         "create_task",
                         title=title,
                         brief=brief,
-                        goal_id=_named(goal_id),
+                        goal_id=goal,
                         project_id=project,
                         user_id=user_id,
                         origin="human",
@@ -362,7 +414,7 @@ class CompanyTaskTools(Toolkit):
             if waits:
                 then = " Then start it with start_company_task." if start else ""
                 return (
-                    f"Recorded {named} as a proposal, not accepted: {waits}, so the person confirms it. "
+                    f"Recorded {named} as a proposal, not accepted: {waits}, so the person confirms it.{filed} "
                     f"Now call accept_company_task with this Task, updated_at null, executor {kind} {name}, "
                     f"which pauses for their confirmation; pass every waiting Task that takes this executor "
                     f"in one call.{then}"
@@ -377,37 +429,51 @@ class CompanyTaskTools(Toolkit):
         return await self._decide(call)
 
     def move_company_task(
-        self, task_id: str, project_id: _OptionalString, _agno_run_context: Optional[Any] = None
+        self,
+        task_id: str,
+        project_id: _OptionalString,
+        goal_id: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Move a Company Task into another Project.
+        """Move a Company Task into another Project, or file it under a Goal.
 
         Args:
             task_id: The Task to move.
             project_id: The Project it moves into; null moves it to the Default Project.
+            goal_id: The Goal a Task with no Goal is filed under in the Default Project; null for none.
         """
         return "Moving a Task needs an asynchronous run. Move it from AgentOS instead."
 
     async def amove_company_task(
-        self, task_id: str, project_id: _OptionalString, _agno_run_context: Optional[Any] = None
+        self,
+        task_id: str,
+        project_id: _OptionalString,
+        goal_id: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Move a Company Task into another Project. The move is the person's and is recorded on the
-        Task's history with their name. It does not pause.
+        """Move a Company Task into another Project, or file it under a Goal. The move is the person's
+        and is recorded on the Task's history with their name. It does not pause.
 
-        Call this only when the person asked to move this Task. A Task moves while it is Backlog,
-        Ready, In review or Done, and not while it is In progress or once it is cancelled. An
-        accepted Task moves only into an active Project. A Task with a Goal moves only into a
-        Project of that Goal or the Default Project; a Task with no Goal takes the Goal of the
-        Project it moves into. Nothing else about the Task changes: its brief, executor and
-        acceptance stay as they are.
+        Call this only when the person asked to move this Task or to put it under a Goal. A Task
+        moves while it is Backlog, Ready, In review or Done, and not while it is In progress or once
+        it is cancelled. An accepted Task moves only into an active Project. A Task with a Goal
+        keeps it and moves only into a Project of that Goal or the Default Project; a Task with no
+        Goal takes the Goal of the Project it moves into. To file a Task with no Goal under a Goal
+        that has no Project for it, pass a null project_id and that goal_id: it sits in the Default
+        Project under the Goal, and its next run reads the Goal's Sources. Nothing else about the
+        Task changes: its brief, executor and acceptance stay as they are.
 
         Args:
             task_id: The Task to move.
             project_id: The Project it moves into: check list_company_projects. Null moves it to the
                 Default Project.
+            goal_id: The Goal a Task with no Goal is filed under, with a null project_id: check
+                list_company_goals. Null leaves its Goal as it is.
         """
         from dataclasses import replace
 
         from agno.company.routines import _manager_call
+        from agno.db.schemas.projects import is_default_project
         from agno.os.routers.company.runs import _TaskStarter
         from agno.run.authorization import authorization_scope
 
@@ -418,6 +484,22 @@ class CompanyTaskTools(Toolkit):
             starter = _TaskStarter(agent_os)
             value = await starter.task(task_id)
             title = value.get("title") or task_id
+            target, wanted = _named(project_id), _named(goal_id)
+
+            async def name_of(method: str, record_id: str) -> str:
+                record = await _manager_call(starter.manager, method, record_id)
+                return (record or {}).get("name") or record_id
+
+            if wanted is not None and wanted == value["goal_id"] and target is None:
+                # Filing names no Project. For a Task that has this Goal it would only take the Task
+                # out of its Project, which the person did not ask for. A call that names the Default
+                # Project is a move there, whatever Goal is passed beside it.
+                under = await name_of("get", wanted)
+                held = await name_of("get_project", value["project_id"])
+                reply = f"'{title}' (Task {task_id}) is already under Goal '{under}', in Project '{held}'."
+                if is_default_project(value["project_id"]):
+                    return reply
+                return f"{reply} It was not moved: to move it to the Default Project, pass a null goal_id."
             saved = replace(authority, enforce_tools=False) if authority is not None else None
             with authorization_scope(lambda: saved):
                 moved = await _manager_call(
@@ -426,15 +508,27 @@ class CompanyTaskTools(Toolkit):
                     task_id,
                     user_id=None,
                     moved_by=user_id,
-                    project_id=_named(project_id),
+                    goal_id=wanted,
+                    project_id=target,
                 )
             if moved is None:
                 return f"Not done: '{title}' changed while it was being moved. Read it again."
-            if moved["project_id"] == value["project_id"]:
+            name = await name_of("get_project", moved["project_id"])
+            took_goal = moved["goal_id"] != value["goal_id"]
+            if moved["project_id"] != value["project_id"]:
+                # A Project names its own Goal. The Default Project holds Tasks of any Goal, so the
+                # Goal a Task took on its way there is said.
+                filed = ""
+                if took_goal and is_default_project(moved["project_id"]):
+                    filed = f" and filed it under Goal '{await name_of('get', moved['goal_id'])}'"
+                return f"Moved '{title}' (Task {task_id}) into Project '{name}'{filed}. Nothing else about it changed."
+            if not took_goal:
                 return f"'{title}' (Task {task_id}) is already in that Project."
-            project = await _manager_call(starter.manager, "get_project", moved["project_id"])
-            name = (project or {}).get("name") or moved["project_id"]
-            return f"Moved '{title}' (Task {task_id}) into Project '{name}'. Nothing else about it changed."
+            under = await name_of("get", moved["goal_id"])
+            return (
+                f"Filed '{title}' (Task {task_id}) under Goal '{under}', in Project '{name}'. "
+                "Nothing else about it changed."
+            )
 
         return await self._decide(call)
 
@@ -495,14 +589,15 @@ class CompanyTaskTools(Toolkit):
                     False,
                     f"'{title}' is still a proposal. A person must accept it with an executor before it can start.",
                 )
-            if value["status"] == "in_review":
-                return False, f"'{title}' is waiting for review. The person completes it or sends it back."
-            # A Task whose last attempt failed or was cancelled stays In progress. Starting it is a retry,
-            # and the start route decides whether the earlier run has ended.
-            ended = value["status"] == "in_progress" and (value.get("result") or {}).get("status") in (
+            # A Task whose last run failed or was cancelled waits in review, or is still In progress when it
+            # was stored before a run's end moved it. Starting it is a retry, and the start route decides
+            # whether the earlier run has ended.
+            ended = value["status"] in FAILED_RUN_TASK_STATUSES and (value.get("result") or {}).get("status") in (
                 "ERROR",
                 "CANCELLED",
             )
+            if value["status"] == "in_review" and not ended:
+                return False, f"'{title}' is waiting for review. The person completes it or sends it back."
             if value["status"] != "ready" and _pending_task_attempt(value) is None and not ended:
                 meaning = TASK_STATUS_MEANING.get(value["status"], value["status"])
                 return False, f"'{title}' is {meaning}; only accepted work can start."
@@ -572,7 +667,6 @@ class CompanyTaskTools(Toolkit):
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
         from agno.registry._reserved import MINI_AGENT_ID
         from agno.run.authorization import authorization_scope
-        from agno.tools.company import _scoped_user
 
         async def call(agent_os: Any) -> str:
             authority, user_id = self._person(agent_os, _agno_run_context, "message a Company Task")
@@ -590,14 +684,17 @@ class CompanyTaskTools(Toolkit):
                 for resource, action in read_permissions(context):
                     await authority.arequire(resource, action)
             starter = _TaskStarter(agent_os)
-            # Where users are isolated a person reaches only their own Tasks.
-            owner = _scoped_user(_agno_run_context, _user_isolation(agent_os))
-            value = await _call(starter.db, "get_task", task_id, user_id=owner)
+            # A Task is company work, read by its ID whoever created it, also where users are isolated:
+            # the permissions checked above and the executor check below decide who may message it.
+            value = await _call(starter.db, "get_task", task_id)
             if value is None:
                 return "Not sent: Task not found"
             title = value.get("title") or task_id
             status = value["status"]
-            ended = status == "in_progress" and (value.get("result") or {}).get("status") in ("ERROR", "CANCELLED")
+            ended = status in FAILED_RUN_TASK_STATUSES and (value.get("result") or {}).get("status") in (
+                "ERROR",
+                "CANCELLED",
+            )
             if status == "in_progress" and not ended:
                 if (await starter.state(value, app)).get("waiting_on"):
                     # A paused run does not end on its own: the person answers it, they do not wait for it.
@@ -627,7 +724,7 @@ class CompanyTaskTools(Toolkit):
             await _StartCaller.for_authority(app, authority, user_id).require_accept(starter.endpoint(executor))
             confirmed = (
                 "send it back with review_company_task, which pauses for their confirmation, then start it"
-                if status == "in_review"
+                if status == "in_review" and not ended
                 else "retry it unchanged with start_company_task, or send it back from the Company pages"
             )
             if _is_sandboxed(starter.executor(executor)):
@@ -670,7 +767,6 @@ class CompanyTaskTools(Toolkit):
                     target="ready",
                     # The reason of a return to Ready is what the next attempt is given as the person's reply.
                     reason=text,
-                    user_id=owner,
                     accepted_by=user_id,
                     expected_updated_at=value["updated_at"],
                     # Seconds cannot tell two writes in one second apart. The stage and the run can.
