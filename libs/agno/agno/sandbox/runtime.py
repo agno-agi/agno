@@ -426,7 +426,6 @@ async def _execute(directory: Path, request: Dict[str, Any], waits: Optional[set
     from agno.sandbox.repository import (
         RepositoryPreparationError,
         _aprepare,
-        _aworkspace_repositories,
         agent_note,
         git_sign_in,
         validate_repository_override,
@@ -455,14 +454,6 @@ async def _execute(directory: Path, request: Dict[str, Any], waits: Optional[set
     if prepared:
         # The commit the first ready repository was cloned at.
         result["repository"] = {key: prepared[0][key] for key in ("url", "branch", "commit") if key in prepared[0]}
-    # Every repository in the workspace as the turn left it, cloned for the agent or by it. The turn is
-    # over and its answer is in hand: nothing this report meets may lose it.
-    try:
-        found = await _aworkspace_repositories(workspace)
-    except Exception:
-        found = []
-    if found:
-        result["repositories"] = found
     failed = [
         {"url": entry["url"], "error": entry["error"]}
         for entry in state["repositories"]
@@ -471,6 +462,24 @@ async def _execute(directory: Path, request: Dict[str, Any], waits: Optional[set
     if failed:
         result["repositories_not_cloned"] = failed
     return result
+
+
+def _report_workspace(result: Dict[str, Any]) -> None:
+    """Add every repository in the workspace as the turn left it, cloned for the agent or by it.
+
+    It runs after the turn and outside the turn's time limit, with a few seconds of its own. The answer
+    is in hand by then: whatever this meets, the result is returned as it is.
+    """
+    from agno.sandbox.repository import _workspace_repositories
+
+    if result.get("type") != "execution_finished":
+        return
+    try:
+        found = _workspace_repositories(Path(os.environ.get("AGNO_SANDBOX_WORKSPACE", "/workspace")))
+    except Exception:
+        return
+    if found:
+        result["repositories"] = found
 
 
 async def _execute_harness(directory: Path, request: Dict[str, Any], waits: Optional[set] = None) -> Dict[str, Any]:
@@ -573,6 +582,7 @@ def _worker(directory: Path) -> None:
                         await task
 
             result = asyncio.run(bounded_execute())
+            _report_workspace(result)
             if (result.get("run") or {}).get("status") == "ERROR":
                 # A harness whose command was killed ends its own run with that error. The run is
                 # already stored as it is, so the reason travels beside it for the host to add.

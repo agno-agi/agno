@@ -1357,3 +1357,25 @@ def test_errored_run_of_a_finished_execution_carries_the_memory_note(dispatch, t
     assert ("memory_note" in result) is noted
     if noted:
         assert result["memory_note"].startswith("The sandbox reached its 2048 MB memory limit during this turn")
+
+
+def test_the_report_after_a_turn_is_outside_the_turns_time_limit(dispatch, tmp_path, monkeypatch):
+    """A report that takes longer than the whole turn may take: the answer is kept all the same."""
+    import time
+
+    from agno.sandbox import repository
+
+    root, _, request = dispatch
+    calls = []
+
+    def slow(workspace, budget=None):
+        calls.append(workspace)
+        time.sleep(1.5)
+        return [{"path": str(workspace / "app"), "commit": "a" * 40}]
+
+    monkeypatch.setattr(repository, "_workspace_repositories", slow)
+    runtime._start(root, {**request, "execution_timeout": 1})
+    runtime._worker(runtime._job(root, "e"))
+    result = runtime._poll(root, "e", 0)["result"]
+    assert calls and result["type"] == "execution_finished"
+    assert result["repositories"] == [{"path": str(tmp_path / "workspace" / "app"), "commit": "a" * 40}]

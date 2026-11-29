@@ -146,7 +146,12 @@ forwarded automatically. The clone step gives git the token through its child en
 with redirects and interactive prompting disabled, and never stores it in the clone or the
 checkpoint. The agent's own git is given the same token for github.com by a credential
 helper that reads it from the environment each time git asks, so it is written nowhere
-either. Model and tools running inside the sandbox can read its environment: give the
+either. With more than one token set, the clone step takes `GITHUB_READ_TOKEN` first, and
+the agent's own git takes `GH_TOKEN` first, since it also pushes: a write token that
+reaches fewer repositories than the read token cannot fetch in a repository only the read
+token reaches. The two files git's storing credential helper writes by default
+(`.git-credentials` and `.config/git/credentials` in the harness home) are left out of every
+checkpoint; a helper an image points at another file is the image's to keep out. Model and tools running inside the sandbox can read its environment: give the
 token only the repositories and rights you mean the agent to have.
 
 The completed run exposes three things at `run.metadata["sandbox"]`, alongside its
