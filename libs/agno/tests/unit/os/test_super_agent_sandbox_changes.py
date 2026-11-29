@@ -1153,8 +1153,8 @@ def test_a_rebase_of_commits_the_agent_did_not_make_is_said(reader, saved, mode)
     # The pull request's own file is in the diff, and the note says whose it is not.
     assert {entry["path"] for entry in result["changed_files"]} == {"feature.txt", "fix.txt"}
     assert result["note"] == (
-        "The agent rebased this branch, and some of the commits it moved were not its own. Their changes are "
-        "in this diff too: it is everything on the branch since base_commit, not only what the agent wrote."
+        "The agent rebased this branch, and some of the commits on it were not its own. Their changes may be in "
+        "this diff too: it is everything on the branch since base_commit, which can be more than the agent wrote."
     )
 
 
@@ -1236,8 +1236,47 @@ def test_a_branch_named_like_one_of_gits_steps_is_not_taken_for_a_commit(reader,
         ("rebase (finish): returning to refs/heads/fix", False),
         ("reset: moving to HEAD~1", False),
         ("fetch origin: storing head", False),
+        # A pull that names where it pulls from has a colon in the action itself.
+        ("pull https://github.com/acme/website main: Merge made by the 'ort' strategy.", True),
+        ("pull --rebase https://github.com/acme/website main (pick): a change", True),
+        ("pull --rebase git@github.com:acme/website main (pick): fix: a change", True),
+        ("pull https://github.com/acme/website main: Fast-forward", False),
+        ("pull git@github.com:acme/website main: Fast-forward", False),
+        ("pull --rebase https://github.com/acme/website main (start): checkout abc", False),
     ],
 )
 def test_which_of_gits_log_records_are_commits_made_here(message, made):
-    action, _, detail = message.partition(":")
-    assert background_runs._makes_a_commit(action.strip(), detail.strip()) is made
+    assert background_runs._makes_a_commit(*background_runs._action(message)) is made
+
+
+@modes
+@pytest.mark.parametrize("how", ["--no-rebase", "--rebase"])
+def test_a_pull_that_names_a_url_still_shows_the_agents_change(reader, saved, mode, how):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, upstream = cloned(saved, "website")
+    (target / "mine.txt").write_text("the agent's change\n")
+    git(target, "add", "--all")
+    git(target, "commit", "--quiet", "-m", "mine")
+    newer = upstream_moves(upstream)
+    # The URL is in git's log record of the pull, colon and all.
+    git(target, "pull", "--quiet", "--no-edit", how, "file://" + str(upstream), "main")
+    assert "file://" in (target / ".git" / "logs" / "HEAD").read_text()
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert result["base_commit"] == newer
+    assert [entry["path"] for entry in result["changed_files"]] == ["mine.txt"]
+
+
+@modes
+def test_a_history_git_cannot_read_is_said_as_not_compared(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, _ = cloned(saved, "website")
+    # The branch names a commit the saved files do not hold.
+    (target / ".git" / "refs" / "heads" / "main").write_text("1" * 40 + "\n")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert set(result) == {"error"} and result["error"].startswith("website: git could not compare the saved files")
