@@ -689,3 +689,114 @@ def test_refused_http_stream_keeps_the_live_run_open(chat):  # noqa: F811
         assert stored(chat)[0].status == RunStatus.running
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_continuation_rebuilds_the_person_and_linked_work_context(chat, mode):  # noqa: F811
+    from tests.unit.os.test_super_agent_linked_work import added_by_agentos
+
+    setup_team = chat.os.manager.deep_copy()
+    setup_team.model = Scripted([("add_company_task", {**ADD, "start": False})])
+    turn(setup_team, "Add the task", "async")
+    task = chat.db.get_tasks(limit=1)[0][0]
+    cut(chat, "What work have I started?", mode)
+    interrupted = stored(chat)[-1]
+    model = Scripted()
+    chat.os.manager.model = model
+    resume(chat, interrupted.run_id, mode)
+    (note,) = added_by_agentos(model.requests[0])
+    assert "Who you are talking to" in note and task["id"] in note
+    assert [text for role, text, old in model.requests[0] if role == "user" and not old] == [
+        note,
+        "What work have I started?",
+    ]
+    assert stored(chat)[-1].status == RunStatus.completed
+    assert note not in [message.content for message in stored(chat)[-1].messages]
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_model_failure_keeps_the_interrupted_turn_and_its_task_receipt(chat, retry):  # noqa: F811
+    from tests.unit.os.test_super_agent_linked_work import added_by_agentos
+
+    class UnavailableOnce(Scripted):
+        def invoke(self, messages, tools=None, **kwargs):
+            first = not self.requests
+            response = super().invoke(messages, tools=tools, **kwargs)
+            if first:
+                raise RuntimeError("Model temporarily unavailable")
+            return response
+
+    cut(chat, "Add the task", "async", calls=[("add_company_task", {**ADD, "start": False})])
+    task = chat.db.get_tasks(limit=1)[0][0]
+    model = UnavailableOnce()
+    chat.os.manager.model = model
+    chat.os.manager.retries = int(retry)
+    chat.os.manager.delay_between_retries = 0
+    result = turn(chat.os.manager, "Did it go through?", "async")
+    if not retry:
+        assert result.status == RunStatus.error
+        result = turn(chat.os.manager, "Did it go through?", "async")
+    assert result.status == RunStatus.completed
+    assert len(model.requests) == 2
+    for request in model.requests:
+        (note,) = added_by_agentos(request)
+        assert CUT in note
+        assert f"Recorded as added, started or read by it before it was cut: Task {task['id']}" in note
+    assert say(chat, "Thanks", "async") == ""
+
+
+def test_resume_stream_replays_a_recovered_turn_as_terminal(chat, monkeypatch):  # noqa: F811
+    import json
+
+    import fakeredis
+
+    from agno.os import event_streams
+    from agno.os.routers.teams.router import _resume_stream_generator
+
+    cut(chat, "Generate the report", "sync")
+    (run,) = stored(chat)
+
+    async def reconnect():
+        stream = event_streams.RedisEventStream(fakeredis.FakeAsyncRedis())
+        monkeypatch.setattr(event_streams, "_event_stream", stream)
+        await stream.register_run(run.run_id, RunStatus.running)
+        chat.os.manager.model = Scripted()
+        await chat.os.manager.arun("What happened?", session_id="chat", user_id="alice")
+        assert stored(chat)[0].status == RunStatus.error
+        response = _resume_stream_generator(chat.os.manager, run.run_id, None, "chat", "alice")
+        try:
+            frame = await response.__anext__()
+            assert json.loads(frame.split("data: ", 1)[1])["status"] == "ERROR"
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(response.__anext__(), timeout=1)
+        finally:
+            await response.aclose()
+
+    asyncio.run(reconnect())
+
+
+def test_continuation_sends_fresh_context_after_a_chained_tool_result(chat, monkeypatch):  # noqa: F811
+    from tests.unit.os.test_super_agent_linked_work import capture_responses
+
+    invoke = KilledAfter.invoke
+
+    def tool_call_with_response_id(self, *args, **kwargs):
+        response = invoke(self, *args, **kwargs)
+        response.provider_data = {"response_id": "resp_tool_call"}
+        return response
+
+    monkeypatch.setattr(KilledAfter, "invoke", tool_call_with_response_id)
+    worker = SimpleNamespace(os=SimpleNamespace(manager=chat.os.manager.deep_copy()))
+    cut(worker, "Add the task", "async", calls=[("add_company_task", {**ADD, "start": False})])
+    (interrupted,) = stored(chat)
+    task = chat.db.get_tasks(limit=1)[0][0]
+    model, client, requests = capture_responses()
+    chat.os.manager.model = model
+    with client:
+        resume(chat, interrupted.run_id, "sync")
+    (request,) = requests
+    assert request["previous_response_id"] == "resp_tool_call"
+    tool_result, context = request["input"]
+    assert tool_result["type"] == "function_call_output"
+    assert context["role"] == "user" and "Who you are talking to" in context["content"]
+    assert task["id"] in context["content"]

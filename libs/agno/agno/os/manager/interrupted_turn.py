@@ -77,7 +77,8 @@ def _cut_turns(session: Any, run_context: Any, team_id: Any) -> List[Tuple[Any, 
                 found.append((run, False))
             continue
         # A later answer acknowledges earlier notices. An older run can still die after that answer.
-        include_reported = False
+        if status == "COMPLETED":
+            include_reported = False
     return found
 
 
@@ -86,12 +87,12 @@ def _one_line(text: str) -> str:
     return cleaned if len(cleaned) <= _INPUT_LENGTH else cleaned[: _INPUT_LENGTH - 3] + "..."
 
 
-def _started(run_context: Any, run_id: Any) -> List[str]:
+def _started(run: Any) -> List[str]:
     """The Tasks and background runs a tool of that turn returned a result for: the turn added,
     started, acted on or only read each one. The state does not record which."""
     named = []
-    for entry in _entries(run_context):
-        if entry.get("receipt_in") != run_id:
+    for entry in _entries(run):
+        if entry.get("receipt_in") != run.run_id:
             continue
         if entry.get("kind") == "task":
             named.append(f"Task {entry['id']}")
@@ -101,7 +102,7 @@ def _started(run_context: Any, run_id: Any) -> List[str]:
     return named
 
 
-def _note(run_context: Any, runs: List[Any]) -> Optional[str]:
+def _note(runs: List[Any]) -> Optional[str]:
     lines = []
     for run in runs[:_NAMED]:
         text = _input_text(run)
@@ -112,7 +113,7 @@ def _note(run_context: Any, runs: List[Any]) -> Optional[str]:
             if isinstance(at, (int, float)) and not isinstance(at, bool)
             else ""
         )
-        started = _started(run_context, run.run_id)
+        started = _started(run)
         work = (
             "Recorded as added, started or read by it before it was cut: "
             + "; ".join(started)
@@ -169,7 +170,7 @@ class InterruptedTurns:
                 return None
             team = self.team()
             db = team.db
-            if not is_worker_managed(run_context.run_id):
+            if not run_context._checkpoint_owner and not is_worker_managed(run_context.run_id):
                 run_context._checkpoint_owner = checkpoint_owner(db) or "unverified"
             found = _cut_turns(session, run_context, team.id)
             update = getattr(db, "update_run_if_matches", None)
@@ -182,7 +183,7 @@ class InterruptedTurns:
                         continue
                     self._end(run)
                 cut.append(run)
-            return _note(run_context, cut)
+            return _note(cut)
         except Exception as exc:
             log_warning(f"Could not read the turns a restart cut in this conversation: {exc}")
             return None
@@ -193,7 +194,7 @@ class InterruptedTurns:
                 return None
             team = self.team()
             db = team.db
-            if not is_worker_managed(run_context.run_id):
+            if not run_context._checkpoint_owner and not is_worker_managed(run_context.run_id):
                 run_context._checkpoint_owner = await acheckpoint_owner(db) or "unverified"
             found = _cut_turns(session, run_context, team.id)
             update = getattr(db, "update_run_if_matches", None)
@@ -209,7 +210,7 @@ class InterruptedTurns:
                         continue
                     self._end(run)
                 cut.append(run)
-            return _note(run_context, cut)
+            return _note(cut)
         except Exception as exc:
             log_warning(f"Could not read the turns a restart cut in this conversation: {exc}")
             return None

@@ -112,11 +112,12 @@ def _run_postgres_owner(url, directory, pipe):
         db.close()
 
 
-def test_postgres_distinguishes_a_live_worker_from_a_killed_worker(postgres_db_real, tmp_path):
+def test_postgres_distinguishes_a_live_worker_from_a_killed_worker(postgres_db_real, tmp_path, monkeypatch):
     import multiprocessing
 
     from agno.run._checkpoint_owner import checkpoint_owner_exited
 
+    monkeypatch.setenv("AGNO_CHECKPOINT_OWNER_DIR", str(tmp_path / "owners"))
     ctx = multiprocessing.get_context("spawn")
     receiver, sender = ctx.Pipe()
     worker = ctx.Process(
@@ -132,10 +133,69 @@ def test_postgres_distinguishes_a_live_worker_from_a_killed_worker(postgres_db_r
         worker.kill()
         worker.join(10)
         assert checkpoint_owner_exited(owner, postgres_db_real)
-        # Losing every backend to a database restart cannot establish that its API workers exited.
-        assert not checkpoint_owner_exited(owner.rsplit(":", 1)[0] + ":0", postgres_db_real)
+        # A worker without access to this lock directory cannot verify exit.
+        monkeypatch.setenv("AGNO_CHECKPOINT_OWNER_DIR", str(tmp_path / "other-host"))
+        assert not checkpoint_owner_exited(owner, postgres_db_real)
+        assert not checkpoint_owner_exited("pg:123:1700000000000000", postgres_db_real)
     finally:
         if worker.is_alive():
             worker.kill()
         worker.join(10)
         receiver.close()
+
+
+def test_disconnecting_postgres_during_a_model_call_keeps_one_tool_execution(postgres_db_real, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from sqlalchemy import create_engine
+
+    from agno.db.postgres import PostgresDb
+    from agno.exceptions import RunNotContinuableError
+    from agno.run.base import RunStatus
+
+    monkeypatch.setenv("AGNO_CHECKPOINT_OWNER_DIR", str(tmp_path / "owners"))
+    entered, release = Event(), Event()
+    calls = []
+
+    def record_action() -> str:
+        """Record the requested action."""
+        calls.append("recorded")
+        return "recorded"
+
+    class WaitingModel(Scripted):
+        def invoke(self, *args, **kwargs):
+            if not self.requests:
+                entered.set()
+                assert release.wait(30)
+            return super().invoke(*args, **kwargs)
+
+    first = postgres_db_real
+    second = PostgresDb(
+        db_engine=create_engine(first.db_engine.url),
+        db_schema=first.db_schema,
+        session_table=first.session_table_name,
+        runs_table=first.runs_table_name,
+    )
+
+    def manager(db, model):
+        return AgentOS(
+            db=db, manager=OSManager(model=model, tools=[record_action], access_docs=False), telemetry=False
+        ).manager
+
+    run_id, session_id = str(uuid4()), str(uuid4())
+    options = dict(run_id=run_id, session_id=session_id, user_id="alice")
+    script = [("record_action", {})]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        original = pool.submit(manager(first, WaitingModel(script)).run, "Record the action", **options)
+        try:
+            assert entered.wait(30)
+            assert second.get_run(run_id).status == RunStatus.running
+            first.db_engine.dispose()
+            with pytest.raises(RunNotContinuableError):
+                manager(second, Scripted(script)).continue_run(**options)
+        finally:
+            release.set()
+            second.close()
+        assert original.result(timeout=30).status == RunStatus.completed
+    assert calls == ["recorded"]

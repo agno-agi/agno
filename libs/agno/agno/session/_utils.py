@@ -54,15 +54,20 @@ def continue_history_session(
     session: HistorySessionT,
     run: Optional[Union["RunOutput", "TeamRunOutput"]],
 ) -> HistorySessionT:
-    """Return a copy of ``session`` without the continued run.
+    """Exclude the current run and unfinished checkpoints before selecting model history.
 
     The continued run's messages are its input, so it must not also come back as history, whatever
     its stored status. The original session and its runs are left untouched, including cached sessions.
     """
-    if run is None:
-        return session
+    from agno.run.base import RunStatus
+
     history_session = copy(session)
-    history_session.runs = [r for r in session.runs or [] if r.run_id != run.run_id]
+    history_session.runs = [
+        r
+        for r in session.runs or []
+        if (run is None or r.run_id != run.run_id)
+        and not (r.status == RunStatus.running and r.last_checkpoint_at_message_index is not None)
+    ]
     return history_session
 
 

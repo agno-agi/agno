@@ -30,6 +30,19 @@ The three `/continue` capabilities live in sibling folders:
 - `"tool-batch"` — write at the start and after each team-level tool batch. Enables crash recovery.
 - `"tools"` — reserved for 3.0 (raises `NotImplementedError`).
 
+## Super Agent recovery across workers
+
+A foreground Super Agent holds a file lock for the lifetime of its worker. With
+PostgreSQL the lock directory defaults to `~/.agno/checkpoint-owners`. Set
+`AGNO_CHECKPOINT_OWNER_DIR` to a persistent directory on a volume shared by all
+replicas to recover across hosts or container replacements. The filesystem must
+support POSIX `flock` across those workers. Run them with the same UID and give
+the directory mode `0700`. File-backed SQLite uses a directory alongside the database.
+
+A database disconnect leaves a live worker's lock in place. If the lock file
+is unavailable, or a checkpoint carries an older PostgreSQL advisory-lock
+token, Super Agent leaves the run in place because it cannot verify worker exit.
+
 ## Running
 
 ```bash

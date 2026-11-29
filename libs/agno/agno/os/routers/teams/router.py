@@ -285,6 +285,29 @@ async def _resume_stream_generator(
 
     # A replica-local stream never advances a run another replica's worker executes.
     elsewhere = buffer_status in (RunStatus.pending, RunStatus.running) and not await run_stream_served_here(run_id)
+    if (
+        not elsewhere
+        and buffer_status in (RunStatus.pending, RunStatus.running)
+        and isinstance(team, Team)
+        and team.checkpoint == "tool-batch"
+        and team.db is not None
+    ):
+        # A recovery on another worker can finish the durable run while Redis still has its live prefix.
+        # Keep that prefix for replay, but close this response at the recovered status.
+        from agno.os.manager.linked_work import aget_stored_run
+        from agno.run._checkpoint_owner import INTERRUPTED_REPLY
+
+        with contextlib.suppress(Exception):
+            row = await aget_stored_run([team.db], run_id)
+            if (
+                row
+                and row.get("team_id") == team.id
+                and (session_id is None or row.get("session_id") == session_id)
+                and (user_id is None or row.get("user_id") == user_id)
+                and row.get("status") == RunStatus.error.value
+                and (row.get("run_data") or {}).get("content") == INTERRUPTED_REPLY
+            ):
+                buffer_status = RunStatus.error
     if buffer_status is None or elsewhere:
         # PATH 3: Not in buffer, or executed elsewhere -- fall back to database
         if session_id and not isinstance(team, RemoteTeam):

@@ -255,3 +255,23 @@ def test_failed_initial_write_is_retried(tmp_path, kind, mode, monkeypatch):
         assert saved.status == RunStatus.running and saved.input.input_content == "My question"
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("kind", ["agent", "team"])
+def test_unfinished_checkpoint_does_not_displace_completed_history(tmp_path, kind):
+    from tests.unit.os.test_super_agent_linked_work import Scripted
+
+    db = SqliteDb(db_file=str(tmp_path / "budget.db"))
+    options = dict(db=db, model=Scripted(), checkpoint="tool-batch", add_history_to_context=True, num_history_runs=1)
+    component = Agent(**options) if kind == "agent" else Team(members=[], **options)
+    try:
+        turn(component, "The budget is 42", "sync")
+        component.model = KilledAfter()
+        with pytest.raises(Killed):
+            turn(component, "A separate slow request", "sync")
+        model = Scripted()
+        component.model = model
+        turn(component, "What is the budget?", "sync")
+        assert [content for role, content, old in model.requests[0] if role == "user" and old] == ["The budget is 42"]
+    finally:
+        db.close()

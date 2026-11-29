@@ -1,5 +1,6 @@
-"""Worker liveness for foreground checkpoints in the database shared by API workers."""
+"""Process-held locks for foreground checkpoints. A lost database connection does not release them."""
 
+import asyncio
 import os
 import tempfile
 from pathlib import Path
@@ -30,17 +31,16 @@ if hasattr(os, "register_at_fork"):
     )
 
 
-def _engine(db: Any) -> Any:
-    return getattr(db, "db_engine", None)
-
-
 def _directory(db: Any, shared: bool) -> Path:
-    engine = _engine(db)
+    engine = getattr(db, "db_engine", None)
     if shared and engine is not None and engine.dialect.name == "sqlite":
         filename = engine.url.database
         if filename and filename != ":memory:" and not filename.startswith("file:"):
             path = Path(filename).resolve()
             return path.parent / ("." + path.name + ".checkpoint-owners")
+    if shared and engine is not None and engine.dialect.name == "postgresql":
+        directory = os.environ.get("AGNO_CHECKPOINT_OWNER_DIR")
+        return Path(directory).resolve() if directory else Path.home() / ".agno" / "checkpoint-owners"
     return Path(tempfile.gettempdir()) / f"agno-checkpoint-owners-{os.getuid()}"
 
 
@@ -52,7 +52,7 @@ def _file_owner(db: Any) -> Optional[str]:
         with _guard:
             if directory in _files:
                 return _files[directory][1]
-            directory.mkdir(mode=0o700, exist_ok=True)
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             info = directory.lstat()
             if directory.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 return None
@@ -79,7 +79,8 @@ def _file_owner(db: Any) -> Optional[str]:
             except BaseException:
                 handle.close()
                 raise
-            prefix = "sqlite:" if directory != _directory(None, False) else ""
+            engine = getattr(db, "db_engine", None)
+            prefix = f"{engine.dialect.name}:" if engine is not None and directory != _directory(None, False) else ""
             owner = f"{prefix}{path.stem}.{generation}"
             _files[directory] = handle, owner
             return owner
@@ -87,135 +88,26 @@ def _file_owner(db: Any) -> Optional[str]:
         return None
 
 
-def _pg_entry(engine: Any) -> Any:
-    entry = getattr(engine, "_agno_checkpoint_session", None)
-    return entry if entry is not None and entry[0] == os.getpid() else None
-
-
-def _pg_lock_held(conn: Any, token: str) -> Optional[bool]:
-    """A database restart drops every lock, including those of workers still serving requests."""
-    from sqlalchemy import text
-
-    _, raw_key, raw_epoch = token.split(":")
-    key, epoch = int(raw_key), int(raw_epoch)
-    if not 0 <= key < 1 << 63:
-        return None
-    return conn.scalar(
-        text(
-            "SELECT CASE WHEN (extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint = :epoch "
-            "THEN EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted "
-            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
-            "AND classid = :high AND objid = :low AND objsubid = 1) END"
-        ),
-        {"epoch": epoch, "high": key >> 32, "low": key & 0xFFFFFFFF},
-    )
-
-
-def _hold_pg_session(conn: Any) -> str:
-    """Keep one detached PostgreSQL connection per engine/worker, outside the application pool."""
-    from sqlalchemy import event, text
-
-    engine = conn.engine
-    previous = _pg_entry(engine)
-    if previous is not None:
-        held = _pg_lock_held(conn, previous[1])
-        conn.rollback()
-        if held:
-            conn.close()
-            return previous[1]
-
-    # A transaction-scoped lock keeps the same backend through transaction-mode poolers.
-    # The worker can spend a whole turn in the model without issuing another SQL statement.
-    conn.execution_options(isolation_level="READ COMMITTED")
-    conn.detach()
-    conn.execute(text("SET LOCAL idle_in_transaction_session_timeout = 0"))
-    if engine.dialect.server_version_info >= (17,):
-        conn.execute(text("SET LOCAL transaction_timeout = 0"))
-    key = uuid4().int & ((1 << 63) - 1)
-    locked, epoch = conn.execute(
-        text(
-            "SELECT pg_try_advisory_xact_lock(:key), (extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint"
-        ),
-        {"key": key},
-    ).one()
-    if not locked:
-        raise RuntimeError("Checkpoint lock already held")
-    owner = f"pg:{key}:{epoch}"
-    with _guard:
-        existing = _pg_entry(engine)
-        if existing is previous or existing is None:
-            engine._agno_checkpoint_session = (os.getpid(), owner, conn)
-            if not event.contains(engine, "engine_disposed", _close_pg_session):
-                event.listen(engine, "engine_disposed", _close_pg_session)
-        else:
-            owner = existing[1]
-    if existing is not previous and existing is not None:
-        conn.close()
-    elif previous is not None:
-        # This handle lost its backend. A failed rollback must not discard the new lock.
-        try:
-            previous[2].close()
-        except Exception:
-            pass
-    return owner
-
-
-def _close_pg_session(engine: Any) -> None:
-    with _guard:
-        entry = _pg_entry(engine)
-        if entry is not None:
-            del engine._agno_checkpoint_session
-    if entry is not None:
-        entry[2].close()
-
-
 def checkpoint_owner(db: Any = None) -> Optional[str]:
-    engine = _engine(db)
-    if engine is None or engine.dialect.name != "postgresql":
-        return _file_owner(db)
-    try:
-        conn = engine.connect()
-        try:
-            return _hold_pg_session(conn)
-        except BaseException:
-            conn.close()
-            raise
-    except Exception as exc:
-        from agno.utils.log import log_warning
-
-        log_warning(f"Could not register the foreground checkpoint owner: {exc}")
-        return None
+    return _file_owner(db)
 
 
 async def acheckpoint_owner(db: Any) -> Optional[str]:
-    from agno.db.base import AsyncBaseDb
-
-    engine = _engine(db)
-    if not isinstance(db, AsyncBaseDb) or engine is None or engine.dialect.name != "postgresql":
-        return checkpoint_owner(db)
-    try:
-        conn = await engine.connect()
-        try:
-            return await conn.run_sync(_hold_pg_session)
-        except BaseException:
-            await conn.close()
-            raise
-    except Exception as exc:
-        from agno.utils.log import log_warning
-
-        log_warning(f"Could not register the foreground checkpoint owner: {exc}")
-        return None
+    return await asyncio.to_thread(checkpoint_owner, db)
 
 
 def _file_exited(token: str, db: Any) -> bool:
     try:
         import fcntl
 
-        shared = token.startswith("sqlite:")
-        slot, generation = token.removeprefix("sqlite:").split(".")
+        kind, separator, identity = token.partition(":")
+        if separator and kind not in ("sqlite", "postgresql"):
+            # In particular, a legacy pg: advisory lock cannot establish process exit.
+            return False
+        slot, generation = (identity if separator else token).split(".")
         if slot != UUID(slot).hex or generation != UUID(generation).hex:
             return False
-        with (_directory(db, shared) / f"{slot}.lock").open("rb") as handle:
+        with (_directory(db, bool(separator)) / f"{slot}.lock").open("rb") as handle:
             try:
                 fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -229,30 +121,8 @@ def _file_exited(token: str, db: Any) -> bool:
 def checkpoint_owner_exited(owner: Optional[str], db: Any = None) -> bool:
     if not isinstance(owner, str):
         return False
-    token = owner.partition("/")[0]
-    if not token.startswith("pg:"):
-        return _file_exited(token, db)
-    engine = _engine(db)
-    if engine is None or engine.dialect.name != "postgresql":
-        return False
-    try:
-        with engine.connect() as conn:
-            return _pg_lock_held(conn, token) is False
-    except Exception:
-        return False
+    return _file_exited(owner.partition("/")[0], db)
 
 
 async def acheckpoint_owner_exited(owner: str, db: Any) -> bool:
-    from agno.db.base import AsyncBaseDb
-
-    if not isinstance(owner, str):
-        return False
-    token = owner.partition("/")[0]
-    engine = _engine(db)
-    if not isinstance(db, AsyncBaseDb) or not token.startswith("pg:") or engine is None:
-        return checkpoint_owner_exited(owner, db)
-    try:
-        async with engine.connect() as conn:
-            return await conn.run_sync(_pg_lock_held, token) is False
-    except Exception:
-        return False
+    return await asyncio.to_thread(checkpoint_owner_exited, owner, db)

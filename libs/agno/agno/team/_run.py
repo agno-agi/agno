@@ -120,6 +120,7 @@ from agno.utils.events import (
     create_team_run_cancelled_event,
     create_team_run_completed_event,
     create_team_run_content_completed_event,
+    create_team_run_continued_event,
     create_team_run_error_event,
     create_team_run_started_event,
     create_team_session_summary_completed_event,
@@ -251,6 +252,7 @@ def _run_tasks(
     response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
+    resume_messages: Optional[RunMessages] = None,
     **kwargs: Any,
 ) -> TeamRunOutput:
     """Run the Team in autonomous task mode.
@@ -279,12 +281,20 @@ def _run_tasks(
     # if cancel fires before the message list is built.
     run_messages: Optional[RunMessages] = None
     try:
+        if resume_messages is not None:
+            register_run(run_context.run_id)
+            handle_event(
+                create_team_run_continued_event(run_response),
+                run_response,
+                events_to_skip=team.events_to_skip,
+                store_events=team.store_events,
+            )
         run_input = cast(TeamRunInput, run_response.input)
         team.model = cast(Model, team.model)
         raise_if_cancelled(run_response.run_id)  # type: ignore
 
         # 1. Execute pre-hooks
-        if team.pre_hooks is not None:
+        if resume_messages is None and team.pre_hooks is not None:
             pre_hook_iterator = _execute_pre_hooks(
                 team,
                 hooks=team.pre_hooks,  # type: ignore
@@ -324,7 +334,7 @@ def _run_tasks(
         )
 
         # 3. Prepare initial run messages
-        run_messages = _get_run_messages(
+        run_messages = resume_messages or _get_run_messages(
             team,
             run_response=run_response,
             session=session,
@@ -341,7 +351,8 @@ def _run_tasks(
             tools=_tools,
             **kwargs,
         )
-        checkpoint_team_run(team, run_response, session, run_context, initial_messages=run_messages)
+        if resume_messages is None:
+            checkpoint_team_run(team, run_response, session, run_context, initial_messages=run_messages)
         if len(run_messages.messages) == 0:
             log_error("No messages to be sent to the model.")
 
@@ -379,7 +390,7 @@ def _run_tasks(
             log_debug(f"Task iteration {iteration + 1}/{team.max_iterations}")
 
             # On subsequent iterations, inject current task state as a user message
-            if iteration > 0:
+            if iteration > 0 or (resume_messages is not None and run_response.tools):
                 task_list = load_task_list(run_context.session_state)
                 task_summary = task_list.get_summary_string()
                 state_message = Message(
@@ -593,6 +604,7 @@ def _run_tasks_stream(
     yield_run_output: bool = False,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
+    resume_messages: Optional[RunMessages] = None,
     **kwargs: Any,
 ) -> Iterator[Union[TeamRunOutputEvent, RunOutputEvent, TeamRunOutput]]:
     """Run the Team in autonomous task mode with streaming support.
@@ -628,12 +640,14 @@ def _run_tasks_stream(
     # if cancel fires before the message list is built.
     run_messages: Optional[RunMessages] = None
     try:
+        if resume_messages is not None:
+            register_run(run_context.run_id)
         run_input = cast(TeamRunInput, run_response.input)
         team.model = cast(Model, team.model)
         raise_if_cancelled(run_response.run_id)  # type: ignore
 
         # 1. Execute pre-hooks
-        if team.pre_hooks is not None:
+        if resume_messages is None and team.pre_hooks is not None:
             pre_hook_iterator = _execute_pre_hooks(
                 team,
                 hooks=team.pre_hooks,  # type: ignore
@@ -675,7 +689,7 @@ def _run_tasks_stream(
         )
 
         # 3. Prepare initial run messages
-        run_messages = _get_run_messages(
+        run_messages = resume_messages or _get_run_messages(
             team,
             run_response=run_response,
             session=session,
@@ -692,7 +706,8 @@ def _run_tasks_stream(
             tools=_tools,
             **kwargs,
         )
-        checkpoint_team_run(team, run_response, session, run_context, initial_messages=run_messages)
+        if resume_messages is None:
+            checkpoint_team_run(team, run_response, session, run_context, initial_messages=run_messages)
         if len(run_messages.messages) == 0:
             log_error("No messages to be sent to the model.")
 
@@ -714,7 +729,9 @@ def _run_tasks_stream(
         # Yield run started event
         if stream_events:
             yield handle_event(  # type: ignore
-                create_team_run_started_event(run_response),
+                create_team_run_continued_event(run_response)
+                if resume_messages is not None
+                else create_team_run_started_event(run_response),
                 run_response,
                 events_to_skip=team.events_to_skip,
                 store_events=team.store_events,
@@ -756,7 +773,7 @@ def _run_tasks_stream(
                 )
 
             # On subsequent iterations, inject current task state as a user message
-            if iteration > 0:
+            if iteration > 0 or (resume_messages is not None and run_response.tools):
                 task_list = load_task_list(run_context.session_state)
                 task_summary = task_list.get_summary_string()
                 state_message = Message(
@@ -2156,6 +2173,8 @@ async def _arun_tasks(
     add_history_to_context: Optional[bool] = None,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
+    resume_messages: Optional[RunMessages] = None,
+    team_session: Optional[TeamSession] = None,
     **kwargs: Any,
 ) -> TeamRunOutput:
     """Run the Team in autonomous task mode (async).
@@ -2179,7 +2198,6 @@ async def _arun_tasks(
     log_debug(f"Team Task Run Start: {run_response.run_id}", center=True)
     memory_task = None
     learning_task = None
-    team_session: Optional[TeamSession] = None
 
     # Bind run_messages early so the cancellation handler can read it
     # if cancel fires before the message list is built.
@@ -2190,20 +2208,28 @@ async def _arun_tasks(
         await aregister_run(run_context.run_id)
 
         # Setup session
-        team_session = await _asetup_session(
-            team=team,
-            run_context=run_context,
-            session_id=session_id,
-            user_id=user_id,
-            run_id=run_response.run_id,
-        )
+        if team_session is None:
+            team_session = await _asetup_session(
+                team=team,
+                run_context=run_context,
+                session_id=session_id,
+                user_id=user_id,
+                run_id=run_response.run_id,
+            )
 
+        if resume_messages is not None:
+            handle_event(
+                create_team_run_continued_event(run_response),
+                run_response,
+                events_to_skip=team.events_to_skip,
+                store_events=team.store_events,
+            )
         run_input = cast(TeamRunInput, run_response.input)
         team.model = cast(Model, team.model)
         await araise_if_cancelled(run_response.run_id)  # type: ignore
 
         # 1. Execute pre-hooks
-        if team.pre_hooks is not None:
+        if resume_messages is None and team.pre_hooks is not None:
             pre_hook_iterator = _aexecute_pre_hooks(
                 team,
                 hooks=team.pre_hooks,  # type: ignore
@@ -2247,7 +2273,7 @@ async def _arun_tasks(
         )
 
         # 3. Prepare initial run messages
-        run_messages = await _aget_run_messages(
+        run_messages = resume_messages or await _aget_run_messages(
             team,
             run_response=run_response,
             run_context=run_context,
@@ -2264,7 +2290,8 @@ async def _arun_tasks(
             tools=_tools,
             **kwargs,
         )
-        await acheckpoint_team_run(team, run_response, team_session, run_context, initial_messages=run_messages)
+        if resume_messages is None:
+            await acheckpoint_team_run(team, run_response, team_session, run_context, initial_messages=run_messages)
 
         # 4. Start memory and learning creation in background
         memory_task = await _astart_memory_task(
@@ -2300,7 +2327,7 @@ async def _arun_tasks(
             log_debug(f"Task iteration {iteration + 1}/{team.max_iterations}")
 
             # On subsequent iterations, inject current task state as a user message
-            if iteration > 0:
+            if iteration > 0 or (resume_messages is not None and run_response.tools):
                 task_list = load_task_list(run_context.session_state)
                 task_summary = task_list.get_summary_string()
                 state_message = Message(
@@ -2532,6 +2559,8 @@ async def _arun_tasks_stream(
     add_history_to_context: Optional[bool] = None,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
+    resume_messages: Optional[RunMessages] = None,
+    team_session: Optional[TeamSession] = None,
     **kwargs: Any,
 ) -> AsyncIterator[Union[TeamRunOutputEvent, RunOutputEvent, TeamRunOutput]]:
     """Run the Team in autonomous task mode with async streaming support.
@@ -2562,7 +2591,6 @@ async def _arun_tasks_stream(
     log_debug(f"Team Task Run (Async Stream) Start: {run_response.run_id}", center=True)
     memory_task = None
     learning_task = None
-    team_session: Optional[TeamSession] = None
 
     # Bind run_messages early so the cancellation handler can read it
     # if cancel fires before the message list is built.
@@ -2573,20 +2601,21 @@ async def _arun_tasks_stream(
         await aregister_run(run_context.run_id)
 
         # Setup session
-        team_session = await _asetup_session(
-            team=team,
-            run_context=run_context,
-            session_id=session_id,
-            user_id=user_id,
-            run_id=run_response.run_id,
-        )
+        if team_session is None:
+            team_session = await _asetup_session(
+                team=team,
+                run_context=run_context,
+                session_id=session_id,
+                user_id=user_id,
+                run_id=run_response.run_id,
+            )
 
         run_input = cast(TeamRunInput, run_response.input)
         team.model = cast(Model, team.model)
         await araise_if_cancelled(run_response.run_id)  # type: ignore
 
         # 1. Execute pre-hooks
-        if team.pre_hooks is not None:
+        if resume_messages is None and team.pre_hooks is not None:
             pre_hook_iterator = _aexecute_pre_hooks(
                 team,
                 hooks=team.pre_hooks,  # type: ignore
@@ -2631,7 +2660,7 @@ async def _arun_tasks_stream(
         )
 
         # 3. Prepare initial run messages
-        run_messages = await _aget_run_messages(
+        run_messages = resume_messages or await _aget_run_messages(
             team,
             run_response=run_response,
             run_context=run_context,
@@ -2648,7 +2677,8 @@ async def _arun_tasks_stream(
             tools=_tools,
             **kwargs,
         )
-        await acheckpoint_team_run(team, run_response, team_session, run_context, initial_messages=run_messages)
+        if resume_messages is None:
+            await acheckpoint_team_run(team, run_response, team_session, run_context, initial_messages=run_messages)
 
         # 4. Start memory creation in background
         memory_task = await _astart_memory_task(
@@ -2668,7 +2698,9 @@ async def _arun_tasks_stream(
         # Yield run started event
         if stream_events:
             yield handle_event(  # type: ignore
-                create_team_run_started_event(run_response),
+                create_team_run_continued_event(run_response)
+                if resume_messages is not None
+                else create_team_run_started_event(run_response),
                 run_response,
                 events_to_skip=team.events_to_skip,
                 store_events=team.store_events,
@@ -2712,7 +2744,7 @@ async def _arun_tasks_stream(
                 )
 
             # On subsequent iterations, inject current task state as a user message
-            if iteration > 0:
+            if iteration > 0 or (resume_messages is not None and run_response.tools):
                 task_list = load_task_list(run_context.session_state)
                 task_summary = task_list.get_summary_string()
                 state_message = Message(
@@ -5088,6 +5120,21 @@ def _sync_team_run_response_with_model_response(
     run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
 
 
+def _resumes_task_checkpoint(
+    team: "Team", run: TeamRunOutput, requirements: Optional[List[Any]], snapshot_dispatch: bool
+) -> bool:
+    from agno.team.mode import TeamMode
+
+    return (
+        team.mode == TeamMode.tasks
+        and run.status == RunStatus.running
+        and run.last_checkpoint_at_message_index is not None
+        and not snapshot_dispatch
+        and not requirements
+        and not run.active_requirements
+    )
+
+
 def _checkpoint_source(
     run: TeamRunOutput, session: TeamSession, *, fork: bool, regenerate: bool, replace_original: Optional[bool]
 ) -> Optional[Dict[str, Any]]:
@@ -5493,6 +5540,7 @@ def _build_continue_run_messages(
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
     run_response: Optional[TeamRunOutput] = None,
+    message_context: Optional[str] = None,
 ) -> RunMessages:
     """Build a RunMessages object from the existing conversation messages.
 
@@ -5553,6 +5601,17 @@ def _build_continue_run_messages(
         if msg is not system_message:
             run_messages.messages.append(msg)
 
+    if message_context:
+        from agno.team._messages import _context_input_index
+
+        # A provider continuing from its last assistant response sees only the messages after it.
+        # At a tool checkpoint, send the fresh context after the tool results.
+        index = _context_input_index(run_messages.messages, 0)
+        run_messages.messages.insert(
+            index if index is not None else len(run_messages.messages),
+            Message(role="user", content=message_context, add_to_agent_memory=False),
+        )
+
     # Set messages on run_context so tool hooks can access the current message history
     if run_context is not None:
         run_context.messages = run_messages.messages
@@ -5572,7 +5631,19 @@ def _get_continue_run_messages(
 
     The paused run's own messages come off the database carrying a reference and no bytes.
     """
-    run_messages = _build_continue_run_messages(team, input, session, add_history_to_context, run_context, run_response)
+    # Per-turn context is omitted from storage. Read it under the continuation's authority.
+    message_context = None
+    if (
+        run_response is not None
+        and run_response.last_checkpoint_at_message_index is not None
+        and run_context is not None
+        and run_context._checkpoint_owner
+        and team._message_context is not None
+    ):
+        message_context = team._message_context.read(run_context, session)
+    run_messages = _build_continue_run_messages(
+        team, input, session, add_history_to_context, run_context, run_response, message_context
+    )
     if team.media_storage is not None:
         from agno.utils.media_offload import refresh_messages_media
 
@@ -5589,7 +5660,19 @@ async def _aget_continue_run_messages(
     run_response: Optional[TeamRunOutput] = None,
 ) -> RunMessages:
     """Async variant of :func:`_get_continue_run_messages`."""
-    run_messages = _build_continue_run_messages(team, input, session, add_history_to_context, run_context, run_response)
+    # Per-turn context is omitted from storage. Read it under the continuation's authority.
+    message_context = None
+    if (
+        run_response is not None
+        and run_response.last_checkpoint_at_message_index is not None
+        and run_context is not None
+        and run_context._checkpoint_owner
+        and team._message_context is not None
+    ):
+        message_context = await team._message_context.aread(run_context, session)
+    run_messages = _build_continue_run_messages(
+        team, input, session, add_history_to_context, run_context, run_response, message_context
+    )
     if team.media_storage is not None:
         from agno.utils.media_offload import arefresh_messages_media
 
@@ -7866,6 +7949,44 @@ def _prepare_continue_run(
     if input:
         _maybe_append_input_message_team(run_response, input, team)
 
+    if _resumes_task_checkpoint(team, run_response, requirements, _did_snapshot_dispatch):
+        messages = _get_continue_run_messages(
+            team, run_response.messages or [], team_session, team.add_history_to_context, run_context, run_response
+        )
+        run_response.content = None
+        run_response.metrics = run_response.metrics or RunMetrics()
+        run_response.metrics.resume_timer(run_response.created_at)
+        if claim:
+            claim.started = True
+        response_format = get_response_format(team, run_context=run_context) if team.parser_model is None else None
+        if opts.stream:
+            return _run_tasks_stream(
+                team,
+                session=team_session,
+                stream_events=bool(opts.stream_events),
+                yield_run_output=bool(opts.yield_run_output),
+                run_response=run_response,
+                run_context=run_context,
+                user_id=user_id,
+                resume_messages=messages,
+                debug_mode=debug_mode,
+                background_tasks=background_tasks,
+                response_format=response_format,
+                **kwargs,
+            )
+        return _run_tasks(
+            team,
+            session=team_session,
+            run_response=run_response,
+            run_context=run_context,
+            user_id=user_id,
+            resume_messages=messages,
+            debug_mode=debug_mode,
+            background_tasks=background_tasks,
+            response_format=response_format,
+            **kwargs,
+        )
+
     # A freshly-forked run has no PAUSED requirements contract — skip the
     # HITL machinery and route straight to the model loop. Member-level
     # tool resolution for HITL is a property of the SOURCE run; the fork
@@ -9799,6 +9920,34 @@ async def _acontinue_run(
                     _maybe_append_input_message_team(run_response, input, team)
                 # --- End snapshot dispatch ---
 
+                if _resumes_task_checkpoint(team, run_response, requirements, _did_snapshot_dispatch):
+                    messages = await _aget_continue_run_messages(
+                        team,
+                        run_response.messages or [],
+                        team_session,
+                        team.add_history_to_context,
+                        run_context,
+                        run_response,
+                    )
+                    run_response.content = None
+                    run_response.metrics = run_response.metrics or RunMetrics()
+                    run_response.metrics.resume_timer(run_response.created_at)
+                    if claim:
+                        claim.started = True
+                    return await _arun_tasks(
+                        team,
+                        team_session=team_session,
+                        session_id=session_id,
+                        run_response=run_response,
+                        run_context=run_context,
+                        user_id=user_id,
+                        resume_messages=messages,
+                        debug_mode=debug_mode,
+                        background_tasks=background_tasks,
+                        response_format=response_format,
+                        **kwargs,
+                    )
+
                 # A freshly-forked run has no PAUSED requirements contract;
                 # skip the HITL machinery entirely. The fork is a fresh
                 # attempt seeded from the snapshot — no tools/approvals to
@@ -10311,6 +10460,38 @@ async def _acontinue_run_stream(
                 if input:
                     _maybe_append_input_message_team(run_response, input, team)
                 # --- End snapshot dispatch ---
+
+                if _resumes_task_checkpoint(team, run_response, requirements, _did_snapshot_dispatch):
+                    messages = await _aget_continue_run_messages(
+                        team,
+                        run_response.messages or [],
+                        team_session,
+                        team.add_history_to_context,
+                        run_context,
+                        run_response,
+                    )
+                    run_response.content = None
+                    run_response.metrics = run_response.metrics or RunMetrics()
+                    run_response.metrics.resume_timer(run_response.created_at)
+                    if claim:
+                        claim.started = True
+                    async for event in _arun_tasks_stream(
+                        team,
+                        stream_events=stream_events,
+                        yield_run_output=yield_run_output,
+                        team_session=team_session,
+                        session_id=session_id,
+                        run_response=run_response,
+                        run_context=run_context,
+                        user_id=user_id,
+                        resume_messages=messages,
+                        debug_mode=debug_mode,
+                        background_tasks=background_tasks,
+                        response_format=response_format,
+                        **kwargs,
+                    ):
+                        yield event
+                    return
 
                 # A freshly-forked run has no PAUSED requirements contract;
                 # skip the HITL machinery entirely. The fork is a fresh

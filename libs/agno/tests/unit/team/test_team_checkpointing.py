@@ -921,3 +921,70 @@ class TestTeamRunningResumeCallsModel:
         team_run.continue_run_dispatch(team=team, run_id="run-crashed", session_id="sess-1", stream=False)
 
         assert captured.get("called"), "RUNNING resume skipped the model-call path (_continue_run)"
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync stream", "async stream"])
+@pytest.mark.parametrize("planned", [False, True], ids=["startup", "after-task-creation"])
+def test_resuming_task_checkpoint_completes_planned_work(tmp_path, mode, planned):
+    import asyncio
+    import json
+    import re
+
+    from agno.db.sqlite import SqliteDb
+    from agno.metrics import MessageMetrics
+    from agno.models.response import ModelResponse
+    from agno.team.task import load_task_list
+    from tests.unit.os.test_super_agent_interrupted_turn import Killed, KilledAfter, turn
+    from tests.unit.os.test_super_agent_linked_work import Scripted
+
+    class PlanThenFinish(Scripted):
+        def invoke(self, messages, tools=None, **kwargs):
+            response = super().invoke(messages, tools=tools, **kwargs)
+            results = [message.content for message in messages if message.role == "tool"]
+            reminder = any(
+                message.role == "user" and "<current_task_state>" in str(message.content) for message in messages
+            )
+            if reminder and len(results) == 1:
+                task_id = re.search(r"\[([0-9a-f]+)\]", results[0]).group(1)
+                return ModelResponse(
+                    role="assistant",
+                    tool_calls=[
+                        {
+                            "id": "finish-task",
+                            "type": "function",
+                            "function": {
+                                "name": "update_task_status",
+                                "arguments": json.dumps({"task_id": task_id, "status": "completed"}),
+                            },
+                        }
+                    ],
+                    response_usage=MessageMetrics(),
+                )
+            return response
+
+    db = SqliteDb(db_file=str(tmp_path / "tasks.db"))
+    create = [("create_task", {"title": "Check invoices"})]
+    team = Team(members=[], db=db, model=KilledAfter(create if planned else []), mode="tasks", checkpoint="tool-batch")
+    try:
+        with pytest.raises(Killed):
+            turn(team, "Check invoices", mode, run_id="interrupted")
+        team.model = PlanThenFinish(create)
+        options = dict(session_id="chat", user_id="alice", run_id="interrupted")
+        if mode == "sync":
+            team.continue_run(**options)
+        elif mode == "async":
+            asyncio.run(team.acontinue_run(**options))
+        elif mode == "sync stream":
+            list(team.continue_run(stream=True, **options))
+        else:
+
+            async def consume():
+                async for _ in team.acontinue_run(stream=True, **options):
+                    pass
+
+            asyncio.run(consume())
+        assert db.get_run("interrupted").status == RunStatus.completed
+        (task,) = load_task_list(team.get_session_state(session_id="chat")).tasks
+        assert task.title == "Check invoices" and task.status.value == "completed"
+    finally:
+        db.close()
