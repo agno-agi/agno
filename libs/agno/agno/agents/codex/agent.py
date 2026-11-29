@@ -287,6 +287,7 @@ class CodexAgent(BaseExternalAgent):
 
     _supports_output_schema: ClassVar[bool] = True
     _sdk_name: ClassVar[str] = "codex"
+    _compacts_own_conversation: ClassVar[bool] = True
     _sandbox_runtime: ClassVar[Optional[str]] = "codex"
     _storable: ClassVar[bool] = True
     _unstorable_fields: ClassVar[Dict[str, str]] = {

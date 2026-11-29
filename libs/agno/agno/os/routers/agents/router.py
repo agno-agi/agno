@@ -122,6 +122,26 @@ def _require_capability(agent: Any, method: str, feature: str) -> None:
         raise HTTPException(status_code=501, detail=f"This agent does not support {feature}")
 
 
+def _compaction_not_supported(agent: Any) -> Dict[str, Any]:
+    """The compact route's answer for an agent that is not an Agent.
+
+    Compaction is built for Agent. A coding agent (Claude Code, Codex) keeps the conversation the
+    model sees in its own session and shortens it itself. The other external agents and a remote
+    agent have no compaction to call from this route.
+    """
+    from agno.compaction.types import CompactionResult, CompactionStatus
+
+    name = getattr(agent, "name", None) or getattr(agent, "id", None) or "This agent"
+    if getattr(agent, "_compacts_own_conversation", False):
+        message = (
+            f"{name} keeps its conversation in its own session and compacts it itself, "
+            "so there is nothing to compact from AgentOS."
+        )
+    else:
+        message = f"{name} cannot be compacted from AgentOS."
+    return CompactionResult(status=CompactionStatus.NOT_SUPPORTED, message=message).to_dict()
+
+
 async def agent_response_streamer(
     agent: Union[Agent, RemoteAgent, AgentProtocol],
     message: str,
@@ -1992,6 +2012,9 @@ def get_agent_router(
             "safe cut point\n"
             "- ``no_history`` - the session exists but has no stored history yet\n"
             "- ``not_enabled`` - compaction is not configured on this agent\n"
+            "- ``not_supported`` - this agent cannot be compacted from AgentOS: a coding agent such "
+            "as Claude Code or Codex (it compacts its own conversation), another external agent, or "
+            "a remote agent\n"
             "- ``summary_failed`` - the summarizer returned nothing"
         ),
         responses={
@@ -2077,12 +2100,17 @@ def get_agent_router(
             component_id=agent_id,
             session_id=session_id,
         )
+        # Only an Agent can be compacted from this route. Any other agent gets an answer in the
+        # route's usual shape, so the caller shows a reason, not an error.
+        if not isinstance(agent, Agent):
+            return _compaction_not_supported(agent)
+
         # A missing session is a 404, as on the other session routes. no_history is kept for a
         # session that exists but has nothing to fold yet.
-        if await agent.aget_session(session_id=session_id, user_id=effective_user_id) is None:  # type: ignore[union-attr]
+        if await agent.aget_session(session_id=session_id, user_id=effective_user_id) is None:
             raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
 
-        result = await agent.acompact(session_id=session_id, user_id=effective_user_id)  # type: ignore[union-attr]
+        result = await agent.acompact(session_id=session_id, user_id=effective_user_id)
         return result.to_dict()
 
     @router.get(

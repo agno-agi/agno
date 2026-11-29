@@ -8,10 +8,15 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agno.agent import Agent
+from agno.agents.claude import ClaudeAgent
+from agno.agents.codex import CodexAgent
+from agno.agents.langgraph import LangGraphAgent
 from agno.compaction import Compaction
+from agno.db.postgres import PostgresDb
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
 from agno.os.routers.agents.router import get_agent_router
+from agno.sandbox.docker import DockerSandbox
 from agno.session import AgentSession
 
 
@@ -96,3 +101,106 @@ def test_response_shape_is_stable(client: TestClient):
     body = client.post("/agents/a1/sessions/s1/compact").json()
 
     assert set(body) == {"status", "message", "compacted", "record", "metrics"}
+
+
+def _coding_agent_client(agent) -> TestClient:
+    if isinstance(agent.db, SqliteDb):
+        agent.db.upsert_session(AgentSession(session_id="s1", agent_id=agent.id, runs=[]))
+    app = FastAPI()
+    app.include_router(get_agent_router(AgentOS(agents=[agent], telemetry=False)))
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def _db() -> SqliteDb:
+    return SqliteDb(db_file=str(Path(tempfile.mkdtemp()) / "compaction.db"))
+
+
+def _sandboxed() -> dict:
+    """What a sandboxed agent is built with. It requires Postgres; nothing is listening at this address,
+    and the route must answer without reading the conversation, which lives in the sandbox."""
+    return {
+        "db": PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:1/ai"),
+        "sandbox": DockerSandbox("agno-sandbox:agent", network="isolated"),
+    }
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: ClaudeAgent(id="claude-1", name="Claude 1", db=_db()),
+        lambda: ClaudeAgent(id="claude-1", name="Claude 1", **_sandboxed()),
+        lambda: CodexAgent(id="codex-1", name="Codex 1", db=_db()),
+        lambda: CodexAgent(id="codex-1", name="Codex 1", **_sandboxed()),
+    ],
+    ids=["claude", "claude-sandboxed", "codex", "codex-sandboxed"],
+)
+def test_a_coding_agent_says_why_it_cannot_be_compacted(build):
+    """A coding agent keeps its conversation in its own session, so the route answers with a reason
+    in its usual shape. It must not fail, and must not touch the agent's own conversation."""
+    agent = build()
+
+    response = _coding_agent_client(agent).post(f"/agents/{agent.id}/sessions/s1/compact")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"status", "message", "compacted", "record", "metrics"}
+    assert body["status"] == "not_supported"
+    assert body["compacted"] is False
+    assert body["record"] is None
+    assert body["message"] == (
+        f"{agent.name} keeps its conversation in its own session and compacts it itself, "
+        "so there is nothing to compact from AgentOS."
+    )
+
+
+def test_another_external_agent_is_told_it_cannot_be_compacted():
+    """A LangGraph agent replays the history Agno stores, so the answer must not say its
+    conversation is kept somewhere else. It says only that AgentOS cannot compact it."""
+    agent = LangGraphAgent(id="graph-1", name="Graph 1", graph=object(), db=_db())
+
+    response = _coding_agent_client(agent).post("/agents/graph-1/sessions/s1/compact")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "not_supported"
+    assert body["compacted"] is False
+    assert body["message"] == "Graph 1 cannot be compacted from AgentOS."
+
+
+def test_a_codex_agent_is_not_compacted_by_the_route(monkeypatch):
+    """The route reports not_supported, so it must not also compact the Codex conversation behind it."""
+    called = []
+
+    async def record(self, *args, **kwargs):
+        called.append(args)
+        return True
+
+    monkeypatch.setattr(CodexAgent, "acompact", record)
+    agent = CodexAgent(id="codex-1", name="Codex 1", db=_db())
+
+    assert _coding_agent_client(agent).post("/agents/codex-1/sessions/s1/compact").status_code == 200
+    assert called == []
+
+
+def test_an_agent_is_still_compacted_by_its_own_compact(monkeypatch):
+    """An ordinary Agent's compact is what the route returns, unchanged."""
+    from agno.compaction import CompactionResult, CompactionStatus
+
+    seen = {}
+
+    async def compacted(self, session_id=None, user_id=None):
+        seen["session_id"] = session_id
+        return CompactionResult(status=CompactionStatus.COMPACTED, message="Compacted 18 messages.")
+
+    monkeypatch.setattr(Agent, "acompact", compacted)
+
+    body = _client().post("/agents/a1/sessions/s1/compact").json()
+
+    assert seen == {"session_id": "s1"}
+    assert body == {
+        "status": "compacted",
+        "message": "Compacted 18 messages.",
+        "compacted": True,
+        "record": None,
+        "metrics": None,
+    }
