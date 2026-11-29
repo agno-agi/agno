@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from threading import Lock
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 from weakref import ReferenceType, ref
@@ -129,19 +130,36 @@ def _git_layout(checkout: Path, workspace: Path) -> Optional[Tuple[Path, Path]]:
     return (gitdir, shared) if shared.is_relative_to(root) and shared.is_dir() else None
 
 
-# The most of one of git's logs that is read, and the most commits of a history that are looked through.
+# The most of one of git's logs that is read, the most logs of one clone, and the most commits of a history
+# that are looked through.
 _LOG_BYTES = 4 * 1024 * 1024
+_LOGS_READ = 200
 _HISTORY_READ = 5000
 # The tree git knows as empty, in every repository.
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-# What git writes in its log when a commit is made in this clone, and not taken from somewhere else.
-_COMMITS = ("commit", "cherry-pick", "revert", "am")
-_COMMIT_STEPS = ("(pick)", "(continue)", "(squash)", "(fixup)", "(reword)", "(edit)", "(amend)", "Merge made by")
+# What git names an action in its log when it makes a commit in this clone, and does not take one from
+# somewhere else. A rebase and a pull name each step in brackets at the end of the action.
+_COMMIT_ACTIONS = ("commit", "cherry-pick", "revert", "am")
+_COMMIT_STEPS = ("(pick)", "(continue)", "(squash)", "(fixup)", "(reword)", "(edit)", "(merge)", "(amend)")
 
 
-def _log_records(log: Path, inside: Path) -> List[Tuple[str, bool]]:
-    """Each record of one of git's logs, oldest first: the commit it moved to, and whether that commit was made here."""
-    records: List[Tuple[str, bool]] = []
+def _makes_a_commit(action: str, detail: str) -> bool:
+    """Whether a log record is of a commit made here. Only git's own action name is read, never a branch
+    name or a commit message, which follow it."""
+    words = action.split()
+    if not words:
+        return False
+    if words[0] in _COMMIT_ACTIONS:
+        return True
+    if words[0] in ("rebase", "pull") and words[-1] in _COMMIT_STEPS:
+        return True
+    return words[0] in ("merge", "pull") and detail.startswith("Merge made by")
+
+
+def _log_records(log: Path, inside: Path) -> List[Tuple[str, str, str, str]]:
+    """Each record of one of git's logs, oldest first: the commit before, the commit after, git's name for
+    the action and what it says after it."""
+    records: List[Tuple[str, str, str, str]] = []
     try:
         if not log.resolve().is_relative_to(inside.resolve()):
             return records
@@ -152,10 +170,10 @@ def _log_records(log: Path, inside: Path) -> List[Tuple[str, bool]]:
     for line in lines:
         moved, _, message = line.partition("\t")
         fields = moved.split()
-        if len(fields) < 2 or len(fields[1]) != 40 or any(c not in "0123456789abcdef" for c in fields[1]):
+        if len(fields) < 2 or not _is_commit_id(fields[1]):
             continue
-        made = message.startswith(_COMMITS) or any(step in message for step in _COMMIT_STEPS)
-        records.append((fields[1], made))
+        action, _, detail = message.partition(":")
+        records.append((fields[0], fields[1], action.strip(), detail.strip()))
     return records
 
 
@@ -191,30 +209,80 @@ def _head_commit(gitdir: Path, shared: Path) -> Optional[str]:
     return None
 
 
-def _started_from(gitdir: Path, shared: Path) -> Tuple[Optional[str], Optional[str], Set[str]]:
-    """The branch a saved clone is on, the commit it is at, and the commits the agent made in it.
+@dataclass
+class _History:
+    """What git's own logs say of a saved clone."""
+
+    # The branch it is on, and the commit it is at.
+    branch: Optional[str] = None
+    head: Optional[str] = None
+    # The commits the agent made in it.
+    made_here: Set[str] = field(default_factory=set)
+    # Each commit made by amending another, with the commit as it was before.
+    amended: Dict[str, str] = field(default_factory=dict)
+    # Each finished rebase of the branch it is on: where the branch was before, and what it was moved onto.
+    rebases: List[Tuple[str, str]] = field(default_factory=list)
+
+    def before_amends(self, commit: str) -> str:
+        """The commit as it was before the agent amended it, however many times."""
+        seen = {commit}
+        while commit in self.amended and self.amended[commit] not in seen:
+            commit = self.amended[commit]
+            seen.add(commit)
+        return commit
+
+
+def _started_from(gitdir: Path, shared: Path) -> _History:
+    """The branch a saved clone is on, the commit it is at, and what the agent did in it.
 
     git keeps a log of every commit a branch and a clone moved to, with how: cloned, checked out, pulled,
-    or committed here. The commits made here are read from those logs, of this clone and of every worktree
-    it has. What the agent changed is compared with the nearest commit in its history that is not one of
-    them: after a rebase or a merge that is the upstream commit the work now sits on, and on a pull
-    request's branch it is the pull request's own last commit.
+    or committed here. The commits made here are read from those logs: of this clone, of every branch
+    and of every worktree it has, so a commit made in a worktree that is since removed is still known by
+    its branch. What the agent changed is compared with the nearest commit in its history that is not
+    one of them: after a rebase or a merge that is the upstream commit the work now sits on, and on a
+    pull request's branch it is the pull request's own last commit.
     """
+    found = _History()
     try:
         head = (gitdir / "HEAD").read_text(errors="replace").strip()
     except OSError:
-        return None, None, set()
-    branch = head[len("ref: refs/heads/") :] if head.startswith("ref: refs/heads/") else None
-    logs = [_log_records(shared / "logs" / "refs" / "heads" / branch, shared)] if branch else []
-    logs.append(_log_records(gitdir / "logs" / "HEAD", gitdir))
-    logs.append(_log_records(shared / "logs" / "HEAD", shared))
-    try:
-        worktrees = sorted((shared / "worktrees").iterdir())[:_REPOSITORIES_READ]
-    except OSError:
-        worktrees = []
-    logs.extend(_log_records(worktree / "logs" / "HEAD", shared) for worktree in worktrees)
-    made_here = {commit for log in logs for commit, made in log if made}
-    return branch, _head_commit(gitdir, shared), made_here
+        return found
+    found.branch = head[len("ref: refs/heads/") :] if head.startswith("ref: refs/heads/") else None
+    found.head = _head_commit(gitdir, shared)
+    own = _log_records(gitdir / "logs" / "HEAD", gitdir)
+    logs = [own, _log_records(shared / "logs" / "HEAD", shared)]
+    others: List[Path] = []
+    # Each is read when it is there: a clone with no worktree has no folder of them.
+    for listed in (
+        lambda: [path for path in sorted((shared / "logs" / "refs" / "heads").rglob("*")) if path.is_file()],
+        lambda: [path / "logs" / "HEAD" for path in sorted((shared / "worktrees").iterdir())],
+    ):
+        try:
+            others += listed()
+        except OSError:
+            continue
+    logs.extend(_log_records(path, shared) for path in others[:_LOGS_READ])
+    for log in logs:
+        for before, after, action, detail in log:
+            if _makes_a_commit(action, detail):
+                found.made_here.add(after)
+                if action == "commit (amend)" and _is_commit_id(before):
+                    found.amended[after] = before
+    # A rebase starts by moving to the commit it rebases onto, and ends by naming the branch it returns to.
+    started: Optional[Tuple[str, str]] = None
+    for before, after, action, detail in own:
+        words = action.split()
+        if not words or words[0] not in ("rebase", "pull"):
+            continue
+        if words[-1] == "(start)" and _is_commit_id(before):
+            started = (before, after)
+        elif words[-1] == "(abort)":
+            started = None
+        elif words[-1] == "(finish)" and started is not None:
+            if found.branch is None or detail.endswith("refs/heads/" + found.branch):
+                found.rebases.append(started)
+            started = None
+    return found
 
 
 def _saved_repositories(workspace: Path) -> List[Path]:
@@ -323,9 +391,9 @@ def _workspace_changes(
                 url = ""
             if url:
                 entry["repository"] = without_credentials(url)
-            branch, head, made_here = _started_from(gitdir, shared)
-            if branch:
-                entry["branch"] = branch
+            history = _started_from(gitdir, shared)
+            if history.branch:
+                entry["branch"] = history.branch
             pinned: Optional[str] = None
             if name == "repository" and recorded is not None:
                 pinned = recorded["commit"]
@@ -350,7 +418,14 @@ def _workspace_changes(
                 # the commits before.
                 shallow = shared / "shallow"
                 if shallow.is_file() and not shallow.is_symlink():
-                    shutil.copyfile(shallow, compared / "shallow")
+                    ends = set(shallow.read_text(errors="replace").split())
+                    # A commit amended from one of these stops in the same place.
+                    grown = True
+                    while grown:
+                        more = {new for new, old in history.amended.items() if old in ends} - ends
+                        grown = bool(more)
+                        ends |= more
+                    (compared / "shallow").write_text("".join(f"{end}\n" for end in sorted(ends) if _is_commit_id(end)))
                 commit: Optional[str] = pinned
                 if pinned is not None:
                     try:
@@ -359,10 +434,31 @@ def _workspace_changes(
                         raise _Unreadable(
                             f"The saved files do not hold commit {pinned[:12]}, the one this clone started from."
                         )
-                elif head is not None:
+                elif history.head is not None:
                     # The nearest commit in the history of where the clone is now that the agent did not make.
-                    history = git("rev-list", f"--max-count={_HISTORY_READ}", head).split()
-                    commit = next((candidate for candidate in history if candidate not in made_here), None)
+                    # A commit the agent amended is compared with that commit as it was before.
+                    try:
+                        walked = git("rev-list", f"--max-count={_HISTORY_READ}", history.head).split()
+                    except _Unreadable:
+                        walked = [history.head]
+                    for candidate in walked:
+                        original = history.before_amends(candidate)
+                        if original not in history.made_here:
+                            try:
+                                git("cat-file", "-e", original + "^{commit}")
+                            except _Unreadable:
+                                continue
+                            commit = original
+                            break
+                    # A rebase of commits the agent did not make leaves no commit to compare them with.
+                    for tip, onto in history.rebases:
+                        try:
+                            replayed = git("rev-list", f"--max-count={_HISTORY_READ}", tip, "^" + onto).split()
+                        except _Unreadable:
+                            continue
+                        if any(moved not in history.made_here for moved in replayed):
+                            entry["rebased_others"] = True
+                            break
                 # With every commit made here, or none yet, the agent's work is the whole repository.
                 base = commit or _EMPTY_TREE
                 # The new repository's index starts as a copy of the saved clone's, so git tracks here what it
@@ -1199,6 +1295,12 @@ class BackgroundRunTools(StudioRunnerTools):
             notes.append(
                 f"Run {run_id} is not the first run of this session: the diff is everything changed in the "
                 f"session since base_commit, not only what run {run_id} changed."
+            )
+        if files and selected.get("rebased_others"):
+            notes.append(
+                "The agent rebased this branch, and some of the commits it moved were not its own. Their changes "
+                "are in this diff too: it is everything on the branch since base_commit, not only what the agent "
+                "wrote."
             )
         if files and path and not length:
             notes.append(f"{path} is not among the changed files.")

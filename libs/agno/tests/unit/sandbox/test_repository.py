@@ -658,22 +658,83 @@ def test_a_repository_that_is_not_there_is_still_said_as_private_or_missing(tmp_
         assert state["repositories"][0]["error"] == "it is private or missing, or the sandbox's token does not reach it"
 
 
-def test_a_retry_without_the_token_does_not_replace_the_first_reason(tmp_path, monkeypatch, local_repository):
+def clone_answers(monkeypatch, with_token, without_token):
+    """Make git clone fail with these words: with the token, then on the try without it. None lets it clone."""
+    real = repository.subprocess.run
+    clones = []
+
+    def answered(args, **kwargs):
+        if "clone" not in args:
+            return real(args, **kwargs)
+        signed_in = int(kwargs["env"]["GIT_CONFIG_COUNT"]) == 4
+        clones.append("with the token" if signed_in else "without it")
+        said = with_token if signed_in else without_token
+        return real(args, **kwargs) if said is None else subprocess.CompletedProcess(args, 128, "", said)
+
+    monkeypatch.setattr(repository.subprocess, "run", answered)
+    return clones
+
+
+BRANCH = "fatal: Remote branch main not found in upstream origin"
+SIGN_IN = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+REJECTED = "fatal: Authentication failed for 'https://github.com/example/application/'"
+FORBIDDEN = "fatal: unable to access 'https://github.com/example/application/': The requested URL returned error: 403"
+PRIVATE = "it is private or missing, or the sandbox's token does not reach it"
+
+
+@pytest.mark.parametrize(
+    "with_token, without_token, reason",
+    [
+        # A private repository and a wrong branch: without the token git only asks for a sign-in.
+        (BRANCH, SIGN_IN, BRANCH),
+        # A public repository and a wrong branch: the same answer both times.
+        (BRANCH, BRANCH, BRANCH),
+        # A rejected token and a wrong branch: the try without the token says what is really wrong.
+        (REJECTED, BRANCH, BRANCH),
+        # A rejected token and a private repository.
+        (REJECTED, SIGN_IN, PRIVATE),
+        # A token an organisation does not allow, on a private repository: git's own words are kept.
+        (FORBIDDEN, SIGN_IN, FORBIDDEN),
+    ],
+)
+def test_the_reason_kept_is_the_true_one(tmp_path, monkeypatch, local_repository, with_token, without_token, reason):
+    monkeypatch.setenv("GH_TOKEN", "a-token")
+    clones = clone_answers(monkeypatch, with_token, without_token)
+    state = repository._prepare([SPEC], tmp_path / "workspace", tmp_path / "runtime/native")
+    assert clones == ["with the token", "without it"]
+    assert state["repositories"][0]["error"] == reason
+
+
+@pytest.mark.parametrize("with_token", [REJECTED, FORBIDDEN, "fatal: unable to access: Could not resolve host"])
+def test_a_public_repository_is_cloned_without_the_token_when_the_token_fails(
+    tmp_path, monkeypatch, local_repository, with_token
+):
+    monkeypatch.setenv("GH_TOKEN", "a-token")
+    clones = clone_answers(monkeypatch, with_token, None)
+    state = repository._prepare([SPEC], tmp_path / "workspace", tmp_path / "runtime/native")
+    assert clones == ["with the token", "without it"] and state["repositories"][0]["commit"]
+
+
+def test_git_that_ran_out_of_time_is_not_tried_again(tmp_path, monkeypatch, local_repository):
     monkeypatch.setenv("GH_TOKEN", "a-token")
     real = repository.subprocess.run
     clones = []
 
-    def refused(args, **kwargs):
+    def slow(args, **kwargs):
         if "clone" in args:
-            clones.append(int(kwargs["env"]["GIT_CONFIG_COUNT"]))
-            return subprocess.CompletedProcess(args, 128, "", "fatal: Remote branch main not found in upstream origin")
+            clones.append(args)
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
         return real(args, **kwargs)
 
-    monkeypatch.setattr(repository.subprocess, "run", refused)
+    monkeypatch.setattr(repository.subprocess, "run", slow)
     state = repository._prepare([SPEC], tmp_path / "workspace", tmp_path / "runtime/native")
-    # Not a sign-in failure, so it is not tried again without the token, and the reason is git's own.
-    assert clones == [4]
-    assert state["repositories"][0]["error"] == "fatal: Remote branch main not found in upstream origin"
+    assert len(clones) == 1 and "was stopped" in state["repositories"][0]["error"]
+
+
+def test_git_is_asked_in_one_language(monkeypatch):
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    monkeypatch.setenv("LANG", "de_DE.UTF-8")
+    assert repository._git_environment(None)["LC_ALL"] == "C"
 
 
 def test_a_storing_git_helper_cannot_put_the_token_in_a_checkpoint(tmp_path, monkeypatch):

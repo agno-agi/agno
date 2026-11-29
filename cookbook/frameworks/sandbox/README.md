@@ -149,8 +149,9 @@ helper that reads it from the environment each time git asks, so it is written n
 either. With more than one token set, the clone step takes `GITHUB_READ_TOKEN` first, and
 the agent's own git takes `GH_TOKEN` first, since it also pushes: a write token that
 reaches fewer repositories than the read token cannot fetch in a repository only the read
-token reaches. The files a storing git credential helper writes (`.git-credentials`) are
-left out of every checkpoint. Model and tools running inside the sandbox can read its environment: give the
+token reaches. The two files git's storing credential helper writes by default
+(`.git-credentials` and `.config/git/credentials` in the harness home) are left out of every
+checkpoint; a helper an image points at another file is the image's to keep out. Model and tools running inside the sandbox can read its environment: give the
 token only the repositories and rights you mean the agent to have.
 
 The completed run exposes three things at `run.metadata["sandbox"]`, alongside its

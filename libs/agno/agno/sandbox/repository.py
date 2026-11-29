@@ -169,7 +169,8 @@ def _git_environment(token: Optional[str]) -> Dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     for name in TOKEN_VARIABLES:
         env.pop(name, None)
-    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    # git's own wording decides what a failure is, so it speaks one language here.
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C")
     settings = [("http.followRedirects", "false"), ("credential.helper", ""), ("core.hooksPath", os.devnull)]
     if token:
         encoded = base64.b64encode(("x-access-token:" + token).encode()).decode()
@@ -226,15 +227,18 @@ def git_sign_in(home: Path) -> None:
 class _GitFailed(Exception):
     """One git command failed: the last line git said, or why it could not run."""
 
-    # Whether GitHub refused the sign-in itself, which another sign-in, or none, may get past.
+    # Whether GitHub refused the sign-in itself, and whether git ran out of its time.
     sign_in = False
+    timed_out = False
 
 
 def _git(cwd: Path, env: Dict[str, str], *args: str, seconds: int = _GIT_SECONDS) -> str:
     try:
         result = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=seconds)
     except subprocess.TimeoutExpired:
-        raise _GitFailed(f"git took over {seconds} seconds and was stopped") from None
+        late = _GitFailed(f"git took over {seconds} seconds and was stopped")
+        late.timed_out = True
+        raise late from None
     except OSError as error:
         raise _GitFailed(f"git could not run: {type(error).__name__}") from None
     if result.returncode:
@@ -289,14 +293,16 @@ def _clone(
     try:
         return attempt(_git_environment(token))
     except _GitFailed as first:
-        # A token that GitHub rejects also fails a public repository, which needs none. Any other
-        # failure, such as a branch that does not exist, is the same without the token.
-        if not token or not first.sign_in:
+        # A token that GitHub rejects, or that an organisation does not allow, also fails a public
+        # repository, which needs none. So any failure but running out of time is tried once without it.
+        if not token or first.timed_out:
             raise
         try:
             return attempt(_git_environment(None))
-        except _GitFailed:
-            raise first from None
+        except _GitFailed as second:
+            # Without the token git says what is really wrong, such as a branch that does not exist. When
+            # it only asks for a sign-in, the repository is private and the first answer is the reason.
+            raise (first if second.sign_in else second) from None
 
 
 def _legacy(workspace: Path, native: Path) -> Optional[Dict[str, Any]]:
