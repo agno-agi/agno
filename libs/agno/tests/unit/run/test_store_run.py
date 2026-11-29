@@ -24,6 +24,7 @@ from agno.models.response import ModelResponse
 from agno.offload import ResultStore
 from agno.run.agent import RunContentEvent, RunOutputEvent
 from agno.run.base import RunContext, RunStatus
+from agno.run.workflow import WorkflowRunOutput
 from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
 from agno.session.workflow import WorkflowSession
@@ -753,6 +754,53 @@ class TestWorkflow:
         assert done.status == RunStatus.completed
         assert db.get_session(session_id="fresh", session_type=SessionType.WORKFLOW) is None
         assert _runs(db, "fresh") == 0
+
+    def _stateful_confirm_workflow(self, db: SqliteDb) -> Workflow:
+        def remember(step_input, run_context: RunContext) -> StepOutput:
+            run_context.session_state["flag"] = "set before the pause"
+            return StepOutput(content="remembered")
+
+        def recall(step_input, run_context: RunContext) -> StepOutput:
+            return StepOutput(content=run_context.session_state.get("flag", "lost"))
+
+        review = HumanReview(requires_confirmation=True)
+        steps = [Step(name="remember", executor=remember), Step(name="recall", executor=recall, human_review=review)]
+        return Workflow(id="w", name="W", steps=steps, db=db, session_state={})
+
+    def test_temporary_pause_keeps_its_session_state_for_the_continuation(self, db: SqliteDb):
+        workflow = self._stateful_confirm_workflow(db)
+        paused = workflow.run("private", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.active_step_requirements:
+            requirement.confirm()
+
+        done = workflow.continue_run(paused, store_run=False)
+
+        assert done.content == "set before the pause"
+        assert "transient_session" not in paused.to_dict()
+        assert db.get_session(session_id="s1", session_type=SessionType.WORKFLOW) is None
+
+    @pytest.mark.asyncio
+    async def test_temporary_pause_keeps_its_session_state_for_the_continuation_async(self, db: SqliteDb):
+        workflow = self._stateful_confirm_workflow(db)
+        paused = await workflow.arun("private", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.active_step_requirements:
+            requirement.confirm()
+
+        done = await workflow.acontinue_run(paused, store_run=False)
+
+        assert done.content == "set before the pause"
+        assert db.get_session(session_id="s1", session_type=SessionType.WORKFLOW) is None
+
+    def test_stored_pause_carries_no_private_session(self, db: SqliteDb):
+        workflow = self._stateful_confirm_workflow(db)
+
+        paused = workflow.run("stored", session_id="s1")
+
+        assert paused.is_paused
+        assert paused.transient_session is None
+        assert WorkflowRunOutput(run_id="r", transient_session=object()).to_dict().get("transient_session") is None
 
 
 @dataclass

@@ -1724,22 +1724,28 @@ class Workflow:
         self._cached_session_db = self.db
 
     def _session_for_continue(
-        self, session_id: str, user_id: Optional[str], store_run: Optional[bool]
+        self, run_response: WorkflowRunOutput, session_id: str, store_run: Optional[bool]
     ) -> Optional[WorkflowSession]:
-        """The paused run's stored session. A temporary continuation gets a private copy instead, created
-        fresh when the paused run was temporary too and so left no stored session behind."""
+        """The paused run's stored session. A temporary continuation instead resumes the private session a
+        temporary pause kept on the run, or a private copy of the stored session when there is none."""
         if store_run is not False:
             return self.get_session(session_id=session_id)
-        return self.read_or_create_session(session_id=session_id, user_id=user_id, store_run=False)
+        private = run_response.transient_session
+        if private is not None and private.session_id == session_id:
+            return private
+        return self.read_or_create_session(session_id=session_id, user_id=run_response.user_id, store_run=False)
 
     async def _asession_for_continue(
-        self, session_id: str, user_id: Optional[str], store_run: Optional[bool]
+        self, run_response: WorkflowRunOutput, session_id: str, store_run: Optional[bool]
     ) -> Optional[WorkflowSession]:
-        """The paused run's stored session. A temporary continuation gets a private copy instead, created
-        fresh when the paused run was temporary too and so left no stored session behind."""
+        """The paused run's stored session. A temporary continuation instead resumes the private session a
+        temporary pause kept on the run, or a private copy of the stored session when there is none."""
         if store_run is not False:
             return await self.aget_session(session_id=session_id)
-        return await self.aread_or_create_session(session_id=session_id, user_id=user_id, store_run=False)
+        private = run_response.transient_session
+        if private is not None and private.session_id == session_id:
+            return private
+        return await self.aread_or_create_session(session_id=session_id, user_id=run_response.user_id, store_run=False)
 
     def read_or_create_session(
         self,
@@ -2388,8 +2394,11 @@ class Workflow:
         """
         from agno.session._utils import resolve_run_index
 
-        # A temporary run (store_run=False) keeps its private session copy in memory only.
+        # A temporary run (store_run=False) keeps its private session copy in memory only; a paused
+        # one hands it to its continuation.
         if is_transient(session):
+            if run.status == RunStatus.paused:
+                run.transient_session = session
             return
 
         run_index = resolve_run_index(session, run)
@@ -2436,8 +2445,11 @@ class Workflow:
         """Async variant of ``_persist_session_and_run``."""
         from agno.session._utils import resolve_run_index
 
-        # A temporary run (store_run=False) keeps its private session copy in memory only.
+        # A temporary run (store_run=False) keeps its private session copy in memory only; a paused
+        # one hands it to its continuation.
         if is_transient(session):
+            if run.status == RunStatus.paused:
+                run.transient_session = session
             return
 
         run_index = resolve_run_index(session, run)
@@ -6847,7 +6859,7 @@ class Workflow:
                     )
                     session_id = run_response.session_id or self.session_id
                     if session_id:
-                        _session = self._session_for_continue(session_id, run_response.user_id, store_run)
+                        _session = self._session_for_continue(run_response, session_id, store_run)
                         if _session:
                             _session.upsert_run(run=run_response)
                             self._persist_session_and_run(session=_session, run=run_response)
@@ -6901,7 +6913,7 @@ class Workflow:
                 # Save and return
                 session_id = run_response.session_id or self.session_id
                 if session_id:
-                    session = self._session_for_continue(session_id, run_response.user_id, store_run)
+                    session = self._session_for_continue(run_response, session_id, store_run)
                     if session:
                         session.upsert_run(run=run_response)
                         self._persist_session_and_run(session=session, run=run_response)
@@ -6980,7 +6992,7 @@ class Workflow:
         stream_events = stream_events or self.stream_events
 
         # Load session
-        session = self._session_for_continue(session_id, run_response.user_id, store_run)
+        session = self._session_for_continue(run_response, session_id, store_run)
         if session is None:
             raise ValueError(f"Could not find session with id {session_id}")
 
@@ -8910,7 +8922,7 @@ class Workflow:
                     )
                     session_id = run_response.session_id or self.session_id
                     if session_id:
-                        _session = await self._asession_for_continue(session_id, run_response.user_id, store_run)
+                        _session = await self._asession_for_continue(run_response, session_id, store_run)
                         if _session:
                             _session.upsert_run(run=run_response)
                             await self._apersist_session_and_run(session=_session, run=run_response)
@@ -8962,7 +8974,7 @@ class Workflow:
                 # Save and return
                 session_id = run_response.session_id or self.session_id
                 if session_id:
-                    session = await self._asession_for_continue(session_id, run_response.user_id, store_run)
+                    session = await self._asession_for_continue(run_response, session_id, store_run)
                     if session:
                         session.upsert_run(run=run_response)
                         await self._apersist_session_and_run(session=session, run=run_response)
@@ -9041,7 +9053,7 @@ class Workflow:
         stream_events = stream_events or self.stream_events
 
         # Load session
-        session = await self._asession_for_continue(session_id, run_response.user_id, store_run)
+        session = await self._asession_for_continue(run_response, session_id, store_run)
         if session is None:
             raise ValueError(f"Could not find session with id {session_id}")
 
