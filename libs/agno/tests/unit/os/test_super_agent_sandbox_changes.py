@@ -285,8 +285,8 @@ def test_a_run_that_undid_an_earlier_runs_change_is_not_said_to_have_changed_not
     result = reader.read(run_context, mode, agent_id="engineer")
     assert result["run_id"] == "run-2" and result["changed_files"] == [] and result["diff"] == ""
     assert result["note"] == (
-        "No file differs from base_commit: the checkout now matches the commit this session's sandbox started "
-        "from, so anything an earlier run changed has been put back."
+        "No file differs from base_commit, the nearest commit in this repository's history that the agent did "
+        "not make itself."
     )
 
 
@@ -549,9 +549,11 @@ def test_refusals_are_one_sentence(reader, saved, mode):
     }
     assert reader.read(run_context, mode, agent_id="nobody")["error"].startswith("Agent not found: nobody")
     reader.rows.append(saved.row(saved.capture(), session=reader.session(run_context), commit="--output=/tmp/x"))
-    # A recorded value that is no commit never reaches git: the clone's own record of where it started is used.
+    # A recorded value that is no commit never reaches git: the clone's own history decides. Every commit in
+    # this one was made in place, so all of it is read as the agent's work.
     read = reader.read(run_context, mode, agent_id="engineer")
-    assert "error" not in read and read["base_commit"] == saved.commit
+    assert "error" not in read and read["base_commit"] is None
+    assert "Every commit in this repository was made in the sandbox" in read["read_from"]
 
 
 # ----------------------------------------------------------------- a Task
@@ -940,3 +942,141 @@ def test_a_remote_that_is_no_url_does_not_stop_the_read(reader, saved, mode):
     result = reader.read(run_context, mode, agent_id="engineer")
     assert "error" not in result and "+Changed." in result["diff"]
     assert result["repository"] == "github.com:acme/website.git"
+
+
+# ----------------------------------------------------------------- history moved onto newer upstream
+
+
+def upstream_moves(upstream):
+    """Someone else adds a commit upstream, on main."""
+    (upstream / "upstream.txt").write_text("someone else's change\n")
+    git(upstream, "add", "--all")
+    git(upstream, "commit", "--quiet", "-m", "upstream moves")
+    return git(upstream, "rev-parse", "HEAD")
+
+
+@modes
+@pytest.mark.parametrize("update", ["fetch and rebase", "pull --rebase", "merge"])
+def test_after_a_rebase_or_a_merge_only_the_agents_own_change_is_shown(reader, saved, mode, update):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, upstream = cloned(saved, "website")
+    git(target, "checkout", "--quiet", "-b", "fix")
+    (target / "mine.txt").write_text("the agent's change\n")
+    git(target, "add", "--all")
+    git(target, "commit", "--quiet", "-m", "mine")
+    newer = upstream_moves(upstream)
+    if update == "fetch and rebase":
+        git(target, "fetch", "--quiet", "origin")
+        git(target, "rebase", "--quiet", "origin/main")
+    elif update == "pull --rebase":
+        git(target, "pull", "--quiet", "--rebase", "origin", "main")
+    else:
+        git(target, "fetch", "--quiet", "origin")
+        git(target, "merge", "--quiet", "--no-edit", "origin/main")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    # The work now sits on the newer upstream commit, and that is what it is compared with.
+    assert result["base_commit"] == newer
+    assert [entry["path"] for entry in result["changed_files"]] == ["mine.txt"]
+    assert "upstream.txt" not in result["diff"] and "+the agent's change" in result["diff"]
+
+
+@modes
+def test_a_repository_the_agent_made_itself_is_all_its_work(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    made = saved.root / "live" / "workspace" / "new-project"
+    made.mkdir(parents=True)
+    (made / "README.md").write_text("# New project\n")
+    git(made, "init", "--quiet", "--initial-branch=main")
+    git(made, "add", "--all")
+    git(made, "commit", "--quiet", "-m", "first")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result, result
+    assert result["base_commit"] is None and [entry["path"] for entry in result["changed_files"]] == ["README.md"]
+    assert "+# New project" in result["diff"] and "note" not in result
+    assert "Every commit in this repository was made in the sandbox" in result["read_from"]
+
+
+@modes
+def test_a_repository_made_with_no_commit_yet_is_read_too(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    made = saved.root / "live" / "workspace" / "new-project"
+    made.mkdir(parents=True)
+    (made / "README.md").write_text("# New project\n")
+    git(made, "init", "--quiet", "--initial-branch=main")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result, result
+    assert "+# New project" in result["diff"]
+
+
+@modes
+def test_a_commit_made_in_another_worktree_and_merged_is_the_agents(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, _ = cloned(saved, "website")
+    base = git(target, "rev-parse", "HEAD")
+    side = target.parent / "website-side"
+    git(target, "worktree", "add", "--quiet", "-b", "side", str(side))
+    (side / "side.txt").write_text("made beside\n")
+    git(side, "add", "--all")
+    git(side, "commit", "--quiet", "-m", "side")
+    git(target, "merge", "--quiet", "side")
+    (side / ".git").write_text("gitdir: /workspace/website/.git/worktrees/website-side\n")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer", repository="website")
+    assert result["base_commit"] == base and "+made beside" in result["diff"]
+
+
+@modes
+def test_a_first_run_whose_files_were_not_saved_is_said_as_that(reader, saved, mode):
+    run_context = person()
+    row = saved.row(None, session=reader.session(run_context))
+    row["run_data"]["metadata"]["sandbox"].update(
+        workspace_rolled_back=True,
+        unsaved=(
+            "This turn's files were not saved: the sandbox's files are over the limit of 1 GiB that can be "
+            "saved. The next message in this conversation starts from a new sandbox: this was the "
+            "conversation's first turn. Anything already pushed or sent elsewhere is unaffected."
+        ),
+    )
+    reader.rows.append(row)
+    assert reader.read(run_context, mode, agent_id="engineer") == {
+        "error": "Engineer's latest run in this conversation completed, but its changes cannot be read. This "
+        "turn's files were not saved: the sandbox's files are over the limit of 1 GiB that can be saved."
+    }
+
+
+@modes
+def test_a_clone_one_commit_deep_is_read_like_any_other(reader, saved, mode):
+    """A ready repository holds one commit: its history stops there, and the reader must not look past it."""
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    upstream = saved.root / "upstream" / "website"
+    upstream.mkdir(parents=True)
+    git(upstream, "init", "--quiet", "--initial-branch=main")
+    for number in (1, 2, 3):
+        (upstream / "README.md").write_text(f"# website {number}\n")
+        git(upstream, "add", "--all")
+        git(upstream, "commit", "--quiet", "-m", f"upstream {number}")
+    target = saved.root / "live" / "workspace" / "website"
+    git(saved.root, "clone", "--quiet", "--depth=1", "file://" + str(upstream), str(target))
+    assert git(target, "rev-parse", "--is-shallow-repository") == "true"
+    base = git(target, "rev-parse", "HEAD")
+    git(target, "checkout", "--quiet", "-b", "fix")
+    (target / "mine.txt").write_text("the agent's change\n")
+    git(target, "add", "--all")
+    git(target, "commit", "--quiet", "-m", "mine")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result, result
+    assert result["base_commit"] == base and [entry["path"] for entry in result["changed_files"]] == ["mine.txt"]
