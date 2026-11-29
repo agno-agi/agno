@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from agno.media import Audio, File, Image, Video
 from agno.models.message import Message
-from agno.remote.base import BaseRemote, RemoteDb
+from agno.remote.base import BaseRemote, RemoteDb, check_temporary_run_over_a2a
 from agno.run.workflow import WorkflowRunOutput, WorkflowRunOutputEvent
 from agno.utils.agent import validate_input
 from agno.utils.remote import serialize_input
@@ -209,6 +209,7 @@ class RemoteWorkflow(BaseRemote):
 
         # A2A protocol path
         if self.a2a_client:
+            check_temporary_run_over_a2a(kwargs)
             return self._arun_a2a(  # type: ignore[return-value]
                 message=serialized_input,
                 stream=stream or False,

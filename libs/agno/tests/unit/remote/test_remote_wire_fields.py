@@ -147,3 +147,63 @@ async def test_remote_team_continue_does_not_send_background_tasks():
     await team.acontinue_run(run_id="r1", requirements=[], stream=False, background_tasks=object())
 
     assert "background_tasks" not in team.agentos_client.continue_team_run.call_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make, method", [(_remote_agent, "run_agent"), (_remote_team, "run_team")])
+async def test_temporary_run_context_is_forwarded_as_the_store_run_field(make, method):
+    remote = make()
+
+    await remote.arun("hi", stream=False, run_context=RunContext(run_id="r1", session_id="s1", store_run=False))
+
+    assert getattr(remote.agentos_client, method).call_args.kwargs["store_run"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make, method", [(_remote_agent, "run_agent"), (_remote_team, "run_team")])
+async def test_stored_run_context_sends_no_store_run_field(make, method):
+    remote = make()
+
+    await remote.arun("hi", stream=False, run_context=RunContext(run_id="r1", session_id="s1"))
+
+    assert "store_run" not in getattr(remote.agentos_client, method).call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_explicit_store_run_wins_over_the_run_context():
+    remote = _remote_agent()
+
+    await remote.arun("hi", stream=False, run_context=RunContext(run_id="r1", session_id="s1"), store_run=False)
+
+    assert remote.agentos_client.run_agent.call_args.kwargs["store_run"] is False
+
+
+@pytest.mark.asyncio
+async def test_store_run_false_reaches_the_run_route_as_a_temporary_run():
+    from typing import Optional
+
+    from fastapi import Form
+
+    from agno.os.utils import is_temporary_run
+
+    app = FastAPI()
+
+    @app.post("/runs")
+    async def runs(store_run: Optional[str] = Form(None)):
+        return {"temporary": is_temporary_run(store_run)}
+
+    form = await _sent_form(store_run=False)
+
+    assert TestClient(app).post("/runs", data=form).json() == {"temporary": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kwargs", [{"store_run": False}, {"run_context": RunContext(run_id="r1", session_id="s1", store_run=False)}]
+)
+async def test_temporary_run_over_a2a_is_refused(kwargs):
+    remote = _remote_agent()
+    remote.a2a_client = object()  # type: ignore[assignment]
+
+    with pytest.raises(ValueError, match="not supported over A2A"):
+        await remote.arun("hi", stream=False, **kwargs)
