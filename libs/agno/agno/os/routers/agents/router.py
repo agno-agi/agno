@@ -93,7 +93,8 @@ from agno.os.utils import (
     get_agent_by_id,
     get_request_kwargs,
     is_form_field_omitted,
-    is_temporary_run,
+    refuse_temporary_run_for_harness_agent,
+    temporary_run_or_400,
     parse_files_metadata,
     process_audio,
     process_document,
@@ -738,15 +739,7 @@ def get_agent_router(
         kwargs = await get_request_kwargs(request, create_agent_run)
         if await is_form_field_omitted(request, "stream"):
             stream = True
-        if is_temporary_run(store_run):
-            if not os.allow_temporary_runs:
-                raise HTTPException(status_code=400, detail="Temporary runs (store_run=false) are disabled on this OS")
-            if background:
-                raise HTTPException(
-                    status_code=400,
-                    detail="A temporary run (store_run=false) cannot run in the background: "
-                    "background runs are polled from the stored run row",
-                )
+        if temporary_run_or_400(store_run, allow_temporary_runs=os.allow_temporary_runs, background=background):
             kwargs["store_run"] = False
 
         files_metadata_list = parse_files_metadata(files_metadata)
@@ -892,12 +885,7 @@ def get_agent_router(
 
         from agno.agents.base import BaseExternalAgent
 
-        if isinstance(agent, BaseExternalAgent) and is_temporary_run(store_run):
-            # The harness keeps its own native conversation, which a run always extends.
-            raise HTTPException(
-                status_code=400,
-                detail="A temporary run (store_run=false) is not supported for Claude Code, Codex and other harness agents",
-            )
+        refuse_temporary_run_for_harness_agent(agent, store_run)
 
         if isinstance(agent, BaseExternalAgent) and agent.sandbox is not None:
             from agno.os.routers.agents.sandbox import sandbox_run_response
@@ -1485,8 +1473,15 @@ def get_agent_router(
             False,
             description="Run continue in background (survives client disconnect). Requires database. Use /resume to reconnect.",
         ),
+        store_run: Optional[str] = Form(
+            None,
+            description="Set to false to continue the run temporarily: the continuation is returned but not "
+            "saved to the database. Defaults to true. Cannot be combined with background=true",
+        ),
     ):
         kwargs = await get_request_kwargs(request, continue_agent_run)
+        if temporary_run_or_400(store_run, allow_temporary_runs=os.allow_temporary_runs, background=background):
+            kwargs["store_run"] = False
         if await is_form_field_omitted(request, "stream"):
             stream = True
         if await is_form_field_omitted(request, "replace_original"):
@@ -1547,6 +1542,7 @@ def get_agent_router(
         if agent is None:
             raise HTTPException(status_code=404, detail="Agent not found")
 
+        refuse_temporary_run_for_harness_agent(agent, store_run)
         _require_capability(agent, "acontinue_run", "continue_run")
 
         if (session_id is None or session_id == "") and not isinstance(agent, RemoteAgent):

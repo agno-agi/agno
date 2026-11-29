@@ -726,6 +726,34 @@ class TestWorkflow:
         with pytest.raises(ValueError, match="background"):
             await workflow.acontinue_run(paused, store_run=False, background=True)
 
+    def test_temporary_pause_in_a_new_session_can_be_continued(self, db: SqliteDb):
+        workflow = self._confirm_workflow(db)
+        paused = workflow.run("private", session_id="fresh", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.active_step_requirements:
+            requirement.confirm()
+
+        done = workflow.continue_run(paused, store_run=False)
+
+        assert done.status == RunStatus.completed
+        assert done.content == "confirmed step done"
+        assert db.get_session(session_id="fresh", session_type=SessionType.WORKFLOW) is None
+        assert _runs(db, "fresh") == 0
+
+    @pytest.mark.asyncio
+    async def test_temporary_pause_in_a_new_session_can_be_continued_async(self, db: SqliteDb):
+        workflow = self._confirm_workflow(db)
+        paused = await workflow.arun("private", session_id="fresh", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.active_step_requirements:
+            requirement.confirm()
+
+        done = await workflow.acontinue_run(paused, store_run=False)
+
+        assert done.status == RunStatus.completed
+        assert db.get_session(session_id="fresh", session_type=SessionType.WORKFLOW) is None
+        assert _runs(db, "fresh") == 0
+
 
 @dataclass
 class EchoExternalAgent(BaseExternalAgent):

@@ -244,3 +244,64 @@ class TestOperatorCanDisableTemporaryRuns:
     def test_config_reports_the_setting(self, client: TestClient, strict_client: TestClient):
         assert client.get("/config").json()["temporary_runs"] == {"enabled": True}
         assert strict_client.get("/config").json()["temporary_runs"] == {"enabled": False}
+
+
+CONTINUE_ROUTES = {
+    AGENT_RUNS: "/agents/tmp-agent/runs/{run_id}/continue",
+    TEAM_RUNS: "/teams/tmp-team/runs/{run_id}/continue",
+    WORKFLOW_RUNS: "/workflows/tmp-flow/runs/{run_id}/continue",
+}
+
+
+def _continue(client: TestClient, route: str, run_id: str, **data: str):
+    form = {"stream": "false", "session_id": "cont", **data}
+    return client.post(CONTINUE_ROUTES[route].format(run_id=run_id), data=form)
+
+
+class TestContinuationRoutesFollowTheSamePolicy:
+    @pytest.mark.parametrize("route", [AGENT_RUNS, TEAM_RUNS])
+    def test_temporary_regeneration_is_returned_but_not_saved(self, client: TestClient, db: SqliteDb, route: str):
+        created = _run(client, route, "cont")
+        assert created.status_code == 200, created.text
+
+        response = _continue(client, route, created.json()["run_id"], regenerate="true", store_run="false")
+
+        assert response.status_code == 200, response.text
+        assert response.json()["content"] == "an answer"
+        assert _stored_runs(db, "cont") == 1
+
+    @pytest.mark.parametrize("route", [AGENT_RUNS, TEAM_RUNS])
+    def test_stored_regeneration_still_saves(self, client: TestClient, db: SqliteDb, route: str):
+        created = _run(client, route, "cont")
+
+        response = _continue(client, route, created.json()["run_id"], regenerate="true")
+
+        assert response.status_code == 200, response.text
+        assert _stored_runs(db, "cont") == 2
+
+    @pytest.mark.parametrize("route", ALL_RUN_ROUTES)
+    def test_strict_os_refuses_a_temporary_continuation(self, strict_client: TestClient, route: str):
+        response = _continue(strict_client, route, "any-run", store_run="false")
+
+        assert response.status_code == 400, response.text
+        assert "disabled" in response.json()["detail"]
+
+    @pytest.mark.parametrize("route", ALL_RUN_ROUTES)
+    def test_temporary_continuation_cannot_be_background(self, client: TestClient, route: str):
+        response = _continue(client, route, "any-run", store_run="false", background="true")
+
+        assert response.status_code == 400, response.text
+        assert "background" in response.json()["detail"]
+
+    def test_external_agent_refuses_a_temporary_continuation(self, db: SqliteDb):
+        agent = EchoExternalAgent(id="echo", name="Echo", db=db)
+        app = AgentOS(db=db, agents=[agent], telemetry=False).get_app()
+        with TestClient(app, raise_server_exceptions=False) as client:
+            created = _run(client, "/agents/echo/runs", "cont")
+            assert created.status_code == 200, created.text
+            response = client.post(
+                f"/agents/echo/runs/{created.json()['run_id']}/continue",
+                data={"stream": "false", "session_id": "cont", "regenerate": "true", "store_run": "false"},
+            )
+            assert response.status_code == 400, response.text
+            assert "harness" in response.json()["detail"]

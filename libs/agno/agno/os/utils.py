@@ -97,6 +97,36 @@ def is_temporary_run(store_run: Optional[str]) -> bool:
     return store_run is not None and store_run.strip().lower() in ("false", "0", "no")
 
 
+def temporary_run_or_400(store_run: Optional[str], *, allow_temporary_runs: bool, background: bool = False) -> bool:
+    """Whether a run route runs temporarily (``store_run=false``).
+
+    Answers 400 when the OS operator disabled temporary runs, or when the request also asks for a
+    background run, which is polled from its stored run row.
+    """
+    if not is_temporary_run(store_run):
+        return False
+    if not allow_temporary_runs:
+        raise HTTPException(status_code=400, detail="Temporary runs (store_run=false) are disabled on this OS")
+    if background:
+        raise HTTPException(
+            status_code=400,
+            detail="A temporary run (store_run=false) cannot run in the background: "
+            "background runs are polled from the stored run row",
+        )
+    return True
+
+
+def refuse_temporary_run_for_harness_agent(agent: Any, store_run: Optional[str]) -> None:
+    """A harness agent keeps its own native conversation, which every run extends, so it answers 400."""
+    from agno.agents.base import BaseExternalAgent
+
+    if isinstance(agent, BaseExternalAgent) and is_temporary_run(store_run):
+        raise HTTPException(
+            status_code=400,
+            detail="A temporary run (store_run=false) is not supported for Claude Code, Codex and other harness agents",
+        )
+
+
 def parse_files_metadata(files_metadata: Optional[str]) -> List[Optional[Dict[str, Any]]]:
     """Parse the per-file metadata array, refusing one too large to persist.
 
