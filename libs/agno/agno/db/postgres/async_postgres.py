@@ -8167,7 +8167,7 @@ class AsyncPostgresDb(AsyncBaseDb):
     # --- Tasks ---
 
     async def create_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
-        from agno.db.sql.company import lock_parent, prepare_task_creation, require_project
+        from agno.db.sql.company import existing_task_proposal, lock_parent, require_project
 
         table = await self._get_table(table_type="tasks", create_table_if_not_found=True)
         if table is None:
@@ -8177,7 +8177,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         async with self.async_session_factory() as sess, sess.begin():
             await sess.run_sync(lock_parent, goals, projects, task_data["goal_id"], task_data.get("project_id"))
             await sess.run_sync(require_project, projects, task_data.get("project_id"), task_data["goal_id"])
-            proposal = await sess.run_sync(prepare_task_creation, table, task_data)
+            proposal = await sess.run_sync(existing_task_proposal, table, task_data)
             if proposal is not None:
                 return proposal
             await sess.run_sync(
@@ -8413,7 +8413,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         context_sent: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.tasks import task_run_fields
-        from agno.db.sql.company import lock_child, require_current_assignment
+        from agno.db.sql.company import lock_child
 
         table = await self._get_table(table_type="tasks")
         if table is None:
@@ -8432,10 +8432,6 @@ class AsyncPostgresDb(AsyncBaseDb):
                 return None
             existing = dict(row._mapping)
             if existing["transitions"] != expected_transitions:
-                return None
-            try:
-                await sess.run_sync(require_current_assignment, table, existing)
-            except ValueError:
                 return None
             fields = task_run_fields(
                 existing, attempt, user_id, run_db_id, session_user_id, requested_from, context_sent
@@ -8540,14 +8536,10 @@ class AsyncPostgresDb(AsyncBaseDb):
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
-        filing_goal_id: Optional[str] = None,
-        expected_proposal_version: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
-        from agno.db.schemas.tasks import _acceptance_count, proposal_version
+        from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
         from agno.db.sql.company import (
-            accept_replacement,
-            confirmed_transition_fields,
             lock_adopted_goal,
             lock_child,
             lock_parent,
@@ -8606,29 +8598,14 @@ class AsyncPostgresDb(AsyncBaseDb):
                 return None
             if expected_job_id is not None and existing["job_id"] != expected_job_id:
                 return None
-            if expected_proposal_version is not None and expected_proposal_version != proposal_version(existing):
-                return None
-            fields = await sess.run_sync(
-                confirmed_transition_fields,
-                goals,
-                projects,
-                table,
-                existing,
-                target,
-                reason,
-                accepted_by,
-                executor_type,
-                executor_id,
-                filing_goal_id,
-                expected_proposal_version,
-            )
+            fields = task_transition_fields(existing, target, reason, accepted_by, executor_type, executor_id)
             if auto_accept is not None:
                 fields["transitions"][-1]["auto_accept"] = auto_accept
             await sess.run_sync(
                 require_project,
                 projects,
                 existing["project_id"],
-                fields.get("goal_id", existing["goal_id"]),
+                existing["goal_id"],
                 target if target == "ready" or existing["status"] in {"done", "cancelled"} else None,
                 reject_proposed=target == "ready",
                 reject_cancelled=target != "cancelled",
@@ -8644,6 +8621,4 @@ class AsyncPostgresDb(AsyncBaseDb):
             if user_id is not None:
                 update = update.where(table.c.user_id == user_id)
             result = (await sess.execute(update.values(**fields).returning(table))).fetchone()
-            if result is not None and target == "ready":
-                await sess.run_sync(accept_replacement, table, existing)
             return dict(result._mapping) if result else None

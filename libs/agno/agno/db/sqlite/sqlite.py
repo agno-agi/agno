@@ -9799,7 +9799,7 @@ class SqliteDb(BaseDb):
     # --- Tasks ---
 
     def create_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
-        from agno.db.sql.company import lock_parent, prepare_task_creation, require_project
+        from agno.db.sql.company import existing_task_proposal, lock_parent, require_project
 
         table = self._get_table(table_type="tasks", create_table_if_not_found=True)
         if table is None:
@@ -9809,7 +9809,7 @@ class SqliteDb(BaseDb):
         with self.Session() as sess, sess.begin():
             lock_parent(sess, goals, projects, task_data["goal_id"], task_data.get("project_id"))
             require_project(sess, projects, task_data.get("project_id"), task_data["goal_id"])
-            proposal = prepare_task_creation(sess, table, task_data)
+            proposal = existing_task_proposal(sess, table, task_data)
             if proposal is not None:
                 return proposal
             require_project(
@@ -10033,7 +10033,7 @@ class SqliteDb(BaseDb):
         context_sent: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.tasks import task_run_fields
-        from agno.db.sql.company import lock_child, require_current_assignment
+        from agno.db.sql.company import lock_child
 
         table = self._get_table(table_type="tasks")
         if table is None:
@@ -10050,10 +10050,6 @@ class SqliteDb(BaseDb):
                 return None
             existing = dict(row._mapping)
             if existing["transitions"] != expected_transitions:
-                return None
-            try:
-                require_current_assignment(sess, table, existing)
-            except ValueError:
                 return None
             fields = task_run_fields(
                 existing, attempt, user_id, run_db_id, session_user_id, requested_from, context_sent
@@ -10158,18 +10154,10 @@ class SqliteDb(BaseDb):
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
-        filing_goal_id: Optional[str] = None,
-        expected_proposal_version: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
-        from agno.db.schemas.tasks import _acceptance_count, proposal_version
-        from agno.db.sql.company import (
-            accept_replacement,
-            confirmed_transition_fields,
-            lock_child,
-            require_open_room,
-            require_project,
-        )
+        from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
+        from agno.db.sql.company import lock_child, require_open_room, require_project
 
         table = self._get_table(table_type="tasks")
         if table is None:
@@ -10180,8 +10168,8 @@ class SqliteDb(BaseDb):
         goals = self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
         with self.Session() as sess, sess.begin():
-            lock_child(sess, goals, projects, table, task_id)
             if auto_accept is not None:
+                lock_child(sess, goals, projects, table, task_id)
                 if expected_updated_at is _UNSET_UPDATED_AT or goals is None:
                     raise ValueError("Automatic acceptance requires expected_updated_at and a Goal")
                 if target == "ready":
@@ -10212,29 +10200,16 @@ class SqliteDb(BaseDb):
                 return None
             if expected_job_id is not None and existing["job_id"] != expected_job_id:
                 return None
-            if expected_proposal_version is not None and expected_proposal_version != proposal_version(existing):
-                return None
-            fields = confirmed_transition_fields(
-                sess,
-                goals,
-                projects,
-                table,
-                existing,
-                target,
-                reason,
-                accepted_by,
-                executor_type,
-                executor_id,
-                filing_goal_id,
-                expected_proposal_version,
-            )
+            fields = task_transition_fields(existing, target, reason, accepted_by, executor_type, executor_id)
             if auto_accept is not None:
                 fields["transitions"][-1]["auto_accept"] = auto_accept
+            else:
+                lock_child(sess, goals, projects, table, task_id)
             require_project(
                 sess,
                 projects,
                 existing["project_id"],
-                fields.get("goal_id", existing["goal_id"]),
+                existing["goal_id"],
                 target if target == "ready" or existing["status"] in {"done", "cancelled"} else None,
                 reject_proposed=target == "ready",
                 reject_cancelled=target != "cancelled",
@@ -10250,6 +10225,4 @@ class SqliteDb(BaseDb):
             if user_id is not None:
                 update = update.where(table.c.user_id == user_id)
             result = sess.execute(update.values(**fields).returning(table)).fetchone()
-            if result is not None and target == "ready":
-                accept_replacement(sess, table, existing)
             return dict(result._mapping) if result else None

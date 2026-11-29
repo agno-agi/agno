@@ -1,7 +1,5 @@
 """Validation and explicit lifecycle rules for Company tasks."""
 
-import hashlib
-import json
 import time
 from typing import Any, Dict, List, Optional
 
@@ -14,49 +12,8 @@ class OpenTaskLimitError(ValueError):
     """An automatic acceptance would exceed its Routine's limit on open Tasks."""
 
 
-class ExistingTaskReplacement(ValueError):
-    """A retry found the replacement already recorded for the original Task."""
-
-    def __init__(self, original: Dict[str, Any], task: Dict[str, Any]):
-        super().__init__(
-            stale_replacement_reason(original, task)
-            or f"The existing replacement is Task {task['id']} for {task['executor_id']} "
-            f"({task['status']}). Use that Task."
-        )
-
-
-def stale_replacement_reason(original: Dict[str, Any], replacement: Dict[str, Any]) -> Optional[str]:
-    metadata = original.get("metadata") or {}
-    if (
-        metadata.get("replacement_task_id") == replacement["id"]
-        and not metadata.get("superseded_by")
-        and replacement["status"] == "backlog"
-        and original["job_id"] != replacement["metadata"]["replaces_job_id"]
-    ):
-        return (
-            f"Task {original['id']} started another attempt. Cancel the stale replacement proposal "
-            f"{replacement['id']} in the Company pages before asking to reassign Task {original['id']} again."
-        )
-    return None
-
-
-def proposal_version(task: Dict[str, Any]) -> str:
-    """Identify the exact stored proposal, including edits within one timestamp second."""
-    encoded = json.dumps(task, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()
-
-
 # An accepted Task is open until it is Done or Cancelled.
 OPEN_TASK_STATUSES = ("ready", "in_progress", "in_review")
-
-
-def task_start_on_request(task: Dict[str, Any]) -> bool:
-    """Whether the latest acceptance holds this Task until a person starts it."""
-    for entry in reversed(task.get("transitions") or []):
-        if entry.get("target") == "ready" and not entry.get("action"):
-            return bool(entry.get("start_on_request"))
-    return False
-
 
 # The stages in which a Task may change Project. In progress is left out: a queued or running attempt
 # is fenced against the Task's history, and its input was built from the Project it started in.
@@ -146,9 +103,6 @@ def task_context_after(
 
 def task_transition_blocker(task: Dict[str, Any], target: str, run_holding: bool = False) -> Optional[str]:
     """Name the error a move to target raises, or None when the Task allows it."""
-    successor = (task.get("metadata") or {}).get("superseded_by")
-    if successor and target in {"ready", "in_progress"}:
-        return f"Task {task['id']} was replaced by Task {successor}. Use that Task."
     attempted = any("attempt" in entry for entry in task.get("transitions") or [])
     if target == "in_progress":
         if task["status"] not in {"ready", "in_progress", "in_review"} or not task.get("executor_id"):

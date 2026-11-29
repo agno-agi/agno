@@ -614,8 +614,7 @@ def test_every_optional_argument_of_the_chat_tools_is_nullable_in_the_schema(sys
                 if type(None) in get_args(hints[parameter]):
                     optional.setdefault(name, set()).add(parameter)
     assert optional == {
-        "add_company_task": {"project_id", "goal_id", "executor_type", "executor_id", "context", "replaces_task_id"},
-        "get_company_task_status": {"sandbox_executor_id"},
+        "add_company_task": {"project_id", "goal_id", "executor_type", "executor_id", "context"},
         "move_company_task": {"project_id", "goal_id"},
         "message_company_task": {"context"},
         "approve_company_project": {"updated_at"},
@@ -637,11 +636,9 @@ def test_the_schemas_accept_a_never_edited_record_and_refuse_what_is_not_a_task(
 
     schemas = chat_tool_schemas(system.os)
     task = schemas["accept_company_task"]["properties"]["tasks"]["items"]
-    assert set(task["properties"]) == {"title", "task_id", "updated_at", "filing_goal_id", "proposal_version"}
-    assert task["additionalProperties"] is False
+    assert set(task["properties"]) == {"title", "task_id", "updated_at"} and task["additionalProperties"] is False
     assert set(task["required"]) == {"title", "task_id", "updated_at"}
-    for field in ("updated_at", "filing_goal_id", "proposal_version"):
-        assert accepts_null(task["properties"][field])
+    assert accepts_null(task["properties"]["updated_at"])
 
     never_edited = {
         "approve_company_project": {"project_name": "Cut subscription churn", "project_id": "p1", "updated_at": None},

@@ -160,9 +160,6 @@ def approve(agent_os, run_context, project):
 
 def accept(agent_os, run_context, *tasks, executor=("agent", "writer")):
     named = [{"title": task["title"], "task_id": task["id"], "updated_at": task.get("updated_at")} for task in tasks]
-    for item, task in zip(named, tasks):
-        if "proposal_version" in task:
-            item["proposal_version"] = task["proposal_version"]
     return call(
         agent_os, "accept_company_task", run_context, tasks=named, executor_type=executor[0], executor_id=executor[1]
     )
@@ -245,8 +242,7 @@ def test_accept_with_no_executor_named_takes_the_one_the_proposal_suggests(syste
     reply = accept(agent_os, context(), suggested, plain, executor=(None, None))
     assert reply.startswith("Not done"), reply
     assert "'Suggested' suggests agent writer" in reply and "'Draft' suggests none" in reply, reply
-    assert f"agent {MINI_AGENT_ID} for other work" in reply and state(db) == before
-    assert "use a coding agent for that repository if the work changes its files" in reply, reply
+    assert f"agent {MINI_AGENT_ID} when it suggests none" in reply and state(db) == before
 
     assert accept(agent_os, context(), suggested, executor=("agent", "writer")).startswith("Accepted 'Suggested'")
     reply = accept(agent_os, context(), plain, executor=("agent", MINI_AGENT_ID))
@@ -639,22 +635,7 @@ def test_accept_covers_only_the_version_of_the_task_the_person_confirmed(system)
     assert state(db) == before and db.get_task(task["id"])["brief"] == "Publish them twice"
     # The person reads the Task again and confirms that version. The model may send the number as text.
     latest = db.get_task(task["id"])
-    status = json.loads(call(agent_os, "get_company_task_status", context(), task_id=task["id"]))
-    assert call(
-        agent_os,
-        "accept_company_task",
-        context(),
-        tasks=[
-            {
-                "task_id": task["id"],
-                "title": latest["title"],
-                "updated_at": str(latest["updated_at"]),
-                "proposal_version": status["proposal_version"],
-            }
-        ],
-        executor_type="agent",
-        executor_id="writer",
-    ).startswith("Accepted")
+    assert accept(agent_os, context(), {**latest, "updated_at": str(latest["updated_at"])}).startswith("Accepted")
 
 
 def test_approve_covers_only_the_version_of_the_project_the_person_confirmed(system):

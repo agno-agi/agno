@@ -1,19 +1,14 @@
 """A Task for an executor that works in a sandbox is filed under the Goal that has its repository."""
 
-import asyncio
-import json
-
 import pytest
 
 from agno.db.schemas.projects import DEFAULT_PROJECT_ID
-from agno.os import OSManager
 from agno.os.manager import company_tasks
 from agno.registry._reserved import MINI_AGENT_ID
 from agno.sandbox import Repository
 from agno.sandbox.docker import DockerSandbox
 from agno.sandbox.fixture import FixtureAgent
-from tests.unit.os.test_company_decision_tools import SCOPES, accept, build, call, context, finish, headers
-from tests.unit.os.test_mini_agent_tasks import ScriptedModel
+from tests.unit.os.test_company_decision_tools import SCOPES, accept, build, call, context, headers
 
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
 
@@ -32,9 +27,7 @@ def fresh_run_counts():
 @pytest.fixture(params=[False, True], ids=["shared", "isolated"])
 def system(request, tmp_path):
     """An AgentOS that serves a sandboxed engineer next to the writer."""
-    client, db, agent_os, queue = build(
-        tmp_path, user_isolation=request.param, manager=OSManager(model=ScriptedModel())
-    )
+    client, db, agent_os, queue = build(tmp_path, user_isolation=request.param)
     engineer = FixtureAgent(
         id="engineer",
         name="Engineer",
@@ -84,153 +77,6 @@ def add(agent_os, **arguments):
 
 def tasks(db):
     return db.get_tasks(limit=100)[0]
-
-
-def test_an_existing_proposal_takes_its_goal_only_on_confirmation(system):
-    client, db, agent_os, _ = system
-    platform = goal(client, "Platform")
-    locked = goal(client, "Private", reference=None)
-    locked_source(db, locked["id"])
-    response = client.post("/company/tasks", json={"title": "Fix the README"}, headers=headers(ENGINEER_SCOPES))
-    assert response.status_code == 201
-    proposal = response.json()
-    caller = context([*ENGINEER_SCOPES, "sources:read"])
-    executor = ("agent", "engineer")
-    refusal = accept(agent_os, caller, proposal, executor=executor)
-    assert "get_company_task_status and sandbox_executor_id engineer" in refusal
-    query = {"task_id": proposal["id"], "sandbox_executor_id": "engineer"}
-    assert "Cannot read" in call(agent_os, "get_company_task_status", context(ENGINEER_SCOPES), **query)
-    status = json.loads(call(agent_os, "get_company_task_status", caller, **query))
-    assert status["goal_id"] is None and status["default_project"] is True
-    assert status["matching_goals"] == [{"id": platform["id"], "name": "Platform"}]
-    # Reading the eligible Goals or declining the confirmation leaves the original unfiled.
-    assert db.get_task(proposal["id"])["goal_id"] is None
-    named = {
-        "task_id": proposal["id"],
-        "title": proposal["title"],
-        "updated_at": status["updated_at"],
-        "proposal_version": status["proposal_version"],
-        "filing_goal_id": platform["id"],
-    }
-    assert "Accepted" in call(agent_os, "accept_company_task", caller, tasks=[named], **ENGINEER)
-    (saved,) = tasks(db)
-    assert (saved["id"], saved["status"], saved["executor_id"], saved["goal_id"]) == (
-        proposal["id"],
-        "ready",
-        "engineer",
-        platform["id"],
-    )
-    move, acceptance = saved["transitions"]
-    assert move["goal"]["to"] == platform["id"] and acceptance["target"] == "ready"
-
-
-def test_declining_the_filing_confirmation_keeps_the_original_proposal(system):
-    from agno.run.authorization import authorization_scope
-    from tests.unit.os.test_company_decision_tools import person
-
-    client, db, agent_os, _ = system
-    platform = goal(client, "Platform")
-    task = client.post("/company/tasks", json={"title": "Fix README"}, headers=headers(ENGINEER_SCOPES)).json()
-    original = db.get_task(task["id"])
-    caller = context([*ENGINEER_SCOPES, "sources:read"])
-    status = json.loads(
-        call(agent_os, "get_company_task_status", caller, task_id=task["id"], sandbox_executor_id="engineer")
-    )
-    named = {
-        "task_id": task["id"],
-        "title": task["title"],
-        "updated_at": status["updated_at"],
-        "proposal_version": status["proposal_version"],
-        "filing_goal_id": platform["id"],
-    }
-    agent_os.manager.model = ScriptedModel([("accept_company_task", {"tasks": [named], **ENGINEER})])
-
-    def authority():
-        return person([*ENGINEER_SCOPES, "sources:read"])
-
-    with authorization_scope(authority):
-        paused = asyncio.run(
-            agent_os.manager.arun("Accept the repository proposal", user_id="alice", session_id="decline")
-        )
-        assert paused.is_paused
-        requirement = paused.requirements[0]
-        assert requirement.tool_execution.tool_args["tasks"][0]["filing_goal_id"] == platform["id"]
-        requirement.reject("Decline")
-        asyncio.run(agent_os.manager.acontinue_run(run_response=paused, user_id="alice"))
-    assert db.get_task(task["id"]) == original
-
-
-def test_a_pre_filing_confirmation_cannot_accept_a_same_second_move(system, monkeypatch):
-    import time
-
-    client, db, agent_os, _ = system
-    platform = goal(client, "Platform")
-    caller = context(ENGINEER_SCOPES)
-    task = client.post("/company/tasks", json={"title": "Fix README"}, headers=headers(ENGINEER_SCOPES)).json()
-    now = int(time.time())
-    monkeypatch.setattr(time, "time", lambda: now)
-    edited = db.update_task(task["id"], brief="Fix README links")
-    seen = json.loads(call(agent_os, "get_company_task_status", caller, task_id=task["id"]))
-    call(agent_os, "move_company_task", caller, task_id=task["id"], project_id=None, goal_id=platform["id"])
-    filed = db.get_task(task["id"])
-    assert filed["goal_id"] == platform["id"] and filed["updated_at"] == edited["updated_at"]
-    for old in [edited, {**edited, "proposal_version": seen["proposal_version"]}]:
-        assert "changed since" in accept(agent_os, caller, old, executor=("agent", "engineer"))
-    assert db.get_task(task["id"]) == filed
-
-
-def test_backlog_under_an_incompatible_goal_can_be_replaced(system):
-    client, db, agent_os, _ = system
-    wrong = goal(client, "Release", reference=None)
-    right = goal(client, "Platform")
-    response = client.post(
-        "/company/tasks", json={"title": "Fix README", "goal_id": wrong["id"]}, headers=headers(ENGINEER_SCOPES)
-    )
-    proposal = response.json()
-    reply = add(agent_os, replaces_task_id=proposal["id"], goal_id=right["id"], **ENGINEER)
-    assert reply.startswith("Recorded"), reply
-    original = db.get_task(proposal["id"])
-    replacement = db.get_task(original["metadata"]["replacement_task_id"])
-    assert original["goal_id"] == wrong["id"] and replacement["goal_id"] == right["id"]
-    assert accept(agent_os, context(ENGINEER_SCOPES), replacement, executor=("agent", "engineer")).startswith(
-        "Accepted"
-    )
-    assert "was replaced" in accept(
-        agent_os, context(ENGINEER_SCOPES), db.get_task(proposal["id"]), executor=("agent", "writer")
-    )
-    row = client.get(f"/company/tasks/{original['id']}", headers=headers(ENGINEER_SCOPES)).json()
-    actions = {action["target"]: action for action in row["allowed_transitions"]}
-    for target in ("ready", "in_progress"):
-        assert not actions[target]["allowed"] and replacement["id"] in actions[target]["reason"]
-    assert db.get_tasks(limit=10)[1] == 2
-
-
-def test_starting_the_original_while_its_replacement_waits_blocks_acceptance(system):
-    client, db, agent_os, queue = system
-    goal(client, "Platform")
-    add(agent_os, start=False, executor_type="agent", executor_id="writer")
-    (original,) = tasks(db)
-    assert add(agent_os, replaces_task_id=original["id"], **ENGINEER).startswith("Recorded")
-    successor = db.get_task(db.get_task(original["id"])["metadata"]["replacement_task_id"])
-    assert client.post(f"/company/tasks/{original['id']}/runs", headers=headers(ENGINEER_SCOPES)).status_code == 202
-    answer = accept(agent_os, context(ENGINEER_SCOPES), successor, executor=("agent", "engineer"))
-    assert "started another attempt" in answer and successor["id"] in answer
-    assert db.get_task(successor["id"])["status"] == "backlog" and db.get_task(successor["id"])["job_id"] is None
-
-    finish(db, queue, original["id"])
-    repeated = add(agent_os, replaces_task_id=original["id"], **ENGINEER)
-    assert f"Cancel the stale replacement proposal {successor['id']}" in repeated and original["id"] in repeated
-    assert len(tasks(db)) == 2
-    cancelled = client.post(
-        f"/company/tasks/{successor['id']}/transitions",
-        json={"target": "cancelled", "reason": "Withdraw the stale proposal"},
-        headers=headers(ENGINEER_SCOPES),
-    )
-    assert cancelled.status_code == 200, cancelled.text
-    assert add(agent_os, replaces_task_id=original["id"], **ENGINEER).startswith("Recorded")
-    fresh = db.get_task(db.get_task(original["id"])["metadata"]["replacement_task_id"])
-    assert fresh["id"] != successor["id"]
-    assert accept(agent_os, context(ENGINEER_SCOPES), fresh, executor=("agent", "engineer")).startswith("Accepted")
 
 
 def test_with_no_goal_named_it_is_filed_under_the_one_goal_that_has_the_repository(system):

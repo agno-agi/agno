@@ -89,17 +89,9 @@ def project_transition_fields(
     return fields
 
 
-def task_blocks_project_completion(task: Dict[str, Any]) -> bool:
-    return (
-        task.get("deleted_at") is None
-        and task["status"] not in {"done", "cancelled"}
-        and not (task.get("metadata") or {}).get("superseded_by")
-    )
-
-
 def validate_project_completion(tasks: Sequence[Dict[str, Any]]) -> None:
-    """A Project cannot finish while it still has outstanding work."""
-    open_tasks = [task for task in tasks if task_blocks_project_completion(task)]
+    """A Project cannot finish while any of its Tasks is non-terminal."""
+    open_tasks = [task for task in tasks if task["status"] not in {"done", "cancelled"}]
     if open_tasks:
         names = ", ".join(str(task["title"]) + " (" + str(task["id"]) + ")" for task in open_tasks)
         raise ValueError("Project has open Tasks: " + names)

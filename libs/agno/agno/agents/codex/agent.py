@@ -722,26 +722,9 @@ class CodexAgent(BaseExternalAgent):
                     raise RuntimeError("Codex API-key authentication failed: " + message) from cause
             yield codex
 
-    @classmethod
-    def _effective_sandbox_mode(cls, config: Dict[str, Any]) -> Optional[str]:
-        """Resolve sandbox access from a live or published configuration using native turn and thread precedence."""
-        mode = config.get("sandbox_mode")
-        for level in ("turn", "thread"):
-            if mode is not None:
-                break
-            options = config.get(f"{level}_options")
-            if options is None:
-                options = config.get(f"{level}_kwargs")
-            mode = (options or {}).get("sandbox")
-        return cls._sandbox_mode_name(mode) if mode is not None else None
-
-    @staticmethod
-    def _sandbox_mode_name(value: str) -> str:
-        return _SANDBOX_ALIASES.get(value.lower(), value.lower())
-
     @staticmethod
     def _to_sandbox(sdk: Any, value: str) -> Any:
-        normalized = CodexAgent._sandbox_mode_name(value)
+        normalized = _SANDBOX_ALIASES.get(value.lower(), value.lower())
         try:
             return sdk.Sandbox(normalized)
         except ValueError as e:

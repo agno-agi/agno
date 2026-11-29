@@ -28,13 +28,7 @@ from agno.company.execution import (
 )
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.db.base import AsyncBaseDb, BaseDb
-from agno.db.schemas.tasks import (
-    TASK_STATUS_MEANING,
-    task_next_attempt,
-    task_run_fields,
-    task_run_id,
-    task_start_on_request,
-)
+from agno.db.schemas.tasks import TASK_STATUS_MEANING, task_next_attempt, task_run_fields, task_run_id
 from agno.os.auth import get_authentication_dependency
 from agno.os.job_queue import ticket_status_to_api, validate_seam_input
 from agno.os.middleware.user_scope import get_scoped_user_id, resolve_run_user_id
@@ -167,13 +161,6 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
         "started_by": latest.get("started_by"),
         "requested_from": latest.get("requested_from"),
     }
-    for key in ("replaces_task_id", "replacement_task_id", "superseded_by"):
-        if (value.get("metadata") or {}).get(key):
-            state[key] = value["metadata"][key]
-    if state.get("superseded_by"):
-        state["meaning"] = f"replaced by Task {state['superseded_by']}"
-    if value["status"] == "ready":
-        state["start_on_request"] = task_start_on_request(value)
     if latest.get("context_sent"):
         # What the latest attempt was shown of the Task's context, with the version of each entry.
         state["context_sent"] = latest["context_sent"]
@@ -213,11 +200,11 @@ class _TaskStarter:
             else None
         )
 
-    async def task(self, task_id: str, *, include_deleted: bool = False) -> Dict[str, Any]:
+    async def task(self, task_id: str) -> Dict[str, Any]:
         if self.db is None:
             raise HTTPException(503, "Company requires a database")
         try:
-            value = await _call(self.db, "get_task", task_id, include_deleted=include_deleted)
+            value = await _call(self.db, "get_task", task_id)
         except NotImplementedError:
             raise HTTPException(503, "Company execution is not supported by the configured database")
         if value is None:
@@ -326,16 +313,6 @@ class _TaskStarter:
         observed = _automatic_task.get()
         if observed is not None and any(value[key] != observed[key] for key in ("id", "status", "updated_at")):
             raise HTTPException(409, "Task acceptance changed before automatic dispatch")
-        metadata = value.get("metadata") or {}
-        if metadata.get("superseded_by"):
-            raise HTTPException(409, f"This Task was replaced by Task {metadata['superseded_by']}. Use that Task.")
-        if metadata.get("replaces_task_id"):
-            original = await self.task(metadata["replaces_task_id"], include_deleted=True)
-            if (
-                original["job_id"] != metadata["replaces_job_id"]
-                or (original.get("metadata") or {}).get("superseded_by") != task_id
-            ):
-                raise HTTPException(409, f"Task {original['id']} changed before the replacement could start")
         component = self.executor(value)
         path = self.endpoint(value)
         if observed is not None:

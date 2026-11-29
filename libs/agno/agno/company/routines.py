@@ -8,9 +8,8 @@ from typing import Any, Dict, List, Optional
 from agno.company.declarations import Routine
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
 from agno.company.scheduler import CompanyScheduleExecutor
-from agno.db.schemas.projects import task_blocks_project_completion
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
-from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError, task_start_on_request
+from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
 from agno.guardrails.base import BaseGuardrail
 from agno.skills import LocalSkills, Skills
 
@@ -599,13 +598,7 @@ def _open_tasks(tasks, routine_id):
     A Task whose run failed waits in review, so it counts until a person completes it, returns it to
     Backlog or cancels it. A retry keeps it open.
     """
-    return sum(
-        1
-        for task in tasks
-        if task.get("routine_id") == routine_id
-        and task["status"] in _OPEN_STATUSES
-        and not (task.get("metadata") or {}).get("superseded_by")
-    )
+    return sum(1 for task in tasks if task.get("routine_id") == routine_id and task["status"] in _OPEN_STATUSES)
 
 
 async def _check_automatic_policy(schedule_db, task):
@@ -935,8 +928,6 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                 task = await _call(db, "get_task", candidate["id"])
                 if task is None:
                     raise _AutomationSkip("Task was deleted")
-                if (task.get("metadata") or {}).get("superseded_by"):
-                    continue
                 from agno.company.execution import _recover_task
 
                 queue = getattr(self.app.state, "queue_worker", None)
@@ -953,7 +944,12 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                 if task["status"] != "ready":
                     continue
                 # A Task a person added to be started later is held until someone starts it.
-                if task_start_on_request(task):
+                acceptances = [
+                    entry
+                    for entry in task.get("transitions") or []
+                    if entry.get("target") == "ready" and not entry.get("action")
+                ]
+                if acceptances and acceptances[-1].get("start_on_request"):
                     continue
                 result = await self._dispatch(task)
                 outcomes.append({"task_id": task["id"], **result})
@@ -1041,7 +1037,9 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
         from agno.company.refresh import _completion_proposal, _records
 
         tasks = await _records(manager, "list_tasks", project_id=project["id"], include_deleted=True)
-        if not tasks or any(task_blocks_project_completion(task) for task in tasks):
+        if not tasks or any(
+            task["status"] not in {"done", "cancelled"} for task in tasks if task.get("deleted_at") is None
+        ):
             return None
         path, content = _completion_proposal(project, tasks)
         wiki = await _manager_call(manager, "get_wiki", project["goal_id"])

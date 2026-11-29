@@ -574,66 +574,6 @@ def test_a_task_asked_to_be_done_is_not_held(policy):  # noqa: F811
     assert "start_on_request" not in acceptance and task["status"] == "in_progress"
 
 
-@pytest.mark.parametrize("state", ["backlog", "ready", "queued", "running", "paused"])
-def test_replacement_cannot_queue_a_second_worker(policy, state):
-    original = policy.proposal()
-    task_id = original["id"]
-    if state != "backlog":
-        policy.accept(task_id)
-    if state in ("queued", "running", "paused"):
-        assert "Queued" in call(policy.os, "start_company_task", policy_chat(), task_id=task_id)
-    if state in ("running", "paused"):
-        job = asyncio.run(policy.queue.store.claim_job("worker", 120))
-        if state == "paused":
-            assert asyncio.run(policy.queue.store.complete_job(job["id"], "worker", job["attempt"], "paused"))
-
-    if state == "ready":
-        status = json.loads(call(policy.os, "get_company_task_status", policy_chat(), task_id=task_id))
-        assert status["start_on_request"] is False
-    before = policy.db.get_task(task_id)
-    reply = add(
-        policy.os, policy_chat(), start=True, executor_type="agent", executor_id="writer", replaces_task_id=task_id
-    )
-    assert reply.startswith("Not added:") and task_id in reply
-    assert only_task(policy.db) == before
-    if state == "ready":
-        policy.tick()
-        assert only_task(policy.db)["status"] == "in_progress"
-
-
-def test_replacement_of_a_task_held_for_manual_start(policy):
-    add(policy.os, policy_chat(), start=False)
-    original = only_task(policy.db)
-    status = json.loads(call(policy.os, "get_company_task_status", policy_chat(), task_id=original["id"]))
-    assert status["start_on_request"] is True
-    reply = add(
-        policy.os,
-        policy_chat(),
-        start=True,
-        executor_type="agent",
-        executor_id="writer",
-        replaces_task_id=original["id"],
-    )
-    assert "Queued" in reply
-    policy.tick()
-    rows, total = policy.db.get_tasks(limit=10)
-    assert total == 2 and [row["executor_id"] for row in rows if row["job_id"]] == ["writer"]
-    replacement = next(row for row in rows if row["id"] != original["id"])
-    assert replacement["metadata"]["replaces_task_id"] == original["id"]
-    assert policy.db.get_task(original["id"])["metadata"]["superseded_by"] == replacement["id"]
-    replay = add(
-        policy.os,
-        policy_chat(),
-        start=True,
-        executor_type="agent",
-        executor_id="writer",
-        replaces_task_id=original["id"],
-    )
-    assert replacement["id"] in replay and "existing replacement" in replay
-    assert "was replaced" in call(policy.os, "start_company_task", policy_chat(), task_id=original["id"])
-    assert policy.db.get_tasks(limit=10) == (rows, total)
-
-
 @pytest.mark.parametrize("start", [False, True])
 def test_a_task_past_five_added_to_be_started_later_is_still_held_once_it_is_accepted(policy, start):  # noqa: F811
     tools = CompanyTaskTools(policy.os)
@@ -671,13 +611,7 @@ def test_a_task_added_for_later_is_still_held_after_a_return_to_backlog(policy, 
     back = policy.manager.transition_task(task_id=held["id"], target="backlog", reason="Edit the brief")
     assert back["status"] == "backlog"
     if through == "chat":
-        status = json.loads(call(policy.os, "get_company_task_status", policy_chat(), task_id=back["id"]))
-        assert accept(
-            policy.os,
-            policy_chat(),
-            {**back, "proposal_version": status["proposal_version"]},
-            executor=("agent", MINI_AGENT_ID),
-        ).startswith("Accepted")
+        assert accept(policy.os, policy_chat(), back, executor=("agent", MINI_AGENT_ID)).startswith("Accepted")
     else:
         again = policy.client.post(
             f"/company/tasks/{held['id']}/transitions",
