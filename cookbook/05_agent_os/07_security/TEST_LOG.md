@@ -1,11 +1,27 @@
 # Test Log: 07_security
 
-Last updated: 2026-08-07
+Last updated: 2026-11-24
+
+Added `multiple_verification_keys.py` for several comma-separated keys in
+`JWT_VERIFICATION_KEY`. Ran it and `asymmetric_keys.py` with the branch's `.venv`, with
+`AgentOS.serve()` stubbed so each file builds its app, runs its smoke and returns. Both exit 0.
+
+Earlier (2026-09-24):
+
+After the low-severity authorization fixes, re-ran `asymmetric_keys.py`, `basic_scopes.py`,
+`excluded_routes.py`, `per_resource_scopes.py`, `service_accounts.py`, `test_scopes.py`,
+`user_isolation.py` and `user_isolation_knowledge.py` with `.venvs/demo` against the branch's
+`libs/agno`, with `AgentOS.serve()` stubbed so each file builds its app and returns. All exit 0.
+`test_scopes.py` prints "RBAC enforcement smoke passed" and `user_isolation_knowledge.py` prints
+"Per-user knowledge ownership smoke passed"; the 403 and 404 lines in the second are the refusals
+it checks for.
+
+Earlier (2026-08-07):
 
 Server verification used `.venvs/demo` with the pinned worktree library on
-`PYTHONPATH`. The nine local server examples (`basic_scopes.py`,
+`PYTHONPATH`. The ten local server examples (`basic_scopes.py`,
 `asymmetric_keys.py`, `per_resource_scopes.py`, `custom_scope_mappings.py`,
-`cookie_auth.py`, `jwt_claims.py`, `user_isolation.py`,
+`excluded_routes.py`, `cookie_auth.py`, `jwt_claims.py`, `user_isolation.py`,
 `user_isolation_knowledge.py`, and `service_accounts.py`) were started through
 `AgentOS.serve()`: all returned 200 from `/health` and 401 from an
 unauthenticated `/config` request before clean termination.
@@ -38,6 +54,21 @@ key, and verified it in AgentOS with only the public key.
 
 ---
 
+### multiple_verification_keys.py
+
+**Status:** PASS
+
+**Test mode:** LIVE
+
+**Description:** Generated three RS256 key pairs, put two public keys in
+`JWT_VERIFICATION_KEY` separated by a comma, and built an AgentOS with
+`authorization=True`. Signed a token with each private key and called `GET /agents`.
+
+**Result:** The first and second issuers' tokens returned 200. The token signed by the
+key AgentOS was not given returned 401.
+
+---
+
 ### per_resource_scopes.py
 
 **Status:** PASS
@@ -64,6 +95,22 @@ wildcard token exposed both agents plus the registered team and workflow.
 
 **Result:** `app:read` received 200 from `/config`; a token with only
 `agents:read` received 403.
+
+---
+
+### excluded_routes.py
+
+**Status:** PASS
+
+**Test mode:** SMOKE
+
+**Description:** Configured `AuthorizationConfig.excluded_route_paths` with
+`/public/*` pattern, then verified custom and default exclusions work while
+protected routes still require JWT.
+
+**Result:** Custom exclusion (`/public/status`) returned 200 without auth.
+Default exclusion (`/health`) still worked. Protected route (`/agents`)
+returned 401 without auth and 200 with a valid token.
 
 ---
 
