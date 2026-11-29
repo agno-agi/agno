@@ -474,6 +474,7 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
         "run_workflow",
         "start_background_run",
         "check_background_run",
+        "stop_background_run",
     }
     assert isinstance(agentos, AgentOSTools) and set(agentos.functions) == {"get_run_activity", "list_schedules"}
     assert diagnostics.name == "manager_diagnostics" and set(diagnostics.functions) == {"run_diagnostics"}
@@ -494,6 +495,10 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
             "move_company_task",
             "start_company_task",
             "message_company_task",
+            "reassign_company_task",
+            "confirm_reassign_company_task",
+            "cancel_company_task",
+            "restore_company_task",
             "get_company_task_status",
             "approve_company_project",
             "accept_company_task",

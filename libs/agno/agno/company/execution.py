@@ -386,11 +386,11 @@ async def _reconcile_task_run(
 
 
 async def _another_executor_ran(run_db: Any, task: Dict[str, Any]) -> bool:
-    """Whether the Task's session holds an attempt by a component other than its current executor.
+    """Whether the Task's current session holds an attempt by a component other than its current executor.
 
-    Every attempt of a Task runs in the Task's one session, and an agent or team reads the session's
-    earlier runs as its own conversation. After a change of executor those runs are another
-    component's answers.
+    An agent or team reads the earlier runs of its session as its own conversation. A new executor
+    gets a session of its own on the Task. A session still holds another component's runs when the
+    Task changed executor while its attempts did not yet record who ran them.
     """
     kind, key = task["executor_type"], task["executor_type"] + "_id"
     page = 1
@@ -685,11 +685,16 @@ def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
     acceptance, and the work that is accepted next starts without the earlier replies. A run that failed
     or was cancelled also moves the Task to review, with ended_run on that entry: it acted on no reply,
     so the replies are kept for the next attempt.
+
+    A change of executor starts the work again from the brief. The replies before it answered
+    another executor's results, and the reason recorded with the change says why the work changed
+    hands: it is a note for people who read the Task's history, never an instruction to the new
+    executor.
     """
     replies: List[str] = []
     for entry in task.get("transitions") or []:
         origin, target = entry.get("from"), entry.get("target")
-        if target == "backlog" or (target == "in_review" and not entry.get("ended_run")):
+        if target == "backlog" or entry.get("worker_changed") or (target == "in_review" and not entry.get("ended_run")):
             replies = []
         elif target == "ready" and (origin == "in_review" or (origin == "in_progress" and entry.get("ended_run"))):
             if entry.get("reason"):
