@@ -1,4 +1,5 @@
 import copy
+import os
 import warnings
 from dataclasses import field, fields
 from pathlib import Path
@@ -94,6 +95,18 @@ def _sdk() -> Any:
 
 # Result subtypes for limits the user configured; a retry would grant a fresh allowance.
 _LIMIT_SUBTYPES = {"error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries"}
+_OAUTH_TOKEN_REFUSED = (
+    "The Claude Code OAuth token was refused or has expired; make a new one with `claude setup-token`. "
+    "No API key was used."
+)
+# RateLimitInfo.rate_limit_type values, as a person names the limit.
+_CLAUDE_LIMITS = {
+    "five_hour": "five-hour",
+    "seven_day": "weekly",
+    "seven_day_opus": "weekly Opus",
+    "seven_day_sonnet": "weekly Sonnet",
+    "overage": "extra usage",
+}
 # AssistantMessage.error values that fail the same way on every attempt.
 _PERMANENT_ASSISTANT_ERRORS = {"authentication_failed", "billing_error", "invalid_request"}
 
@@ -109,12 +122,15 @@ class ClaudeResultError(RuntimeError):
         errors: Optional[List[str]] = None,
         api_error_status: Optional[int] = None,
         assistant_error: Optional[str] = None,
+        subscription_limit: bool = False,
     ) -> None:
         super().__init__(message)
         self.subtype = subtype
         self.errors = errors
         self.api_error_status = api_error_status
         self.assistant_error = assistant_error
+        # The agent's Claude subscription limit is reached; the same run fails the same way until it resets.
+        self.subscription_limit = subscription_limit
 
 
 async def _ask_user_question(sdk: Any, arguments: Dict[str, Any], native: Dict[str, Any]) -> Any:
@@ -182,6 +198,10 @@ class ClaudeAgent(BaseExternalAgent):
         strict_mcp_config: Use only explicitly configured MCP servers when True.
         skills: Available skill names, or "all". Include "Skill" when explicitly selecting tools.
         plugins: Native SDK plugin configurations.
+        oauth_token: Run on a Claude subscription instead of an API key. Pass the token that
+            `claude setup-token` prints. When set, the agent never uses ANTHROPIC_API_KEY, so an
+            expired or refused token fails the run instead of billing the API key. Leave it
+            unset to use the API key.
         options: Native ClaudeAgentOptions for advanced configuration. Non-None constructor
             fields override these options, including empty collections and False. Agno owns
             native session selection and token streaming; configure them through run/arun.
@@ -239,6 +259,8 @@ class ClaudeAgent(BaseExternalAgent):
     # Execution limits
     max_turns: Optional[int] = None
     max_budget_usd: Optional[float] = None
+    # A Claude Code OAuth token; never shown, stored as a component config or sent to a sandbox as configuration.
+    oauth_token: Optional[str] = field(default=None, repr=False)
     # Advanced native configuration
     options: Optional["ClaudeAgentOptions"] = None
     options_kwargs: Dict[str, Any] = field(default_factory=dict)
@@ -249,7 +271,15 @@ class ClaudeAgent(BaseExternalAgent):
     _unstorable_fields: ClassVar[Dict[str, str]] = {
         "options": "native ClaudeAgentOptions carry callbacks and services; use the named parameters instead",
         "options_kwargs": "deprecated; use the named parameters instead",
+        "oauth_token": "a credential; set it on the agent in the serving AgentOS's code",
     }
+    _subscription_blocked_env: ClassVar[Tuple[str, ...]] = (
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    )
     # Key under which the SDK session id is stored in the Agno session.
     _SESSION_KEY = "claude_sdk_session_id"
     _store_warning_logged: bool = field(default=False, init=False, repr=False)
@@ -297,6 +327,62 @@ class ClaudeAgent(BaseExternalAgent):
         super().__post_init__()
         if self.project_key is None:
             self.project_key = self.get_id()
+
+    def _subscription_env(self) -> Optional[Dict[str, str]]:
+        return {"CLAUDE_CODE_OAUTH_TOKEN": self.oauth_token.strip()} if self.oauth_token is not None else None
+
+    def _check_subscription(self) -> None:
+        if self.oauth_token is not None and not self.oauth_token.strip():
+            raise ValueError(
+                f"{self.get_id()} is set to run on a Claude subscription, but its OAuth token is empty. Make one with "
+                "`claude setup-token`. ANTHROPIC_API_KEY was not used."
+            )
+
+    def _signed_in_with_oauth_token(self) -> bool:
+        """Whether Claude Code has only an OAuth token to sign in with, here or inside a sandbox."""
+        if self.oauth_token is not None:
+            return True
+        return bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")) and not os.environ.get("ANTHROPIC_API_KEY")
+
+    def _subscription_limit(self, error: ClaudeResultError, limit_reached: Any) -> ClaudeResultError:
+        """The error to raise for a failed run: one that says the subscription limit is reached, when it is.
+
+        Claude Code reports the limit with a rate limit event whose ``status`` is "rejected" and
+        that names the limit and when it resets. A temporary 429, which a retry can pass, carries
+        the same ``error == "rate_limit"`` on its assistant message and a rejected event too. Its
+        event names no limit, or names the one Claude Code worked out from the usage so far, with
+        the share of it used; it is left as it is. So is an agent on an API key: its rate limits
+        are the API's.
+        """
+        from agno.agents._limits import limit_message, note_possible_limit
+
+        if not self._signed_in_with_oauth_token():
+            return error
+        used = getattr(limit_reached, "utilization", None)
+        reached = (
+            limit_reached is not None
+            # Only a subscription limit is named. Claude Code says of the unnamed one: "not your usage limit".
+            and getattr(limit_reached, "rate_limit_type", None) is not None
+            # A limit named with part of it still unused is a warning about usage, not the limit reached.
+            and not (isinstance(used, (int, float)) and used < 1)
+            # With extra usage allowed the run carried on, so a later failure is about something else.
+            and getattr(limit_reached, "overage_status", None) not in ("allowed", "allowed_warning")
+            and error.subtype not in _LIMIT_SUBTYPES
+        )
+        if not reached:
+            note_possible_limit(self.get_id(), error)
+            return error
+        window = _CLAUDE_LIMITS.get(str(getattr(limit_reached, "rate_limit_type", None)))
+        return ClaudeResultError(
+            limit_message(
+                self.get_id(), "Claude", window, getattr(limit_reached, "resets_at", None), str(error), "Claude Code"
+            ),
+            subtype=error.subtype,
+            errors=error.errors,
+            api_error_status=error.api_error_status,
+            assistant_error=error.assistant_error,
+            subscription_limit=True,
+        )
 
     def _run_model(self) -> Tuple[Optional[str], Optional[str]]:
         return self._effective_model(), "Anthropic"
@@ -413,6 +499,16 @@ class ClaudeAgent(BaseExternalAgent):
         # Keep the old dictionary's precedence during migration, without allowing it to
         # override the native session selected by Agno or disable requested streaming.
         opts.update(self.options_kwargs)
+        subscription = self._subscription_env()
+        if subscription is not None:
+            self._check_subscription()
+            # Claude Code inherits this process's environment, where a variable cannot be removed:
+            # an empty value is one it does not use.
+            opts["env"] = {
+                **(opts.get("env") or {}),
+                **{name: "" for name in self._subscription_blocked_env},
+                **subscription,
+            }
         partial = opts.get("include_partial_messages", False)
         if (partial and not streaming) or ("include_partial_messages" in self.options_kwargs and partial != streaming):
             raise ValueError("ClaudeAgent manages include_partial_messages; use run/arun(stream=...).")
@@ -553,6 +649,8 @@ class ClaudeAgent(BaseExternalAgent):
             request = self._prompt_with_media(prompt, kwargs.get("inline_media"))
             received = False
             assistant_error: Optional[str] = None
+            # The last rate limit report that said a limit is reached, when Claude Code sent one.
+            limit_reached: Any = None
             run_id = kwargs.get("run_id") or str(uuid4())
             client = sdk.ClaudeSDKClient(options=options)
             try:
@@ -567,8 +665,19 @@ class ClaudeAgent(BaseExternalAgent):
                         continue
                     if isinstance(message, sdk.AssistantMessage) and getattr(message, "error", None):
                         assistant_error = message.error
+                    reported = getattr(message, "rate_limit_info", None)
+                    if reported is not None:
+                        limit_reached = reported if getattr(reported, "status", None) == "rejected" else None
                     if isinstance(message, sdk.ResultMessage):
-                        self._check_result_message(sdk, message, assistant_error)
+                        try:
+                            self._check_result_message(
+                                sdk, message, assistant_error, oauth_token=self._signed_in_with_oauth_token()
+                            )
+                        except ClaudeResultError as error:
+                            limited = self._subscription_limit(error, limit_reached)
+                            if limited is error:
+                                raise
+                            raise limited from None
                     if not isinstance(message, sdk.SystemMessage):
                         received = True
                     sdk_session_id = None
@@ -1120,7 +1229,7 @@ class ClaudeAgent(BaseExternalAgent):
         # Read by attribute so the SDK's own ResultError classifies the same way.
         if isinstance(error, RunNotContinuableError):
             return False
-        if getattr(error, "subtype", None) in _LIMIT_SUBTYPES:
+        if getattr(error, "subtype", None) in _LIMIT_SUBTYPES or getattr(error, "subscription_limit", False):
             return False
         if getattr(error, "api_error_status", None) in ModelProviderError.NON_RETRYABLE_STATUS_CODES:
             return False
@@ -1187,7 +1296,9 @@ class ClaudeAgent(BaseExternalAgent):
         return self._build_metrics(totals, details, additional)
 
     @staticmethod
-    def _check_result_message(sdk: Any, message: Any, assistant_error: Optional[str] = None) -> None:
+    def _check_result_message(
+        sdk: Any, message: Any, assistant_error: Optional[str] = None, oauth_token: bool = False
+    ) -> None:
         """Raise if the SDK reported an error result so the base class can surface it."""
         if not isinstance(message, sdk.ResultMessage):
             return
@@ -1201,8 +1312,11 @@ class ClaudeAgent(BaseExternalAgent):
                 or getattr(message, "result", None)
                 or getattr(message, "stop_reason", None)
             )
+            status = getattr(message, "api_error_status", None)
+            refused = oauth_token and (assistant_error == "authentication_failed" or status == 401)
+            text = f"Claude SDK error (is_error={is_error}, subtype={subtype}): {detail}"
             raise ClaudeResultError(
-                f"Claude SDK error (is_error={is_error}, subtype={subtype}): {detail}",
+                f"{text.rstrip('. ')}. {_OAUTH_TOKEN_REFUSED}" if refused else text,
                 subtype=subtype,
                 errors=getattr(message, "errors", None),
                 api_error_status=getattr(message, "api_error_status", None),

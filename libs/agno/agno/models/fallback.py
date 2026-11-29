@@ -313,8 +313,9 @@ class _CompletedTools:
     ModelResponse it builds inside ``response()``, and counts its tool calls from zero. When a
     model fails mid-run and another takes over, both are lost: the response never comes back and
     the next model starts a fresh count. The tool-batch hook is the one place that response is
-    visible, so every in-flight response is recorded there. Any recorded response that is not the
-    current one belonged to an earlier, failed call.
+    visible, so every in-flight response is recorded there, and a non-streamed call that fails also
+    hands it over on its error as ``partial_response``. Any recorded response that is not the current
+    one belonged to an earlier, failed call.
     """
 
     def __init__(self) -> None:
@@ -335,6 +336,12 @@ class _CompletedTools:
     def _record(self, model_response: ModelResponse) -> None:
         if not any(r is model_response for r in self.responses):
             self.responses.append(model_response)
+
+    def note(self, error: BaseException) -> None:
+        """Record the response a failed non-streamed call had gathered, which Model attaches to its error."""
+        partial = getattr(error, "partial_response", None)
+        if isinstance(partial, ModelResponse):
+            self._record(partial)
 
     def _earlier(self, current: ModelResponse) -> List[ModelResponse]:
         return [r for r in self.responses if r is not current]
@@ -445,10 +452,12 @@ def _call_model_with_fallback(
             log_debug(f"Using sticky fallback model '{sticky.id}' in place of '{model.id}'")
             return _call_fallback(sticky, "response", completed.for_call(kwargs))
         except _SWITCHABLE_ERRORS as sticky_error:
+            completed.note(sticky_error)
             _on_sticky_failed(fallback_config, model, sticky, sticky_error)
     try:
         return model.response(**completed.for_call(kwargs))
     except ModelProviderError as primary_error:
+        completed.note(primary_error)
         # Shrinking the request and retrying the same model is cheaper than switching to a
         # larger one, and is the only response that works when no larger model is configured.
         # The fallback chain still runs if the retry fails, so the two compose.
@@ -460,6 +469,7 @@ def _call_model_with_fallback(
             try:
                 return model.response(**completed.for_call(kwargs))
             except ModelProviderError as retry_error:
+                completed.note(retry_error)
                 primary_error = retry_error
         fallbacks = get_fallback_models(fallback_config, primary_error)
         if not fallbacks:
@@ -505,10 +515,12 @@ async def _acall_model_with_fallback(
             log_debug(f"Using sticky fallback model '{sticky.id}' in place of '{model.id}'")
             return await _acall_fallback(sticky, "aresponse", completed.for_call(kwargs))
         except _SWITCHABLE_ERRORS as sticky_error:
+            completed.note(sticky_error)
             _on_sticky_failed(fallback_config, model, sticky, sticky_error)
     try:
         return await model.aresponse(**completed.for_call(kwargs))
     except ModelProviderError as primary_error:
+        completed.note(primary_error)
         if (
             recover_from_overflow is not None
             and _is_context_overflow(primary_error)
@@ -517,6 +529,7 @@ async def _acall_model_with_fallback(
             try:
                 return await model.aresponse(**completed.for_call(kwargs))
             except ModelProviderError as retry_error:
+                completed.note(retry_error)
                 primary_error = retry_error
         fallbacks = get_fallback_models(fallback_config, primary_error)
         if not fallbacks:
@@ -572,12 +585,14 @@ def _call_model_stream_with_fallback(
             yield from _stream_fallback(sticky, completed.for_call(kwargs))
             return
         except _SWITCHABLE_ERRORS as sticky_error:
+            completed.note(sticky_error)
             _on_sticky_failed(fallback_config, model, sticky, sticky_error)
             # Discard anything the sticky model streamed before it failed
             yield ModelResponse(event=ModelResponseEvent.fallback_model_activated.value)
     try:
         yield from model.response_stream(**completed.for_call(kwargs))
     except ModelProviderError as primary_error:
+        completed.note(primary_error)
         if (
             recover_from_overflow is not None
             and _is_context_overflow(primary_error)
@@ -587,6 +602,7 @@ def _call_model_stream_with_fallback(
                 yield from model.response_stream(**completed.for_call(kwargs))
                 return
             except ModelProviderError as retry_error:
+                completed.note(retry_error)
                 primary_error = retry_error
         fallbacks = get_fallback_models(fallback_config, primary_error)
         if not fallbacks:
@@ -633,6 +649,7 @@ async def _acall_model_stream_with_fallback(
                 yield event
             return
         except _SWITCHABLE_ERRORS as sticky_error:
+            completed.note(sticky_error)
             _on_sticky_failed(fallback_config, model, sticky, sticky_error)
             # Discard anything the sticky model streamed before it failed
             yield ModelResponse(event=ModelResponseEvent.fallback_model_activated.value)
@@ -640,6 +657,7 @@ async def _acall_model_stream_with_fallback(
         async for event in model.aresponse_stream(**completed.for_call(kwargs)):
             yield event
     except ModelProviderError as primary_error:
+        completed.note(primary_error)
         if (
             recover_from_overflow is not None
             and _is_context_overflow(primary_error)
@@ -650,6 +668,7 @@ async def _acall_model_stream_with_fallback(
                     yield event
                 return
             except ModelProviderError as retry_error:
+                completed.note(retry_error)
                 primary_error = retry_error
         fallbacks = get_fallback_models(fallback_config, primary_error)
         if not fallbacks:
@@ -770,6 +789,8 @@ def _try_fallback_models(
             _on_fallback_succeeded(fallback_config, primary_model, fallback, primary_error)
             return result
         except ModelProviderError as e:
+            if completed is not None:
+                completed.note(e)
             log_warning(f"Fallback model '{fallback.id}' also failed: {str(e)}")
             continue
     raise primary_error
@@ -795,6 +816,8 @@ async def _atry_fallback_models(
             _on_fallback_succeeded(fallback_config, primary_model, fallback, primary_error)
             return result
         except ModelProviderError as e:
+            if completed is not None:
+                completed.note(e)
             log_warning(f"Fallback model '{fallback.id}' also failed: {str(e)}")
             continue
     raise primary_error
@@ -819,6 +842,8 @@ def _try_fallback_models_stream(
             _on_fallback_succeeded(fallback_config, primary_model, fallback, primary_error)
             return
         except ModelProviderError as e:
+            if completed is not None:
+                completed.note(e)
             log_warning(f"Fallback model '{fallback.id}' also failed: {str(e)}")
             continue
     raise primary_error
@@ -844,6 +869,8 @@ async def _atry_fallback_models_stream(
             _on_fallback_succeeded(fallback_config, primary_model, fallback, primary_error)
             return
         except ModelProviderError as e:
+            if completed is not None:
+                completed.note(e)
             log_warning(f"Fallback model '{fallback.id}' also failed: {str(e)}")
             continue
     raise primary_error
