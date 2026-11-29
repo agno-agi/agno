@@ -5,8 +5,10 @@ import os
 import tempfile
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any, BinaryIO, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, BinaryIO, Dict, Optional, Set, Tuple
 from uuid import UUID, uuid4
+
+from agno.utils.log import log_warning
 
 if TYPE_CHECKING:
     from agno.run.base import RunContext
@@ -19,6 +21,21 @@ INTERRUPTED_REPLY = (
 
 _guard = Lock()
 _files: Dict[Path, Tuple[BinaryIO, str]] = {}
+_warned: Set[str] = set()
+
+
+def _warn_once(key: str, message: str) -> None:
+    if key not in _warned:
+        _warned.add(key)
+        log_warning(message)
+
+
+# The owner of a checkpoint whose worker could hold no lock. No worker can verify that it exited.
+_UNVERIFIED = "unverified"
+_NO_OWNER = (
+    "Runs this worker checkpoints cannot be continued or reported as interrupted after it stops, "
+    "because no other worker can verify that it exited."
+)
 
 
 def _after_fork() -> None:
@@ -59,6 +76,11 @@ def _file_owner(db: Any) -> Optional[str]:
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             info = directory.lstat()
             if directory.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                _warn_once(
+                    str(directory),
+                    f"Checkpoint owner directory {directory} must be a real directory owned by this user with mode "
+                    f"0700 (it is {oct(info.st_mode & 0o777)}). {_NO_OWNER}",
+                )
                 return None
             for path in directory.glob("*.lock"):
                 handle = path.open("r+b")
@@ -88,7 +110,8 @@ def _file_owner(db: Any) -> Optional[str]:
             owner = f"{prefix}{path.stem}.{generation}"
             _files[directory] = handle, owner
             return owner
-    except (ImportError, OSError, AttributeError):
+    except (ImportError, OSError, AttributeError) as exc:
+        _warn_once("unavailable", f"Cannot hold a checkpoint owner lock: {exc}. {_NO_OWNER}")
         return None
 
 
@@ -99,7 +122,7 @@ def prepare_checkpoint_owner(db: Any, run_id: Optional[str], context: Optional["
     if is_worker_managed(run_id or "") or not callable(getattr(db, "update_run_if_matches", None)):
         return not at_start
     if context is not None and not context._checkpoint_owner:
-        context._checkpoint_owner = checkpoint_owner(db) or "unverified"
+        context._checkpoint_owner = checkpoint_owner(db) or _UNVERIFIED
     return True
 
 
@@ -122,7 +145,20 @@ def _file_exited(token: str, db: Any) -> bool:
         slot, generation = (identity if separator else token).split(".")
         if slot != UUID(slot).hex or generation != UUID(generation).hex:
             return False
-        with (_directory(db, bool(separator)) / f"{slot}.lock").open("rb") as handle:
+        path = _directory(db, bool(separator)) / f"{slot}.lock"
+        if not path.exists():
+            hint = (
+                " Set AGNO_CHECKPOINT_OWNER_DIR to a persistent directory shared by every worker."
+                if kind == "postgresql"
+                else ""
+            )
+            _warn_once(
+                slot,
+                f"Cannot verify that the worker holding checkpoint lock {path} exited: the file does not exist on "
+                f"this host. Its runs stay RUNNING and cannot be continued or reported as interrupted.{hint}",
+            )
+            return False
+        with path.open("rb") as handle:
             try:
                 fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -135,6 +171,13 @@ def _file_exited(token: str, db: Any) -> bool:
 
 def checkpoint_owner_exited(owner: Optional[str], db: Any = None) -> bool:
     if not isinstance(owner, str):
+        return False
+    if owner.partition("/")[0] == _UNVERIFIED:
+        _warn_once(
+            _UNVERIFIED,
+            "A checkpoint was stored by a worker that could not hold an owner lock, so it stays RUNNING and "
+            "cannot be continued or reported as interrupted. That worker logged why when it stored it.",
+        )
         return False
     return _file_exited(owner.partition("/")[0], db)
 

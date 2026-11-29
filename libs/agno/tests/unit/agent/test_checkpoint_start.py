@@ -334,3 +334,104 @@ def test_continue_refuses_a_live_foreground_checkpoint(tmp_path, kind, mode):
         assert db.get_run("live").checkpoint_owner is None
     finally:
         db.close()
+
+
+@pytest.fixture
+def owner_warnings(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from agno.run import _checkpoint_owner
+
+    warning = MagicMock()
+    monkeypatch.setattr(_checkpoint_owner, "_warned", set())
+    monkeypatch.setattr(_checkpoint_owner, "log_warning", warning)
+    return warning
+
+
+@pytest.mark.parametrize("kind", ["agent", "team"])
+def test_unlockable_owner_directory_is_reported_by_both_workers(tmp_path, kind, owner_warnings):
+    from tests.unit.os.test_super_agent_linked_work import Scripted
+
+    # A group-writable volume, as with a Kubernetes fsGroup, cannot hold the owner lock.
+    locks = tmp_path / ".group.db.checkpoint-owners"
+    locks.mkdir()
+    locks.chmod(0o770)
+    db = SqliteDb(db_file=str(tmp_path / "group.db"))
+    options = dict(model=KilledAfter(), db=db, checkpoint="tool-batch")
+    component = Agent(**options) if kind == "agent" else Team(members=[], **options)
+    try:
+        with pytest.raises(Killed):
+            turn(component, "The original question", "sync")
+        (initial,) = db.get_session("chat", SessionType.AGENT if kind == "agent" else SessionType.TEAM).runs
+        assert initial.status == RunStatus.running
+        assert "mode 0700" in owner_warnings.call_args.args[0]
+
+        # Without a verifiable owner the run is never taken over, and the refusal says why.
+        model = Scripted()
+        component.model = model
+        with pytest.raises(RunNotContinuableError, match="owner"):
+            resume_component(component, "sync", run_id=initial.run_id)
+        assert not model.requests
+        assert "could not hold an owner lock" in owner_warnings.call_args.args[0]
+        assert db.get_run(initial.run_id).status == RunStatus.running
+    finally:
+        db.close()
+
+
+def test_a_missing_owner_lock_file_is_reported(tmp_path, monkeypatch, owner_warnings):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from agno.run._checkpoint_owner import checkpoint_owner_exited
+
+    monkeypatch.setenv("AGNO_CHECKPOINT_OWNER_DIR", str(tmp_path))
+    db = SimpleNamespace(db_engine=SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+    token = f"postgresql:{uuid4().hex}.{uuid4().hex}"
+    assert checkpoint_owner_exited(token, db) is False
+    assert checkpoint_owner_exited(token, db) is False
+    (call,) = owner_warnings.call_args_list
+    assert "does not exist" in call.args[0] and "AGNO_CHECKPOINT_OWNER_DIR" in call.args[0]
+
+
+@pytest.mark.parametrize("kind", ["agent", "team"])
+@pytest.mark.parametrize("mode", ["async", "async stream"])
+def test_a_continuation_cancelled_during_its_claim_leaves_the_owner_row(tmp_path, kind, mode):
+    db = SqliteDb(db_file=str(tmp_path / "cancel.db"))
+    options = dict(model=KilledAfter(), db=db, checkpoint="tool-batch")
+    component = Agent(**options) if kind == "agent" else Team(members=[], **options)
+    try:
+        # This process is the live owner of the checkpoint.
+        with pytest.raises(Killed):
+            turn(component, "Question", "async")
+        (initial,) = db.get_session("chat", SessionType.AGENT if kind == "agent" else SessionType.TEAM).runs
+        owner = initial.checkpoint_owner
+        assert initial.status == RunStatus.running and owner
+
+        checking = asyncio.Event()
+
+        async def slow_exit_check(token, checkpoint_db):
+            checking.set()
+            await asyncio.sleep(10)
+            return False
+
+        async def resume():
+            kwargs = dict(run_id=initial.run_id, session_id="chat", user_id="alice")
+            if mode == "async":
+                return await component.acontinue_run(**kwargs)
+            return [event async for event in component.acontinue_run(stream=True, **kwargs)]
+
+        async def cancel_during_claim():
+            task = asyncio.ensure_future(resume())
+            await asyncio.wait_for(checking.wait(), 5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            # A cancellation write runs on a detached task.
+            await asyncio.sleep(0.2)
+
+        with patch("agno.run._checkpoint_owner.acheckpoint_owner_exited", slow_exit_check):
+            asyncio.run(cancel_during_claim())
+        stored = db.get_run(initial.run_id)
+        assert (stored.status, stored.checkpoint_owner) == (RunStatus.running, owner)
+    finally:
+        db.close()
