@@ -1215,6 +1215,25 @@ def test_a_fast_forward_pull_on_top_of_the_agents_commits_keeps_them_in_the_diff
 
 
 @modes
+def test_a_plain_amend_of_someone_elses_commit_gets_no_merge_note(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, _ = cloned(saved, "website")
+    tip = git(target, "rev-parse", "HEAD")
+    (target / "mine.txt").write_text("the agent's change\n")
+    git(target, "add", "--all")
+    git(target, "commit", "--quiet", "--amend", "-m", "base, with the agent's file")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result, result
+    # Nothing was pulled or merged: only the agent's edit, and no note about others' commits.
+    assert result["base_commit"] == tip
+    assert [entry["path"] for entry in result["changed_files"]] == ["mine.txt"]
+    assert "note" not in result, result
+
+
+@modes
 def test_a_fast_forward_pull_on_top_of_an_amend_keeps_the_amend_in_the_diff(reader, saved, mode):
     reader.engineer.repository = None
     run_context = person()

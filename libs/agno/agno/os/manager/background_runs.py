@@ -510,7 +510,11 @@ def _workspace_changes(
                             since = git("rev-list", f"--max-count={_HISTORY_READ}", history.head, "^" + commit).split()
                         except _Unreadable:
                             since = []
-                        if any(history.before_amends(other) not in history.made_here for other in since):
+                        # A commit the agent made, also by amending another, is its own work.
+                        if any(
+                            other not in history.made_here and history.before_amends(other) not in history.made_here
+                            for other in since
+                        ):
                             entry["merged_others"] = True
                 # With every commit made here, or none yet, the agent's work is the whole repository.
                 base = commit or _EMPTY_TREE
