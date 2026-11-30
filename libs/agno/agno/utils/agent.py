@@ -1244,6 +1244,41 @@ def get_chat_history_json(
     return json.dumps(history, ensure_ascii=False)
 
 
+def search_chat_history_text(
+    session: Union[AgentSession, TeamSession], pattern: str, context_lines: int = 2, team_id: Optional[str] = None
+) -> str:
+    """Search the user messages and assistant replies stored in one session for a pattern.
+
+    Every line is labelled with its turn, counted from 1 at the first user message, so a match says
+    where in the conversation it was said. The pattern is literal text with "|" between alternatives.
+    Matching and the limits on the output are those of the compacted history search.
+    """
+    from agno.compaction.compaction import grep_text
+
+    messages = session.get_messages(team_id=team_id, skip_roles=["system", "tool"])
+    lines: List[str] = []
+    labels: List[str] = []
+    turn = 0
+    for message in messages:
+        if message.role == "user":
+            turn += 1
+        content = message.get_content_string()
+        if not content:
+            continue
+        label = f"[turn {max(turn, 1)} {'user' if message.role == 'user' else 'assistant'}]"
+        for line in content.split("\n"):
+            if line.strip():
+                lines.append(line)
+                labels.append(label)
+    if not lines:
+        return "This conversation has no earlier turns stored."
+    # Labels go beside the text, not in it, so a pattern never matches one and clipping never cuts one.
+    found = grep_text("\n".join(lines), pattern, context_lines, line_labels=labels)
+    if not found:
+        return f"No earlier turn matches {pattern[:200]!r}. {turn} turns are stored."
+    return f"{turn} turns are stored, numbered from 1 at the start of the conversation.\n{found}"
+
+
 def execute_instructions(
     instructions: Callable,
     agent: Optional[Union["Agent", "Team"]] = None,

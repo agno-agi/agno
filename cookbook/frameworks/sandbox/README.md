@@ -34,6 +34,7 @@ Import the classes from the package, for example `from agno.sandbox.docker impor
 | `agentcore/` | Deploying the runtime to Amazon Bedrock AgentCore and running the same agents there. Start with [agentcore/README.md](agentcore/README.md), which has the step-by-step setup. |
 | `Dockerfile`, `build_image.py` | The one runtime image both providers use; `build_image.py --tag agno-sandbox:local` builds it from the package sources. |
 | `warm_turns.py` | Provider-neutral: four coordinator turns on Docker or AgentCore showing warm reuse and the cold fallback, with create and restore counted per turn. |
+| `clone_any_repository.py` | Coding agents that start with no repository: cloning on demand, ready repositories, a clone that fails, and reading what an agent changed, checked step by step. |
 
 Each folder keeps its own `TEST_LOG.md`.
 
@@ -120,8 +121,9 @@ Use deployment storage accessible to every coordinator replica for checkpoint by
 
 ## Repository workspaces
 
-`repository_workspace.py` configures `repository=Repository(url, branch="main")` on a
-sandboxed Codex agent. ClaudeAgent uses the same field, and `repositories=[...]` takes several.
+`repository_workspace.py` configures `repositories=[Repository(url)]` on a sandboxed Codex
+agent; ClaudeAgent takes the same field. `repository=` still works but is deprecated: it is
+merged in as the first item. A URL listed twice with different branches is refused.
 A sandbox starts empty and the agent clones what the work needs with git. The listed
 repositories are cloned for it first, each at one branch and one commit deep, under
 `/workspace/<name>`. With no branch named, a repository is cloned at its own default branch. With one listed the harness starts inside it; with none or several it
@@ -132,11 +134,28 @@ restoring a checkpoint on a replacement computer. A session keeps what it was gi
 changing the list affects new sessions. Passing `repository=` to `run()` or `arun()` is
 refused.
 
-Set `REPOSITORY_URL`, optionally `REPOSITORY_BRANCH`, `ENGINEER_SESSION_ID`,
-`SANDBOX_DATABASE_URL`, `SANDBOX_IMAGE`, and `SANDBOX_CHECKPOINTS`, then run:
+It runs as is against the public `octocat/Hello-World`. Optionally set `REPOSITORY_URL`,
+`REPOSITORY_BRANCH`, `ENGINEER_SESSION_ID` to continue a session, `SANDBOX_DATABASE_URL`,
+`SANDBOX_IMAGE` and `SANDBOX_CHECKPOINTS`, then run:
 
 ```bash
-.venv/bin/python cookbook/frameworks/sandbox/repository_workspace.py
+.venvs/demo/bin/python cookbook/frameworks/sandbox/repository_workspace.py
+```
+
+A Codex agent in a sandbox uses `sandbox_mode="full-access"`: Codex's own command sandbox needs
+Linux namespaces, which cannot be created inside the sandbox container, so the container is the
+boundary. With `workspace-write`, every command waits for an approval to run outside it.
+
+`clone_any_repository.py` runs these behaviors end to end with public repositories and no
+GitHub token, through the run and read tools Super Agent uses, and checks each result: what
+the agent list says of each coding agent, the start-up token report, a clone the agent makes
+itself, two ready repositories (one at its default branch), an edit on a second turn read back
+with `read_sandbox_changes`, and a listed repository that cannot be cloned. It needs Docker,
+PostgreSQL, `ANTHROPIC_API_KEY` and an image built from this checkout:
+
+```bash
+.venvs/demo/bin/python cookbook/frameworks/sandbox/build_image.py --tag agno-sandbox:local
+.venvs/demo/bin/python cookbook/frameworks/sandbox/clone_any_repository.py
 ```
 
 Public GitHub repositories need no token. For a private repository, or for the agent to

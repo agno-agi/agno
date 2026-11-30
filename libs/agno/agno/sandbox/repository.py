@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,8 @@ _GIT_SECONDS = 300
 # report, and the longest the whole report may take.
 _REPORTED = 20
 _REPORT_SECONDS = 10
+# Seconds each GitHub request of the start-up report may take: shutdown waits on one that is running.
+_REPORT_HTTP_SECONDS = 5
 REPORT_BUDGET_SECONDS = 15.0
 
 
@@ -97,15 +100,25 @@ def validate_repositories(value: Any) -> List[Dict[str, Optional[str]]]:
 
 
 def ready_repositories(repository: Any, repositories: Any) -> List[Repository]:
-    """An agent's ready repositories in order: its single ``repository`` first, then ``repositories``."""
+    """An agent's ready repositories in order: its single ``repository`` first, then ``repositories``.
+
+    A repository listed twice at the same branch is kept once. Listed twice at different branches, it is
+    refused: only one clone of it can be ready.
+    """
     found: List[Repository] = []
     for item in [repository, *(repositories or [])]:
         if item is None:
             continue
         if not isinstance(item, Repository):
             raise TypeError("agent.repository and agent.repositories take Repository(url, branch)")
-        if all(item.url.lower() != other.url.lower() for other in found):
+        same = next((other for other in found if other.url.lower() == item.url.lower()), None)
+        if same is None:
             found.append(item)
+        elif same.branch != item.branch:
+            raise ValueError(
+                f"{item.url} is listed twice, at branch {same.branch or 'default'} and at branch "
+                f"{item.branch or 'default'}. List it once."
+            )
     return found
 
 
@@ -123,7 +136,7 @@ def validate_repository_override(
     if not isinstance(value, dict) or set(value) not in ({"commit"}, {"branch"}):
         raise ValueError("metadata.repository requires exactly commit or branch; url cannot be overridden")
     if repository is None:
-        raise ValueError("metadata.repository requires agent.repository=Repository(...)")
+        raise ValueError("metadata.repository requires a ready repository: repositories=[Repository(...)]")
     if "branch" in value:
         validate_repository({**repository, "branch": value["branch"]})
         return dict(value)
@@ -141,10 +154,20 @@ def directory_names(repositories: Sequence[Mapping[str, Any]]) -> List[str]:
     two listed repositories share a name or the name is hidden."""
     names = [item["url"].split("/")[-1] for item in repositories]
     lowered = [name.lower() for name in names]
-    return [
+    wanted = [
         "-".join(item["url"].split("/")[-2:]) if lowered.count(name.lower()) > 1 or name.startswith(".") else name
         for item, name in zip(repositories, names)
     ]
+    # owner-name can still equal another repository's name (acme/api and third/acme-api): number repeats.
+    taken: set = set()
+    folders: List[str] = []
+    for name in wanted:
+        folder, number = name, 2
+        while folder.lower() in taken:
+            folder, number = f"{name}-{number}", number + 1
+        taken.add(folder.lower())
+        folders.append(folder)
+    return folders
 
 
 def _exclude_uploads(checkout: Path) -> None:
@@ -500,6 +523,10 @@ def agent_note(state: Mapping[str, Any], workspace: str = "/workspace") -> str:
         "Make a change on a new branch. Use a git worktree only for two pieces of work side by "
         "side: every file here counts toward the sandbox's memory, and a worktree is a second copy of them."
     )
+    lines.append(
+        "Nothing keeps running between turns, so finish or stop background commands before you end a turn, "
+        "and wait for a clone to finish."
+    )
     return " ".join(lines)
 
 
@@ -518,7 +545,7 @@ class RepositoryAccess:
     detail: str = ""
 
 
-def _github_get(path: str, token: Optional[str]) -> Tuple[int, Dict[str, Any]]:
+def _github_get(path: str, token: Optional[str], timeout: float = 10) -> Tuple[int, Dict[str, Any]]:
     import urllib.error
     import urllib.request
 
@@ -527,19 +554,19 @@ def _github_get(path: str, token: Optional[str]) -> Tuple[int, Dict[str, Any]]:
         headers["Authorization"] = "Bearer " + token
     request = urllib.request.Request("https://api.github.com" + path, headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
             body = json.loads(response.read().decode() or "{}")
             return response.status, body if isinstance(body, dict) else {}
     except urllib.error.HTTPError as error:
         return error.code, {}
 
 
-def check_token(token: Optional[str]) -> Tuple[Optional[bool], str]:
+def _check_token(token: Optional[str], timeout: float = 10) -> Tuple[Optional[bool], str]:
     """Whether GitHub accepts the token, and the account it belongs to. None when GitHub could not be asked."""
     if not token:
         return False, ""
     try:
-        status, body = _github_get("/user", token)
+        status, body = _github_get("/user", token, timeout)
     except (OSError, ValueError):
         return None, ""
     if status == 200:
@@ -550,7 +577,7 @@ def check_token(token: Optional[str]) -> Tuple[Optional[bool], str]:
     return (False, "") if status == 401 else (None, "")
 
 
-def _git_advertised(slug: str, service: str, token: Optional[str]) -> int:
+def _git_advertised(slug: str, service: str, token: Optional[str], timeout: float = 10) -> int:
     """The status GitHub gives git for the first request of a clone (upload-pack) or a push (receive-pack).
 
     It is the request git itself starts with, so the answer is what a clone or a push would get, for every
@@ -565,59 +592,70 @@ def _git_advertised(slug: str, service: str, token: Optional[str]) -> int:
         headers["Authorization"] = "Basic " + base64.b64encode(("x-access-token:" + token).encode()).decode()
     url = f"https://github.com/{slug}.git/info/refs?service=git-{service}"
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as response:  # noqa: S310
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as response:  # noqa: S310
             return int(response.status)
     except urllib.error.HTTPError as error:
         return int(error.code)
 
 
-def check_access(repository: Repository, token: Optional[str], push_token: Optional[str] = None) -> RepositoryAccess:
+def check_access(
+    repository: Repository, token: Optional[str], push_token: Optional[str] = None, timeout: float = 10
+) -> RepositoryAccess:
     """Ask GitHub whether the token can clone the repository and push to it. Never raises.
 
     ``push_token`` is the token the agent's own git pushes with, when it is another one than the clone
-    step's.
+    step's. ``timeout`` is the seconds each GitHub request may take.
     """
     slug = repository.slug
     push_token = push_token or token
     try:
-        status = _git_advertised(slug, "upload-pack", token)
+        status = _git_advertised(slug, "upload-pack", token, timeout)
         if status != 200 and token:
             # A token that does not reach the repository also hides a public one.
-            if _git_advertised(slug, "upload-pack", None) == 200:
+            if _git_advertised(slug, "upload-pack", None, timeout) == 200:
                 return RepositoryAccess(slug, True, False, "the repository is public; the token does not reach it")
         if status != 200:
             return RepositoryAccess(slug, False, False, "private or missing")
-        push = bool(push_token) and _git_advertised(slug, "receive-pack", push_token) == 200
+        push = bool(push_token) and _git_advertised(slug, "receive-pack", push_token, timeout) == 200
     except (OSError, ValueError) as error:
         return RepositoryAccess(slug, None, False, f"GitHub could not be asked: {type(error).__name__}")
     return RepositoryAccess(slug, True, push)
 
 
 async def acheck_access(
-    repository: Repository, token: Optional[str], push_token: Optional[str] = None
+    repository: Repository, token: Optional[str], push_token: Optional[str] = None, timeout: float = 10
 ) -> RepositoryAccess:
-    return await asyncio.to_thread(check_access, repository, token, push_token)
+    return await asyncio.to_thread(check_access, repository, token, push_token, timeout)
 
 
 def _access_lines(
-    names: str, token: Optional[str], repositories: Sequence[Repository], push_token: Optional[str] = None
+    names: str,
+    token: Optional[str],
+    repositories: Sequence[Repository],
+    push_token: Optional[str] = None,
+    stop: Optional[threading.Event] = None,
 ) -> List[Tuple[str, str]]:
     """The log lines for a sandbox's token and the repositories listed with it, each with its level.
 
     ``token`` is the one the clone step uses. ``push_token`` is the one the agent's own git uses, said
-    only when it is another one: the push line of each repository is about that token.
+    only when it is another one: the push line of each repository is about that token. When ``stop`` is
+    set, no further request is made and the lines so far are returned.
     """
     lines: List[Tuple[str, str]] = []
+
+    def stopped() -> bool:
+        return stop is not None and stop.is_set()
+
     if not token:
         lines.append(
             (
                 "info",
-                f"{names}: no GitHub token in the sandbox ({' or '.join(TOKEN_VARIABLES[:2])}). "
+                f"{names}: no GitHub token in the sandbox ({', '.join(TOKEN_VARIABLES[:-1])} or {TOKEN_VARIABLES[-1]}). "
                 "Public repositories can be cloned; nothing can be pushed.",
             )
         )
-    else:
-        accepted, account = check_token(token)
+    elif not stopped():
+        accepted, account = _check_token(token, _REPORT_HTTP_SECONDS)
         if accepted:
             lines.append(("info", f"{names}: GitHub token accepted" + (f" (account {account})." if account else ".")))
         elif accepted is False:
@@ -626,8 +664,8 @@ def _access_lines(
             )
         else:
             lines.append(("debug", f"{names}: GitHub could not be asked about the sandbox's token."))
-    if push_token and push_token != token:
-        accepted, account = check_token(push_token)
+    if push_token and push_token != token and not stopped():
+        accepted, account = _check_token(push_token, _REPORT_HTTP_SECONDS)
         if accepted:
             lines.append(
                 (
@@ -639,7 +677,9 @@ def _access_lines(
         elif accepted is False:
             lines.append(("error", f"{names}: GitHub rejected the token its own git pushes with."))
     for repository in repositories:
-        access = check_access(repository, token, push_token)
+        if stopped():
+            break
+        access = check_access(repository, token, push_token, _REPORT_HTTP_SECONDS)
         if access.read and access.push:
             lines.append(("info", f"{names}: {access.slug} can be cloned and pushed to."))
         elif access.read and token:
@@ -663,7 +703,24 @@ def _access_lines(
     return lines
 
 
-async def alog_access(agents: Sequence[Any]) -> None:
+def _access_groups(agents: Sequence[Any]) -> List[Tuple[str, Optional[str], List[Repository], Optional[str]]]:
+    """Sandboxed agents that share a token and a list of ready repositories, as one line's subject each."""
+    groups: Dict[Tuple[Optional[str], Optional[str], Tuple[str, ...]], Tuple[List[str], List[Repository]]] = {}
+    for agent in agents:
+        sandbox = getattr(agent, "sandbox", None)
+        if sandbox is None:
+            continue
+        ready = ready_repositories(getattr(agent, "repository", None), getattr(agent, "repositories", None))
+        environment = dict(sandbox.env or {})
+        key = (_token(environment), _token(environment, AGENT_TOKEN_VARIABLES), tuple(item.url for item in ready))
+        groups.setdefault(key, ([], ready))[0].append(str(agent.get_id()))
+    return [
+        (("Coding agent " if len(ids) == 1 else "Coding agents ") + ", ".join(sorted(set(ids))), token, ready, push)
+        for (token, push, _), (ids, ready) in groups.items()
+    ]
+
+
+def log_access(agents: Sequence[Any]) -> None:
     """Log what each sandboxed agent's GitHub token reaches: the token, then every repository the agent has ready.
 
     It reports and nothing more: no agent, run or start-up depends on the answer, and it never raises.
@@ -671,20 +728,28 @@ async def alog_access(agents: Sequence[Any]) -> None:
     """
     from agno.utils.log import log_debug, log_error, log_info
 
+    write = {"info": log_info, "error": log_error, "debug": log_debug}
     try:
-        groups: Dict[Tuple[Optional[str], Optional[str], Tuple[str, ...]], Tuple[List[str], List[Repository]]] = {}
-        for agent in agents:
-            sandbox = getattr(agent, "sandbox", None)
-            if sandbox is None:
-                continue
-            ready = ready_repositories(getattr(agent, "repository", None), getattr(agent, "repositories", None))
-            environment = dict(sandbox.env or {})
-            key = (_token(environment), _token(environment, AGENT_TOKEN_VARIABLES), tuple(item.url for item in ready))
-            groups.setdefault(key, ([], ready))[0].append(str(agent.get_id()))
-        write = {"info": log_info, "error": log_error, "debug": log_debug}
-        for (token, push_token, _), (ids, ready) in groups.items():
-            names = ("Coding agent " if len(ids) == 1 else "Coding agents ") + ", ".join(sorted(set(ids)))
-            for level, line in await asyncio.to_thread(_access_lines, names, token, ready, push_token):
+        for names, token, ready, push_token in _access_groups(agents):
+            for level, line in _access_lines(names, token, ready, push_token):
                 write[level](line)
+    except Exception as error:
+        log_debug(f"GitHub access of sandboxed agents was not checked: {type(error).__name__}")
+
+
+async def alog_access(agents: Sequence[Any]) -> None:
+    """Log what each sandboxed agent's GitHub token reaches, as ``log_access`` does, asking GitHub off the event loop."""
+    from agno.utils.log import log_debug, log_error, log_info
+
+    write = {"info": log_info, "error": log_error, "debug": log_debug}
+    # A cancelled task does not stop a thread it started: the flag tells it to make no further request.
+    stop = threading.Event()
+    try:
+        for names, token, ready, push_token in _access_groups(agents):
+            for level, line in await asyncio.to_thread(_access_lines, names, token, ready, push_token, stop):
+                write[level](line)
+    except asyncio.CancelledError:
+        stop.set()
+        raise
     except Exception as error:
         log_debug(f"GitHub access of sandboxed agents was not checked: {type(error).__name__}")

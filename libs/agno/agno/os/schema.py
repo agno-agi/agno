@@ -1173,6 +1173,10 @@ class TeamRunSchema(BaseModel):
     files: Optional[List[dict]] = Field(None, description="Files included in the run")
     response_audio: Optional[dict] = Field(None, description="Audio response if generated")
     followups: Optional[List[str]] = Field(None, description="Followup suggestions generated after the run")
+    metadata: Optional[dict] = Field(
+        None,
+        description="Run metadata. A run AgentOS started to report finished work carries agno_finished_work_report",
+    )
     # set when the team run was created via /continue (fork /
     # regenerate / time-travel) or via /sessions/{id}/branch. Client consumes
     # these to render parent → child relationships in the run timeline.
@@ -1226,6 +1230,8 @@ class TeamRunSchema(BaseModel):
             response_audio=run_dict.get("response_audio", None),
             input_media=extract_input_media(run_dict),
             followups=run_dict.get("followups", None),
+            # Copied, so a caller changing the response does not change the stored run
+            metadata=dict(run_dict["metadata"]) if isinstance(run_dict.get("metadata"), dict) else None,
             forked_from_run_id=run_dict.get("forked_from_run_id"),
             forked_from_message_index=run_dict.get("forked_from_message_index"),
             forked_from_session_id=run_dict.get("forked_from_session_id"),
