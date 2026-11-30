@@ -6265,7 +6265,8 @@ def cleanup_and_store(
 
     # Update approval run_status if this run has an associated approval.
     # This is a no-op if no approval exists for this run_id. (Terminal only.)
-    if run_response.status is not None and run_response.run_id is not None:
+    # A temporary continuation is not saved, so the stored approval keeps the status of the stored run.
+    if not is_transient(session) and run_response.status is not None and run_response.run_id is not None:
         update_approval_run_status(agent.db, run_response.run_id, run_response.status)
 
 
@@ -6348,7 +6349,7 @@ async def acleanup_and_store(
 
     await apersist_run_in_session(agent, run_response, session, run_context, storage_copy=storage_copy)
 
-    if run_response.status is not None and run_response.run_id is not None:
+    if not is_transient(session) and run_response.status is not None and run_response.run_id is not None:
         await aupdate_approval_run_status(agent.db, run_response.run_id, run_response.status)
 
 

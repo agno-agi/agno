@@ -192,6 +192,22 @@ def _tool_result(output: Any, tool_name: str) -> Optional[str]:
     return next((t.result for t in output.tools or [] if t.tool_name == tool_name), None)
 
 
+def _approval_run_statuses(db: SqliteDb) -> List[Optional[str]]:
+    approvals = db.get_approvals()
+    rows = approvals[0] if isinstance(approvals, tuple) else approvals
+    return [(row if isinstance(row, dict) else row.to_dict()).get("run_status") for row in rows]
+
+
+def _approve_pending(db: SqliteDb) -> None:
+    """Resolve every pending approval record, as an approver would through the approvals API."""
+    approvals = db.get_approvals()
+    rows = approvals[0] if isinstance(approvals, tuple) else approvals
+    for row in rows:
+        record = row if isinstance(row, dict) else row.to_dict()
+        if record.get("status") == "pending":
+            db.update_approval(record["id"], status="approved")
+
+
 def _runs(db: SqliteDb, session_id: str) -> int:
     runs = db.get_runs(session_id=session_id)
     assert isinstance(runs, list)
@@ -448,6 +464,40 @@ class TestAgent:
         assert _approvals(db) == 0
         assert _runs(db, "s1") == 0
 
+    def test_temporary_continuation_of_a_stored_pause_leaves_the_approval_status_alone(self, db: SqliteDb):
+        agent = Agent(id="a", model=ToolCallingModel("needs_ok", {"city": "Paris"}), db=db, tools=[needs_ok])
+        paused = agent.run("weather?", session_id="s1")
+        assert paused.is_paused
+        assert _approval_run_statuses(db) == [RunStatus.paused.value]
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = agent.continue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert done.status == RunStatus.completed
+        assert _approval_run_statuses(db) == [RunStatus.paused.value]
+        assert agent.get_run_output(paused.run_id, session_id="s1").status == RunStatus.paused
+
+        # A stored continuation still moves its own approval along.
+        stored = agent.run("weather?", session_id="s2")
+        for requirement in stored.requirements or []:
+            requirement.confirm()
+        agent.continue_run(run_response=stored, requirements=stored.requirements)
+        assert sorted(_approval_run_statuses(db)) == [RunStatus.completed.value, RunStatus.paused.value]
+
+    @pytest.mark.asyncio
+    async def test_temporary_continuation_of_a_stored_pause_leaves_the_approval_status_alone_async(self, db: SqliteDb):
+        agent = Agent(id="a", model=ToolCallingModel("needs_ok", {"city": "Paris"}), db=db, tools=[needs_ok])
+        paused = await agent.arun("weather?", session_id="s1")
+        assert paused.is_paused
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = await agent.acontinue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert done.status == RunStatus.completed
+        assert _approval_run_statuses(db) == [RunStatus.paused.value]
+
 
 class TestTeam:
     def test_temporary_run_writes_neither_team_nor_member_rows(self, db: SqliteDb):
@@ -684,6 +734,45 @@ class TestTeam:
 
         assert _tool_result(done, "read_flag") == "set before the pause"
         assert _runs(db, "s1") == 0
+
+    def _approval_team(self, db: SqliteDb) -> Team:
+        return Team(
+            id="t",
+            name="T",
+            model=ToolCallingModel("needs_ok", {"city": "Paris"}),
+            members=[Agent(id="member", model=RecordingModel())],
+            tools=[needs_ok],
+            db=db,
+        )
+
+    def test_temporary_continuation_of_a_stored_pause_leaves_the_approval_status_alone(self, db: SqliteDb):
+        team = self._approval_team(db)
+        paused = team.run("weather?", session_id="s1")
+        assert paused.is_paused
+        assert _approval_run_statuses(db) == [RunStatus.paused.value]
+        _approve_pending(db)
+
+        done = team.continue_run(run_response=paused, store_run=False)
+
+        assert done.status == RunStatus.completed
+        assert _approval_run_statuses(db) == [RunStatus.paused.value]
+
+        stored = team.run("weather?", session_id="s2")
+        _approve_pending(db)
+        team.continue_run(run_response=stored)
+        assert sorted(_approval_run_statuses(db)) == [RunStatus.completed.value, RunStatus.paused.value]
+
+    @pytest.mark.asyncio
+    async def test_temporary_continuation_of_a_stored_pause_leaves_the_approval_status_alone_async(self, db: SqliteDb):
+        team = self._approval_team(db)
+        paused = await team.arun("weather?", session_id="s1")
+        assert paused.is_paused
+        _approve_pending(db)
+
+        done = await team.acontinue_run(run_response=paused, store_run=False)
+
+        assert done.status == RunStatus.completed
+        assert _approval_run_statuses(db) == [RunStatus.paused.value]
 
 
 class TestWorkflow:
