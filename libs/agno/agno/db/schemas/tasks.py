@@ -141,6 +141,9 @@ def task_transition_fields(
     so the new executor starts from the brief, apart from the earlier executor's conversation,
     files and result. The reason of the change stays on this entry for people to read and is not
     given to the new executor. Earlier attempts stay in the Task's history and in the sessions it lists.
+
+    start_on_request holds an acceptance from Backlog: the automation tick leaves the Task Ready until
+    someone starts it. A Task created to be started later is held without it.
     """
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("A transition requires a non-empty reason")
