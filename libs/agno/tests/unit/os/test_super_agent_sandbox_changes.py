@@ -1177,10 +1177,41 @@ def test_a_merge_that_brings_in_others_commits_is_said(reader, saved, mode):
     assert "error" not in result, result
     # One commit cannot be the base of both sides of the merge, so the note says the diff can hold others' work.
     assert "fix.txt" in {entry["path"] for entry in result["changed_files"]}
-    assert result["note"] == (
-        "The agent merged commits that were not its own into this branch. Their changes may be in this diff "
-        "too: it is everything on the branch since base_commit, which can be more than the agent wrote."
-    )
+    assert result["note"] == MERGED_NOTE
+
+
+MERGED_NOTE = (
+    "Commits that were not the agent's own came onto this branch with its work, by a merge or a pull. Their "
+    "changes may be in this diff too: it is everything on the branch since base_commit, which can be more than "
+    "the agent wrote."
+)
+
+
+@modes
+def test_a_fast_forward_pull_on_top_of_the_agents_commits_keeps_them_in_the_diff(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, upstream = cloned(saved, "website")
+    start = git(target, "rev-parse", "HEAD")
+    (target / "mine.txt").write_text("the agent's change\n")
+    git(target, "add", "--all")
+    git(target, "commit", "--quiet", "-m", "mine")
+    # The agent pushes; a reviewer adds a commit on top; the agent pulls it, a fast-forward.
+    git(target, "push", "--quiet", "origin", "HEAD:refs/heads/review")
+    git(upstream, "checkout", "--quiet", "review")
+    (upstream / "review.txt").write_text("the reviewer's change\n")
+    git(upstream, "add", "--all")
+    git(upstream, "commit", "--quiet", "-m", "review")
+    git(upstream, "checkout", "--quiet", "main")
+    git(target, "pull", "--quiet", "--ff-only", "origin", "review")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result, result
+    # Compared with where the agent's work started, so its own commit is not hidden by the one pulled on top.
+    assert result["base_commit"] == start
+    assert {entry["path"] for entry in result["changed_files"]} == {"mine.txt", "review.txt"}
+    assert result["note"] == MERGED_NOTE
 
 
 @modes

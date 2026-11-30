@@ -241,6 +241,26 @@ class _History:
         return commit
 
 
+def _own_work_below(parents: Dict[str, List[str]], made: Any) -> Dict[str, bool]:
+    """For each commit read, whether one of the agent's commits is among its ancestors. A parent outside
+    what was read counts as none."""
+    below: Dict[str, bool] = {}
+    for start in parents:
+        stack = [start]
+        while stack:
+            commit = stack[-1]
+            if commit in below:
+                stack.pop()
+                continue
+            pending = [p for p in parents.get(commit, []) if p in parents and p not in below]
+            if pending:
+                stack.extend(pending)
+                continue
+            stack.pop()
+            below[commit] = any(made(p) or below.get(p, False) for p in parents.get(commit, []))
+    return below
+
+
 def _started_from(gitdir: Path, shared: Path) -> _History:
     """The branch a saved clone is on, the commit it is at, and what the agent did in it.
 
@@ -448,13 +468,22 @@ def _workspace_changes(
                             f"The saved files do not hold commit {pinned[:12]}, the one this clone started from."
                         )
                 elif history.head is not None:
-                    # The nearest commit in the history of where the clone is now that the agent did not make.
-                    # A commit the agent amended is compared with that commit as it was before.
-                    # A history git cannot read leaves the repository not compared, with git's reason.
-                    walked = git("rev-list", f"--max-count={_HISTORY_READ}", history.head).split()
-                    for candidate in walked:
+                    # The nearest commit in the history of where the clone is now that the agent did not make,
+                    # and that has none of the agent's commits below it: a commit pulled on top of the agent's
+                    # work must not hide it. A commit the agent amended is compared with that commit as it was
+                    # before. A history git cannot read leaves the repository not compared, with git's reason.
+                    walked = [
+                        line.split()
+                        for line in git(
+                            "rev-list", "--parents", f"--max-count={_HISTORY_READ}", history.head
+                        ).splitlines()
+                    ]
+                    parents = {line[0]: line[1:] for line in walked if line}
+                    own_below = _own_work_below(parents, lambda c: history.before_amends(c) in history.made_here)
+                    for line in walked:
+                        candidate = line[0]
                         original = history.before_amends(candidate)
-                        if original not in history.made_here:
+                        if original not in history.made_here and not own_below[candidate]:
                             try:
                                 git("cat-file", "-e", original + "^{commit}")
                             except _Unreadable:
@@ -1324,8 +1353,9 @@ class BackgroundRunTools(StudioRunnerTools):
             )
         if files and selected.get("merged_others"):
             notes.append(
-                "The agent merged commits that were not its own into this branch. Their changes may be in this "
-                "diff too: it is everything on the branch since base_commit, which can be more than the agent wrote."
+                "Commits that were not the agent's own came onto this branch with its work, by a merge or a pull. "
+                "Their changes may be in this diff too: it is everything on the branch since base_commit, which "
+                "can be more than the agent wrote."
             )
         if files and path and not length:
             notes.append(f"{path} is not among the changed files.")
