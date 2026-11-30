@@ -241,7 +241,10 @@ async def _agent_tool_names(agent: Agent, async_mode: bool) -> List[str]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("async_mode", [False, True])
-async def test_the_compacted_history_search_does_not_replace_the_chat_history_search(tmp_path, async_mode):
+@pytest.mark.parametrize("search_chat_history", [True, False])
+async def test_the_compacted_history_search_does_not_replace_the_chat_history_search(
+    tmp_path, async_mode, search_chat_history
+):
     # Each covers turns the other can miss: the archive holds tool results, the session holds turns
     # no stored fold covers. So each flag adds its own tool.
     from agno.compaction import Compaction
@@ -256,11 +259,10 @@ async def test_the_compacted_history_search_does_not_replace_the_chat_history_se
         [Message(role="user", content="archived")],
     )
     model = OpenAIResponses(id="gpt-5.6-luna")
-    for search_chat_history in (True, False):
-        agent = Agent(model=model, db=db, compaction=compaction, search_chat_history=search_chat_history)
-        names = await _agent_tool_names(agent, async_mode)
-        assert "search_compacted_history" in names
-        assert ("search_chat_history" in names) is search_chat_history
+    agent = Agent(model=model, db=db, compaction=compaction, search_chat_history=search_chat_history)
+    names = await _agent_tool_names(agent, async_mode)
+    assert "search_compacted_history" in names
+    assert ("search_chat_history" in names) is search_chat_history
 
 
 @pytest.mark.asyncio
