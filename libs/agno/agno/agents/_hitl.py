@@ -594,6 +594,8 @@ def continue_run(
         or kwargs.get("continue_from", "end") != "end"
     ):
         raise ValueError("Continuing a native request only delivers its decision")
+    # Delivering the decision resumes the native conversation like a run does, so a temporary one is refused.
+    agent._pop_store_run(kwargs)
     run_id = run_id or getattr(run_response, "run_id", None)
     session_id = session_id or getattr(run_response, "session_id", None)
     if not run_id or not session_id:
