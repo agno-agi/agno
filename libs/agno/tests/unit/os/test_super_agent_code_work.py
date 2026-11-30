@@ -95,6 +95,9 @@ def test_published_and_code_defined_repositories_reach_both_catalogs(tmp_path, m
         ({"thread_options": {"config": {"sandbox_mode": "read-only"}}}, "read-only"),
         # An explicit sandbox overrides the native config's sandbox_mode.
         ({"sandbox_mode": "workspace-write", "config": {"sandbox_mode": "read-only"}}, "edit"),
+        ({"sandbox_mode": "full-access"}, "edit"),
+        # With no mode set, Codex uses the policy where it runs: not advertised as a coding agent.
+        ({}, "unknown"),
     ],
 )
 def test_codex_sandbox_options_reach_both_catalogs(tmp_path, settings, access):
@@ -115,10 +118,14 @@ def test_codex_sandbox_options_reach_both_catalogs(tmp_path, settings, access):
     os.manager.run("hello")
     lines = catalog(model.system[0])
     rows = {row["id"]: row for row in json.loads(os.manager.instructions.runner.list_agents())["agents"]}
-    label = "read-only agent" if access == "read-only" else "coding agent"
+    label = {
+        "read-only": f"read-only agent for {URL}",
+        "edit": f"coding agent for {URL}",
+        "unknown": f"agent for {URL}, write access not set",
+    }[access]
     for agent_id in ("registered", "published"):
         assert rows[agent_id]["repository_access"] == access
-        assert any(f"{label} for {URL}, id {agent_id}" in line for line in lines)
+        assert any(f"({label}, id {agent_id})" in line for line in lines), lines
 
 
 @pytest.mark.parametrize(

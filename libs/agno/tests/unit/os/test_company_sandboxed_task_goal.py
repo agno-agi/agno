@@ -237,6 +237,50 @@ def test_a_source_the_sandbox_cannot_read_is_reported_with_its_reason(system):
     assert f"filed under Goal 'Platform' ({platform['id']})" in add(agent_os, **ENGINEER)
 
 
+def backlog_task(client, goal_id):
+    response = client.post(
+        "/company/tasks",
+        json={"title": "Update README", "brief": "Edit the platform README.", "goal_id": goal_id},
+        headers=headers(ENGINEER_SCOPES),
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_accepting_a_task_under_a_goal_without_the_repository_says_to_fix_that_goal(system):
+    client, db, agent_os, _ = system
+    goal(client, "Platform")
+    docs = goal(client, "Docs", reference=None)
+    task = backlog_task(client, docs["id"])
+    person = context(ENGINEER_SCOPES)
+    reply = accept(agent_os, person, task, executor=("agent", "engineer"))
+    assert "stays in Backlog" in reply and f"Goal 'Docs' ({docs['id']})" in reply, reply
+    assert "a Task keeps its Goal" in reply and f"add {URL} as a git Source" in reply, reply
+    # A move it cannot make is not suggested.
+    assert "move_company_task" not in reply, reply
+    assert db.get_task(task["id"])["status"] == "backlog"
+    source = client.post(
+        "/company/sources",
+        json={"goal_id": docs["id"], "type": "git", "reference": URL},
+        headers=headers(ENGINEER_SCOPES),
+    )
+    assert source.status_code == 201, source.text
+    reply = accept(agent_os, person, db.get_task(task["id"]), executor=("agent", "engineer"))
+    assert reply.startswith("Accepted 'Update README'"), reply
+
+
+def test_accepting_a_task_whose_goal_source_cannot_be_used_gives_the_reason(system):
+    client, db, agent_os, _ = system
+    private = goal(client, "Private", reference=None)
+    locked_source(db, private["id"])
+    task = backlog_task(client, private["id"])
+    reply = accept(agent_os, context(ENGINEER_SCOPES), task, executor=("agent", "engineer"))
+    reason = "Sandboxed executor requires GITHUB_READ_TOKEN in Sandbox.env for this git Source"
+    assert f"Goal 'Private' ({private['id']}), whose git Source for it cannot be used: {reason}." in reply, reply
+    assert "Fix that Source" in reply and "move_company_task" not in reply, reply
+    assert db.get_task(task["id"])["status"] == "backlog"
+
+
 def test_in_a_project_the_projects_goal_decides(system):
     client, db, agent_os, queue = system
     platform, docs = goal(client, "Platform"), goal(client, "Docs", reference=None)

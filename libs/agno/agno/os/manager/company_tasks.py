@@ -1023,8 +1023,9 @@ class CompanyTaskTools(Toolkit):
         and tell the person. For other work pass agent and miniagent. Tasks that take different
         executors need one call each. Accepting does not start a Task; use start_company_task when asked.
         An executor that works in a sandbox accepts a Task only under a Goal with its repository as a git
-        Source. Before calling this for one, check the Task's Goal; when it has none that fits, tell the
-        person which Goal it needs and, once they agree, file it there with move_company_task first.
+        Source. Before calling this for one, check the Task's Goal. A Task with no Goal can be filed under
+        one that fits with move_company_task, once the person agrees. A Task keeps its Goal: when its Goal
+        lacks that Source, tell the person to add it there.
 
         Args:
             tasks: The Tasks to accept, each as {"title": the stored title, "task_id": the id,
@@ -1091,19 +1092,32 @@ class CompanyTaskTools(Toolkit):
             lines, accepted = [], False
             component = starter.executor({"executor_type": kind, "executor_id": name})
             usable: Optional[List[Dict[str, Any]]] = None
+            held: Dict[str, str] = {}
             if _is_sandboxed(component):
-                found = await _manager_call(starter.manager, "sandbox_goals", kind, name)
-                usable = [row for row in found or [] if row["sandbox_refusal"] is None]
+                found = await _manager_call(starter.manager, "sandbox_goals", kind, name) or []
+                usable = [row for row in found if row["sandbox_refusal"] is None]
+                held = {row["id"]: row["sandbox_refusal"] for row in found if row["sandbox_refusal"] is not None}
             for value in values:
                 title = value.get("title") or value["id"]
                 if usable is not None and value.get("goal_id") not in [row["id"] for row in usable]:
                     url = component.repository.url
                     names = ", ".join(f"'{row['name']}' ({row['id']})" for row in usable[:10])
-                    way = (
-                        f"Goals that have one: {names}. File it under one with move_company_task, then accept it again"
-                        if usable
-                        else f"No Goal has one that can be used: add {url} as a git Source to its Goal first"
-                    )
+                    current = value.get("goal_id")
+                    if current is not None:
+                        # A Task keeps its Goal, so the fix is on that Goal, not a move.
+                        goal_row = await _manager_call(starter.manager, "get", current)
+                        label = f"Goal '{goal_row['name']}' ({current})" if goal_row else f"Goal {current}"
+                        way = (
+                            f"It is under {label}, whose git Source for it cannot be used: "
+                            f"{held[current].rstrip('.')}. Fix that Source, then accept it again"
+                            if current in held
+                            else f"It is under {label}, and a Task keeps its Goal: add {url} as a git Source to "
+                            f"{label}, then accept it again"
+                        )
+                    elif usable:
+                        way = f"Goals that have one: {names}. File it under one with move_company_task, then accept it again"
+                    else:
+                        way = f"No Goal has one that can be used: add {url} as a git Source to its Goal first"
                     lines.append(
                         f"Not done: '{title}' (Task {value['id']}) stays in Backlog. {kind} {name} works in a "
                         f"sandbox on {url}, so the Task needs a Goal with a git Source for that repository. {way}."

@@ -2321,7 +2321,12 @@ class StudioRunnerTools(Toolkit):
     def _repository_fields(url: str, sdk: str, config: Dict[str, Any]) -> Dict[str, Any]:
         from agno.agents.codex import CodexAgent
 
-        read_only = sdk == "codex" and CodexAgent._effective_sandbox_mode(config) == "read-only"
+        if sdk == "codex":
+            # With no mode set, Codex uses the policy configured where it runs, which may be read-only.
+            mode = CodexAgent._effective_sandbox_mode(config)
+            access = {"read-only": "read-only", "workspace-write": "edit", "full-access": "edit"}.get(mode or "")
+            return {"repository_url": url, "repository_access": access or "unknown"}
+        read_only = False
         if sdk == "claude-agent-sdk":
             # allowed_tools only pre-approves calls; tools selects the built-ins and disallowed_tools removes them.
             tools = config.get("tools")
@@ -2424,9 +2429,10 @@ class StudioRunnerTools(Toolkit):
 
         Returns:
             str: JSON object with 'agents' (each has id, name and description; sandboxed repository
-                agents also have repository_url and repository_access, either edit or read-only; a draft
-                cannot dispatch until published), 'count' (returned), 'total' (every component this
-                runner can run; total > count means the list is capped -- components beyond the cap still
+                agents also have repository_url and repository_access: edit, read-only, or unknown when
+                no setting decides it; a draft cannot dispatch until published), 'count' (returned),
+                'total' (every component this runner can run; total > count means the list is capped --
+                components beyond the cap still
                 run by exact id) and 'other_components' (how many runnable teams and
                 workflows exist -- this list is agents only, so check the
                 sibling list tools before concluding a component does not
@@ -3231,9 +3237,10 @@ class StudioRunnerTools(Toolkit):
 
         Returns:
             str: JSON object with 'agents' (each has id, name and description; sandboxed repository
-                agents also have repository_url and repository_access, either edit or read-only; a draft
-                cannot dispatch until published), 'count' (returned), 'total' (every component this
-                runner can run; total > count means the list is capped -- components beyond the cap still
+                agents also have repository_url and repository_access: edit, read-only, or unknown when
+                no setting decides it; a draft cannot dispatch until published), 'count' (returned),
+                'total' (every component this runner can run; total > count means the list is capped --
+                components beyond the cap still
                 run by exact id) and 'other_components' (how many runnable teams and
                 workflows exist -- this list is agents only, so check the
                 sibling list tools before concluding a component does not

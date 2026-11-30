@@ -131,8 +131,13 @@ class _ManagerInstructions:
             seen.add(component_id)
             label = kind
             if row.get("repository_url"):
-                role = "read-only agent" if row["repository_access"] == "read-only" else "coding agent"
-                label = f"{role} for {row['repository_url']}"
+                access = row.get("repository_access")
+                if access == "edit":
+                    label = f"coding agent for {row['repository_url']}"
+                elif access == "read-only":
+                    label = f"read-only agent for {row['repository_url']}"
+                else:
+                    label = f"agent for {row['repository_url']}, write access not set"
             rows.append({**row, "kind": kind, "label": label})
         return rows, len(stored) > _CATALOG_LIMIT
 
