@@ -3,16 +3,15 @@ changes nothing."""
 
 import asyncio
 import json
-import os
 import time
 
 import pytest
 
 from agno.agent import Agent
 from agno.db.schemas.scheduler import (
-    FINISHED_WORK_REPORT_METADATA_KEY,
     REQUESTED_FROM_METADATA_KEY,
     RESERVED_RUN_METADATA_KEYS,
+    FINISHED_WORK_REPORT_METADATA_KEY,
 )
 from agno.db.sqlite import SqliteDb
 from agno.job_queue import QueueConfig
@@ -23,13 +22,13 @@ from agno.os.authz.provider import AuthorizationContext
 from agno.os.authz.scope_provider import ScopeAuthorizationProvider
 from agno.os.job_queue import QueueWorker
 from agno.os.manager import finished_work, linked_work
+from agno.os.manager.linked_work import LINKED_WORK_KEY
 from agno.os.manager.finished_work import (
+    READ_TOOLS,
     FINISHED_WORK_LABEL,
     FINISHED_WORK_REPORT_LIMIT,
-    READ_TOOLS,
     FinishedWorkReports,
 )
-from agno.os.manager.linked_work import LINKED_WORK_KEY
 from agno.registry import Registry
 from agno.run import RunContext
 from agno.run import background as run_background
@@ -546,18 +545,12 @@ def test_the_switch_off_starts_no_finished_work_report(tmp_path):
 # ----------------------------------------------------------------- only when idle
 
 
-@pytest.mark.parametrize("stored_when_it_starts", [True, False])
-def test_a_conversation_with_a_turn_going_is_not_interrupted(system, stored_when_it_starts):
-    # Super Agent stores a turn as running when it starts. With that off, only this process knows
-    # the turn is going, and that alone must hold the report back.
-    system.os.manager.checkpoint = "tool-batch" if stored_when_it_starts else "runs"
-
+def test_a_conversation_with_a_turn_going_is_not_interrupted(system):
     async def steps():
         run_id = await system.start()
         turn = await system.say_held("What is 17 times 23?")
-        assert [finished_work._status(row) for row in system.turns()][1:] == (
-            ["RUNNING"] if stored_when_it_starts else []
-        )
+        # The person's turn is not stored yet: only this process knows it is going.
+        assert len(system.turns()) == 1
         await system.finish()
         assert system.row(run_id)["status"] == "COMPLETED"
         assert system.reports_stored() == []
@@ -2020,29 +2013,3 @@ def test_the_guard_is_linked_works_own_check():
     unlisted = ScriptedModel()
     unlisted.unlisted = True
     assert linked_work._delivers(unlisted) is False
-
-
-@pytest.mark.skipif(os.name != "posix", reason="Requires POSIX process locks")
-def test_finished_work_is_reported_after_a_foreground_worker_exits(system, tmp_path):
-    import multiprocessing
-
-    from tests.unit.os.test_super_agent_interrupted_turn import _hold_worker_turn
-
-    async def steps():
-        run_id = await system.start()
-        ctx = multiprocessing.get_context("spawn")
-        entered, finish = ctx.Event(), ctx.Event()
-        worker_tmp = tmp_path / "worker-tmp"
-        worker_tmp.mkdir()
-        worker = ctx.Process(target=_hold_worker_turn, args=(system.db.db_file, entered, finish, None, worker_tmp))
-        worker.start()
-        try:
-            assert await asyncio.to_thread(entered.wait, 30)
-        finally:
-            worker.kill()
-            worker.join(10)
-        await system.finish()
-        assert system.row(run_id)["status"] == "COMPLETED"
-        assert len(system.reports_stored()) == 1
-
-    scenario(steps)

@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import json
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable, Dict, List, Literal, Optional, Union, cast
 from uuid import uuid4
 
 from fastapi import (
@@ -21,6 +21,7 @@ from agno.agent.agent import Agent
 from agno.agent.factory import AgentFactory
 from agno.agent.protocol import AgentProtocol
 from agno.agent.remote import RemoteAgent
+from agno.compaction.types import CompactionResult, CompactionStatus
 from agno.db.base import BaseDb, SessionType
 from agno.db.schemas.jobs import QueuedJob
 from agno.exceptions import (
@@ -120,26 +121,6 @@ def _require_capability(agent: Any, method: str, feature: str) -> None:
     """Raise 501 if the agent does not expose the given method."""
     if not callable(getattr(agent, method, None)):
         raise HTTPException(status_code=501, detail=f"This agent does not support {feature}")
-
-
-def _compaction_not_supported(agent: Any) -> Dict[str, Any]:
-    """The compact route's answer for an agent that is not an Agent.
-
-    Compaction is built for Agent. A coding agent (Claude Code, Codex) keeps the conversation the
-    model sees in its own session and shortens it itself. The other external agents and a remote
-    agent have no compaction to call from this route.
-    """
-    from agno.compaction.types import CompactionResult, CompactionStatus
-
-    name = getattr(agent, "name", None) or getattr(agent, "id", None) or "This agent"
-    if getattr(agent, "_compacts_own_conversation", False):
-        message = (
-            f"{name} keeps its conversation in its own session and compacts it itself, "
-            "so there is nothing to compact from AgentOS."
-        )
-    else:
-        message = f"{name} cannot be compacted from AgentOS."
-    return CompactionResult(status=CompactionStatus.NOT_SUPPORTED, message=message).to_dict()
 
 
 async def agent_response_streamer(
@@ -2004,17 +1985,15 @@ def get_agent_router(
             "compaction shortens what is sent to the model, not the record.\n\n"
             "A compaction can legitimately decline, which is reported rather than raised. Check "
             "``compacted``, and show ``message`` to the user:\n"
-            "- ``compacted`` - the fold happened; ``record`` carries the token counts\n"
+            "- ``compacted`` - the fold happened; ``record`` carries token counts when available\n"
             "- ``not_worth_it`` - with ``enforce_min_fold_ratio``, the span is too small to pay for "
             "the summary replacing it, so folding would leave the context bigger\n"
             "- ``nothing_to_fold`` - the kept tail covers the whole conversation\n"
             "- ``already_compacted`` - a previous fold already covers everything up to the only "
             "safe cut point\n"
-            "- ``no_history`` - the session exists but has no stored history yet\n"
+            "- ``no_history`` - the session exists but has no history this agent can compact yet\n"
             "- ``not_enabled`` - compaction is not configured on this agent\n"
-            "- ``not_supported`` - this agent cannot be compacted from AgentOS: a coding agent such "
-            "as Claude Code or Codex (it compacts its own conversation), another external agent, or "
-            "a remote agent\n"
+            "- ``not_supported`` - on-demand compaction is unavailable for this agent\n"
             "- ``summary_failed`` - the summarizer returned nothing"
         ),
         responses={
@@ -2056,6 +2035,8 @@ def get_agent_router(
                 },
             },
             404: {"description": "Agent or session not found", "model": NotFoundResponse},
+            409: {"description": "The agent or session is busy with another run or compaction"},
+            504: {"description": "Timed out waiting for compaction to finish"},
         },
         dependencies=[Depends(require_resource_access("agents", "run", "agent_id"))],
     )
@@ -2065,6 +2046,8 @@ def get_agent_router(
         request: Request,
         user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        from agno.agents.base import ON_DEMAND_COMPACTION_UNAVAILABLE, BaseExternalAgent
+
         if hasattr(request.state, "user_id") and request.state.user_id is not None:
             user_id = request.state.user_id
 
@@ -2091,26 +2074,35 @@ def get_agent_router(
         scoped_user_id = get_scoped_user_id(request)
         effective_user_id = scoped_user_id or user_id
 
-        # The session must belong to this agent: the per-resource gate authorised agent_id, not
-        # whichever session id the client named.
-        await verify_run_belongs_to_component(
-            request,
-            getattr(agent, "db", None) or os.db,
-            component_type="agents",
-            component_id=agent_id,
-            session_id=session_id,
-        )
-        # Only an Agent can be compacted from this route. Any other agent gets an answer in the
-        # route's usual shape, so the caller shows a reason, not an error.
-        if not isinstance(agent, Agent):
-            return _compaction_not_supported(agent)
+        if not isinstance(agent, RemoteAgent):
+            session_db = getattr(agent, "db", None)
+            # The resource grant is for the agent in the path. Check the session before compaction.
+            await verify_run_belongs_to_component(
+                request,
+                session_db or os.db,
+                component_type="agents",
+                component_id=agent_id,
+                session_id=session_id,
+            )
+            get_session = getattr(agent, "aget_session", None)
+            if callable(get_session) and (session_db is not None or isinstance(agent, Agent)):
+                if await get_session(session_id=session_id, user_id=effective_user_id) is None:
+                    raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
 
-        # A missing session is a 404, as on the other session routes. no_history is kept for a
-        # session that exists but has nothing to fold yet.
-        if await agent.aget_session(session_id=session_id, user_id=effective_user_id) is None:
-            raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-
-        result = await agent.acompact(session_id=session_id, user_id=effective_user_id)
+        compact: Callable[..., Awaitable[CompactionResult]]
+        if isinstance(agent, Agent):
+            compact = agent.acompact
+        elif isinstance(agent, BaseExternalAgent):
+            compact = agent.acompact_session
+        else:
+            return CompactionResult(
+                status=CompactionStatus.NOT_SUPPORTED, message=ON_DEMAND_COMPACTION_UNAVAILABLE
+            ).to_dict()
+        # A busy agent or session is a 409 from the AgentOS exception handlers, as on the run routes.
+        try:
+            result = await compact(session_id=session_id, user_id=effective_user_id)
+        except (TimeoutError, asyncio.TimeoutError) as e:
+            raise HTTPException(status_code=504, detail="Timed out waiting for compaction to finish.") from e
         return result.to_dict()
 
     @router.get(

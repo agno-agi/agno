@@ -716,9 +716,6 @@ class RunOutput:
     # Set when checkpoint="tool-batch" (or any future non-default level) persists mid-run state.
     last_checkpoint_at_message_index: Optional[int] = None
 
-    # Worker that owns a foreground checkpoint until its process exits.
-    checkpoint_owner: Optional[str] = None
-
     # Fork lineage. Distinct from parent_run_id (which carries team-member / workflow-step
     # parentage).
     forked_from_run_id: Optional[str] = None

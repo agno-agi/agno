@@ -34,7 +34,7 @@ instructions = "Inspect the checked-out repository, name a file you read and rep
 claude = ClaudeAgent(
     id="claude-engineer",
     db=db,
-    repository=repository,
+    repositories=[repository],
     sandbox=DockerSandbox(
         image,
         namespace="company-claude",
@@ -48,7 +48,7 @@ claude = ClaudeAgent(
 codex = CodexAgent(
     id="codex-engineer",
     db=db,
-    repository=repository,
+    repositories=[repository],
     sandbox=DockerSandbox(
         image,
         namespace="company-codex",
@@ -57,7 +57,7 @@ codex = CodexAgent(
         execution_timeout=1800,
         checkpoints=checkpoints,
     ),
-    sandbox_mode="workspace-write",
+    sandbox_mode="full-access",
     instructions=instructions,
 )
 agent_os = AgentOS(

@@ -2219,9 +2219,15 @@ def test_a_prompt_answered_inside_a_turn_claude_code_started_is_the_answer(
 def test_a_turn_with_no_reply_and_no_tool_call_is_stored_as_failed(fake_sdk, tmp_db, monkeypatch, stream, turns):
     """No model turn at all, or a model that answered with nothing twice: Claude Code reports both as a success."""
     _scripted_client(
-        monkeypatch, [[SystemMessage("init", {"session_id": "sdk-1"}), ResultMessage("sdk-1", "", num_turns=turns)]]
+        monkeypatch,
+        [
+            [
+                SystemMessage("init", {"session_id": "sdk-1"}),
+                ResultMessage("sdk-1", "", num_turns=turns, total_cost_usd=0.5),
+            ]
+        ],
     )
-    agent = ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db)
+    agent = ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db, permission_mode="bypassPermissions")
     run = _follow_up(agent, stream)
     assert run.status == RunStatus.error
     assert run.content == (
@@ -2229,6 +2235,7 @@ def test_a_turn_with_no_reply_and_no_tool_call_is_stored_as_failed(fake_sdk, tmp
         "It recorded no work, so the run is stored as failed. Run it again."
     )
     assert run.metadata["error_type"] == "EmptyRunError"
+    assert run.metrics.cost == 0.5
     stored = agent.get_run_output(run.run_id, "s")
     assert (stored.status, stored.content) == (RunStatus.error, run.content)
 
@@ -2262,6 +2269,32 @@ def test_output_that_is_neither_text_nor_a_tool_call_is_work_done(fake_sdk, tmp_
         ],
     )
     assert _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream).status == RunStatus.completed
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("trigger, status", [("manual", RunStatus.completed), ("auto", RunStatus.error)])
+def test_only_a_compaction_the_prompt_asked_for_is_work_done(fake_sdk, tmp_db, monkeypatch, stream, trigger, status):
+    _scripted_client(
+        monkeypatch,
+        [
+            [
+                SystemMessage("init", {"session_id": "sdk-1"}),
+                SystemMessage("compact_boundary", {"compact_metadata": {"trigger": trigger}}),
+                ResultMessage("sdk-1", "", num_turns=0),
+            ]
+        ],
+    )
+    assert _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream).status == status
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_text_only_the_result_carries_is_the_content(fake_sdk, tmp_db, monkeypatch, stream):
+    _scripted_client(
+        monkeypatch,
+        [[SystemMessage("init", {"session_id": "sdk-1"}), ResultMessage("sdk-1", "Blocked by a hook", num_turns=0)]],
+    )
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
+    assert (run.status, run.content) == (RunStatus.completed, "Blocked by a hook")
 
 
 @pytest.mark.parametrize("stream", [False, True])

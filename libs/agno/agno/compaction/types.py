@@ -27,7 +27,7 @@ class CompactionStatus(str, Enum):
     COMPACTED = "compacted"
     # Compaction is not configured on this agent or team.
     NOT_ENABLED = "not_enabled"
-    # The session has no stored history yet.
+    # The session has no stored history yet, or none this agent can compact.
     NO_HISTORY = "no_history"
     # uncompacted_runs covers the whole conversation, so there is no
     # history in front of the kept tail to fold.
@@ -39,8 +39,7 @@ class CompactionStatus(str, Enum):
     NOT_WORTH_IT = "not_worth_it"
     # The summarizer returned nothing.
     SUMMARY_FAILED = "summary_failed"
-    # The agent is not an Agent, so AgentOS cannot compact it: a coding agent (it compacts its own
-    # conversation), another external agent, or an agent on another AgentOS.
+    # AgentOS cannot request compaction for this agent in its current configuration.
     NOT_SUPPORTED = "not_supported"
 
 
@@ -98,6 +97,9 @@ class CompactionRecord:
     # about one run rather than a value shared by the session.
     id: Optional[str] = None
     run_id: Optional[str] = None
+    # Id of the agent or team whose conversation this fold is of. A Team and its members run in one
+    # session, so a session's records are told apart by it.
+    owner_id: Optional[str] = None
     # Whether the folded transcript was stored alongside this record.
     archived: bool = False
     tokens_before: Optional[int] = None
@@ -113,6 +115,7 @@ class CompactionRecord:
             "first_kept_message_id": self.first_kept_message_id,
             "id": self.id,
             "run_id": self.run_id,
+            "owner_id": self.owner_id,
             "archived": self.archived,
             "tokens_before": self.tokens_before,
             "tokens_after": self.tokens_after,
@@ -128,6 +131,7 @@ class CompactionRecord:
             first_kept_message_id=data.get("first_kept_message_id"),
             id=data.get("id") or data.get("compaction_id"),
             run_id=data.get("run_id"),
+            owner_id=data.get("owner_id"),
             archived=bool(data.get("archived") or data.get("archived_messages")),
             tokens_before=data.get("tokens_before"),
             tokens_after=data.get("tokens_after"),

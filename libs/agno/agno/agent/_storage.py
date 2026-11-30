@@ -477,7 +477,7 @@ def upsert_run(
     session_id: str,
     user_id: Optional[str] = None,
     run_index: Optional[int] = None,
-) -> bool:
+) -> None:
     """Upsert a single run to the database (O(1) operation).
 
     This is optimized for updating existing runs (e.g., status changes in HITL
@@ -495,26 +495,23 @@ def upsert_run(
     """
     try:
         if not agent.db:
-            return False
+            return
         from agno.run.status_persist import persist_worker_owned_run
 
         # Queue-worker-owned runs save through the attempt-fenced primitive;
         # a zombie attempt's write is refused instead of clobbering the row
         if persist_worker_owned_run(agent.db, run, session_id=session_id, user_id=user_id):
-            return True
+            return
         agent.db.upsert_run(run=run, session_id=session_id, user_id=user_id, run_index=run_index)  # type: ignore[union-attr]
-        return True
     except NotImplementedError:
         # Adapter has not been ported to v3 storage; runs are persisted inline
         # via upsert_session instead. Silent no-op.
         log_debug(f"{type(agent.db).__name__} does not implement upsert_run; skipping per-run write")
-        return False
     except Exception as e:
         import traceback
 
         traceback.print_exc(limit=3)
         log_warning(f"Error upserting run into db: {str(e)}")
-        return False
 
 
 async def aupsert_run(
@@ -523,7 +520,7 @@ async def aupsert_run(
     session_id: str,
     user_id: Optional[str] = None,
     run_index: Optional[int] = None,
-) -> bool:
+) -> None:
     """Upsert a single run to the database (O(1) operation).
 
     This is the async version of upsert_run(). Optimized for updating existing
@@ -544,27 +541,24 @@ async def aupsert_run(
 
     try:
         if not agent.db:
-            return False
+            return
         from agno.run.status_persist import apersist_worker_owned_run
 
         # Queue-worker-owned runs save through the attempt-fenced primitive;
         # a zombie attempt's write is refused instead of clobbering the row
         if await apersist_worker_owned_run(agent.db, run, session_id=session_id, user_id=user_id):
-            return True
+            return
         if _init.has_async_db(agent):
             await agent.db.upsert_run(run=run, session_id=session_id, user_id=user_id, run_index=run_index)  # type: ignore[union-attr,misc]
         else:
             agent.db.upsert_run(run=run, session_id=session_id, user_id=user_id, run_index=run_index)  # type: ignore[union-attr]
-        return True
     except NotImplementedError:
         log_debug(f"{type(agent.db).__name__} does not implement upsert_run; skipping per-run write")
-        return False
     except Exception as e:
         import traceback
 
         traceback.print_exc(limit=3)
         log_warning(f"Error upserting run into db: {str(e)}")
-        return False
 
 
 # ---------------------------------------------------------------------------
@@ -1045,6 +1039,8 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
     # --- Default tools settings ---
     if agent.read_chat_history:
         config["read_chat_history"] = agent.read_chat_history
+    if agent.search_chat_history:
+        config["search_chat_history"] = agent.search_chat_history
     if agent.update_knowledge:
         config["update_knowledge"] = agent.update_knowledge
     if agent.read_tool_call_history:
@@ -1497,6 +1493,7 @@ def from_dict(
         followup_model=config.get("followup_model"),
         # --- Default tools settings ---
         read_chat_history=config.get("read_chat_history", False),
+        search_chat_history=config.get("search_chat_history", False),
         search_knowledge=config.get("search_knowledge", True),
         add_search_knowledge_instructions=config.get("add_search_knowledge_instructions", True),
         update_knowledge=config.get("update_knowledge", False),

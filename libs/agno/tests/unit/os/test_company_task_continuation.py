@@ -164,7 +164,7 @@ def system(tmp_path):
     db.close()
 
 
-def reviewed_task(client, db, queue):
+def reviewed_task(client, db, queue, content="Found it. Fix A or B?"):
     goal = client.post("/company/goals", json={"name": "SDK"}, headers=headers()).json()
     project = client.post(
         "/company/projects", json={"goal_id": goal["id"], "name": "Release"}, headers=headers()
@@ -191,7 +191,7 @@ def reviewed_task(client, db, queue):
     db.complete_task_run(
         task["id"],
         first,
-        {"run_id": first, "status": "COMPLETED", "content": "Found it. Fix A or B?"},
+        {"run_id": first, "status": "COMPLETED", "content": content},
         expected_transitions=db.get_task(task["id"])["transitions"],
     )
     return db.get_task(task["id"])
@@ -237,50 +237,122 @@ def test_a_sent_back_task_starts_again_with_the_reply_and_its_previous_result(sy
     assert state["evidence"] == [] and state["evidence_note"] == NO_EVIDENCE
 
 
-def saved_result(system, monkeypatch, content):
-    """Read a reviewed Task whose saved result is this text, at each offset asked for."""
-    from agno.os.routers.company.runs import _TaskStarter
-
+def saved_result(system, content):
+    """Read a reviewed Task whose saved result is this text, at each offset asked for, and its run."""
     client, db, agent_os, queue = system
-    task = reviewed_task(client, db, queue)
-    read = _TaskStarter.task
-
-    async def with_result(self, task_id):
-        value = await read(self, task_id)
-        return {**value, "result": {**value["result"], "content": content}}
-
-    monkeypatch.setattr(_TaskStarter, "task", with_result)
+    task = reviewed_task(client, db, queue, content)
     tools = CompanyTaskTools(agent_os)
 
     def result(**arguments):
         status = asyncio.run(tools.aget_company_task_status(task["id"], _agno_run_context=context(), **arguments))
         return json.loads(status)["result"]
 
-    return result
+    return result, task["job_id"]
 
 
-def test_a_result_that_fits_one_read_is_returned_whole_with_no_note(system, monkeypatch):
+def test_a_result_that_fits_one_read_is_returned_whole_with_no_note(system):
     report = "Five sources.\n" + "x" * 4000 + "\nLast line."
-    assert saved_result(system, monkeypatch, report)() == {"content": report}
+    read, _ = saved_result(system, report)
+    assert read() == {"content": report}
 
 
-def test_a_long_result_says_it_is_part_of_a_longer_one_and_the_offset_reads_the_rest(system, monkeypatch):
+def test_a_long_result_says_it_is_part_of_a_longer_one_and_the_offset_reads_the_rest(system):
     report = "a" * RESULT_LENGTH + "b" * 500 + "Verdict: merge-ready."
-    result = saved_result(system, monkeypatch, report)
+    result, run = saved_result(system, report)
 
     first = result()
     assert first["content"] == "a" * RESULT_LENGTH
     assert first["note"] == (
         f"The result is long: this is the first {RESULT_LENGTH} of {len(report)} characters. "
-        f"Read on with offset={RESULT_LENGTH}."
+        f"Read on with offset={RESULT_LENGTH} and run_id={run}."
     )
-    rest = result(offset=RESULT_LENGTH)
+    rest = result(offset=RESULT_LENGTH, run_id=run)
     assert rest["content"] == "b" * 500 + "Verdict: merge-ready."
     assert rest["note"] == (
         f"The result is long: this is characters {RESULT_LENGTH} to {len(report)} of {len(report)} characters. "
         "This is the end of the result."
     )
     assert first["content"] + rest["content"] == report
+
+
+NO_RUN_ID = (
+    f"Not read: reading on from offset {RESULT_LENGTH} needs the run_id the note named with it. "
+    "Call again with both, or leave out offset to read the Task's latest result from the start."
+)
+
+
+def test_reading_on_needs_the_run_id_even_on_the_same_attempt(system):
+    client, db, agent_os, queue = system
+    task = reviewed_task(client, db, queue, "a" * RESULT_LENGTH + "Verdict: merge-ready.")
+    tools = CompanyTaskTools(agent_os)
+
+    def read(**arguments):
+        return asyncio.run(tools.aget_company_task_status(task["id"], _agno_run_context=context(), **arguments))
+
+    assert read(offset=RESULT_LENGTH) == NO_RUN_ID
+    rest = json.loads(read(offset=RESULT_LENGTH, run_id=task["job_id"]))["result"]
+    assert rest["content"] == "Verdict: merge-ready."
+
+
+def test_reading_on_after_a_new_attempt_returns_no_part_of_it(system):
+    client, db, agent_os, queue = system
+    first_report = "a" * RESULT_LENGTH + "Verdict: do not merge."
+    task = reviewed_task(client, db, queue, first_report)
+    tools = CompanyTaskTools(agent_os)
+
+    def read(**arguments):
+        return asyncio.run(tools.aget_company_task_status(task["id"], _agno_run_context=context(), **arguments))
+
+    first = json.loads(read())["result"]
+    assert first["note"].endswith(f"Read on with offset={RESULT_LENGTH} and run_id={task['job_id']}.")
+
+    # The person sends the Task back and attempt 2 starts before the rest of attempt 1 is read.
+    asyncio.run(
+        tools.areview_company_task(
+            "Investigate", "send_back", "Try again", task["id"], task["job_id"], _agno_run_context=context()
+        )
+    )
+    asyncio.run(tools.astart_company_task(task["id"], _agno_run_context=context()))
+    second = task_run_id(task["id"], 2)
+    changed = (
+        f"The Task's result changed since you read it: attempt 2 (run {second}) is now the latest. "
+        "Read it from the start."
+    )
+    # Twice: while attempt 2 runs, and after it saved a different result. An offset without the run_id
+    # is refused too: it would otherwise read on into attempt 2's result as if it were attempt 1's.
+    assert read(offset=RESULT_LENGTH, run_id=task["job_id"]) == changed
+    assert read(offset=RESULT_LENGTH) == NO_RUN_ID
+    queue.store._jobs[second]["status"] = "completed"
+    db.complete_task_run(
+        task["id"],
+        second,
+        {"run_id": second, "status": "COMPLETED", "content": "b" * RESULT_LENGTH + "Verdict: merge-ready."},
+        expected_transitions=db.get_task(task["id"])["transitions"],
+    )
+    assert read(offset=RESULT_LENGTH, run_id=task["job_id"]) == changed
+    assert read(offset=RESULT_LENGTH) == NO_RUN_ID
+
+    # Read from the start, attempt 2's result names its own run to read on with.
+    latest = json.loads(read())["result"]
+    assert latest["content"] == "b" * RESULT_LENGTH and f"run_id={second}." in latest["note"]
+    assert json.loads(read(offset=RESULT_LENGTH, run_id=second))["result"]["content"] == "Verdict: merge-ready."
+
+
+def test_an_empty_offset_from_the_model_reads_from_the_start(system):
+    from agno.tools.function import FunctionCall
+
+    client, db, agent_os, queue = system
+    report = "a" * RESULT_LENGTH + "b" * 500
+    task = reviewed_task(client, db, queue, report)
+    # Called as a model's tool call is, so the arguments are validated against the signature first.
+    function = CompanyTaskTools(agent_os).get_async_functions()["get_company_task_status"]
+    function.process_entrypoint()
+    function._run_context = context()
+    for offset in ("", None):
+        call = FunctionCall(function=function, arguments={"task_id": task["id"], "offset": offset})
+        outcome = asyncio.run(call.aexecute())
+        assert outcome.status == "success", outcome.error
+        assert json.loads(outcome.result)["result"]["content"] == "a" * RESULT_LENGTH
 
 
 def test_a_first_attempt_has_no_reply_or_previous_result(system):

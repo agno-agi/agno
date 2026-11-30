@@ -477,7 +477,7 @@ def save_run(
     session_id: str,
     user_id: Optional[str] = None,
     run_index: Optional[int] = None,
-) -> bool:
+) -> None:
     """Persist a single run to the database (O(1) operation).
 
     Use this instead of save_session() when only a single run has changed.
@@ -496,8 +496,8 @@ def save_run(
                 storage_run = _scrub_member_responses_keeping_paused(team, run)
             else:
                 _scrub_member_responses(team, run.member_responses)  # type: ignore[union-attr]
-        return _upsert_run(team, run=storage_run, session_id=session_id, user_id=user_id, run_index=run_index)
-    return False
+        _upsert_run(team, run=storage_run, session_id=session_id, user_id=user_id, run_index=run_index)
+        log_debug(f"Saved run {getattr(run, 'run_id', '?')} to session {session_id}")
 
 
 async def asave_run(
@@ -506,7 +506,7 @@ async def asave_run(
     session_id: str,
     user_id: Optional[str] = None,
     run_index: Optional[int] = None,
-) -> bool:
+) -> None:
     """Async version of ``save_run``."""
     from agno.team._run import _scrub_member_responses
     from agno.team._storage import _aupsert_run
@@ -518,8 +518,8 @@ async def asave_run(
                 storage_run = _scrub_member_responses_keeping_paused(team, run)
             else:
                 _scrub_member_responses(team, run.member_responses)  # type: ignore[union-attr]
-        return await _aupsert_run(team, run=storage_run, session_id=session_id, user_id=user_id, run_index=run_index)
-    return False
+        await _aupsert_run(team, run=storage_run, session_id=session_id, user_id=user_id, run_index=run_index)
+        log_debug(f"Saved run {getattr(run, 'run_id', '?')} to session {session_id}")
 
 
 # ---------------------------------------------------------------------------

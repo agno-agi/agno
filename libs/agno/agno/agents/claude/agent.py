@@ -266,7 +266,6 @@ class ClaudeAgent(BaseExternalAgent):
     options_kwargs: Dict[str, Any] = field(default_factory=dict)
 
     _sdk_name: ClassVar[str] = "claude-agent-sdk"
-    _compacts_own_conversation: ClassVar[bool] = True
     _sandbox_runtime: ClassVar[Optional[str]] = "claude"
     _storable: ClassVar[bool] = True
     _unstorable_fields: ClassVar[Dict[str, str]] = {
@@ -397,6 +396,21 @@ class ClaudeAgent(BaseExternalAgent):
         if self.options is not None:
             return {item.name: getattr(self.options, item.name) for item in fields(self.options) if item.init}
         return dict(self.options_kwargs)
+
+    @staticmethod
+    def _effective_access_settings(config: Dict[str, Any]) -> Dict[str, Any]:
+        """Tool and permission settings of a live or stored configuration, with the precedence a run uses."""
+        options = config.get("options")
+        legacy = config.get("options_kwargs") or {}
+        if options is not None:
+            merged = {item.name: getattr(options, item.name) for item in fields(options) if item.init}
+        else:
+            merged = dict(legacy)
+        for name in ("tools", "disallowed_tools", "permission_mode", "mcp_servers", "plugins"):
+            if config.get(name) is not None:
+                merged[name] = config[name]
+        merged.update(legacy)
+        return merged
 
     @staticmethod
     def _validate_runtime_options(opts: Dict[str, Any]) -> None:
@@ -767,7 +781,7 @@ class ClaudeAgent(BaseExternalAgent):
                 return
             # A cancel that arrived during that turn ends the run here; the prompt is not waited for.
             await araise_if_cancelled(run_id)
-            log_debug(f"Claude Code ended a turn it started itself before the prompt of run {run_id}; reading on")
+            log_debug(f"Claude SDK: skipped the result of a turn Claude Code started before the prompt of run {run_id}")
 
     @staticmethod
     def _started_by_claude_code(result: Any, prompt_uuid: str, echoed: bool) -> bool:
@@ -788,9 +802,11 @@ class ClaudeAgent(BaseExternalAgent):
     def _is_other_output(sdk: Any, message: Any) -> bool:
         """Whether a message holds output that reaches the run as neither content nor a tool call:
         an assistant block that is not text, a tool call or thinking, such as the result of a tool
-        Anthropic runs, or text only the result carries, such as a local command's output."""
-        if isinstance(message, sdk.ResultMessage):
-            return bool(str(getattr(message, "result", None) or "").strip())
+        Anthropic runs, or the compaction a ``/compact`` prompt asked for."""
+        if isinstance(message, sdk.SystemMessage):
+            compaction = (getattr(message, "data", {}) or {}).get("compact_metadata") or {}
+            # Claude Code also compacts on its own during a turn; that is not the turn's work.
+            return compaction.get("trigger") == "manual"
         if not isinstance(message, sdk.AssistantMessage) or not isinstance(getattr(message, "content", None), list):
             return False
         known = tuple(
@@ -1483,6 +1499,8 @@ class ClaudeAgent(BaseExternalAgent):
 
         # Track whether we got any StreamEvents (token-level streaming)
         got_stream_events = False
+        # Track whether any text was emitted; a local command or a blocked prompt only has the result's text
+        got_text = False
         # Track tool call IDs already emitted via AssistantMessage to avoid duplicates
         emitted_tool_ids: set = set()
         # Carry tool identity and delegation lineage forward to ToolCallCompleted.
@@ -1505,6 +1523,7 @@ class ClaudeAgent(BaseExternalAgent):
                         # Token-level text streaming
                         text = delta.get("text", "")
                         if text:
+                            got_text = True
                             yield RunContentEvent(
                                 run_id=run_id,
                                 agent_id=self.get_id(),
@@ -1521,6 +1540,13 @@ class ClaudeAgent(BaseExternalAgent):
                     yield ExternalRunStructuredOutputEvent(
                         run_id=run_id, agent_id=self.get_id(), structured_output=structured_output
                     )
+                elif not got_text and message.result:
+                    yield RunContentEvent(
+                        run_id=run_id,
+                        agent_id=self.get_id(),
+                        agent_name=self.name or "",
+                        content=str(message.result),
+                    )
 
             elif isinstance(message, sdk.AssistantMessage):
                 # Always extract tool calls from complete AssistantMessage
@@ -1528,6 +1554,7 @@ class ClaudeAgent(BaseExternalAgent):
                 for block in message.content:
                     if isinstance(block, sdk.TextBlock):
                         if not got_stream_events and block.text:
+                            got_text = True
                             yield RunContentEvent(
                                 run_id=run_id,
                                 agent_id=self.get_id(),

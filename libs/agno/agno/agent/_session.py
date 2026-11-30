@@ -301,7 +301,7 @@ def save_run(
     session_id: str,
     user_id: Optional[str] = None,
     run_index: Optional[int] = None,
-) -> bool:
+) -> None:
     """Save a single run to the database (O(1) operation).
 
     This is optimized for updating existing runs (e.g., status changes in HITL
@@ -327,8 +327,8 @@ def save_run(
         raise ValueError("Cannot use sync save_run() with an async database. Use asave_run() instead.")
 
     if saves_its_runs(agent):
-        return _storage.upsert_run(agent, run=run, session_id=session_id, user_id=user_id, run_index=run_index)
-    return False
+        _storage.upsert_run(agent, run=run, session_id=session_id, user_id=user_id, run_index=run_index)
+        log_debug(f"Saved run {run.run_id} to session {session_id}")
 
 
 async def asave_run(
@@ -337,7 +337,7 @@ async def asave_run(
     session_id: str,
     user_id: Optional[str] = None,
     run_index: Optional[int] = None,
-) -> bool:
+) -> None:
     """Save a single run to the database (O(1) operation).
 
     This is the async version of save_run(). Optimized for updating existing runs
@@ -356,8 +356,8 @@ async def asave_run(
     from agno.agent import _storage
 
     if saves_its_runs(agent):
-        return await _storage.aupsert_run(agent, run=run, session_id=session_id, user_id=user_id, run_index=run_index)
-    return False
+        await _storage.aupsert_run(agent, run=run, session_id=session_id, user_id=user_id, run_index=run_index)
+        log_debug(f"Saved run {run.run_id} to session {session_id}")
 
 
 def delete_session(agent: Agent, session_id: str, user_id: Optional[str] = None, delete_media: bool = False):

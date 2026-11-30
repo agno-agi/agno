@@ -67,6 +67,7 @@ from agno.utils.serialize import to_json_types
 from agno.utils.string import parse_response_dict_str, parse_response_model_str
 
 if TYPE_CHECKING:
+    from agno.compaction.types import CompactionResult
     from agno.registry import Registry
     from agno.sandbox import Sandbox
     from agno.sandbox.checkpoint import CheckpointRef, CheckpointStore
@@ -85,6 +86,11 @@ _HISTORY_MAX_CHARS = 24000
 # carrying that id on that store, so an adapter rebuilt from its stored config for each request
 # guards its sessions like a registered one, while same-id agents on other stores stay apart.
 _SESSIONS_IN_FLIGHT: Dict[Tuple[str, Optional[str], Optional[str]], Dict[str, str]] = {}
+
+# Prefix of the claim an adapter's native compaction holds in _SESSIONS_IN_FLIGHT in place of a run id.
+COMPACTION_CLAIM_PREFIX = "compaction:"
+
+ON_DEMAND_COMPACTION_UNAVAILABLE = "On-demand compaction is unavailable for this agent in AgentOS."
 
 
 @dataclass
@@ -265,7 +271,10 @@ class BaseExternalAgent:
     sandbox: Optional["Sandbox"] = field(default=None, repr=False)
     # Repositories cloned and ready in every new sandbox of this agent, each at the branch named or, with
     # none named, at its own default branch. The agent clones anything else the work needs with git; the
-    # list does not limit it. Unused without a sandbox.
+    # list does not limit it. Used only with a sandbox. ``repository`` is deprecated: it is merged in as the
+    # first item of ``repositories``. The first ready repository is the one a run's branch or commit
+    # override applies to, and the folder the agent starts in when it is the only one. A URL listed twice
+    # with different branches is refused.
     repository: Optional["Repository"] = None
     repositories: Optional[List["Repository"]] = None
 
@@ -296,8 +305,6 @@ class BaseExternalAgent:
     _version: Optional[int] = field(default=None, init=False, repr=False)
     _stage: Optional[str] = field(default=None, init=False, repr=False)
 
-    # Adapters whose harness shortens its own conversation when it grows long (Claude Code, Codex).
-    _compacts_own_conversation: ClassVar[bool] = False
     # Adapters that pass output_schema to their framework set this; others reject the option.
     _supports_output_schema: ClassVar[bool] = False
     # Adapters that report everything a turn produces set this: a turn of theirs that reports no reply,
@@ -325,12 +332,40 @@ class BaseExternalAgent:
 
             validate_native_hitl(self)
             self.store_events = True
+        if self.repository is not None:
+            log_warning(
+                f"{type(self).__name__} '{self.id}': repository= is deprecated; use repositories=[Repository(...)]. "
+                "It is merged in as the first item."
+            )
         if self.repository is not None or self.repositories:
             from agno.sandbox.repository import ready_repositories
 
             ready_repositories(self.repository, self.repositories)
+            if self.sandbox is None:
+                log_warning(
+                    f"{type(self).__name__} '{self.id}': repository= and repositories= are used only with "
+                    "sandbox=. Without a sandbox, nothing is cloned."
+                )
         if self.sandbox is not None:
             _sandbox_harness().validate(self)
+
+    @property
+    def supports_on_demand_compaction(self) -> bool:
+        """Whether AgentOS can ask this adapter to compact a saved session."""
+        return False
+
+    def compact_session(self, session_id: str, user_id: Optional[str] = None) -> "CompactionResult":
+        """Compact a saved session now and report the outcome, as ``Agent.compact`` does.
+
+        Adapters that cannot compact return status ``not_supported``.
+        """
+        from agno.compaction.types import CompactionResult, CompactionStatus
+
+        return CompactionResult(status=CompactionStatus.NOT_SUPPORTED, message=ON_DEMAND_COMPACTION_UNAVAILABLE)
+
+    async def acompact_session(self, session_id: str, user_id: Optional[str] = None) -> "CompactionResult":
+        """Async version of compact_session."""
+        return self.compact_session(session_id, user_id=user_id)
 
     @property
     def _uses_native_hitl(self) -> bool:
@@ -1971,6 +2006,11 @@ class BaseExternalAgent:
             else:
                 blocking = self._run_in_flight(session, exclude_run_id=run_id)
             other = blocking.run_id if blocking is not None else None
+        if other is not None and other.startswith(COMPACTION_CLAIM_PREFIX):
+            raise SessionBusyError(
+                f"Session {session_id} is being compacted. Send the turn again when compaction finishes.",
+                session_id=session_id,
+            )
         if other is not None and other != run_id:
             raise SessionBusyError(
                 f"Session {session_id} already has run {other} in flight. A session takes one turn at a "
@@ -2356,6 +2396,7 @@ class BaseExternalAgent:
             )
             # Tool calls from attempts that failed; they ran, so the stored run keeps them.
             carried_tools: Dict[str, ToolExecution] = {}
+            result: Optional[ExternalRunResult] = None
             attempts_made = 0
             timer = RunMetrics()
             timer.start_timer()
@@ -2367,6 +2408,7 @@ class BaseExternalAgent:
                     num_attempts = self.retries + 1
                     for attempt in range(num_attempts):
                         attempts_made = attempt + 1
+                        result = None
                         try:
                             content = await self._arun_adapter(
                                 prompt, history=history, run_id=run_id, session=session, run_state=run_state, **kwargs
@@ -2431,9 +2473,16 @@ class BaseExternalAgent:
                     str(error),
                     RunStatus.error,
                     tools=list(carried_tools.values()) or None,
+                    metrics=(
+                        self._finish_metrics(timer, result.metrics)
+                        if result is not None and result.metrics is not None
+                        else None
+                    ),
                     media=kwargs.get("media"),
                     metadata=kwargs.get("metadata"),
                 )
+                if result is not None and result.warnings:
+                    run_output.metadata = {**(run_output.metadata or {}), "warnings": result.warnings}
                 run_output.metadata = {**(run_output.metadata or {}), **self._failure_metadata(error)}
             if attempts_made > 1:
                 run_output.metadata = {**(run_output.metadata or {}), "attempts": attempts_made}

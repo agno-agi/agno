@@ -160,6 +160,8 @@ class Team:
 
     # If True, adds a tool to allow the team to read the chat history
     read_chat_history: bool = False
+    # If True, adds a tool to allow the team to search the chat history for literal text
+    search_chat_history: bool = False
 
     # --- System message settings ---
     # A description of the Team that is added to the start of the system message.
@@ -212,7 +214,7 @@ class Team:
     # --- Checkpointing ---
     # When to persist run state to the database. Mirrors Agent.checkpoint.
     #   "runs"  — default, write only at terminal states (today's behavior)
-    #   "tool-batch" — write before the first model call and after each batch of tool results
+    #   "tool-batch" — write after each team-level model turn (post-gather barrier)
     #   "tools" — reserved for 3.0; raises NotImplementedError in 2.x
     # None during construction means "fall back to OS-level setting, else 'runs'".
     checkpoint: Optional[Literal["runs", "tool-batch", "tools"]] = None
@@ -539,6 +541,7 @@ class Team:
         search_knowledge: bool = True,
         add_search_knowledge_instructions: bool = True,
         read_chat_history: bool = False,
+        search_chat_history: bool = False,
         store_media: bool = True,
         media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         store_tool_messages: bool = True,
@@ -659,6 +662,7 @@ class Team:
             search_knowledge=search_knowledge,
             add_search_knowledge_instructions=add_search_knowledge_instructions,
             read_chat_history=read_chat_history,
+            search_chat_history=search_chat_history,
             store_media=store_media,
             media_storage=media_storage,
             store_tool_messages=store_tool_messages,
@@ -1159,10 +1163,7 @@ class Team:
         yield_run_output: bool = False,
         **kwargs,
     ) -> Union[TeamRunOutput, Iterator[Union[TeamRunOutputEvent, RunOutputEvent, TeamRunOutput]]]:
-        from functools import partial
-
-        dispatch = partial(
-            _run.continue_run_dispatch,
+        return _run.continue_run_dispatch(
             self,
             run_response=run_response,
             run_id=run_id,
@@ -1185,15 +1186,6 @@ class Team:
             yield_run_output=yield_run_output,
             **kwargs,
         )
-        if self.checkpoint == "tool-batch" and (stream if stream is not None else self.stream):
-            # Opening a stream must not claim a checkpoint if the caller never starts consuming it.
-            def resume_stream() -> Iterator[Union[TeamRunOutputEvent, RunOutputEvent, TeamRunOutput]]:
-                result = dispatch(stream=True)
-                assert not isinstance(result, TeamRunOutput)
-                yield from result
-
-            return resume_stream()
-        return dispatch()
 
     @overload
     def acontinue_run(

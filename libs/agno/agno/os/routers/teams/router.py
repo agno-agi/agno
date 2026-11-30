@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import json
-from typing import TYPE_CHECKING, Any, AsyncGenerator, List, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Union
 from uuid import uuid4
 
 from fastapi import (
@@ -56,6 +56,7 @@ from agno.os.job_queue import (
 )
 from agno.os.middleware.user_scope import (
     SESSION_ID_REQUIRED,
+    SESSION_NOT_FOUND,
     assert_session_matches_component,
     assert_session_writable,
     caller_is_admin,
@@ -286,29 +287,6 @@ async def _resume_stream_generator(
 
     # A replica-local stream never advances a run another replica's worker executes.
     elsewhere = buffer_status in (RunStatus.pending, RunStatus.running) and not await run_stream_served_here(run_id)
-    recovery_db = team.db if isinstance(team, Team) and team.checkpoint == "tool-batch" else None
-
-    async def was_recovered() -> bool:
-        # Recovery can finish the stored run while Redis still considers the stream active.
-        if recovery_db is None:
-            return False
-        from agno.os.manager.linked_work import aget_stored_run
-        from agno.run._checkpoint_owner import INTERRUPTED_REPLY
-
-        with contextlib.suppress(Exception):
-            row = await aget_stored_run([recovery_db], run_id)
-            return bool(
-                row
-                and row.get("team_id") == team.id
-                and (session_id is None or row.get("session_id") == session_id)
-                and (user_id is None or row.get("user_id") == user_id)
-                and row.get("status") == RunStatus.error.value
-                and (row.get("run_data") or {}).get("content") == INTERRUPTED_REPLY
-            )
-        return False
-
-    if not elsewhere and buffer_status in (RunStatus.pending, RunStatus.running) and await was_recovered():
-        buffer_status = RunStatus.error
     if buffer_status is None or elsewhere:
         # PATH 3: Not in buffer, or executed elsewhere -- fall back to database
         if session_id and not isinstance(team, RemoteTeam):
@@ -406,17 +384,8 @@ async def _resume_stream_generator(
     log_debug(f"SSE client subscribed to team run {run_id} (last_event_index: {last_event_index})")
 
     # queued_run_tail_streamer also ends on a settled ticket or a claim by another replica.
-    heartbeat = ": heartbeat\n\n"
-    tail = queued_run_tail_streamer(run_id, last_replayed_index, keepalive=heartbeat)
-    try:
-        async for frame in tail:
-            if frame == heartbeat and await was_recovered():
-                meta = {"event": "replay", "run_id": run_id, "status": RunStatus.error.value, "total_events": 0}
-                yield f"event: replay\ndata: {json.dumps(meta)}\n\n"
-                return
-            yield frame
-    finally:
-        await tail.aclose()
+    async for frame in queued_run_tail_streamer(run_id, last_replayed_index, keepalive=": heartbeat\n\n"):
+        yield frame
 
 
 async def team_continue_response_streamer(
@@ -461,25 +430,18 @@ async def team_continue_response_streamer(
         # it). fork/regenerate ride **kwargs here - the streamer has no
         # typed params for them (agent-streamer parity gate).
         _sync_stream = not isinstance(team, RemoteTeam) and not kwargs.get("fork") and not kwargs.get("regenerate")
-        stream_started = False
+        if _sync_stream:
+            await amark_continue_stream_running(run_id, component=team, session_id=session_id, user_id=user_id)
         try:
             async for run_response_chunk in continue_response:
-                # The generator claims the run on iteration. A refused request owns no stream.
-                if _sync_stream and not stream_started:
-                    await amark_continue_stream_running(run_id, component=team, session_id=session_id, user_id=user_id)
-                    stream_started = True
                 if _is_run_output_accumulator(run_response_chunk):
                     continue
                 if _sync_stream and not isinstance(run_response_chunk, TeamRunOutput):
                     with contextlib.suppress(Exception):
                         await get_event_stream().add_event(run_id, run_response_chunk)
                 yield format_sse_event(run_response_chunk)  # type: ignore
-            if _sync_stream and not stream_started:
-                # An accepted continuation can finish without emitting a chunk.
-                await amark_continue_stream_running(run_id, component=team, session_id=session_id, user_id=user_id)
-                stream_started = True
         finally:
-            if stream_started:
+            if _sync_stream:
                 # Stream close + paused-ticket settle as one cancellation-
                 # proof unit; under cancellation the final status is KNOWN -
                 # see the agents twin for both hazards
@@ -1864,6 +1826,117 @@ def get_team_router(
             raise HTTPException(status_code=400, detail=str(e))
 
         return {"session_id": new_session_id, "forked_from_session_id": session_id}
+
+    @router.post(
+        "/teams/{team_id}/sessions/{session_id}/compact",
+        tags=["Teams"],
+        operation_id="compact_team_session",
+        summary="Compact Team Session",
+        description=(
+            "Fold the older history of the team leader's conversation in this session into a summary "
+            "now, without waiting for the context to reach ``compact_at_tokens``. Only the leader's "
+            "conversation is folded; a member's own history is left as it is. The stored transcript "
+            "is never modified - compaction shortens what is sent to the model, not the record.\n\n"
+            "A compaction can legitimately decline, which is reported rather than raised. Check "
+            "``compacted``, and show ``message`` to the user:\n"
+            "- ``compacted`` - the fold happened; ``record`` carries the token counts\n"
+            "- ``not_worth_it`` - with ``enforce_min_fold_ratio``, the span is too small to pay for "
+            "the summary replacing it, so folding would leave the context bigger\n"
+            "- ``nothing_to_fold`` - the kept tail covers the whole conversation\n"
+            "- ``already_compacted`` - a previous fold already covers everything up to the only "
+            "safe cut point\n"
+            "- ``no_history`` - the session exists but has no stored history yet\n"
+            "- ``not_enabled`` - compaction is not configured on this team\n"
+            "- ``summary_failed`` - the summarizer returned nothing"
+        ),
+        responses={
+            200: {
+                "description": "Compaction attempted; see status for the outcome",
+                "content": {
+                    "application/json": {
+                        "examples": {
+                            "compacted": {
+                                "summary": "The fold happened",
+                                "value": {
+                                    "status": "compacted",
+                                    "message": "Compacted 18 messages (15864 -> 3981 tokens).",
+                                    "compacted": True,
+                                    "record": {
+                                        "messages_compacted": 18,
+                                        "tokens_before": 15864,
+                                        "tokens_after": 3981,
+                                        "owner_id": "support-team",
+                                    },
+                                },
+                            },
+                            "declined": {
+                                "summary": "Declined - nothing to fold yet",
+                                "value": {
+                                    "status": "no_history",
+                                    "message": "This session has no stored history yet.",
+                                    "compacted": False,
+                                    "record": None,
+                                },
+                            },
+                        }
+                    }
+                },
+            },
+            400: {"description": "Compaction is not supported for remote teams", "model": BadRequestResponse},
+            404: {"description": "Team or session not found", "model": NotFoundResponse},
+        },
+        dependencies=[Depends(require_resource_access("teams", "run", "team_id"))],
+    )
+    async def compact_team_session(
+        team_id: str,
+        session_id: str,
+        request: Request,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if hasattr(request.state, "user_id") and request.state.user_id is not None:
+            user_id = request.state.user_id
+
+        try:
+            team = get_team_by_id(
+                team_id=team_id,
+                teams=os.teams,
+                db=os.db,
+                registry=registry,
+                create_fresh=True,
+                user_id=get_scoped_user_id(request),
+                strict=False,
+                published_only=False,
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error resolving team '{team_id}': {e}")
+            raise HTTPException(status_code=500, detail="Internal server error")
+        if team is None:
+            raise HTTPException(status_code=404, detail="Team not found")
+        if isinstance(team, RemoteTeam):
+            raise HTTPException(status_code=400, detail="Compaction is not supported for remote teams")
+
+        # Scope the session read to the caller, so one user cannot compact another's session.
+        scoped_user_id = get_scoped_user_id(request)
+        effective_user_id = scoped_user_id or user_id
+
+        # The session must belong to this team: the per-resource gate authorised team_id, not
+        # whichever session id the client named.
+        await verify_run_belongs_to_component(
+            request,
+            getattr(team, "db", None) or os.db,
+            component_type="teams",
+            component_id=team_id,
+            session_id=session_id,
+        )
+        # A missing session is a 404, as on the other session routes. no_history is kept for a
+        # session that exists but has nothing to fold yet.
+        if await team.aget_session(session_id=session_id, user_id=effective_user_id) is None:
+            raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+
+        result = await team.acompact(session_id=session_id, user_id=effective_user_id)
+        return result.to_dict()
 
     @router.get(
         "/teams",

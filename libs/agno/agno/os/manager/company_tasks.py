@@ -1289,17 +1289,28 @@ class CompanyTaskTools(Toolkit):
             return f"{said} {receipt}"
         return f"{said} {receipt} It is Ready with {kind} {name}: start it with start_company_task."
 
-    def get_company_task_status(self, task_id: str, offset: int = 0, _agno_run_context: Optional[Any] = None) -> str:
+    def get_company_task_status(
+        self,
+        task_id: str,
+        offset: _OptionalInt = 0,
+        run_id: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 
         Args:
             task_id: The Task to inspect.
-            offset: Where in a long result to read from, as a count of characters.
+            offset: Where in a long result to read from, as a count of characters, with the run_id the note names.
+            run_id: The run whose result you are reading on in. Required with an offset past the start.
         """
         return "Reading Task status needs an asynchronous run. Open the Task in AgentOS instead."
 
     async def aget_company_task_status(
-        self, task_id: str, offset: int = 0, _agno_run_context: Optional[Any] = None
+        self,
+        task_id: str,
+        offset: _OptionalInt = 0,
+        run_id: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
     ) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 
@@ -1309,13 +1320,16 @@ class CompanyTaskTools(Toolkit):
         the outcome was achieved.
 
         The saved result is whole. A long one comes in parts: the result's 'note' says how much was
-        returned and the offset to read on from. Read the rest before you show or judge a result whose
-        end you have not seen.
+        returned and the offset and run_id to read on with. Read the rest before you show or judge a
+        result whose end you have not seen.
 
         Args:
             task_id: The Task to inspect.
-            offset: Where in a long result to read from, as a count of characters. Leave it out to
-                read from the start.
+            offset: Where in a long result to read from, as a count of characters. Give it with the
+                run_id the note names. Leave it out to read from the start.
+            run_id: The run_id the note names, so the rest comes from the same result. Required with an
+                offset past the start. When the Task has a newer attempt, nothing is returned from it and
+                the reply says to read it from the start.
         """
         from fastapi import HTTPException
 
@@ -1325,6 +1339,13 @@ class CompanyTaskTools(Toolkit):
         agent_os = self._agent_os()
         if agent_os is None:
             return "Company is not running here."
+        reading_on = (offset or 0) > 0
+        if reading_on and not run_id:
+            # An offset alone could read on into a newer attempt's result and pass it off as the same one.
+            return (
+                f"Not read: reading on from offset {offset} needs the run_id the note named with it. "
+                "Call again with both, or leave out offset to read the Task's latest result from the start."
+            )
         authority, _ = _run_context_identity(_agno_run_context)
         try:
             if authority is not None:
@@ -1337,10 +1358,16 @@ class CompanyTaskTools(Toolkit):
             return f"Cannot read the Task: {exc.detail}"
         app = getattr(agent_os, "_company_app", None)
         state = await starter.state(value, app) if app is not None else _task_state(value)
+        if reading_on and run_id != state.get("run_id"):
+            # A part of one attempt's result read on into another's would be taken for one result.
+            return (
+                f"The Task's result changed since you read it: attempt {state.get('attempt')} "
+                f"(run {state.get('run_id')}) is now the latest. Read it from the start."
+            )
         state.update(await starter.run_evidence(value))
         result = state.get("result")
         if result and isinstance(result.get("content"), str):
-            result["content"], note = result_part(result["content"], offset)
+            result["content"], note = result_part(result["content"], offset, state.get("run_id"))
             if note:
                 result["note"] = note
         return json.dumps(state, ensure_ascii=False, default=str)
@@ -1521,11 +1548,10 @@ class CompanyTaskTools(Toolkit):
         plan, list or summarize work is not a request to accept it. Pass every Task the person named in
         one call, so they confirm once. Each Task's Project must be active. Name the executor the person
         named. With none named, pass the executor the Task's proposal suggests, which is the Task's own
-        executor_type and executor_id. When it suggests none, pass a coding agent for that repository
-        when the work changes files in one, and agent and miniagent for other work: Mini Agent does the
-        work itself or runs the components the person may run. It cannot change a repository or run an
-        agent that works in a sandbox. Tasks that take different executors need one call each.
-        Accepting does not start a Task; use start_company_task when the person asks.
+        executor_type and executor_id. When neither names a worker, choose a coding agent that can edit
+        the repository for work that changes its files. If none is available, leave the Task in Backlog
+        and tell the person. For other work pass agent and miniagent. Tasks that take different
+        executors need one call each. Accepting does not start a Task; use start_company_task when asked.
 
         Args:
             tasks: The Tasks to accept, each as {"title": the stored title, "task_id": the id,
@@ -1578,9 +1604,11 @@ class CompanyTaskTools(Toolkit):
                     for value in values
                 ]
                 return (
-                    "Not done: the call names no executor, and the person confirms the executor. Call again with "
-                    f"the executor the Task suggests, or agent {MINI_AGENT_ID} when it suggests none (a coding "
-                    "agent when the work changes files in a repository): " + "; ".join(suggested) + "."
+                    "Not done: the call names no executor, and the person confirms the executor. "
+                    "Pass the worker they named or the one the Task suggests. When neither names one, "
+                    "choose a coding agent that can edit the repository for "
+                    "work that changes its files. If none is available, leave it in Backlog. For other work "
+                    f"pass agent {MINI_AGENT_ID}. Task suggestions: " + "; ".join(suggested) + "."
                 )
             # The transition route's decision: the person must be allowed to run the executor themselves.
             caller = _StartCaller.for_authority(getattr(agent_os, "_company_app", None), authority, user_id)
@@ -1601,6 +1629,8 @@ class CompanyTaskTools(Toolkit):
                             executor_type=kind,
                             executor_id=name,
                             expected_updated_at=value["updated_at"],
+                            # The answer says the Task is not started, so the automation tick leaves it alone.
+                            start_on_request=True,
                         )
                 except HTTPException as exc:
                     lines.append(f"Not done: '{title}' (Task {value['id']}): {exc.detail}")

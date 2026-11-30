@@ -91,13 +91,20 @@ def _retire(record: Dict[str, Any], *references: Optional[Dict[str, Any]]) -> No
     record["retired_checkpoints"] = retired
 
 
-def _repository_metadata(result: Dict[str, Any]) -> Dict[str, Any]:
+def _repository_metadata(result: Dict[str, Any], run: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """What a turn's result says of repositories, for the run's sandbox metadata.
 
     ``repository`` is the commit the first ready repository was cloned at; ``repositories`` is every
     repository in the workspace as the turn left it; ``repositories_not_cloned`` is each listed
-    repository that could not be cloned, with the reason.
+    repository that could not be cloned, with the reason. The turn goes on without those, so each is
+    also logged here, on the host.
     """
+    for failed in result.get("repositories_not_cloned") or []:
+        if isinstance(failed, dict):
+            log_warning(
+                f"Sandboxed agent {(run or {}).get('agent_id')} run {(run or {}).get('run_id')}: "
+                f"{failed.get('url')} was not cloned: {failed.get('error')}. The turn went on without it."
+            )
     return {
         key: result[key]
         for key in ("repository", "repositories", "repositories_not_cloned")
@@ -895,7 +902,7 @@ class _SandboxStore:
                     "resumed": bool(record.get("resumed")),
                     "checkpoint": record["staged_checkpoint"],
                     "execution_id": record["execution_id"],
-                    **_repository_metadata(result),
+                    **_repository_metadata(result, run),
                 },
             }
             self._retire_native_hitl(run)
@@ -1033,7 +1040,7 @@ class _SandboxStore:
                         "unsaved": note,
                         "epoch": lease.epoch,
                         "execution_id": record["execution_id"],
-                        **_repository_metadata(record["result"]),
+                        **_repository_metadata(record["result"], run),
                     },
                 }
                 self._retire_native_hitl(run)

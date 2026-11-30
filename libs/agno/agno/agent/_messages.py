@@ -106,10 +106,12 @@ def search_tools(agent: "Agent", session: AgentSession, run_response: RunOutput)
     return (
         compaction.tools_for(
             session.session_id,
-            agent.db,
+            _conversation.records_db(agent),
+            # Read only for a fold that names no owner
             message_ids=partial(_stored_member_message_ids, agent, session),
             run_id=run_response.run_id,
             offer_before_first_fold=True,
+            owner_id=agent.id,
         )
         or []
     )
@@ -141,7 +143,6 @@ def _history_for_run(
 
     See :func:`agno.compaction._conversation.history_for_run` for what each of the three is.
     """
-    session = continue_history_session(session, run_response)
     return _conversation.history_for_run(
         agent,
         session,
@@ -1835,7 +1836,9 @@ def _build_continue_run_messages(
             agent.system_message_role if agent.system_message_role not in ["user", "assistant", "tool"] else None
         )
 
-        history, stored_record, replay_ids = _history_for_run(agent, session, run_response, skip_role)
+        history, stored_record, replay_ids = _history_for_run(
+            agent, continue_history_session(session, run_response), run_response, skip_role
+        )
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]
