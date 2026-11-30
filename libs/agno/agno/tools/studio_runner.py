@@ -137,6 +137,11 @@ if TYPE_CHECKING:
 # Page size for the display-name fallback lookup, which scans the components
 # table when an identifier is not an exact id.
 _NAME_LOOKUP_PAGE = 100
+# Claude built-in tools that only read files, and those that can change them.
+_CLAUDE_READ_TOOLS = frozenset({"Read", "Glob", "Grep"})
+_CLAUDE_EDIT_TOOLS = frozenset({"Bash", "Edit", "MultiEdit", "NotebookEdit", "Write"})
+# The agent SDKs whose stored configs can name a sandbox and a repository.
+_REPOSITORY_SDKS = frozenset({"codex", "claude-agent-sdk"})
 
 
 # How deep the dispatch checks walk a component graph. A graph deeper than this
@@ -2312,8 +2317,35 @@ class StudioRunnerTools(Toolkit):
         except NotImplementedError:
             return []
 
+    @staticmethod
+    def _repository_fields(url: str, sdk: str, config: Dict[str, Any]) -> Dict[str, Any]:
+        from agno.agents.codex import CodexAgent
+
+        if sdk == "codex":
+            # With no mode set, Codex uses the policy configured where it runs, which may be read-only.
+            mode = CodexAgent._effective_sandbox_mode(config)
+            access = {"read-only": "read-only", "workspace-write": "edit", "full-access": "edit"}.get(mode or "")
+            return {"repository_url": url, "repository_access": access or "unknown"}
+        read_only = False
+        if sdk == "claude-agent-sdk":
+            # allowed_tools only pre-approves calls; tools selects the built-ins and disallowed_tools removes them.
+            tools = config.get("tools")
+            disallowed = set(config.get("disallowed_tools") or [])
+            if isinstance(tools, list):
+                only_read_tools = all(tool in _CLAUDE_READ_TOOLS for tool in tools if tool not in disallowed)
+            else:
+                only_read_tools = _CLAUDE_EDIT_TOOLS <= disallowed
+            read_only = config.get("permission_mode") == "plan" or (
+                only_read_tools and not config.get("mcp_servers") and not config.get("plugins")
+            )
+        return {"repository_url": url, "repository_access": "read-only" if read_only else "edit"}
+
     def _list_db_component_rows(
-        self, component_type: str, limit: Optional[int] = None, user_id: Optional[str] = None
+        self,
+        component_type: str,
+        limit: Optional[int] = None,
+        user_id: Optional[str] = None,
+        repository_fields: bool = True,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """Thin DB component summaries ({id, name, description}) plus the total count.
 
@@ -2335,6 +2367,13 @@ class StudioRunnerTools(Toolkit):
             # Not every db adapter implements component storage; degrade to an
             # empty listing like the other db helpers here.
             return [], 0
+        # Only a stored agent that can use a registered sandbox can be a repository agent.
+        with_repository = (
+            repository_fields
+            and component_type == "agent"
+            and self.registry is not None
+            and bool(self.registry.get_sandbox_ids())
+        )
         summaries = []
         for r in rows:
             entry: Dict[str, Any] = {
@@ -2346,8 +2385,35 @@ class StudioRunnerTools(Toolkit):
             # the refusal it hits is its first sign the row was a draft.
             if r.get("current_version") is None:
                 entry["status"] = "draft"
+            elif with_repository and (r.get("metadata") or {}).get("sdk") in _REPOSITORY_SDKS:
+                entry.update(self._stored_repository_fields(r["component_id"], r["current_version"]))
             summaries.append(entry)
         return summaries, total
+
+    def _stored_repository_fields(self, component_id: str, version: int) -> Dict[str, Any]:
+        """Repository fields of a stored agent's published version; none when it cannot be read."""
+        if self.db is None:
+            return {}
+        try:
+            # Use the published version, even when a newer draft changes the repository.
+            stored = self.db.get_config(component_id=component_id, version=version)
+        except Exception:
+            logger.warning("Failed to read the published config of agent %s", component_id, exc_info=True)
+            return {}
+        config = (stored or {}).get("config") or {}
+        sandbox = config.get("sandbox") or {}
+        repository = config.get("repository") or {}
+        if (
+            isinstance(sandbox, dict)
+            and isinstance(repository, dict)
+            and repository.get("url")
+            and config.get("sdk") in _REPOSITORY_SDKS
+            and sandbox.get("id")
+            and self.registry is not None
+            and self.registry.get_sandbox(sandbox["id"]) is not None
+        ):
+            return self._repository_fields(repository["url"], config["sdk"], config)
+        return {}
 
     # ------------------------------------------------------------------
     # Discovery
@@ -2362,12 +2428,12 @@ class StudioRunnerTools(Toolkit):
         registry under include_all_components). What can be run can be found.
 
         Returns:
-            str: JSON object with 'agents' (each {id, name, description}; a row
-                with status 'draft' has no published version yet, so it will
-                not dispatch until published), 'count' (returned), 'total'
-                (every component this runner can run; total > count means the
-                list is capped -- components beyond the cap still run by
-                exact id) and 'other_components' (how many runnable teams and
+            str: JSON object with 'agents' (each has id, name and description; sandboxed repository
+                agents also have repository_url and repository_access: edit, read-only, or unknown when
+                no setting decides it; a draft cannot dispatch until published), 'count' (returned),
+                'total' (every component this runner can run; total > count means the list is capped --
+                components beyond the cap still
+                run by exact id) and 'other_components' (how many runnable teams and
                 workflows exist -- this list is agents only, so check the
                 sibling list tools before concluding a component does not
                 exist).
@@ -2496,7 +2562,7 @@ class StudioRunnerTools(Toolkit):
                 admitted = self._admitted_code_components(sibling_type)
                 total = len(admitted)
                 if self.db is not None:
-                    _, db_total = self._list_db_component_rows(sibling_type, user_id=actor)
+                    _, db_total = self._list_db_component_rows(sibling_type, user_id=actor, repository_fields=False)
                     shadowed = sum(1 for entry in admitted if self._db_component_exists(sibling_type, entry["id"]))
                     total += db_total - shadowed
                 counts[plural] = total
@@ -2535,13 +2601,14 @@ class StudioRunnerTools(Toolkit):
             if not isinstance(component_id, str) or component_id in seen_ids:
                 continue
             seen_ids.add(component_id)
-            rows.append(
-                {
-                    "id": component_id,
-                    "name": getattr(component, "name", None),
-                    "description": self._listing_description(component_id, getattr(component, "description", None)),
-                }
-            )
+            row = {
+                "id": component_id,
+                "name": getattr(component, "name", None),
+                "description": self._listing_description(component_id, getattr(component, "description", None)),
+            }
+            if isinstance(component, BaseExternalAgent) and component.sandbox is not None and component.repository:
+                row.update(self._repository_fields(component.repository.url, component.sdk, vars(component)))
+            rows.append(row)
         return rows
 
     # ------------------------------------------------------------------
@@ -3169,12 +3236,12 @@ class StudioRunnerTools(Toolkit):
         registry under include_all_components). What can be run can be found.
 
         Returns:
-            str: JSON object with 'agents' (each {id, name, description}; a row
-                with status 'draft' has no published version yet, so it will
-                not dispatch until published), 'count' (returned), 'total'
-                (every component this runner can run; total > count means the
-                list is capped -- components beyond the cap still run by
-                exact id) and 'other_components' (how many runnable teams and
+            str: JSON object with 'agents' (each has id, name and description; sandboxed repository
+                agents also have repository_url and repository_access: edit, read-only, or unknown when
+                no setting decides it; a draft cannot dispatch until published), 'count' (returned),
+                'total' (every component this runner can run; total > count means the list is capped --
+                components beyond the cap still
+                run by exact id) and 'other_components' (how many runnable teams and
                 workflows exist -- this list is agents only, so check the
                 sibling list tools before concluding a component does not
                 exist).

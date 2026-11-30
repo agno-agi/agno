@@ -17,6 +17,7 @@ from agno.os.manager.prompts import (
     COMPANY_FILES_INSTRUCTIONS,
     COMPANY_INSTRUCTIONS,
     DOCS_INSTRUCTIONS,
+    EARLIER_TURNS_INSTRUCTIONS,
     FOCUSED_EXECUTION_INSTRUCTIONS,
     GITHUB_INSTRUCTIONS,
     LINKED_WORK_INSTRUCTIONS,
@@ -129,7 +130,16 @@ class _ManagerInstructions:
             if component_id in seen or component_id in RESERVED_MANAGER_IDS or row.get("status") == "draft":
                 continue
             seen.add(component_id)
-            rows.append({**row, "kind": kind})
+            label = kind
+            if row.get("repository_url"):
+                access = row.get("repository_access")
+                if access == "edit":
+                    label = f"coding agent for {row['repository_url']}"
+                elif access == "read-only":
+                    label = f"read-only agent for {row['repository_url']}"
+                else:
+                    label = f"agent for {row['repository_url']}, write access not set"
+            rows.append({**row, "kind": kind, "label": label})
         return rows, len(stored) > _CATALOG_LIMIT
 
     @staticmethod
@@ -142,7 +152,7 @@ class _ManagerInstructions:
         for row in rows[:_CATALOG_LIMIT]:
             description = (row.get("description") or "").strip().split("\n")[0][:120]
             name = row.get("name") or row["id"]
-            lines.append(f"- {name} ({row['kind']}, id {row['id']})" + (f": {description}" if description else ""))
+            lines.append(f"- {name} ({row['label']}, id {row['id']})" + (f": {description}" if description else ""))
         if more or len(rows) > _CATALOG_LIMIT:
             lines.append("More exist: call list_agents, list_teams or list_workflows.")
         return ["Components you can run:\n" + "\n".join(lines)] if lines else []
@@ -323,6 +333,15 @@ def _diagnostics_tool(agent_os: "AgentOS", required_env: Sequence[str]) -> Any:
     )
 
 
+def _earlier_turns_window(turns: int) -> str:
+    """How many earlier turns Super Agent is sent, as the start of a sentence."""
+    if turns == 0:
+        return "no earlier turn of this conversation is"
+    if turns == 1:
+        return "only the last turn of this conversation is"
+    return f"only the last {turns} turns of this conversation are"
+
+
 def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     """Create the manager using the OS registry and database.
 
@@ -333,6 +352,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     from agno.db.base import AsyncBaseDb, BaseDb
     from agno.os.manager.background_runs import BackgroundRunTools
     from agno.os.manager.finished_work import FinishedWorkBoundary
+    from agno.os.manager.schedule_control import ScheduleControlTools
     from agno.tools.agentos import AgentOSTools
     from agno.tools.studio import StudioTools
     from agno.utils.live_sequence import LiveSequence
@@ -364,6 +384,17 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     if workspace is not None:
         _raise_if_source_tool_names_taken(config.tools)
 
+    # The served app may acquire a JWT middleware after the builder is constructed.
+    os_ref = ref(agent_os)
+    configured_isolation = agent_os._user_isolation_enabled()
+
+    def schedule_user_isolation() -> bool:
+        from agno.os.utils import resolve_ws_deployment_scope_config
+
+        os = os_ref()
+        app = (os._manager_app or os._schedule_app or os.base_app) if os is not None else None
+        return configured_isolation or (app is not None and resolve_ws_deployment_scope_config(app)[1])
+
     builder = Agent(
         id=BUILDER_ID,
         metadata={"_agno": {"internal": True, "id": BUILDER_ID}},
@@ -380,6 +411,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
                 create_workflows=True,
                 versions=True,
                 schedules=True,
+                user_isolation=schedule_user_isolation,
                 default_num_history_runs=5,
                 # Create, edit and publish keep version history. Archive and delete
                 # operations remove access or data, so they require confirmation.
@@ -422,6 +454,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         *config.tools,
         runner,
         AgentOSTools(db=db, include_tools=["get_run_activity", "list_schedules"], add_instructions=False),
+        ScheduleControlTools(agent_os),
         _diagnostics_tool(agent_os, config.required_env),
     ]
     instructions: List[str] = [MANAGER_INSTRUCTIONS]
@@ -493,6 +526,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
             instructions.append(
                 PRIVATE_MEMORY_INSTRUCTIONS if _remembers_people(config.learning) else NO_PRIVATE_PLACE_INSTRUCTIONS
             )
+    instructions.append(EARLIER_TURNS_INSTRUCTIONS.format(window=_earlier_turns_window(config.num_history_runs)))
     if _reads_github(config.tools):
         instructions.append(GITHUB_INSTRUCTIONS)
     if config.instructions:
@@ -515,8 +549,10 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         tool_call_limit=config.tool_call_limit,
         search_past_sessions=True,
         read_chat_history=True,
+        search_chat_history=True,
         add_history_to_context=True,
         num_history_runs=config.num_history_runs,
+        compaction=config.compaction,
     )
     finished_work_boundary.served = ref(team)
     from agno.os.manager import linked_work

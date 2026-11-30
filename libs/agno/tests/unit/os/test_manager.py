@@ -462,7 +462,7 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
     # The lead holds the platform tools itself, in this order.
     tools = list(os.manager.tools)
     assert tools[0] is attached
-    runner, agentos, diagnostics, *rest = tools[1:]
+    runner, agentos, schedule_control, diagnostics, *rest = tools[1:]
     assert isinstance(runner, StudioRunnerTools)
     assert runner.include_all_components and runner.self_dispatch == "once"
     assert set(runner.functions) == {
@@ -476,6 +476,8 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
         "check_background_run",
     }
     assert isinstance(agentos, AgentOSTools) and set(agentos.functions) == {"get_run_activity", "list_schedules"}
+    assert set(schedule_control.functions) == {"pause_schedule", "resume_schedule", "delete_schedule"}
+    assert schedule_control.requires_confirmation_tools == ["delete_schedule"]
     assert diagnostics.name == "manager_diagnostics" and set(diagnostics.functions) == {"run_diagnostics"}
     if access_docs:
         docs = rest.pop(0)
@@ -2488,6 +2490,29 @@ def test_super_agent_asks_before_work_that_pushes_whatever_starts_it():
     assert "That holds for a run and a background run as for a Task." in said
     # The wiki exists only with Company, so the rules are not mentioned without it.
     assert "wiki" not in MANAGER_INSTRUCTIONS
+
+
+def test_super_agent_is_told_earlier_turns_are_stored_and_can_search_them(db):
+    from agno.os.manager.finished_work import READ_TOOLS as read_only
+    from agno.os.manager.prompts import EARLIER_TURNS_INSTRUCTIONS
+
+    def said_with(turns: int) -> str:
+        os = AgentOS(db=db, manager=OSManager(model=OfflineModel(), num_history_runs=turns), telemetry=False)
+        sections = [s for s in os.manager.instructions() if s.startswith("Earlier turns:")]
+        assert len(sections) == 1
+        return " ".join(sections[0].split())
+
+    said = said_with(7)
+    # The number is the one this Super Agent is configured with.
+    assert "only the last 7 turns of this conversation are in front of you. Older turns are stored." in said
+    assert "Before you say you do not know something the person told you, or ask for it again" in said
+    assert "find it with search_chat_history" in said
+    assert "Do not search for what is already in front of you." in said
+    assert "Earlier turns: only the last turn of this conversation is in front of you." in said_with(1)
+    assert "Earlier turns: no earlier turn of this conversation is in front of you." in said_with(0)
+    assert EARLIER_TURNS_INSTRUCTIONS.startswith("Earlier turns: {window} in front of you.")
+    # A finished-work report only reads, and this tool only reads.
+    assert "search_chat_history" in read_only
 
 
 def test_super_agent_builds_a_named_component_without_asking_again():
