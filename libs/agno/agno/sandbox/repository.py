@@ -510,6 +510,10 @@ def agent_note(state: Mapping[str, Any], workspace: str = "/workspace") -> str:
         "Make a change on a new branch. Use a git worktree only for two pieces of work side by "
         "side: every file here counts toward the sandbox's memory, and a worktree is a second copy of them."
     )
+    lines.append(
+        "Nothing keeps running between turns, so finish or stop background commands before you end a turn, "
+        "and wait for a clone to finish."
+    )
     return " ".join(lines)
 
 

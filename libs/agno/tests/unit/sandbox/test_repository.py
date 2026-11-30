@@ -271,6 +271,11 @@ def test_no_repository_starts_in_an_empty_workspace(tmp_path):
     assert "Clone any other repository the work needs under /workspace" in note
     # Only the folder a harness starts in has its rules given to it, so the agent is told to read the others.
     assert "Before you work in a repository, read its AGENTS.md or CLAUDE.md when it has one." in note
+    # A command left in the background is stopped with the turn, and the next turn starts with a notice of it.
+    assert note.endswith(
+        "Nothing keeps running between turns, so finish or stop background commands before you end a turn, "
+        "and wait for a clone to finish."
+    )
 
 
 def test_several_repositories_are_cloned_side_by_side_and_one_that_fails_is_noted(tmp_path, local_repository):
