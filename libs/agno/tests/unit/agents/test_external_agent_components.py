@@ -144,6 +144,7 @@ class TestClaudeSerialization:
             role="Implements the change a leader delegates",
             db=db,
             model="claude-opus-4-6",
+            effort="medium",
             system_prompt={"type": "preset", "preset": "claude_code", "append": "Be brief."},
             cwd=Path("/tmp/work"),
             keep_uploads=True,
@@ -172,6 +173,7 @@ class TestClaudeSerialization:
         config = agent.to_dict()
 
         assert config["sdk"] == "claude-agent-sdk"
+        assert config["effort"] == "medium"
         assert config["cwd"] == "/tmp/work"
         assert config["role"] == "Implements the change a leader delegates"
         assert config["output_schema"] == "Answer"

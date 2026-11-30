@@ -61,6 +61,7 @@ from agno.utils.log import log_debug, log_warning
 if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
     from claude_agent_sdk.types import (
+        EffortLevel,
         McpServerConfig,
         PermissionMode,
         SdkPluginConfig,
@@ -183,6 +184,7 @@ class ClaudeAgent(BaseExternalAgent):
         id: Unique identifier (auto-generated from name if not set).
         system_prompt: Optional system prompt for the agent.
         model: Model to use. Defaults to claude-sonnet-4-6 unless set in options.
+        effort: How much reasoning effort Claude should use.
         tools: Built-in tool names or the Claude Code tool preset. An empty list disables built-in tools.
         allowed_tools: Tool calls to auto-approve; this does not limit the available tool set.
         disallowed_tools: List of tools to block.
@@ -239,6 +241,7 @@ class ClaudeAgent(BaseExternalAgent):
 
     # Model and instructions
     model: Optional[str] = None
+    effort: Optional["EffortLevel"] = None
     system_prompt: Optional[Union[str, "SystemPromptPreset", "SystemPromptCustom", "SystemPromptFile"]] = None
     # Workspace and settings
     cwd: Optional[Union[str, Path]] = None
@@ -490,6 +493,7 @@ class ClaudeAgent(BaseExternalAgent):
         for name in (
             "system_prompt",
             "model",
+            "effort",
             "tools",
             "allowed_tools",
             "disallowed_tools",

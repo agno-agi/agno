@@ -14,6 +14,7 @@ from agno.db.sqlite import SqliteDb
 @dataclass
 class Options:
     model: Optional[str] = None
+    effort: Optional[str] = None
     system_prompt: Any = None
     cwd: Any = None
     tools: Any = None
@@ -47,6 +48,7 @@ def options_sdk(monkeypatch):
 def test_named_parameters_override_native_options_including_empty_values():
     source = Options(
         model="base-model",
+        effort="low",
         tools=["Bash"],
         allowed_tools=["Bash"],
         disallowed_tools=["Edit"],
@@ -62,6 +64,7 @@ def test_named_parameters_override_native_options_including_empty_values():
     agent = ClaudeAgent(
         options=source,
         model="named-model",
+        effort="medium",
         tools=[],
         allowed_tools=[],
         disallowed_tools=[],
@@ -76,6 +79,7 @@ def test_named_parameters_override_native_options_including_empty_values():
     )
     resolved = agent._build_options()
     assert resolved.model == "named-model"
+    assert resolved.effort == "medium"
     for name in ("tools", "allowed_tools", "disallowed_tools", "setting_sources", "skills", "plugins"):
         assert getattr(resolved, name) == []
     assert resolved.system_prompt == ""
@@ -90,6 +94,7 @@ def test_advanced_options_survive_and_each_run_gets_independent_containers():
     server = object()
     source = Options(
         model="base-model",
+        effort="high",
         hooks={"Stop": [callback]},
         mcp_servers={"sdk": {"type": "sdk", "instance": server}},
         plugins=[{"type": "local", "path": "./plugin"}],
@@ -100,6 +105,7 @@ def test_advanced_options_survive_and_each_run_gets_independent_containers():
     first = agent._build_options(streaming=True, resume="native-1")
     second = agent._build_options(streaming=False, resume="native-2")
     assert first.model == second.model == "base-model"
+    assert first.effort == second.effort == "high"
     assert first.resume == "native-1" and second.resume == "native-2"
     assert first.include_partial_messages and not second.include_partial_messages
     assert source.resume is None and not source.include_partial_messages
