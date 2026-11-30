@@ -1,6 +1,5 @@
 import asyncio
 import json
-import warnings
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from copy import copy
@@ -327,10 +326,9 @@ class BaseExternalAgent:
             validate_native_hitl(self)
             self.store_events = True
         if self.repository is not None:
-            warnings.warn(
-                "repository= is deprecated; use repositories=[Repository(...)]. It is merged in as the first item.",
-                DeprecationWarning,
-                stacklevel=5,
+            log_warning(
+                f"{type(self).__name__} '{self.id}': repository= is deprecated; use repositories=[Repository(...)]. "
+                "It is merged in as the first item."
             )
         if self.repository is not None or self.repositories:
             from agno.sandbox.repository import ready_repositories

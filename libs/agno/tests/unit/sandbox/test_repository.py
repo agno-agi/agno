@@ -910,10 +910,11 @@ def test_repository_is_deprecated_and_repositories_without_a_sandbox_are_said_to
 
     logged = []
     monkeypatch.setattr("agno.agents.base.log_warning", logged.append)
-    with pytest.warns(DeprecationWarning, match="repository= is deprecated; use repositories="):
-        ClaudeAgent(id="old", repository=Repository("https://github.com/acme/platform"))
+    ClaudeAgent(id="old", repository=Repository("https://github.com/acme/platform"))
     assert logged == [
-        "ClaudeAgent 'old': repository= and repositories= are used only with sandbox=. Without a sandbox, nothing is cloned."
+        "ClaudeAgent 'old': repository= is deprecated; use repositories=[Repository(...)]. It is merged in as the "
+        "first item.",
+        "ClaudeAgent 'old': repository= and repositories= are used only with sandbox=. Without a sandbox, nothing is cloned.",
     ]
     logged.clear()
     ClaudeAgent(id="plain")
