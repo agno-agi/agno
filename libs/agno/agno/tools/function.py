@@ -11,6 +11,7 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
+    Iterator,
     List,
     Literal,
     Optional,
@@ -1114,37 +1115,40 @@ class UserFeedbackQuestion:
         )
 
 
-def _add_null_branches(parameters: Dict[str, Any], entrypoint: Optional[Callable]) -> Set[str]:
-    """Give a null branch to each property that strict mode made required but the callable can leave as None.
+def _params_left_out_as_none(entrypoint: Optional[Callable]) -> Iterator[Tuple[str, Any]]:
+    """Each parameter that is None when the model leaves it out, with its type as written.
 
-    Only a parameter whose type admits None and whose default is None (or that has no default) qualifies:
-    leaving out `max_results: Optional[int] = 5` means 5, so a null there would change the call.
-    Returns the names of the properties it changed.
+    That is a default of None (including `Field(default=None)`) or no default; leaving out
+    `max_results: Optional[int] = 5` means 5, so it does not qualify.
     """
     from inspect import signature
 
-    added: Set[str] = set()
-    properties = parameters.get("properties")
-    if entrypoint is None or not isinstance(properties, dict):
-        return added
+    if entrypoint is None:
+        return
     try:
         hints = _declared_type_hints(entrypoint)
         params = signature(entrypoint).parameters
     except Exception:
-        return added
-    for name, schema in list(properties.items()):
-        param = params.get(name)
-        if param is None or not isinstance(schema, dict) or not _admits_none(hints.get(name)):
-            continue
+        return
+    for name, param in params.items():
         default = param.default
         if isinstance(default, FieldInfo):
             if default.default_factory is not None:
                 continue
             default = param.empty if default.is_required() else default.default
         # Identity checks: a default whose __eq__ misbehaves (a numpy array) must not raise here.
-        if default is not param.empty and default is not None:
-            continue
-        if _schema_accepts_null(schema):
+        if default is param.empty or default is None:
+            yield name, hints.get(name)
+
+
+def _add_null_branches(parameters: Dict[str, Any], entrypoint: Optional[Callable]) -> None:
+    """Give a null branch to each property that strict mode made required but the callable can leave as None."""
+    properties = parameters.get("properties")
+    if not isinstance(properties, dict):
+        return
+    for name, hint in _params_left_out_as_none(entrypoint):
+        schema = properties.get(name)
+        if not isinstance(schema, dict) or not _admits_none(hint) or _schema_accepts_null(schema):
             continue
         nullable: Dict[str, Any] = {
             "anyOf": [{k: v for k, v in schema.items() if k != "description"}, {"type": "null"}]
@@ -1152,18 +1156,21 @@ def _add_null_branches(parameters: Dict[str, Any], entrypoint: Optional[Callable
         if "description" in schema:
             nullable["description"] = schema["description"]
         properties[name] = nullable
-        added.add(name)
-    return added
 
 
-def _remove_null_branches(parameters: Dict[str, Any], names: Set[str]) -> None:
-    """Undo _add_null_branches for the given properties."""
+def _remove_null_branches(parameters: Dict[str, Any], entrypoint: Optional[Callable]) -> None:
+    """Undo _add_null_branches where get_json_schema rendered the parameter without null.
+
+    That is a typing `Optional[X]`; an `X | None` parameter admitted null before the strict pass and keeps it.
+    """
+    from agno.utils.json_schema import optional_inner_type
+
     properties = parameters.get("properties")
     if not isinstance(properties, dict):
         return
-    for name in names:
+    for name, hint in _params_left_out_as_none(entrypoint):
         schema = properties.get(name)
-        if not isinstance(schema, dict):
+        if not isinstance(schema, dict) or optional_inner_type(hint) is None:
             continue
         branches = schema.get("anyOf")
         if not (isinstance(branches, list) and len(branches) == 2 and branches[1] == {"type": "null"}):
@@ -1424,7 +1431,6 @@ class Function(BaseModel):
     _framework_params: Optional[Set[str]] = None
 
     # Properties the strict pass made nullable, so a model that cannot take them can send them as before.
-    _strict_null_params: Optional[Set[str]] = None
 
     # Media context that the function is associated with
     _images: Optional[Sequence[Image]] = None
@@ -1523,9 +1529,6 @@ class Function(BaseModel):
             # framework-param set describes the shared entrypoint, and a @tool-decorated
             # Function is copied without being reprocessed -- so carry it across.
             new_instance._framework_params = set(self._framework_params) if self._framework_params is not None else None
-            new_instance._strict_null_params = (
-                set(self._strict_null_params) if self._strict_null_params is not None else None
-            )
 
             return new_instance
         else:
@@ -1556,7 +1559,6 @@ class Function(BaseModel):
         for private_name, private_attr in type(self).__private_attributes__.items():
             setattr(copied, private_name, private_attr.get_default())
         copied._framework_params = set(self._framework_params) if self._framework_params is not None else None
-        copied._strict_null_params = set(self._strict_null_params) if self._strict_null_params is not None else None
         return copied
 
     @classmethod
@@ -1598,7 +1600,6 @@ class Function(BaseModel):
         parameters = {"type": "object", "properties": {}, "required": []}
         resolved_framework_params: Set[str] = set()
         build_error: Optional[str] = None
-        strict_null_params: Set[str] = set()
         try:
             sig = signature(c)
             type_hints = get_type_hints(c)
@@ -1698,7 +1699,7 @@ class Function(BaseModel):
             # get_json_schema, so requiring it would describe a property that does not exist.
             parameters["required"] = [name for name in parameters["required"] if name in parameters["properties"]]
             if strict:
-                strict_null_params = _add_null_branches(parameters, c)
+                _add_null_branches(parameters, c)
 
             # log_debug(f"JSON schema for {function_name}: {parameters}")
         except Exception as e:
@@ -1716,7 +1717,6 @@ class Function(BaseModel):
         # process_entrypoint sets this on the paths that run it; from_callable does not,
         # so set it here or the injection guard is inert for framework-typed params.
         func._framework_params = resolved_framework_params
-        func._strict_null_params = strict_null_params
         return func, build_error
 
     def _resolve_framework_params(self) -> Set[str]:
@@ -2000,15 +2000,12 @@ class Function(BaseModel):
             and name not in AGNO_INJECTED_PARAMS
         ]
 
-        added = _add_null_branches(self.parameters, self.entrypoint)
-        # A second strict pass finds the earlier branches already in place.
-        earlier = {name for name in self._strict_null_params or () if _schema_accepts_null(properties.get(name) or {})}
-        self._strict_null_params = earlier | added
+        _add_null_branches(self.parameters, self.entrypoint)
 
     def parameters_without_strict_null_branches(self) -> Dict[str, Any]:
-        """A copy of the parameters without the null branches the strict pass added to optional parameters."""
+        """A copy of the parameters with each `Optional[X] = None` parameter as plain X, as get_json_schema renders it."""
         parameters = _copy_schema(self.parameters)
-        _remove_null_branches(parameters, self._strict_null_params or set())
+        _remove_null_branches(parameters, self.entrypoint)
         return parameters
 
     @staticmethod

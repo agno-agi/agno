@@ -7,6 +7,7 @@ from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
 import agno.tools.function as function_module
 from agno.models.message import Message
+from agno.registry import Registry
 from agno.run.base import RunContext
 from agno.tools import Toolkit
 from agno.tools.decorator import tool
@@ -525,6 +526,7 @@ def _strict_copies(from_callable: bool):
         "per_run_copy": function._per_run_copy(),
         "deep_copy": function.model_copy(deep=True),
         "processed_again": again,
+        "saved_and_restored": Registry(tools=[function]).rehydrate_function(function.to_dict()),
     }
 
 
