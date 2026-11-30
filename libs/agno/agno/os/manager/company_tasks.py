@@ -253,13 +253,17 @@ class CompanyTaskTools(Toolkit):
         as the one who accepted it, and the run does not pause.
 
         Call this only for work the person asked for in this conversation, in their words: to add a
-        Task, or to do a task. When they ask you to do a task and no Task records it yet, call this
-        with start true instead of doing the work in the conversation or running a component. Work
-        you suggest yourself is a proposal: use propose_company_task.
+        Task, or to do a task. When they ask you to do a task, call this with start true instead of
+        doing the work in the conversation or running a component. Work you suggest yourself is a
+        proposal: use propose_company_task.
         When the work sends, publishes, pushes or spends, say what it involves and ask the person before
-        calling this. Keep work on its existing Task. To change the worker on a Backlog Task, name the
-        new executor when accepting it. For an accepted Task, direct the person to that Task in the
-        Company pages to manage its worker. Never add a second Task to change workers.
+        calling this, unless the executor is a coding agent in a sandbox: its Task waits for the
+        person's confirmation, which is the ask. A request gets a new Task, also when an existing Task
+        covers similar work: attach that one as context when the request repeats or builds on it and
+        it has a result. Only when the person points to an existing Task, start that Task instead of
+        adding another. To change the worker on a Backlog Task, name the new executor when accepting
+        it. For an accepted Task, direct the person to that Task in the Company pages to manage its
+        worker. Never add a second Task to change workers.
 
         Some Tasks are recorded as proposals instead, and the result says so: a Task for an executor
         that pushes code, and every Task after the fifth accepted in one run. Call accept_company_task
@@ -603,9 +607,10 @@ class CompanyTaskTools(Toolkit):
         restriction". It takes a Task waiting for review, and one whose last run failed or was
         cancelled. A Task that is still running is refused and nothing is queued or kept for later:
         tell the person, who asks again when its run has ended. To complete a Task use
-        review_company_task; to retry a failed run unchanged use start_company_task. A Task that a
-        Routine's policy accepted, or whose executor pushes code, is refused too: the person confirms
-        those through review_company_task. The turn does not end: the result is a receipt, not the work.
+        review_company_task; to retry a failed run unchanged use start_company_task. For a Task that a
+        Routine's policy accepted, or whose executor pushes code, the person confirms the message: the
+        result says to send it through review_company_task, which you call in the same turn without
+        asking. The turn does not end: the result is a receipt, not the work.
 
         Args:
             task_id: The Task to message.
@@ -677,32 +682,42 @@ class CompanyTaskTools(Toolkit):
                 kind, name = "agent", MINI_AGENT_ID
             executor = {"executor_type": kind, "executor_id": name}
             await _StartCaller.for_authority(app, authority, user_id).require_accept(starter.endpoint(executor))
-            confirmed = (
-                "send it back with review_company_task, which pauses for their confirmation, then start it"
-                if status == "in_review" and not ended
-                else "retry it unchanged with start_company_task, or send it back from the Company pages"
-            )
+            # The run this message answers. A Task that moves on to another run is not returned to Ready.
+            answered = value.get("job_id")
+
+            def confirmed(why: str) -> str:
+                """What to do with a message the person confirms: in review, the send-back that pauses for them."""
+                if status == "in_review":
+                    # The send-back takes no context, and the Task's own context goes with its next attempt.
+                    attach = "Nothing is attached yet: first call update_company_task_context with the context. "
+                    return (
+                        f"Held for the person's confirmation: {why}. {attach if context else ''}"
+                        f"Now call review_company_task with task_title "
+                        f"'{title}', outcome send_back, the message as the reason and reviewed_run_id {answered}, "
+                        "which pauses for their confirmation, then start it with start_company_task. Ask nothing "
+                        "in words: the pause is the ask."
+                    )
+                return (
+                    f"Not sent: {why}, so the person confirms it: retry it unchanged with start_company_task, "
+                    "or send it back from the Company pages."
+                )
+
             if _is_sandboxed(starter.executor(executor)):
                 # Work for an executor that pushes code is confirmed by the person, as when it is added.
-                return (
-                    f"Not sent: {kind} {name} runs in a sandbox and can push code, so the person confirms "
-                    f"what '{title}' is asked to do: {confirmed}."
-                )
+                return confirmed(f"{kind} {name} runs in a sandbox and can push code")
             acceptances = [entry for entry in value.get("transitions") or [] if entry.get("target") == "ready"]
             if acceptances and acceptances[-1].get("auto_accept"):
                 # A return to Ready is the person's own acceptance, and it lifts the limits of the policy
                 # that accepted the Task. The person confirms that, as when they send it back from review.
-                return (
-                    f"Not sent: a Routine's policy accepted '{title}', and a message would put it under the "
-                    f"person's own acceptance, so the person confirms it: {confirmed}."
+                return confirmed(
+                    f"a Routine's policy accepted '{title}', and a message would put it under the person's "
+                    "own acceptance"
                 )
             # What the start would refuse is refused before the Task leaves its stage.
             starter.worker(app)
             blocked = await _project_run_block(starter.db, value)
             if blocked:
                 return f"Not sent: {blocked}"
-            # The run this message answers. A Task that moves on to another run is not returned to Ready.
-            answered = value.get("job_id")
             saved = replace(authority, enforce_tools=False) if authority is not None else None
             with authorization_scope(lambda: saved):
                 if context:
@@ -1147,7 +1162,8 @@ class CompanyTaskTools(Toolkit):
         the Task by title and ID, the reviewed run, the outcome and the reason.
 
         Call this only when the person asked, in this conversation, to complete this Task or send it
-        back. Show them the saved result first when they have not seen it. complete moves the Task to
+        back, or when message_company_task's result says to send their message through it. Show them
+        the saved result first when they have not seen it. complete moves the Task to
         Done. send_back returns it to Ready with the same executor; the reason is given to the executor
         on its next attempt, which starts when the person asks, with start_company_task. A Task that
         names no executor is sent back to Mini Agent: pass agent and miniagent, so the person confirms it.

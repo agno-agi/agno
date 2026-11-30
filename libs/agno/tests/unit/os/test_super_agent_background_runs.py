@@ -30,6 +30,8 @@ from agno.os.manager.background_runs import RESULT_LENGTH, BackgroundRunTools
 from agno.os.manager.linked_work import _HEADER, LINKED_WORK_KEY, LinkedWork, link_run
 from agno.os.manager.prompts import BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS as NOT_SHOWN
 from agno.os.manager.prompts import BACKGROUND_RUNS_SHOWN_INSTRUCTIONS as SHOWN
+from agno.os.manager.prompts import FINISHED_WORK_ON_ASKING_INSTRUCTIONS as ON_ASKING
+from agno.os.manager.prompts import FINISHED_WORK_REPORTS_INSTRUCTIONS as REPORTS
 from agno.os.manager.prompts import MANAGER_INSTRUCTIONS
 from agno.os.utils import _trusted_run_metadata, stamp_component_version
 from agno.registry import Registry
@@ -1223,6 +1225,47 @@ def test_the_prompt_describes_the_block_only_to_a_model_that_is_sent_it(plain):
     shown, hidden = scenario(steps)
     assert SHOWN in shown and NOT_SHOWN not in shown
     assert NOT_SHOWN in hidden and SHOWN not in hidden and _HEADER not in hidden
+    # A model that is not sent the block gets no finished-work report, so it is not told one will come.
+    assert REPORTS not in hidden and ON_ASKING in hidden
+
+
+def test_a_turn_posted_to_the_run_route_is_promised_a_report(tmp_path):
+    from fastapi.testclient import TestClient
+
+    value = System(tmp_path, authorization=False)
+    with TestClient(value.app) as client:
+        response = client.post(
+            f"/teams/{value.os.manager.id}/runs",
+            data={"message": "Hello", "stream": "false", "session_id": "chat-route", "user_id": "alice"},
+        )
+        assert response.status_code == 200, response.text
+        run = value.os.manager.get_run_output(run_id=response.json()["run_id"], session_id="chat-route")
+    system_message = next(str(message.content) for message in run.messages if message.role == "system")
+    assert REPORTS in system_message and ON_ASKING not in system_message
+    value.db.close()
+
+
+def test_a_report_is_promised_only_on_a_turn_that_comes_through_the_run_route(plain):
+    from agno.run.background import turn_from_run_route
+
+    async def steps():
+        prompts = []
+        for through_route in (True, False):
+            model = Scripted()
+            plain.os.manager.model = model
+            token = turn_from_run_route.set(through_route)
+            try:
+                with authorization_scope(lambda: plain.context().authorization):
+                    await plain.os.manager.arun("Hello", user_id="alice", session_id=f"chat-route-{through_route}")
+            finally:
+                turn_from_run_route.reset(token)
+            prompts.append(model.system)
+        return prompts
+
+    # A chat interface calls the Team itself: a report stored in the conversation is not shown there.
+    route, interface = scenario(steps)
+    assert REPORTS in route and ON_ASKING not in route
+    assert ON_ASKING in interface and REPORTS not in interface
 
 
 @modes
