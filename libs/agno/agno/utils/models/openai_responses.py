@@ -1,6 +1,6 @@
 import copy
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import AbstractSet, Any, Dict, List, Optional, Sequence, Union
 
 from agno.media import Image
 from agno.utils.log import logger
@@ -190,7 +190,7 @@ def _conjoin_objects(merged: dict, base: dict, extra: dict, root: dict) -> None:
         merged["additionalProperties"] = rest
 
 
-def _conjoin(base: Any, extra: Any, root: dict, wrap: bool = True) -> Any:
+def _conjoin(base: Any, extra: Any, root: dict, wrap: bool = True, seen: AbstractSet[str] = frozenset()) -> Any:
     """
     A schema that requires both base and extra, since OpenAI rejects allOf. Objects merge field by field
     so the strict sanitizer can close them once; a conflict that cannot merge goes beside a single-item anyOf.
@@ -206,14 +206,18 @@ def _conjoin(base: Any, extra: Any, root: dict, wrap: bool = True) -> Any:
     constraints = [key for key in extra if key not in _ANNOTATIONS]
     if not constraints:
         return {**base, **extra}
-    seen = set()
-    while isinstance(base.get("$ref"), str) and base["$ref"] not in seen:
-        seen.add(base["$ref"])
-        target = _local_definition(root, base["$ref"])
-        if target is None:
+    seen = set(seen)
+    while isinstance(base, dict) and isinstance(base.get("$ref"), str):
+        ref = base["$ref"]
+        target = _local_definition(root, ref)
+        if target is None or ref in seen:
             raise _Unmergeable
-        base = {**copy.deepcopy(target), **{key: value for key, value in base.items() if key != "$ref"}}
-    if "$ref" in base or any(key in _UNMERGEABLE for key in [*base, *constraints]):
+        seen.add(ref)
+        siblings = {key: value for key, value in base.items() if key != "$ref"}
+        base = _conjoin(copy.deepcopy(target), siblings, root, seen=seen)
+    if base is False:
+        return False
+    if not isinstance(base, dict) or any(key in _UNMERGEABLE for key in [*base, *constraints]):
         raise _Unmergeable
 
     merged = dict(base)

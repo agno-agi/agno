@@ -690,6 +690,43 @@ def test_sanitize_response_schema_follows_a_root_ref_chain_to_its_object():
     assert schema["properties"] == {"name": {"title": "Name", "type": "string"}}
 
 
+class _ShortNamedRoles(RootModel[_Role]):
+    model_config = ConfigDict(json_schema_extra={"properties": {"name": {"minLength": 3}}})
+
+
+class _BoundedRoles(RootModel[_ShortNamedRoles]):
+    model_config = ConfigDict(json_schema_extra={"properties": {"name": {"maxLength": 20}}})
+
+
+def test_sanitize_response_schema_merges_constraints_at_every_level_of_a_root_ref_chain():
+    """Each level of the chain applies on top of the one it references, so no level's fields are replaced."""
+    schema = _BoundedRoles.model_json_schema()
+
+    sanitize_response_schema(schema)
+
+    assert "$ref" not in schema
+    assert schema["properties"] == {
+        "name": {"title": "Name", "type": "string", "minLength": 3, "maxLength": 20},
+        "role": {"title": "Role", "type": "string"},
+    }
+    assert schema["required"] == ["name", "role"]
+
+
+def test_sanitize_response_schema_stops_on_a_constrained_root_ref_cycle():
+    schema = {
+        "$defs": {
+            "A": {"$ref": "#/$defs/B", "minProperties": 1},
+            "B": {"$ref": "#/$defs/A", "maxProperties": 2},
+        },
+        "$ref": "#/$defs/A",
+        "maxProperties": 3,
+    }
+
+    sanitize_response_schema(schema)
+
+    assert schema["$ref"] == "#/$defs/A"
+
+
 def test_sanitize_response_schema_stops_on_a_root_ref_cycle():
     schema = {
         "$defs": {"A": {"$ref": "#/$defs/B", "title": "A"}, "B": {"$ref": "#/$defs/A", "title": "B"}},
