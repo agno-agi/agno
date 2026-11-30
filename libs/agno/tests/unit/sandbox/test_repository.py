@@ -489,11 +489,17 @@ def test_the_note_is_added_to_the_instructions_the_agent_already_has(tmp_path):
     assert str(build("codex", {}).cwd) == "/workspace"
     custom = {"type": "custom", "prompt": "Mine."}
     assert build("claude", {"system_prompt": custom}).system_prompt == {**custom, "prompt": "Mine.\n\nNOTE"}
-    # A prompt file takes no note: its text and the note become a custom prompt.
+    # A prompt file is copied with the note outside the checkout, and the copy's path is passed on.
+    combined = tmp_path / "system-prompt.md"
     prompt_file = tmp_path / "prompt.md"
     prompt_file.write_text("From a file.")
     told = build("claude", {"system_prompt": {"type": "file", "path": str(prompt_file)}}).system_prompt
-    assert told == {"type": "custom", "prompt": "From a file.\n\nNOTE"}
+    assert told == {"type": "file", "path": str(combined)}
+    assert combined.read_text() == "From a file.\n\nNOTE" and prompt_file.read_text() == "From a file."
+    # A prompt too long for one command-line argument stays a file, never inline text.
+    prompt_file.write_text("x" * 300_000)
+    told = build("claude", {"system_prompt": {"type": "file", "path": str(prompt_file)}}).system_prompt
+    assert told == {"type": "file", "path": str(combined)} and combined.read_text().endswith("\n\nNOTE")
     # A file the sandbox cannot read is left as it is.
     missing = {"type": "file", "path": str(tmp_path / "missing.md")}
     assert build("claude", {"system_prompt": missing}).system_prompt == missing
@@ -510,7 +516,8 @@ def test_the_note_is_added_to_the_instructions_the_agent_already_has(tmp_path):
     }
     agent = runtime._agent(request, tmp_path)
     agent.db.db_engine.dispose()
-    assert agent.system_prompt == {"type": "custom", "prompt": "From the checkout.\n\nNOTE"}
+    assert agent.system_prompt == {"type": "file", "path": str(combined)}
+    assert combined.read_text() == "From the checkout.\n\nNOTE"
 
 
 @pytest.mark.asyncio

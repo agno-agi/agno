@@ -356,8 +356,9 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
         elif isinstance(prompt, dict) and prompt.get("type") == "custom" and isinstance(prompt.get("prompt"), str):
             config["system_prompt"] = {**prompt, "prompt": prompt["prompt"] + "\n\n" + note}
         elif isinstance(prompt, dict) and prompt.get("type") == "file" and isinstance(prompt.get("path"), str):
-            # A file cannot take the note, so its text and the note become a custom prompt. A relative
-            # path is read from the directory Claude is started in, as Claude reads it.
+            # The note is added to a copy of the file, written outside the checkout. It stays a file: the SDK
+            # passes inline text as one command-line argument, which a long prompt overflows. A relative path
+            # is read from the directory Claude is started in, as Claude reads it.
             location = Path(prompt["path"])
             if not location.is_absolute():
                 location = Path(request.get("_sandbox_cwd") or "/workspace") / location
@@ -370,7 +371,9 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
                     flush=True,
                 )
             else:
-                config["system_prompt"] = {"type": "custom", "prompt": (text + "\n\n" if text else "") + note}
+                combined = native / "system-prompt.md"
+                combined.write_text((text + "\n\n" if text else "") + note)
+                config["system_prompt"] = {"type": "file", "path": str(combined)}
     elif note:
         config["instructions"] = (config["instructions"] + "\n\n" if config.get("instructions") else "") + note
     config.update(
