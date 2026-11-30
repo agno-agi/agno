@@ -727,6 +727,24 @@ def test_sanitize_response_schema_stops_on_a_constrained_root_ref_cycle():
     assert schema["$ref"] == "#/$defs/A"
 
 
+def test_sanitize_response_schema_never_wraps_the_root_while_following_a_ref_chain():
+    """A conflict found partway down a root chain still needs an anyOf, which the root cannot be."""
+    schema = {
+        "$defs": {
+            "Actor": {"type": "object", "properties": {"x": {"type": "string"}}, "enum": [{"x": "a"}]},
+            "Cast": {"$ref": "#/$defs/Actor", "enum": [{"x": "b"}]},
+        },
+        "$ref": "#/$defs/Cast",
+        "title": "Movie",
+        "minProperties": 1,
+    }
+
+    sanitize_response_schema(schema)
+
+    assert "anyOf" not in schema
+    assert schema["$ref"] == "#/$defs/Cast"
+
+
 def test_sanitize_response_schema_stops_on_a_root_ref_cycle():
     schema = {
         "$defs": {"A": {"$ref": "#/$defs/B", "title": "A"}, "B": {"$ref": "#/$defs/A", "title": "B"}},

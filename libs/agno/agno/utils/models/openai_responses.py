@@ -214,7 +214,7 @@ def _conjoin(base: Any, extra: Any, root: dict, wrap: bool = True, seen: Abstrac
             raise _Unmergeable
         seen.add(ref)
         siblings = {key: value for key, value in base.items() if key != "$ref"}
-        base = _conjoin(copy.deepcopy(target), siblings, root, seen=seen)
+        base = _conjoin(copy.deepcopy(target), siblings, root, wrap=wrap, seen=seen)
     if base is False:
         return False
     if not isinstance(base, dict) or any(key in _UNMERGEABLE for key in [*base, *constraints]):
