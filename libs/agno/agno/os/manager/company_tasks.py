@@ -1093,6 +1093,7 @@ class CompanyTaskTools(Toolkit):
             component = starter.executor({"executor_type": kind, "executor_id": name})
             usable: Optional[List[Dict[str, Any]]] = None
             held: Dict[str, str] = {}
+            found: List[Dict[str, Any]] = []
             if _is_sandboxed(component):
                 found = await _manager_call(starter.manager, "sandbox_goals", kind, name) or []
                 usable = [row for row in found if row["sandbox_refusal"] is None]
@@ -1117,7 +1118,18 @@ class CompanyTaskTools(Toolkit):
                     elif usable:
                         way = f"Goals that have one: {names}. File it under one with move_company_task, then accept it again"
                     else:
-                        way = f"No Goal has one that can be used: add {url} as a git Source to its Goal first"
+                        broken = "".join(
+                            f" Goal '{row['name']}' ({row['id']}) has one that cannot be used: "
+                            f"{row['sandbox_refusal'].rstrip('.')}."
+                            for row in found
+                            if row["sandbox_refusal"] is not None
+                        )
+                        fix = " (or fix one above)" if broken else ""
+                        way = (
+                            f"No Goal has one that can be used.{broken} Ask the person to choose or create a Goal, "
+                            f"add {url} as a git Source there{fix}, file the Task under it with "
+                            "move_company_task, then accept it again"
+                        )
                     lines.append(
                         f"Not done: '{title}' (Task {value['id']}) stays in Backlog. {kind} {name} works in a "
                         f"sandbox on {url}, so the Task needs a Goal with a git Source for that repository. {way}."

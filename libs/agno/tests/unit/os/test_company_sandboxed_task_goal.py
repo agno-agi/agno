@@ -269,6 +269,31 @@ def test_accepting_a_task_under_a_goal_without_the_repository_says_to_fix_that_g
     assert reply.startswith("Accepted 'Update README'"), reply
 
 
+def test_accepting_a_task_with_no_goal_when_no_goal_has_the_repository_says_to_choose_one(system):
+    client, db, agent_os, _ = system
+    task = backlog_task(client, None)
+    person = context(ENGINEER_SCOPES)
+    reply = accept(agent_os, person, task, executor=("agent", "engineer"))
+    assert "stays in Backlog" in reply and "choose or create a Goal" in reply, reply
+    assert f"add {URL} as a git Source there, file the Task under it with move_company_task" in reply, reply
+    assert "its Goal" not in reply and "fix one above" not in reply, reply
+    # Following the message gets the Task accepted.
+    platform = goal(client, "Platform")
+    call(agent_os, "move_company_task", person, task_id=task["id"], project_id=None, goal_id=platform["id"])
+    reply = accept(agent_os, person, db.get_task(task["id"]), executor=("agent", "engineer"))
+    assert reply.startswith("Accepted 'Update README'"), reply
+
+
+def test_accepting_a_task_with_no_goal_names_goals_whose_source_cannot_be_used(system):
+    client, db, agent_os, _ = system
+    private = goal(client, "Private", reference=None)
+    locked_source(db, private["id"])
+    reply = accept(agent_os, context(ENGINEER_SCOPES), backlog_task(client, None), executor=("agent", "engineer"))
+    reason = "Sandboxed executor requires GITHUB_READ_TOKEN in Sandbox.env for this git Source"
+    assert f"Goal 'Private' ({private['id']}) has one that cannot be used: {reason}." in reply, reply
+    assert "(or fix one above)" in reply, reply
+
+
 def test_accepting_a_task_whose_goal_source_cannot_be_used_gives_the_reason(system):
     client, db, agent_os, _ = system
     private = goal(client, "Private", reference=None)
