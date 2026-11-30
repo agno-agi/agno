@@ -14,11 +14,11 @@ Each step runs a sandboxed Claude Code agent through the tools Super Agent uses,
 Prerequisites: Docker, PostgreSQL (./cookbook/scripts/run_pgvector.sh), ANTHROPIC_API_KEY, and a
 sandbox image built from this checkout:
 
-    .venvs/demo/bin/python cookbook/frameworks/sandbox/build_image.py --tag agno-sandbox:local
+    python cookbook/frameworks/sandbox/build_image.py --tag agno-sandbox:local
 
 No GitHub token is needed: every repository here is public.
 
-Run: .venvs/demo/bin/python cookbook/frameworks/sandbox/clone_any_repository.py
+Run: python cookbook/frameworks/sandbox/clone_any_repository.py
 """
 
 import asyncio
