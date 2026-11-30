@@ -473,15 +473,15 @@ def _workspace_changes(
                     # work must not hide it. A commit the agent amended is compared with that commit as it was
                     # before. A history git cannot read leaves the repository not compared, with git's reason.
                     walked = [
-                        line.split()
-                        for line in git(
+                        entry_line.split()
+                        for entry_line in git(
                             "rev-list", "--parents", f"--max-count={_HISTORY_READ}", history.head
                         ).splitlines()
                     ]
-                    parents = {line[0]: line[1:] for line in walked if line}
+                    parents = {listed[0]: listed[1:] for listed in walked if listed}
                     own_below = _own_work_below(parents, lambda c: history.before_amends(c) in history.made_here)
-                    for line in walked:
-                        candidate = line[0]
+                    for listed in walked:
+                        candidate = listed[0]
                         original = history.before_amends(candidate)
                         if original not in history.made_here and not own_below[candidate]:
                             try:
