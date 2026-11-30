@@ -2284,6 +2284,9 @@ def get_agent_router(
                 description=getattr(agent, "description", None),
                 metadata=AgentSummaryResponse.from_agent(agent).metadata or {"sdk": "external"},
                 sandboxed=AgentSummaryResponse.from_agent(agent).sandboxed,
+                is_component=getattr(agent, "_version", None) is not None,
+                current_version=getattr(agent, "_version", None),
+                stage=getattr(agent, "_stage", None),
             )
 
     @router.get(

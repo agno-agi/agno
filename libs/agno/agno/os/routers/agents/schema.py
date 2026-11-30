@@ -76,6 +76,7 @@ class AgentResponse(BaseModel):
         from agno.os.schema import AgentSummaryResponse
 
         summary = AgentSummaryResponse.from_agent(agent)
+        version = getattr(agent, "_version", None)
         return cls(
             id=agent.id,
             name=agent.name,
@@ -83,14 +84,21 @@ class AgentResponse(BaseModel):
             role=agent.role,
             metadata=summary.metadata or {"sdk": agent.sdk},
             sandboxed=summary.sandboxed,
+            is_component=version is not None,
+            current_version=version,
+            stage=getattr(agent, "_stage", None),
         )
 
     @classmethod
     async def from_agent(
         cls,
         agent: Agent,
-        is_component: bool = False,
+        is_component: Optional[bool] = None,
     ) -> "AgentResponse":
+        # Not told: an agent loaded from the db carries its stored version, one defined in code does not.
+        if is_component is None:
+            is_component = getattr(agent, "_version", None) is not None
+
         def filter_meaningful_config(d: Dict[str, Any], defaults: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             """Filter out fields that match their default values, keeping only meaningful user configurations"""
             filtered = {}
