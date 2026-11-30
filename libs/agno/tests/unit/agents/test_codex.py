@@ -5,6 +5,7 @@ translation against a fake openai_codex module. They do not launch Codex.
 """
 
 import asyncio
+import itertools
 import os
 import tempfile
 from dataclasses import dataclass
@@ -1354,6 +1355,133 @@ def test_compact_times_out_and_closes_the_client(fake_client, tmp_db):
     with pytest.raises(TimeoutError, match="did not finish compacting"):
         agent.compact("s1", timeout=0.05)
     assert [c["op"] for c in fake_client.state.calls][-1] == "client_exit"
+
+
+def test_compaction_holds_the_session_until_it_finishes(fake_client, tmp_db, monkeypatch):
+    """A turn or a second compaction on the session is refused while the thread compacts, from any instance."""
+    from agno.exceptions import SessionBusyError
+
+    agent = _started_session(fake_client.state, tmp_db)
+    other_instance = CodexAgent(name="Codex", id="codex", db=tmp_db)
+    # Cycled, so a compaction that is wrongly let through finishes too and the assertions report it.
+    events = itertools.cycle(_idle_after_active())
+    refused: Dict[str, Any] = {}
+    probed: List[bool] = []
+
+    async def next_notification(self) -> Any:
+        if not probed:
+            probed.append(True)
+            for name, attempt in (
+                ("turn", lambda: other_instance._arun_non_stream("second", session_id="s1")),
+                ("compaction", lambda: other_instance.acompact("s1", timeout=0.05)),
+            ):
+                try:
+                    refused[name] = await attempt()
+                except Exception as e:  # noqa: BLE001 - recorded for the assertions below
+                    refused[name] = e
+        return next(events)
+
+    monkeypatch.setattr(FakeAsyncCodexClient, "next_notification", next_notification)
+    turns_before = [c for c in fake_client.state.calls if c["op"] == "turn"]
+
+    assert agent.compact("s1") is True
+
+    assert isinstance(refused["turn"], SessionBusyError) and "is being compacted" in str(refused["turn"])
+    assert isinstance(refused["compaction"], SessionBusyError) and isinstance(refused["compaction"], RuntimeError)
+    assert "already being compacted" in str(refused["compaction"])
+    assert [c for c in fake_client.state.calls if c["op"] == "turn"] == turns_before, "the refused turn never ran"
+    assert agent._sessions_in_flight == {}
+    fake_client.state.notifications = [_delta("m2", "again"), _turn_completed()]
+    assert isinstance(_collect(agent, "third", session_id="s1")[-1], RunCompletedEvent)
+
+
+def test_a_failed_compaction_releases_the_session(fake_client, tmp_db):
+    agent = _started_session(fake_client.state, tmp_db)
+    fake_client.hang = True
+    with pytest.raises(TimeoutError):
+        agent.compact("s1", timeout=0.05)
+    assert agent._sessions_in_flight == {}
+
+
+def test_compact_refuses_while_a_turn_is_in_flight_in_this_process(fake_client, tmp_db):
+    agent = _started_session(fake_client.state, tmp_db)
+    agent._sessions_in_flight["s1"] = "r9"
+    try:
+        with pytest.raises(RuntimeError, match="has run r9 in flight"):
+            agent.compact("s1")
+    finally:
+        agent._release_session("s1", "r9")
+    assert not [c for c in fake_client.state.calls if c["op"] == "thread_compact"]
+
+
+def test_compact_session_reports_and_stores_the_fold(fake_client, tmp_db):
+    from agno.compaction import CompactionStatus
+
+    agent = _started_session(fake_client.state, tmp_db)
+    fake_client.events = _idle_after_active()
+
+    result = agent.compact_session("s1")
+
+    assert result.status == CompactionStatus.COMPACTED and result.record is not None
+    [stored] = tmp_db.get_compactions_for_session("s1")
+    assert stored["compaction_id"] == result.record.id
+    assert stored["owner_id"] == "codex" and stored["run_id"] is None
+    assert stored["tokens_before"] is None and stored["tokens_after"] is None
+
+
+def test_compact_session_without_a_thread_is_no_history(fake_client, tmp_db):
+    from agno.compaction import CompactionStatus
+
+    agent = CodexAgent(name="Codex", id="codex", db=tmp_db)
+    assert agent.compact_session("s1").status == CompactionStatus.NO_HISTORY
+    assert tmp_db.get_compactions_for_session("s1") == []
+
+
+def test_compact_session_is_not_supported_without_a_database(fake_client):
+    from agno.compaction import CompactionStatus
+
+    agent = CodexAgent(name="Codex", id="codex")
+    assert asyncio.run(agent.acompact_session("s1")).status == CompactionStatus.NOT_SUPPORTED
+    assert not [c for c in fake_client.state.calls if c["op"] == "thread_compact"]
+
+
+def _os_client(agent: CodexAgent) -> Any:
+    from fastapi.testclient import TestClient
+
+    from agno.os import AgentOS
+
+    return TestClient(AgentOS(agents=[agent], telemetry=False).get_app())
+
+
+def test_compact_route_compacts_the_thread_and_lists_the_record(fake_client, tmp_db):
+    agent = _started_session(fake_client.state, tmp_db)
+    fake_client.events = _idle_after_active()
+    client = _os_client(agent)
+
+    response = client.post("/agents/codex/sessions/s1/compact")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "compacted" and body["compacted"] is True
+    assert body["message"] == "Compacted the Codex conversation."
+    assert "tokens_before" not in body["record"] and isinstance(body["record"]["created_at"], int)
+    [compact_call] = [c for c in fake_client.state.calls if c["op"] == "thread_compact"]
+    assert compact_call["thread_id"] == "thread-1"
+    listed = client.get("/sessions/s1/compactions", params={"type": "agent"}).json()
+    assert [record["id"] for record in listed] == [body["record"]["id"]]
+
+
+def test_compact_route_answers_409_while_the_session_is_busy(fake_client, tmp_db):
+    agent = _started_session(fake_client.state, tmp_db)
+    agent._sessions_in_flight["s1"] = "r9"
+    try:
+        response = _os_client(agent).post("/agents/codex/sessions/s1/compact")
+    finally:
+        agent._release_session("s1", "r9")
+
+    assert response.status_code == 409
+    assert response.json()["error_id"] == "session_busy"
+    assert not [c for c in fake_client.state.calls if c["op"] == "thread_compact"]
 
 
 # Metrics
