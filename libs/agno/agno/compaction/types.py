@@ -27,7 +27,7 @@ class CompactionStatus(str, Enum):
     COMPACTED = "compacted"
     # Compaction is not configured on this agent or team.
     NOT_ENABLED = "not_enabled"
-    # The session has no stored history yet.
+    # The session has no stored history yet, or none this agent can compact.
     NO_HISTORY = "no_history"
     # uncompacted_runs covers the whole conversation, so there is no
     # history in front of the kept tail to fold.
@@ -39,6 +39,8 @@ class CompactionStatus(str, Enum):
     NOT_WORTH_IT = "not_worth_it"
     # The summarizer returned nothing.
     SUMMARY_FAILED = "summary_failed"
+    # AgentOS cannot request compaction for this agent in its current configuration.
+    NOT_SUPPORTED = "not_supported"
 
 
 @dataclass

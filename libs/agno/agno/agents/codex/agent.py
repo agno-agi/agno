@@ -23,6 +23,7 @@ from agno.agents._media import (
     uploads_root,
 )
 from agno.agents.base import (
+    COMPACTION_CLAIM_PREFIX,
     BaseExternalAgent,
     ExternalRunMetricsEvent,
     ExternalRunResult,
@@ -43,6 +44,9 @@ from agno.utils.log import log_debug, log_warning
 
 if TYPE_CHECKING:
     from openai_codex import CodexConfig
+
+    from agno.compaction.types import CompactionResult
+    from agno.session.agent import AgentSession
 
 
 def _sdk() -> Any:
@@ -91,6 +95,10 @@ _PERMANENT_TURN_ERRORS = {
 }
 # JSON-RPC codes for requests the app-server rejects as malformed.
 _PERMANENT_RPC_CODES = {-32700, -32600, -32601, -32602}
+
+
+class CodexCompactionBusyError(SessionBusyError, RuntimeError):
+    """A run is writing to the thread that a caller wants to compact."""
 
 
 class CodexTurnError(RuntimeError):
@@ -509,6 +517,10 @@ class CodexAgent(BaseExternalAgent):
         async with one_at_a_time(self, wait=wait, run_id=run_id):
             yield
 
+    @property
+    def supports_on_demand_compaction(self) -> bool:
+        return self.sandbox is None and self.db is not None
+
     def _refuse_host_operation(self, operation: str) -> None:
         if self.sandbox is not None:
             raise ValueError(
@@ -555,41 +567,96 @@ class CodexAgent(BaseExternalAgent):
 
         Compaction opens its own app-server on the thread, so it must not overlap a run on the
         same session: two processes would append to one rollout. A run recorded as pending or
-        running for the session raises RuntimeError.
+        running for the session, a turn in flight in this process, or another compaction of the
+        session raises RuntimeError. While it runs, a turn started on the session is refused with
+        SessionBusyError.
         """
+        compacted, _ = await self._acompact_thread(session_id, user_id, timeout)
+        return compacted
+
+    def compact_session(self, session_id: str, user_id: Optional[str] = None) -> "CompactionResult":
+        """Sync version of acompact_session."""
+        if not self.supports_on_demand_compaction:
+            return super().compact_session(session_id, user_id=user_id)
+        return run_coroutine_sync(self.acompact_session(session_id, user_id=user_id))
+
+    async def acompact_session(self, session_id: str, user_id: Optional[str] = None) -> "CompactionResult":
+        """Compact the session's Codex thread and report the outcome as a CompactionResult.
+
+        A fold is stored as a compaction record, so it is listed with the session's compactions.
+        Codex reports neither token counts nor the summary, so the record carries neither.
+        """
+        from agno.compaction.archive import CompactionArchive
+        from agno.compaction.types import CompactionRecord, CompactionResult, CompactionStatus
+
+        if not self.supports_on_demand_compaction:
+            return await super().acompact_session(session_id, user_id=user_id)
+        compacted, session = await self._acompact_thread(session_id, user_id)
+        if not compacted:
+            return CompactionResult(
+                status=CompactionStatus.NO_HISTORY,
+                message="This session has no Codex conversation that can be resumed and compacted.",
+            )
+        record = CompactionRecord(messages_compacted=0, summary="", id=uuid4().hex, owner_id=self.get_id())
+        owner_user_id = session.user_id if session is not None else user_id
+        CompactionArchive(self.db, session_id, user_id=owner_user_id, owner_id=self.get_id()).write(record, [])
+        return CompactionResult(
+            status=CompactionStatus.COMPACTED, message="Compacted the Codex conversation.", record=record
+        )
+
+    async def _acompact_thread(
+        self, session_id: str, user_id: Optional[str], timeout: float = 120.0
+    ) -> Tuple[bool, Optional["AgentSession"]]:
+        """Compact the session's thread. Returns whether it was compacted, and the session read for it."""
         self._refuse_host_operation("acompact")
         sdk = _sdk()
         session = await self.aget_session(session_id, user_id)
         thread_id = self._get_thread_id(session, session_id)
         if not thread_id:
-            return False
+            return False, session
         self._check_no_run_in_flight(session, session_id)
-        async with self._asubscription_slot(), self._new_client() as codex:
-            # Resume through the high-level client: it translates the adapter's options
-            # (sandbox names, approval mode, instructions) into the wire parameters that the
-            # low-level thread_resume would otherwise send verbatim.
-            try:
-                thread = await codex.thread_resume(thread_id, **self._thread_kwargs(sdk, resume=True))
-            except Exception as e:
-                if self.require_native_resume or not self._is_missing_thread(e):
-                    raise
-                log_warning(f"Codex: cannot compact thread {thread_id} for session {session_id}: {e}. Forgetting it.")
-                self._forget_thread(session, session_id)
-                if session is not None and self.db is not None:
-                    await self.aupsert_session(session)
-                return False
-            await thread.compact()
-            await self._await_thread_idle(self._app_server_client(codex), thread_id, timeout)
+        claim = f"{COMPACTION_CLAIM_PREFIX}{uuid4().hex}"
+        self._sessions_in_flight[session_id] = claim
+        try:
+            async with self._asubscription_slot(), self._new_client() as codex:
+                # Resume through the high-level client: it translates the adapter's options
+                # (sandbox names, approval mode, instructions) into the wire parameters that the
+                # low-level thread_resume would otherwise send verbatim.
+                try:
+                    thread = await codex.thread_resume(thread_id, **self._thread_kwargs(sdk, resume=True))
+                except Exception as e:
+                    if self.require_native_resume or not self._is_missing_thread(e):
+                        raise
+                    log_warning(
+                        f"Codex: cannot compact thread {thread_id} for session {session_id}: {e}. Forgetting it."
+                    )
+                    self._forget_thread(session, session_id)
+                    if session is not None and self.db is not None:
+                        await self.aupsert_session(session)
+                    return False, session
+                await thread.compact()
+                await self._await_thread_idle(self._app_server_client(codex), thread_id, timeout)
+        finally:
+            self._release_session(session_id, claim)
         log_debug(f"Codex: compacted thread {thread_id} for session {session_id}")
-        return True
+        return True, session
 
-    @classmethod
-    def _check_no_run_in_flight(cls, session: Any, session_id: str) -> None:
-        run = cls._run_in_flight(session)
+    def _check_no_run_in_flight(self, session: Any, session_id: str) -> None:
+        claimed = self._sessions_in_flight.get(session_id)
+        if claimed is not None:
+            compacting = claimed.startswith(COMPACTION_CLAIM_PREFIX)
+            what = "is already being compacted" if compacting else f"has run {claimed} in flight"
+            raise CodexCompactionBusyError(
+                f"Cannot compact session {session_id}: it {what}. Wait for it to finish.",
+                session_id=session_id,
+            )
+        run = self._run_in_flight(session)
         if run is not None:
             status = getattr(run.status, "value", run.status)
-            raise RuntimeError(
-                f"Cannot compact session {session_id}: run {run.run_id} is {status}. Wait for it to finish."
+            raise CodexCompactionBusyError(
+                f"Cannot compact session {session_id}: run {run.run_id} is {status}. Wait for it to finish.",
+                run_id=run.run_id,
+                session_id=session_id,
             )
 
     @staticmethod
