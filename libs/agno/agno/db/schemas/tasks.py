@@ -141,6 +141,9 @@ def task_transition_fields(
     so the new executor starts from the brief, apart from the earlier executor's conversation,
     files and result. The reason of the change stays on this entry for people to read and is not
     given to the new executor. Earlier attempts stay in the Task's history and in the sessions it lists.
+
+    start_on_request holds an acceptance from Backlog: the automation tick leaves the Task Ready until
+    someone starts it. A Task created to be started later is held without it.
     """
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("A transition requires a non-empty reason")
@@ -206,10 +209,6 @@ def task_transition_fields(
         if existing["status"] == "cancelled" or (regiven and acceptances and acceptances[-1].get("start_on_request")):
             fields["transitions"][-1]["start_on_request"] = True
     return fields
-
-
-# The reason recorded when a person gives a Task to another executor and states none.
-TASK_GIVEN_NOTE = "Given to another executor in chat"
 
 
 def _session_attempt(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:

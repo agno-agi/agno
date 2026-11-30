@@ -28,6 +28,15 @@ except ImportError as e:
     raise ImportError("`openai` not installed. Please install using `pip install openai -U`") from e
 
 
+def _collapse_type_lists(tool_dict: Dict[str, Any]) -> None:
+    # A strict tool keeps a list like ["integer", "null"]: its first type alone would make the parameter non-null.
+    if tool_dict.get("strict"):
+        return
+    for prop in tool_dict.get("parameters", {}).get("properties", {}).values():
+        if isinstance(prop.get("type", ""), list):
+            prop["type"] = prop["type"][0]
+
+
 @dataclass
 class OpenAIResponses(Model):
     """
@@ -612,17 +621,13 @@ class OpenAIResponses(Model):
                     # optional parameter becomes required, so the model has to write a value for
                     # an argument it was told to leave out. A tool is strict only when it says so.
                     _tool_dict.setdefault("strict", False)
-                    for prop in _tool_dict.get("parameters", {}).get("properties", {}).values():
-                        if isinstance(prop.get("type", ""), list):
-                            prop["type"] = prop["type"][0]
+                    _collapse_type_lists(_tool_dict)
                     formatted_tools.append(_tool_dict)
                 elif _tool.get("type") == "function":
                     _tool_dict = _tool.get("function", {})
                     _tool_dict["type"] = "function"
                     _tool_dict.setdefault("strict", False)
-                    for prop in _tool_dict.get("parameters", {}).get("properties", {}).values():
-                        if isinstance(prop.get("type", ""), list):
-                            prop["type"] = prop["type"][0]
+                    _collapse_type_lists(_tool_dict)
                     formatted_tools.append(_tool_dict)
                 else:
                     formatted_tools.append(_tool)

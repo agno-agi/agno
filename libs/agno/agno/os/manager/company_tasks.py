@@ -812,12 +812,11 @@ class CompanyTaskTools(Toolkit):
         started, running or finished and in review, starts again at once with the new executor,
         from the brief alone: nothing of the earlier executor's conversation, files or result is
         passed on, and nothing of what the person said about the change. Its attempts stay on the
-        Task's history. A Task that was accepted and not started stays not started.
-        A proposal stays a proposal that suggests the new executor, also one
-        that was cancelled: it comes back as a proposal. A Done Task
-        is not reopened. When the result says the person must confirm, call
-        confirm_reassign_company_task as it says. Say in one line who has the work now, and of a
-        run that was going what the result says: told to stop, ending at its next step.
+        Task's history. A Task that was accepted and not started stays not started. A proposal stays a
+        proposal that suggests the new executor, also one that was cancelled: it comes back as a
+        proposal. A Done Task is not reopened. When the result says the person must confirm, call
+        confirm_reassign_company_task as it says. Say in one line who has the work now, and of a run
+        that was going what the result says: told to stop, ending at its next step.
 
         Args:
             task_id: The Task to give to another executor.
@@ -828,9 +827,12 @@ class CompanyTaskTools(Toolkit):
                 it. Null when they gave no reason: the request to change the executor is not one,
                 and you write none of your own.
         """
+        from dataclasses import replace
+
         from agno.company.routines import _manager_call
         from agno.db.schemas.tasks import _cancelled_proposal
         from agno.os.routers.company.runs import _TaskStarter
+        from agno.run.authorization import authorization_scope
 
         async def call(agent_os: Any) -> str:
             authority, user_id = self._person(agent_os, _agno_run_context, "give Company work to another executor")
@@ -854,15 +856,17 @@ class CompanyTaskTools(Toolkit):
                     if returned is None:
                         return f"Not done: {named} changed while it was being brought back. Read it again."
                     back = ", brought back from Cancelled"
-                changed = await _manager_call(
-                    starter.manager,
-                    "update_task",
-                    task_id,
-                    user_id=None,
-                    expected_status="backlog",
-                    executor_type=kind,
-                    executor_id=name,
-                )
+                saved = replace(authority, enforce_tools=False) if authority is not None else None
+                with authorization_scope(lambda: saved):
+                    changed = await _manager_call(
+                        starter.manager,
+                        "update_task",
+                        task_id,
+                        user_id=None,
+                        expected_status="backlog",
+                        executor_type=kind,
+                        executor_id=name,
+                    )
                 if changed is None:
                     return f"Not done: {named} changed while its executor was being changed. Read it again."
                 link_task(_agno_run_context, changed, add=False)
@@ -1164,7 +1168,9 @@ class CompanyTaskTools(Toolkit):
                     "transition_task",
                     task_id=value["id"],
                     expected_updated_at=value["updated_at"],
+                    # Seconds cannot tell two writes in one second apart. The stage and the run can.
                     expected_status=value["status"],
+                    expected_job_id=value.get("job_id"),
                     **fields,
                 )
             if record is not None:
@@ -1193,7 +1199,7 @@ class CompanyTaskTools(Toolkit):
         """
         from agno.company.execution import _project_run_block
         from agno.company.sandbox import _is_sandboxed
-        from agno.db.schemas.tasks import TASK_GIVEN_NOTE, task_next_attempt, task_transition_fields, task_worker
+        from agno.db.schemas.tasks import task_next_attempt, task_transition_fields, task_worker
         from agno.os.job_queue import validate_seam_input
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
 
@@ -1212,7 +1218,9 @@ class CompanyTaskTools(Toolkit):
         changing = held is not None and held != (kind, name)
         # A Task brought back for the executor it had records that. A Task given to another executor
         # records the person's reason, or the note when they gave none.
-        recorded = "Brought back in chat" if status == "cancelled" and not changing else stated or TASK_GIVEN_NOTE
+        recorded = stated or "Given to another executor in chat"
+        if status == "cancelled" and not changing:
+            recorded = "Brought back in chat"
         starter = _TaskStarter(agent_os)
         app = getattr(agent_os, "_company_app", None)
         executor = {"executor_type": kind, "executor_id": name}

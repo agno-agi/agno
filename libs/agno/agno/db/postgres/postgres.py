@@ -11306,7 +11306,7 @@ class PostgresDb(BaseDb):
             if expected_job_id is not None and existing["job_id"] != expected_job_id:
                 return None
             fields = task_transition_fields(
-                existing, target, reason, accepted_by, executor_type, executor_id, start_on_request
+                existing, target, reason, accepted_by, executor_type, executor_id, start_on_request=start_on_request
             )
             if auto_accept is not None:
                 fields["transitions"][-1]["auto_accept"] = auto_accept

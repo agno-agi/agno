@@ -625,6 +625,7 @@ def test_every_optional_argument_of_the_chat_tools_is_nullable_in_the_schema(sys
         "accept_company_task": {"executor_type", "executor_id"},
         "review_company_task": {"executor_type", "executor_id"},
         "turn_on_routine_auto_accept": {"default_executor", "kept_policy"},
+        "get_company_task_status": {"offset", "run_id"},
     }
     for name, parameters in optional.items():
         for parameter in parameters:

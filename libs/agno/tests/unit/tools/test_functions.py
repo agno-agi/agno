@@ -7,6 +7,7 @@ from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
 import agno.tools.function as function_module
 from agno.models.message import Message
+from agno.registry import Registry
 from agno.run.base import RunContext
 from agno.tools import Toolkit
 from agno.tools.decorator import tool
@@ -448,7 +449,9 @@ def test_strict_does_not_make_a_parameter_with_a_non_none_default_nullable(sourc
 def _read_with_unset_versions(
     item_id: str,
     required_version: Optional[int],
+    described_version: Optional[int] = Field(description="Version, described only."),
     field_version: Optional[int] = Field(default=None),
+    tags: Optional[List[str]] = Field(default_factory=list),
 ) -> str:
     """Read one item.
 
@@ -456,6 +459,7 @@ def _read_with_unset_versions(
         item_id: The item id.
         required_version: Version, no default.
         field_version: Version, defaulted through Field.
+        tags: Tags, built by a factory.
     """
     return item_id
 
@@ -470,8 +474,75 @@ def test_strict_makes_an_optional_without_a_default_or_with_a_field_none_default
         function.process_entrypoint(strict=True)
 
     properties = function.parameters["properties"]
-    for name in ("required_version", "field_version"):
+    for name in ("required_version", "field_version", "described_version"):
         assert properties[name]["anyOf"] == [{"type": "integer"}, {"type": "null"}], name
+    # Leaving `tags` out means the factory's [], not None.
+    assert "anyOf" not in properties["tags"]
+
+
+def _read_with_an_implicit_optional(item_id: str, version: int = None) -> str:  # type: ignore[assignment]
+    """Read one item.
+
+    Args:
+        item_id: The item id.
+        version: Version.
+    """
+    return item_id
+
+
+@pytest.mark.parametrize("from_callable", [False, True])
+def test_strict_does_not_make_an_implicit_optional_nullable(from_callable):
+    """Python 3.9 and 3.10 hint `version: int = None` as Optional[int]; the validator still rejects None."""
+    if from_callable:
+        function = Function.from_callable(_read_with_an_implicit_optional, strict=True)
+    else:
+        function = Function(name="read", entrypoint=_read_with_an_implicit_optional)
+        function.process_entrypoint(strict=True)
+
+    assert function.parameters["properties"]["version"] == {"type": "integer", "description": "Version."}
+
+
+def _read_with_two_nullables(item_id: str, version: Optional[int] = None, tag: Union[int, str, None] = None) -> str:
+    """Read one item.
+
+    Args:
+        item_id: The item id.
+        version: Version.
+        tag: Tag.
+    """
+    return item_id
+
+
+def _strict_copies(from_callable: bool):
+    if from_callable:
+        function = Function.from_callable(_read_with_two_nullables, strict=True)
+    else:
+        function = Function(name="read", entrypoint=_read_with_two_nullables)
+        function.process_entrypoint(strict=True)
+    again = function.model_copy(deep=True)
+    again.process_entrypoint(strict=True)
+    return {
+        "built": function,
+        "per_run_copy": function._per_run_copy(),
+        "deep_copy": function.model_copy(deep=True),
+        "processed_again": again,
+        "saved_and_restored": Registry(tools=[function]).rehydrate_function(function.to_dict()),
+    }
+
+
+@pytest.mark.parametrize("from_callable", [False, True])
+def test_parameters_without_strict_null_branches_removes_only_the_added_ones(from_callable):
+    """`tag` admitted null before the strict pass, so it keeps it; `version` goes back to a plain integer."""
+    for label, function in _strict_copies(from_callable).items():
+        assert function.parameters["properties"]["version"]["anyOf"] == [{"type": "integer"}, {"type": "null"}]
+
+        parameters = function.parameters_without_strict_null_branches()
+
+        properties = parameters["properties"]
+        assert properties["version"] == {"type": "integer", "description": "Version."}, label
+        assert {"type": "null"} in properties["tag"]["anyOf"], label
+        assert parameters["required"] == ["item_id", "version", "tag"], label
+        assert function.parameters["properties"]["version"]["anyOf"][1] == {"type": "null"}, label
 
 
 def test_strict_leaves_a_dict_inside_a_union_open():

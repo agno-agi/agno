@@ -112,3 +112,39 @@ def test_a_structured_output_run_sends_optional_parameters_as_nullable():
     assert tool["strict"] is True
     assert tool["parameters"]["required"] == ["component_id", "version"]
     assert tool["parameters"]["properties"]["version"]["anyOf"] == [{"type": "integer"}, {"type": "null"}]
+
+
+def test_a_strict_tool_keeps_a_nullable_type_list():
+    """A strict tool must name null among its types to leave a parameter empty; its first type alone cannot."""
+    model = OpenAIResponses(id="gpt-5-mini")
+    tool_dict = {
+        "type": "function",
+        "function": {
+            "name": "get_component",
+            "strict": True,
+            "parameters": {
+                "type": "object",
+                "properties": {"version": {"type": ["integer", "null"]}},
+                "required": ["version"],
+            },
+        },
+    }
+
+    (tool,) = model._format_tool_params(messages=[], tools=[tool_dict])
+
+    assert tool["parameters"]["properties"]["version"]["type"] == ["integer", "null"]
+
+
+def test_a_non_strict_tool_still_sends_one_type():
+    model = OpenAIResponses(id="gpt-5-mini")
+    tool_dict = {
+        "type": "function",
+        "function": {
+            "name": "get_component",
+            "parameters": {"type": "object", "properties": {"version": {"type": ["integer", "null"]}}},
+        },
+    }
+
+    (tool,) = model._format_tool_params(messages=[], tools=[tool_dict])
+
+    assert tool["parameters"]["properties"]["version"]["type"] == "integer"

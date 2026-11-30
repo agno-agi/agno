@@ -178,6 +178,23 @@ def test_convert_schema_anyof_with_null_keeps_the_outer_description():
     assert result.description == "Stored version."
 
 
+def test_convert_schema_anyof_with_null_prefers_the_parameter_description():
+    """An object branch has its own description (a model's docstring); the parameter's says more."""
+    schema_dict = {
+        "anyOf": [
+            {"type": "object", "description": "A filter on records.", "properties": {"field": {"type": "string"}}},
+            {"type": "null"},
+        ],
+        "description": "Restrict the results.",
+    }
+
+    result = convert_schema(schema_dict)
+
+    assert result is not None
+    assert result.nullable is True
+    assert result.description == "Restrict the results."
+
+
 def test_convert_schema_null_type():
     """Test converting a schema with null type"""
     schema_dict = {"type": "null"}

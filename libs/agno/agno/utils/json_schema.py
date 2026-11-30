@@ -17,6 +17,14 @@ def is_origin_union_type(origin: Any) -> bool:
     return origin is Union
 
 
+def optional_inner_type(type_hint: Any) -> Any:
+    """X for a typing `Optional[X]` (a two-member `Union` with None), which get_json_schema renders as plain X; else None."""
+    type_args = get_args(type_hint)
+    if get_origin(type_hint) is Union and len(type_args) == 2 and type(None) in type_args:
+        return next(arg for arg in type_args if arg is not type(None))
+    return None
+
+
 def get_json_type_for_py_type(arg: str) -> str:
     """
     Get the JSON schema type for a given type.
@@ -215,14 +223,9 @@ def get_json_schema(
             continue
 
         try:
-            # Check if type is Optional (Union with NoneType)
-            type_origin = get_origin(type_hint)
-            type_args = get_args(type_hint)
-            is_optional = type_origin is Union and len(type_args) == 2 and any(arg is type(None) for arg in type_args)
-
-            # Get the actual type if it's Optional
-            if is_optional:
-                type_hint = next(arg for arg in type_args if arg is not type(None))
+            inner = optional_inner_type(type_hint)
+            if inner is not None:
+                type_hint = inner
 
             if type_hint:
                 arg_json_schema = get_json_schema_for_arg(type_hint)

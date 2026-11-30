@@ -72,9 +72,11 @@ def result_part(content: str, offset: Any = 0, run_id: Optional[str] = None) -> 
 
 
 _KINDS = ("agent", "team", "workflow")
+
 # How long stop_background_run waits to see the run end, so its reply can say it stopped.
 _STOP_WAIT_SECONDS = 5.0
 _STOP_POLL_SECONDS = 0.25
+
 _ASYNC_ONLY = "Starting a background run needs an asynchronous run. Run the component in the turn instead."
 
 # The most of a sandbox checkout's diff the read tool returns in one call, and the most changed files it

@@ -234,6 +234,17 @@ class Claude(Model):
             return False
         return True
 
+    def _format_tools(self, tools: Optional[List[Union[Function, dict]]]) -> List[Dict[str, Any]]:
+        # Claude rejects a request whose strict schemas hold more than 16 union-typed parameters, so strict
+        # tools go without the null branches given to their optional parameters.
+        tool_dicts = super()._format_tools(tools)
+        strict_functions = {tool.name: tool for tool in tools or [] if isinstance(tool, Function) and tool.strict}
+        for tool_dict in tool_dicts:
+            function = tool_dict.get("function")
+            if isinstance(function, dict) and function.get("name") in strict_functions:
+                function["parameters"] = strict_functions[function["name"]].parameters_without_strict_null_branches()
+        return tool_dicts
+
     def _using_structured_outputs(
         self,
         response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
