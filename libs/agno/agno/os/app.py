@@ -252,14 +252,16 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
     await agent_os._acheck_sandbox_tables()
     # Reports what each sandboxed agent's GitHub token reaches. Start-up does not wait for it.
     access_check = asyncio.create_task(agent_os._alog_repository_access())
-    if agent_os._authz_role_store is not None:
-        # Roles an async database deferred are stored first, so the policy check sees them too
-        await agent_os._authz_role_store._aapply_pending_setup()
-        await agent_os._authz_role_store._araise_if_former_manager_policies()
+    try:
+        if agent_os._authz_role_store is not None:
+            # Roles an async database deferred are stored first, so the policy check sees them too
+            await agent_os._authz_role_store._aapply_pending_setup()
+            await agent_os._authz_role_store._araise_if_former_manager_policies()
 
-    yield
-
-    access_check.cancel()
+        yield
+    finally:
+        # Also when start-up fails before it finishes.
+        access_check.cancel()
 
     # Let in-flight cancel-persist tasks finish writing before the pool closes
     await _drain_cancel_persist_tasks()
@@ -1386,11 +1388,17 @@ class AgentOS:
     async def _alog_repository_access(self) -> None:
         """Log, once, whether each sandboxed agent's GitHub token is accepted and can clone and push to the
         repositories the agent has ready. Nothing fails because of the answer."""
-        agents = self._sandboxed_agents()
-        if agents:
-            from agno.sandbox.repository import alog_access
+        try:
+            agents = self._sandboxed_agents()
+            if agents:
+                from agno.sandbox.repository import alog_access
 
-            await alog_access(agents)
+                await alog_access(agents)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            # A report only: its failure is logged, never left as an unretrieved task exception.
+            log_warning(f"Could not report what the sandboxes' GitHub tokens reach: {error}")
 
     @staticmethod
     def _nearest_postgres(db: Any, inherited_db: Any) -> Any:

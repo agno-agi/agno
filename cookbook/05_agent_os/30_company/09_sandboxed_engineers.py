@@ -57,7 +57,7 @@ codex = CodexAgent(
         execution_timeout=1800,
         checkpoints=checkpoints,
     ),
-    sandbox_mode="workspace-write",
+    sandbox_mode="full-access",
     instructions=instructions,
 )
 agent_os = AgentOS(

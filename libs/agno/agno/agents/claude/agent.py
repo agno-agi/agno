@@ -397,6 +397,21 @@ class ClaudeAgent(BaseExternalAgent):
         return dict(self.options_kwargs)
 
     @staticmethod
+    def _effective_access_settings(config: Dict[str, Any]) -> Dict[str, Any]:
+        """Tool and permission settings of a live or stored configuration, with the precedence a run uses."""
+        options = config.get("options")
+        legacy = config.get("options_kwargs") or {}
+        if options is not None:
+            merged = {item.name: getattr(options, item.name) for item in fields(options) if item.init}
+        else:
+            merged = dict(legacy)
+        for name in ("tools", "disallowed_tools", "permission_mode", "mcp_servers", "plugins"):
+            if config.get(name) is not None:
+                merged[name] = config[name]
+        merged.update(legacy)
+        return merged
+
+    @staticmethod
     def _validate_runtime_options(opts: Dict[str, Any]) -> None:
         for name in ("resume", "session_id", "continue_conversation", "fork_session"):
             if opts.get(name):

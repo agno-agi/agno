@@ -141,10 +141,20 @@ def directory_names(repositories: Sequence[Mapping[str, Any]]) -> List[str]:
     two listed repositories share a name or the name is hidden."""
     names = [item["url"].split("/")[-1] for item in repositories]
     lowered = [name.lower() for name in names]
-    return [
+    wanted = [
         "-".join(item["url"].split("/")[-2:]) if lowered.count(name.lower()) > 1 or name.startswith(".") else name
         for item, name in zip(repositories, names)
     ]
+    # owner-name can still equal another repository's name (acme/api and third/acme-api): number repeats.
+    taken: set = set()
+    folders: List[str] = []
+    for name in wanted:
+        folder, number = name, 2
+        while folder.lower() in taken:
+            folder, number = f"{name}-{number}", number + 1
+        taken.add(folder.lower())
+        folders.append(folder)
+    return folders
 
 
 def _exclude_uploads(checkout: Path) -> None:
@@ -616,7 +626,7 @@ def _access_lines(
         lines.append(
             (
                 "info",
-                f"{names}: no GitHub token in the sandbox ({' or '.join(TOKEN_VARIABLES[:2])}). "
+                f"{names}: no GitHub token in the sandbox ({', '.join(TOKEN_VARIABLES[:-1])} or {TOKEN_VARIABLES[-1]}). "
                 "Public repositories can be cloned; nothing can be pushed.",
             )
         )

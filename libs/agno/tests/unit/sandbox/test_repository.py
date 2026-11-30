@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -390,6 +391,13 @@ def test_the_folder_is_the_repository_name_or_owner_and_name_when_two_share_it()
     ]
     assert repository.directory_names(listed) == ["a-web", "b-Web", "api"]
     assert repository.directory_names([{"url": "https://github.com/a/.github"}]) == ["a-.github"]
+    # owner-name can equal another repository's own name: each still gets a folder of its own.
+    clashing = [
+        {"url": "https://github.com/acme/api"},
+        {"url": "https://github.com/other/api"},
+        {"url": "https://github.com/third/acme-api"},
+    ]
+    assert repository.directory_names(clashing) == ["acme-api", "other-api", "acme-api-2"]
 
 
 def test_the_workspace_report_names_every_repository_without_credentials(tmp_path, local_repository):
@@ -485,6 +493,47 @@ def test_the_note_is_added_to_the_instructions_the_agent_already_has(tmp_path):
     assert build("claude", {"system_prompt": "Mine."}).system_prompt == "Mine.\n\nNOTE"
     assert build("codex", {"instructions": "Mine."}).instructions == "Mine.\n\nNOTE"
     assert str(build("codex", {}).cwd) == "/workspace"
+    custom = {"type": "custom", "prompt": "Mine."}
+    assert build("claude", {"system_prompt": custom}).system_prompt == {**custom, "prompt": "Mine.\n\nNOTE"}
+
+
+def test_a_prompt_file_gets_the_note_in_a_copy_of_its_own_for_the_turn(tmp_path):
+    from agno.sandbox import runtime
+
+    def told(path, cwd=None):
+        """The prompt the agent is given, the copy's text, and whether the copy is gone once released."""
+        request = {"agent_id": "agent", "sdk": "claude", "config": {"system_prompt": {"type": "file", "path": path}}}
+        request.update(_sandbox_note="NOTE", **({"_sandbox_cwd": cwd} if cwd else {}))
+        agent = runtime._agent(request, tmp_path)
+        prompt = agent.system_prompt
+        text = Path(prompt["path"]).read_text() if prompt["path"] != path else None
+        runtime._release(agent)
+        return prompt, text, not Path(prompt["path"]).exists() or prompt["path"] == path
+
+    prompt_file = tmp_path / "prompt.md"
+    prompt_file.write_text("From a file.")
+    prompt, text, removed = told(str(prompt_file))
+    assert prompt["type"] == "file" and prompt["path"] != str(prompt_file)
+    assert text == "From a file.\n\nNOTE" and prompt_file.read_text() == "From a file." and removed
+    # A prompt too long for one command-line argument stays a file, never inline text.
+    prompt_file.write_text("x" * 300_000)
+    prompt, text, removed = told(str(prompt_file))
+    assert prompt["type"] == "file" and text.endswith("\n\nNOTE") and removed
+    # A file the sandbox cannot read is left as it is.
+    missing = str(tmp_path / "missing.md")
+    assert told(missing)[0] == {"type": "file", "path": missing}
+    # A relative path is read from the directory Claude starts in, not the runtime's own.
+    checkout = tmp_path / "checkout"
+    (checkout / "prompts").mkdir(parents=True)
+    (checkout / "prompts" / "agent.md").write_text("From the checkout.")
+    assert told("prompts/agent.md", cwd=str(checkout))[1] == "From the checkout.\n\nNOTE"
+    # A configured file at the path the runtime once wrote to is never changed, so notes do not pile up.
+    configured = tmp_path / "system-prompt.md"
+    configured.write_text("Mine.")
+    for _ in range(2):
+        prompt, text, removed = told(str(configured))
+        assert text == "Mine.\n\nNOTE" and removed
+    assert configured.read_text() == "Mine."
 
 
 @pytest.mark.asyncio
