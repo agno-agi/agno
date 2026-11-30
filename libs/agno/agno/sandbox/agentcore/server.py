@@ -48,6 +48,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from agno.sandbox._roots import CONTENT_ERROR_EXIT
+
 _CONTROL = Path("/var/lib/agno-control")
 _CLAIM = _CONTROL / "claim.json"
 _WORKSPACE, _RUNTIME = Path("/workspace"), Path("/runtime")
@@ -589,11 +591,18 @@ def _export(request: Dict[str, Any]) -> Dict[str, Any]:
                 _, error = _finish(child, job)
             finally:
                 os.close(descriptor)
+            if child.returncode == CONTENT_ERROR_EXIT:
+                # The files as they stand cannot be saved. The provider is told so by code, and gives the
+                # turn its answer with this one line as the reason.
+                lines = [line.strip() for line in error.decode(errors="replace").splitlines() if line.strip()]
+                said = "".join(c for c in (lines[-1] if lines else "") if c.isprintable())[:300]
+                raise _Refused("content", said or "the sandbox's files cannot be saved as they are")
             if child.returncode:
                 raise ValueError("Checkpoint capture failed: " + error.decode(errors="replace")[-1500:])
             size = target.stat().st_size
             if size > _MAX_TRANSFER:
-                raise ValueError("Checkpoint capture exceeds the transfer limit")
+                gib = _MAX_TRANSFER / (1024 * 1024 * 1024)
+                raise _Refused("content", f"the sandbox's files are over the limit of {gib:g} GiB that can be saved")
         except BaseException:
             target.unlink(missing_ok=True)
             raise

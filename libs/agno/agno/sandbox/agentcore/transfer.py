@@ -14,8 +14,10 @@ from agno.sandbox.agentcore.server import _MAX_TRANSFER
 from agno.sandbox.base import SandboxError, SandboxHandle, _sync
 from agno.sandbox.checkpoint import (
     CheckpointArchive,
+    CheckpointContentError,
     CheckpointRef,
     CheckpointStore,
+    _over_bytes,
     check_excluded,
     check_exclusions,
 )
@@ -54,7 +56,7 @@ class AgentCoreCheckpointTransfer:
 
     async def _pull(self, handle: SandboxHandle, name: str, size: int, destination: Path) -> None:
         if size > self.archive.limits.max_bytes:
-            raise SandboxError("Checkpoint export exceeds the archive byte limit")
+            raise _over_bytes(self.archive.limits)
         with destination.open("xb") as output:
             offset = 0
             while offset < size:
@@ -93,16 +95,22 @@ class AgentCoreCheckpointTransfer:
         check_exclusions(exclude)
         name = uuid4().hex
         try:
-            exported = await self.provider._invoke_for(
-                handle,
-                "export",
-                idempotent=False,
-                slow=True,
-                name=name,
-                state=dict(state),
-                exclude=list(exclude),
-                limits=asdict(self.archive.limits),
-            )
+            try:
+                exported = await self.provider._invoke_for(
+                    handle,
+                    "export",
+                    idempotent=False,
+                    slow=True,
+                    name=name,
+                    state=dict(state),
+                    exclude=list(exclude),
+                    limits=asdict(self.archive.limits),
+                )
+            except _Refusal as error:
+                if error.code != "content":
+                    raise
+                # The computer says its files cannot be saved as they stand: capturing again fails the same way.
+                raise CheckpointContentError(str(error).rsplit("_Refused: ", 1)[-1]) from None
             with tempfile.TemporaryDirectory(prefix=".capture-", dir=self.scratch) as directory:
                 path = Path(directory) / "checkpoint.tar"
                 await self._pull(handle, name, int(exported["size"]), path)

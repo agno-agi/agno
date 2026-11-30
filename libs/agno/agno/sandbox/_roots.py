@@ -10,15 +10,16 @@ import sys
 import tempfile
 from pathlib import Path
 
-from agno.sandbox.checkpoint import CheckpointArchive, CheckpointContentError, CheckpointLimits
-
-# Capture's exit status when the files themselves cannot be checkpointed, which the caller must
-# tell apart from a failure worth retrying.
+# Capture's exit status when the files cannot be saved as they stand: over a limit, or of a kind an
+# archive does not hold. The caller must tell that apart from a failure worth retrying.
 CONTENT_ERROR_EXIT = 65
 
 
 def _capture() -> None:
     """Write one validated checkpoint archive of the roots named on stdin to stdout."""
+    # Imported here so a control process can read the exit status above without loading the archive code.
+    from agno.sandbox.checkpoint import CheckpointArchive, CheckpointContentError, CheckpointLimits
+
     job = json.loads(sys.stdin.buffer.read())
     roots = {name: Path(path) for name, path in job["roots"].items()}
     roots["native"].mkdir(mode=0o700, exist_ok=True)
@@ -28,7 +29,8 @@ def _capture() -> None:
         try:
             archive.capture(roots, output, state=job["state"], exclude=job["exclude"])
         except CheckpointContentError as error:
-            sys.stderr.write(str(error))
+            # The reason goes out on one line, which the caller passes on as the turn's answer.
+            sys.stderr.write(str(error) + "\n")
             sys.exit(CONTENT_ERROR_EXIT)
         with output.open("rb") as stream:
             shutil.copyfileobj(stream, sys.stdout.buffer)
@@ -37,6 +39,8 @@ def _capture() -> None:
 
 def _restore(arguments: str) -> None:
     """Restore the archive on stdin into the empty roots and write its manifest state to stdout."""
+    from agno.sandbox.checkpoint import CheckpointArchive, CheckpointLimits
+
     job = json.loads(arguments)
     roots = {name: Path(path) for name, path in job["roots"].items()}
     archive = CheckpointArchive(CheckpointLimits(**job["limits"]))

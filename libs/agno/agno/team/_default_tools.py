@@ -70,6 +70,7 @@ from agno.run.team import (
 from agno.session import TeamSession
 from agno.team._members import member_knowledge_filters, member_storage
 from agno.tools.function import Function
+from agno.utils.agent import get_chat_history_json, search_chat_history_text
 from agno.utils.knowledge import (
     get_agentic_or_user_search_filters,
     get_run_response_kwarg,
@@ -185,7 +186,7 @@ def _get_update_user_memory_function(
 def _get_chat_history_function(team: "Team", session: TeamSession, async_mode: bool = False):
     def get_chat_history(num_chats: Optional[int] = None) -> str:
         """
-        Use this function to get the team chat history in reverse chronological order.
+        Use this function to get the team chat history, oldest first.
         Leave the num_chats parameter blank to get the entire chat history.
         Example:
             - To get the last chat, use num_chats=1
@@ -194,29 +195,17 @@ def _get_chat_history_function(team: "Team", session: TeamSession, async_mode: b
 
         Args:
             num_chats: The number of chats to return.
-                Each chat contains 2 messages. One from the team and one from the user.
+                Each chat contains 2 messages. One from the user and one from the team.
                 Default: None
 
         Returns:
             str: A JSON string containing a list of dictionaries representing the team chat history.
         """
-        import json
-
-        all_chats = session.get_messages(team_id=team.id)
-
-        if len(all_chats) == 0:
-            return ""
-
-        history: List[Dict[str, Any]] = [chat.to_dict() for chat in all_chats]  # type: ignore
-
-        if num_chats is not None:
-            history = history[-num_chats:]
-
-        return json.dumps(history, ensure_ascii=False)
+        return get_chat_history_json(session, num_chats=num_chats, team_id=team.id)
 
     async def aget_chat_history(num_chats: Optional[int] = None) -> str:
         """
-        Use this function to get the team chat history in reverse chronological order.
+        Use this function to get the team chat history, oldest first.
         Leave the num_chats parameter blank to get the entire chat history.
         Example:
             - To get the last chat, use num_chats=1
@@ -225,31 +214,57 @@ def _get_chat_history_function(team: "Team", session: TeamSession, async_mode: b
 
         Args:
             num_chats: The number of chats to return.
-                Each chat contains 2 messages. One from the team and one from the user.
+                Each chat contains 2 messages. One from the user and one from the team.
                 Default: None
 
         Returns:
             str: A JSON string containing a list of dictionaries representing the team chat history.
         """
-        import json
-
-        all_chats = session.get_messages(team_id=team.id)
-
-        if len(all_chats) == 0:
-            return ""
-
-        history: List[Dict[str, Any]] = [chat.to_dict() for chat in all_chats]  # type: ignore
-
-        if num_chats is not None:
-            history = history[-num_chats:]
-
-        return json.dumps(history, ensure_ascii=False)
+        return get_chat_history_json(session, num_chats=num_chats, team_id=team.id)
 
     if async_mode:
         get_chat_history_func = aget_chat_history
     else:
         get_chat_history_func = get_chat_history  # type: ignore
     return Function.from_callable(get_chat_history_func, name="get_chat_history")
+
+
+def _search_chat_history_function(team: "Team", session: TeamSession, async_mode: bool = False):
+    def search_chat_history(pattern: str, context_lines: int = 2) -> str:
+        """Search the earlier turns of this conversation, including turns that are no longer in context.
+
+        Use this to recover something said earlier: a name, number, path, decision or instruction.
+
+        Args:
+            pattern: Text to find, matched case-insensitively line by line against the user's
+                messages and the replies. Separate alternatives with "|" to find any of them,
+                e.g. "budget|deadline".
+            context_lines: Lines of surrounding context to show around each match (at most 10).
+
+        Returns:
+            str: The matching lines, each labelled with its turn number and who said it.
+        """
+        return search_chat_history_text(session, pattern, context_lines, team_id=team.id)
+
+    async def asearch_chat_history(pattern: str, context_lines: int = 2) -> str:
+        """Search the earlier turns of this conversation, including turns that are no longer in context.
+
+        Use this to recover something said earlier: a name, number, path, decision or instruction.
+
+        Args:
+            pattern: Text to find, matched case-insensitively line by line against the user's
+                messages and the replies. Separate alternatives with "|" to find any of them,
+                e.g. "budget|deadline".
+            context_lines: Lines of surrounding context to show around each match (at most 10).
+
+        Returns:
+            str: The matching lines, each labelled with its turn number and who said it.
+        """
+        return search_chat_history_text(session, pattern, context_lines, team_id=team.id)
+
+    if async_mode:
+        return Function.from_callable(asearch_chat_history, name="search_chat_history")
+    return Function.from_callable(search_chat_history, name="search_chat_history")
 
 
 def _update_session_state_tool(team: "Team", run_context: RunContext, session_state_updates: dict) -> str:
@@ -484,6 +499,7 @@ def _get_delegate_task_function(
     add_session_state_to_context: Optional[bool] = None,
     debug_mode: Optional[bool] = None,
 ) -> Function:
+    from agno.team import _compaction
     from agno.team._init import _initialize_member
     from agno.team._run import _record_opted_out_media, _update_team_media
     from agno.team._tools import (
@@ -727,6 +743,8 @@ def _get_delegate_task_function(
             return
 
         _, member_agent = result
+        # Fold the member's history first when it has grown past the member's own threshold
+        _compaction.compact_member_history(team, session, member_agent, run_response)
         member_agent_task, history = _setup_delegate_task_to_member(member_agent=member_agent, task=task)
 
         # Make sure for the member agent, we are using the agent logger
@@ -911,6 +929,8 @@ def _get_delegate_task_function(
             return
 
         _, member_agent = result
+        # Fold the member's history first when it has grown past the member's own threshold
+        await _compaction.acompact_member_history(team, session, member_agent, run_response)
         member_agent_task, history = _setup_delegate_task_to_member(member_agent=member_agent, task=task)
 
         # Make sure for the member agent, we are using the agent logger
@@ -1083,6 +1103,8 @@ def _get_delegate_task_function(
 
         # Run all the members sequentially
         for _, member_agent in enumerate(resolved_members):
+            # Fold the member's history first when it has grown past the member's own threshold
+            _compaction.compact_member_history(team, session, member_agent, run_response)
             member_agent_task, history = _setup_delegate_task_to_member(member_agent=member_agent, task=task)
 
             member_session_state_copy = copy(run_context.session_state)
@@ -1259,6 +1281,8 @@ def _get_delegate_task_function(
             queue: "asyncio.Queue[Union[RunOutputEvent, TeamRunOutputEvent, str, object]]" = asyncio.Queue()
 
             async def stream_member(agent: Union[Agent, "Team"]) -> None:
+                # Fold the member's history first when it has grown past the member's own threshold
+                await _compaction.acompact_member_history(team, session, agent, run_response)
                 member_agent_task, history = _setup_delegate_task_to_member(member_agent=agent, task=task)  # type: ignore
                 member_session_state_copy = copy(run_context.session_state)
 
@@ -1384,6 +1408,8 @@ def _get_delegate_task_function(
             tasks = []
             for member_agent_index, member_agent in enumerate(resolved_members):
                 current_agent = member_agent
+                # Fold the member's history first when it has grown past the member's own threshold
+                await _compaction.acompact_member_history(team, session, current_agent, run_response)
                 member_agent_task, history = _setup_delegate_task_to_member(member_agent=current_agent, task=task)
 
                 async def run_member_agent(

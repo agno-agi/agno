@@ -591,7 +591,7 @@ async def test_audio_and_oversized_attachments_are_rejected_before_the_coordinat
 async def test_repository_metadata_crosses_harness_and_queue_options(coordinator, sandbox, cls, sync):
     from agno.sandbox import Repository
 
-    agent = cls(sandbox=sandbox, repository=Repository("https://github.com/example/application"))
+    agent = cls(sandbox=sandbox, repository=Repository("https://github.com/example/application", branch="main"))
     metadata = {"repository": {"commit": "a" * 40}, "trace": "keep"}
     options = _harness.submission(agent, "inspect", {"metadata": metadata})
     assert options == {"metadata": metadata}

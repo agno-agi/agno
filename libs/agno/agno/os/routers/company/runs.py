@@ -1,6 +1,5 @@
 """Task run routes: authorize, then enter the existing executor route and queue."""
 
-import asyncio
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Optional, Union
 from urllib.parse import quote, unquote
@@ -33,7 +32,7 @@ from agno.db.schemas.tasks import TASK_STATUS_MEANING, task_next_attempt, task_r
 from agno.os.auth import get_authentication_dependency
 from agno.os.job_queue import ticket_status_to_api, validate_seam_input
 from agno.os.middleware.user_scope import get_scoped_user_id, resolve_run_user_id
-from agno.os.routers.company.schema import TaskRunCreate
+from agno.os.routers.company.schema import MIGRATION_REQUIRED_RESPONSE, TaskRunCreate, refuse_product_id
 from agno.os.routers.run_permissions import _require_endpoint_permission
 from agno.os.schema import PaginatedResponse, PaginationInfo
 
@@ -118,42 +117,23 @@ async def _run_route(
     form: Optional[Dict[str, str]] = None,
     key: Optional[str] = None,
     session_id: Optional[str] = None,
-    checkout: Optional[Dict[str, Any]] = None,
 ) -> Response:
     """Enter the executor route with authorized actor grants and a separate session owner."""
-    import json
-
-    import httpx
-
-    from agno.db.schemas.scheduler import SCHEDULE_OWNER_HEADER
-    from agno.run.authorization import AUTHORIZATION_HEADER
+    from agno.os.utils import enter_run_route
 
     caller = source if isinstance(source, _StartCaller) else _StartCaller.from_request(source)
-    authority = caller.authorization()
-    headers = {"Authorization": "Bearer " + caller.app.state.internal_service_token}
-    if authority is not None:
-        headers[AUTHORIZATION_HEADER] = json.dumps(authority.snapshot())
-    if owner is not None:
-        headers[SCHEDULE_OWNER_HEADER] = quote(owner, safe="")
-    if key:
-        headers["Idempotency-Key"] = key
-
-    async def executor_app(scope, receive, send):
-        if checkout is not None:
-            scope = {
-                **scope,
-                "state": {**scope.get("state", {}), "metadata": {"repository": {"commit": checkout["commit"]}}},
-            }
-        await caller.app(scope, receive, send)
-
     token = _task_transport.set((method, unquote(path), owner))
     try:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=executor_app), base_url="http://company"
-        ) as client:
-            response = await client.request(
-                method, path, data=form, headers=headers, params={"session_id": session_id} if session_id else None
-            )
+        response = await enter_run_route(
+            caller.app,
+            caller.authorization(),
+            method,
+            path,
+            owner=owner,
+            form=form,
+            key=key,
+            session_id=session_id,
+        )
         return Response(response.content, status_code=response.status_code, media_type="application/json")
     finally:
         _task_transport.reset(token)
@@ -179,6 +159,9 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
         "started_by": latest.get("started_by"),
         "requested_from": latest.get("requested_from"),
     }
+    if latest.get("context_sent"):
+        # What the latest attempt was shown of the Task's context, with the version of each entry.
+        state["context_sent"] = latest["context_sent"]
     feedback = _review_feedback(value)
     if feedback:
         # A reviewer sent the Task back; the next attempt acts on this.
@@ -191,9 +174,13 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
     if result and result.get("run_id") == value.get("job_id"):
         content = result.get("content")
         state["run_status"] = result.get("status") or state.get("run_status")
-        state["result"] = {"content": content[:1500] if isinstance(content, str) else content}
+        # The whole saved result. A caller that shows part of it says so.
+        state["result"] = {"content": content}
         if result.get("invoked"):
             state["invoked"] = result["invoked"]
+        if value["status"] == "in_review" and result.get("status") in ("ERROR", "CANCELLED"):
+            # The run did not finish the work. The Task waits for a person to retry it or close it.
+            state["meaning"] = "its run failed or was cancelled, waiting for a person"
     return state
 
 
@@ -299,34 +286,17 @@ class _TaskStarter:
         message: Optional[str],
     ):
         from agno.company.execution import _automatic_task
-        from agno.company.sandbox import _is_sandboxed
-        from agno.os.routers.company.sandbox import _sandbox_start_gate
 
         # The route checks this before accepting a Backlog Task; Super Agent's start reaches only this
         # path, and must be refused here rather than at the worker's claim.
         reason = await _project_run_block(self.db, value)
         if reason:
             raise HTTPException(409, reason)
-        component = self.executor(value)
+        self.executor(value)
         if _automatic_task.get() is None:
             await caller.require_accept(self.endpoint(value))
-
-        if _is_sandboxed(component):
-
-            async def admit():
-                async with _sandbox_start_gate(self.os, value, self.worker(caller.app)):
-                    return await self.dispatch(task_id, caller, attempt, value, message)
-
-            # A disconnected caller must not release admission while an off-thread
-            # queue INSERT can still commit. Finish submission under the same lock.
-            pending = asyncio.create_task(admit())
-            try:
-                return await asyncio.shield(pending)
-            except asyncio.CancelledError:
-                try:
-                    await asyncio.shield(pending)
-                finally:
-                    raise
+        # A sandboxed executor is queued like any other. Each Task has its own session, so its own
+        # sandbox, checkout and checkpoints; the queue's max_concurrency bounds how many run at once.
         return await self.dispatch(task_id, caller, attempt, value, message)
 
     async def dispatch(
@@ -364,7 +334,16 @@ class _TaskStarter:
             attempt = _pending_task_attempt(value) or task_next_attempt(value)
         # Review requests start the next attempt; an old attempt is not a revision.
         # Validate before looking up tickets so retained runs cannot bypass this gate.
-        if value["status"] in {"ready", "in_review"} or (value["status"] == "backlog" and attempt > 1):
+        # Naming the attempt whose run failed or was cancelled joins that run, as it did while it ran.
+        ended = task_run_id(task_id, attempt) == value.get("job_id") and (value.get("result") or {}).get("status") in {
+            "ERROR",
+            "CANCELLED",
+        }
+        if (
+            value["status"] == "ready"
+            or (value["status"] == "in_review" and not ended)
+            or (value["status"] == "backlog" and attempt > 1)
+        ):
             try:
                 task_run_fields(value, attempt, started_by)
             except ValueError as exc:
@@ -468,6 +447,7 @@ class _TaskStarter:
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         from agno.agent import Agent
+        from agno.company.context import context_sent
         from agno.company.execution import _another_executor_ran
         from agno.team import Team
 
@@ -481,6 +461,8 @@ class _TaskStarter:
                 "run_db_id": run_db.id,
                 "started_by": started_by,
                 "requested_from": caller.requested_from,
+                # What this input carries of the Task's context, recorded on the attempt it starts.
+                "context_sent": context_sent(message),
                 "without_history": without_history,
             }
         )
@@ -498,14 +480,18 @@ class _TaskStarter:
                     **({"user_id": owner} if owner is not None else {}),
                 },
                 key=f"company:{task_id}:{attempt}",
-                checkout=(value.get("metadata") or {}).get("checkout"),
             )
         finally:
             _task_submission.reset(token)
 
 
 def get_company_runs_router(os: Any) -> APIRouter:
-    router = APIRouter(prefix="/company", tags=["Company execution"], dependencies=[Depends(get_scoped_user_id)])
+    router = APIRouter(
+        prefix="/company",
+        responses=MIGRATION_REQUIRED_RESPONSE,
+        tags=["Company execution"],
+        dependencies=[Depends(get_scoped_user_id), Depends(refuse_product_id)],
+    )
     auth = get_authentication_dependency(os.settings)
     starter = _TaskStarter(os)
     db, manager = starter.db, starter.manager
@@ -742,12 +728,12 @@ def get_company_runs_router(os: Any) -> APIRouter:
         return response
 
     @router.get("/attention")
-    async def attention(request: Request, product_id: Optional[str] = None, _: bool = Depends(auth)):
+    async def attention(request: Request, goal_id: Optional[str] = None, _: bool = Depends(auth)):
         get_scoped_user_id(request)
         if manager is None:
             raise HTTPException(503, "Company requires a database")
         try:
-            return await _call(manager, "attention", product_id)
+            return await _call(manager, "attention", goal_id)
         except NotImplementedError:
             raise HTTPException(503, "Company tasks are not supported by the configured database")
 
