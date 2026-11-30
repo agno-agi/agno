@@ -79,7 +79,7 @@ def test_no_token_is_a_working_setup_and_is_said_quietly(monkeypatch, github):
     assert lines == [
         (
             "info",
-            "Coding agent claude-1: no GitHub token in the sandbox (GITHUB_READ_TOKEN or GH_TOKEN). Public "
+            "Coding agent claude-1: no GitHub token in the sandbox (GITHUB_READ_TOKEN, GH_TOKEN or GITHUB_TOKEN). Public "
             "repositories can be cloned; nothing can be pushed.",
         ),
         ("info", "Coding agent claude-1: acme/platform can be cloned."),
@@ -168,3 +168,17 @@ def test_the_push_line_is_about_the_token_the_agents_own_git_uses(monkeypatch):
     assert "read" not in str([text for _, text in lines]).replace("reader", "") and "write" not in str(lines).replace(
         "writer", ""
     )
+
+
+@pytest.mark.asyncio
+async def test_a_report_that_fails_is_logged_and_never_raised(monkeypatch):
+    from agno.os.app import AgentOS
+
+    class Failing:
+        def _sandboxed_agents(self):
+            raise RuntimeError("registry unavailable")
+
+    warned = []
+    monkeypatch.setattr("agno.os.app.log_warning", warned.append)
+    await AgentOS._alog_repository_access(Failing())  # type: ignore[arg-type]
+    assert warned == ["Could not report what the sandboxes' GitHub tokens reach: registry unavailable"]

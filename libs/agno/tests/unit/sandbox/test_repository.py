@@ -385,6 +385,13 @@ def test_the_folder_is_the_repository_name_or_owner_and_name_when_two_share_it()
     ]
     assert repository.directory_names(listed) == ["a-web", "b-Web", "api"]
     assert repository.directory_names([{"url": "https://github.com/a/.github"}]) == ["a-.github"]
+    # owner-name can equal another repository's own name: each still gets a folder of its own.
+    clashing = [
+        {"url": "https://github.com/acme/api"},
+        {"url": "https://github.com/other/api"},
+        {"url": "https://github.com/third/acme-api"},
+    ]
+    assert repository.directory_names(clashing) == ["acme-api", "other-api", "acme-api-2"]
 
 
 def test_the_workspace_report_names_every_repository_without_credentials(tmp_path, local_repository):
@@ -480,6 +487,30 @@ def test_the_note_is_added_to_the_instructions_the_agent_already_has(tmp_path):
     assert build("claude", {"system_prompt": "Mine."}).system_prompt == "Mine.\n\nNOTE"
     assert build("codex", {"instructions": "Mine."}).instructions == "Mine.\n\nNOTE"
     assert str(build("codex", {}).cwd) == "/workspace"
+    custom = {"type": "custom", "prompt": "Mine."}
+    assert build("claude", {"system_prompt": custom}).system_prompt == {**custom, "prompt": "Mine.\n\nNOTE"}
+    # A prompt file takes no note: its text and the note become a custom prompt.
+    prompt_file = tmp_path / "prompt.md"
+    prompt_file.write_text("From a file.")
+    told = build("claude", {"system_prompt": {"type": "file", "path": str(prompt_file)}}).system_prompt
+    assert told == {"type": "custom", "prompt": "From a file.\n\nNOTE"}
+    # A file the sandbox cannot read is left as it is.
+    missing = {"type": "file", "path": str(tmp_path / "missing.md")}
+    assert build("claude", {"system_prompt": missing}).system_prompt == missing
+    # A relative path is read from the directory Claude starts in, not the runtime's own.
+    checkout = tmp_path / "checkout"
+    (checkout / "prompts").mkdir(parents=True)
+    (checkout / "prompts" / "agent.md").write_text("From the checkout.")
+    request = {
+        "agent_id": "agent",
+        "sdk": "claude",
+        "config": {"system_prompt": {"type": "file", "path": "prompts/agent.md"}},
+        "_sandbox_cwd": str(checkout),
+        "_sandbox_note": "NOTE",
+    }
+    agent = runtime._agent(request, tmp_path)
+    agent.db.db_engine.dispose()
+    assert agent.system_prompt == {"type": "custom", "prompt": "From the checkout.\n\nNOTE"}
 
 
 @pytest.mark.asyncio

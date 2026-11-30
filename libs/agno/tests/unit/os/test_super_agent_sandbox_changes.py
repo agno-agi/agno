@@ -96,6 +96,10 @@ class Saved:
         git(self.checkout, "add", "--all")
         git(self.checkout, "commit", "--quiet", "-m", "base")
         self.commit = git(self.checkout, "rev-parse", "HEAD")
+        # A session that began with one pinned checkout, as the older runtime wrote it.
+        (tmp_path / "live" / "native" / "repository.json").write_text(
+            json.dumps({"url": REPOSITORY.url, "branch": REPOSITORY.branch, "commit": self.commit})
+        )
         self.store = FileCheckpointStore(tmp_path / "objects")
         self.captures = 0
 
@@ -1156,6 +1160,46 @@ def test_a_rebase_of_commits_the_agent_did_not_make_is_said(reader, saved, mode)
         "The agent rebased this branch, and some of the commits on it were not its own. Their changes may be in "
         "this diff too: it is everything on the branch since base_commit, which can be more than the agent wrote."
     )
+
+
+@modes
+def test_a_merge_that_brings_in_others_commits_is_said(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, _ = pull_request_branch(saved)
+    (target / "fix.txt").write_text("the agent's fix\n")
+    git(target, "add", "--all")
+    git(target, "commit", "--quiet", "-m", "fix")
+    git(target, "merge", "--quiet", "--no-edit", "origin/main")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result, result
+    # One commit cannot be the base of both sides of the merge, so the note says the diff can hold others' work.
+    assert "fix.txt" in {entry["path"] for entry in result["changed_files"]}
+    assert result["note"] == (
+        "The agent merged commits that were not its own into this branch. Their changes may be in this diff "
+        "too: it is everything on the branch since base_commit, which can be more than the agent wrote."
+    )
+
+
+@modes
+def test_a_new_session_does_not_pin_a_folder_named_repository(reader, saved, mode):
+    run_context = person()
+    # A new session records its first ready repository's commit, and writes no native/repository.json.
+    (saved.root / "live" / "native" / "repository.json").unlink()
+    shutil.rmtree(saved.checkout)
+    # The agent cloned another repository into a folder that happens to be named repository.
+    target, _ = cloned(saved, "repository")
+    base = git(target, "rev-parse", "HEAD")
+    (target / "notes.txt").write_text("the agent's note\n")
+    row = saved.row(saved.capture(), session=reader.session(run_context), commit="f" * 40)
+    reader.rows.append(row)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result, result
+    # Compared with its own history, not with the recorded commit, which it does not hold.
+    assert result["base_commit"] == base
+    assert [entry["path"] for entry in result["changed_files"]] == ["notes.txt"]
 
 
 @modes
