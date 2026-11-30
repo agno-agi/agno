@@ -228,6 +228,17 @@ def reformat_tool_call_ids(messages: List[Message], provider: str) -> List[Messa
     max_length: Optional[int] = config.get("max_length")  # type: ignore[assignment]
     call_id_prefix: Optional[str] = config.get("call_id_prefix")  # type: ignore[assignment]
 
+    # Reserve existing IDs before rewriting, including IDs that appear later in the history.
+    reserved_ids: set[str] = set()
+    reserved_call_ids: set[str] = set()
+    for msg in messages:
+        if msg.role == "assistant" and msg.tool_calls:
+            for tc in msg.tool_calls:
+                if isinstance(existing_id := tc.get("id"), str):
+                    reserved_ids.add(existing_id)
+                if call_id_prefix and isinstance(existing_call_id := tc.get("call_id"), str):
+                    reserved_call_ids.add(existing_call_id)
+
     # Build old -> new ID mapping from assistant tool_calls.
     # Map both tc["id"] and tc["call_id"] to the same new ID so tool results
     # referencing either value get remapped correctly.
@@ -253,26 +264,34 @@ def reformat_tool_call_ids(messages: List[Message], provider: str) -> List[Messa
                     # Generate ID with enough hex digits to fill max_length (or 8 by default)
                     prefix_len = len(prefix) if isinstance(prefix, str) else 0
                     id_digits = (max_length - prefix_len) if max_length else 8
-                    new_id = f"{prefix}{counter:0{id_digits}x}"
+                    existing_call_id = tc.get("call_id")
+                    preserved_call_id = None
+                    if (
+                        call_id_prefix
+                        and isinstance(existing_call_id, str)
+                        and existing_call_id.startswith(call_id_prefix)
+                    ):
+                        preserved_call_id = existing_call_id
+
+                    while True:
+                        new_id = f"{prefix}{counter:0{id_digits}x}"
+                        generated_call_id = (
+                            f"{call_id_prefix}{counter:08x}" if call_id_prefix and preserved_call_id is None else None
+                        )
+                        counter += 1
+                        if new_id not in reserved_ids and (
+                            generated_call_id is None or generated_call_id not in reserved_call_ids
+                        ):
+                            break
                     id_map[old_id] = new_id
 
                     # Also map call_id -> new_id so tool results using call_id are found
-                    existing_call_id = tc.get("call_id")
                     if existing_call_id and isinstance(existing_call_id, str) and existing_call_id != old_id:
                         id_map[existing_call_id] = new_id
 
-                    # Generate a matching call_id if the provider requires one
-                    if call_id_prefix:
-                        if (
-                            existing_call_id
-                            and isinstance(existing_call_id, str)
-                            and existing_call_id.startswith(call_id_prefix)
-                        ):
-                            call_id_map[old_id] = existing_call_id
-                        else:
-                            call_id_map[old_id] = f"{call_id_prefix}{counter:08x}"
-
-                    counter += 1
+                    matching_call_id = preserved_call_id or generated_call_id
+                    if matching_call_id is not None:
+                        call_id_map[old_id] = matching_call_id
 
     # No remapping needed
     if not id_map:

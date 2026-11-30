@@ -5,6 +5,8 @@ across OpenAI Chat (call_*), OpenAI Responses (fc_*/call_*), Claude (toolu_*),
 and Gemini (UUID-style) ID formats.
 """
 
+import pytest
+
 from agno.models.message import Message
 from agno.utils.message import normalize_tool_messages, reformat_tool_call_ids
 
@@ -128,6 +130,34 @@ class TestReformatToolCallIds:
 
 
 class TestReformatParallelToolCalls:
+    @pytest.mark.parametrize("foreign_first", [True, False])
+    @pytest.mark.parametrize(
+        ("provider", "kept_id", "kept_call_id"),
+        [
+            ("mistral", "000000000", None),
+            ("openai_chat", "call_" + "0" * 35, None),
+            ("openai_responses", "fc_00000000", "call_00000001"),
+            ("openai_responses", "fc_kept", "call_00000000"),
+        ],
+    )
+    def test_generated_ids_skip_existing_tool_call_ids(self, provider, kept_id, kept_call_id, foreign_first):
+        foreign_id = "foreign:42"
+        calls = [_make_tool_call(kept_id, call_id=kept_call_id), _make_tool_call(foreign_id)]
+        if foreign_first:
+            calls.reverse()
+        messages = [_assistant_msg(calls), *(_tool_msg(call["id"]) for call in calls)]
+
+        result = reformat_tool_call_ids(messages, provider=provider)
+
+        foreign_index = 0 if foreign_first else 1
+        normalized_calls = result[0].tool_calls
+        rewritten = normalized_calls[foreign_index]
+        assert normalized_calls[1 - foreign_index] == calls[1 - foreign_index]
+        assert rewritten["id"] != kept_id
+        assert [msg.tool_call_id for msg in result[1:]] == [call["id"] for call in normalized_calls]
+        if kept_call_id is not None:
+            assert rewritten["call_id"] != kept_call_id
+
     def test_parallel_tool_calls_all_remapped(self):
         """Multiple tool calls in one assistant message should all be remapped."""
         tcs = [
