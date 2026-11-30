@@ -763,8 +763,8 @@ class CompanyTaskTools(Toolkit):
 
         Args:
             task_id: The Task to inspect.
-            offset: Where in a long result to read from, as a count of characters.
-            run_id: The run whose result you are reading on in.
+            offset: Where in a long result to read from, as a count of characters, with the run_id the note names.
+            run_id: The run whose result you are reading on in. Required with an offset past the start.
         """
         return "Reading Task status needs an asynchronous run. Open the Task in AgentOS instead."
 
@@ -788,10 +788,11 @@ class CompanyTaskTools(Toolkit):
 
         Args:
             task_id: The Task to inspect.
-            offset: Where in a long result to read from, as a count of characters. Leave it out to
-                read from the start.
-            run_id: The run_id the note names, so the rest comes from the same result. When the Task
-                has a newer attempt, nothing is returned from it and the reply says to read it from the start.
+            offset: Where in a long result to read from, as a count of characters. Give it with the
+                run_id the note names. Leave it out to read from the start.
+            run_id: The run_id the note names, so the rest comes from the same result. Required with an
+                offset past the start. When the Task has a newer attempt, nothing is returned from it and
+                the reply says to read it from the start.
         """
         from fastapi import HTTPException
 
@@ -801,6 +802,13 @@ class CompanyTaskTools(Toolkit):
         agent_os = self._agent_os()
         if agent_os is None:
             return "Company is not running here."
+        reading_on = (offset or 0) > 0
+        if reading_on and not run_id:
+            # An offset alone could read on into a newer attempt's result and pass it off as the same one.
+            return (
+                f"Not read: reading on from offset {offset} needs the run_id the note named with it. "
+                "Call again with both, or leave out offset to read the Task's latest result from the start."
+            )
         authority, _ = _run_context_identity(_agno_run_context)
         try:
             if authority is not None:
@@ -813,7 +821,7 @@ class CompanyTaskTools(Toolkit):
             return f"Cannot read the Task: {exc.detail}"
         app = getattr(agent_os, "_company_app", None)
         state = await starter.state(value, app) if app is not None else _task_state(value)
-        if offset and run_id and run_id != state.get("run_id"):
+        if reading_on and run_id != state.get("run_id"):
             # A part of one attempt's result read on into another's would be taken for one result.
             return (
                 f"The Task's result changed since you read it: attempt {state.get('attempt')} "

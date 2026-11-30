@@ -275,6 +275,25 @@ def test_a_long_result_says_it_is_part_of_a_longer_one_and_the_offset_reads_the_
     assert first["content"] + rest["content"] == report
 
 
+NO_RUN_ID = (
+    f"Not read: reading on from offset {RESULT_LENGTH} needs the run_id the note named with it. "
+    "Call again with both, or leave out offset to read the Task's latest result from the start."
+)
+
+
+def test_reading_on_needs_the_run_id_even_on_the_same_attempt(system):
+    client, db, agent_os, queue = system
+    task = reviewed_task(client, db, queue, "a" * RESULT_LENGTH + "Verdict: merge-ready.")
+    tools = CompanyTaskTools(agent_os)
+
+    def read(**arguments):
+        return asyncio.run(tools.aget_company_task_status(task["id"], _agno_run_context=context(), **arguments))
+
+    assert read(offset=RESULT_LENGTH) == NO_RUN_ID
+    rest = json.loads(read(offset=RESULT_LENGTH, run_id=task["job_id"]))["result"]
+    assert rest["content"] == "Verdict: merge-ready."
+
+
 def test_reading_on_after_a_new_attempt_returns_no_part_of_it(system):
     client, db, agent_os, queue = system
     first_report = "a" * RESULT_LENGTH + "Verdict: do not merge."
@@ -299,8 +318,10 @@ def test_reading_on_after_a_new_attempt_returns_no_part_of_it(system):
         f"The Task's result changed since you read it: attempt 2 (run {second}) is now the latest. "
         "Read it from the start."
     )
-    # Twice: while attempt 2 runs, and after it saved a different result.
+    # Twice: while attempt 2 runs, and after it saved a different result. An offset without the run_id
+    # is refused too: it would otherwise read on into attempt 2's result as if it were attempt 1's.
     assert read(offset=RESULT_LENGTH, run_id=task["job_id"]) == changed
+    assert read(offset=RESULT_LENGTH) == NO_RUN_ID
     queue.store._jobs[second]["status"] = "completed"
     db.complete_task_run(
         task["id"],
@@ -309,6 +330,7 @@ def test_reading_on_after_a_new_attempt_returns_no_part_of_it(system):
         expected_transitions=db.get_task(task["id"])["transitions"],
     )
     assert read(offset=RESULT_LENGTH, run_id=task["job_id"]) == changed
+    assert read(offset=RESULT_LENGTH) == NO_RUN_ID
 
     # Read from the start, attempt 2's result names its own run to read on with.
     latest = json.loads(read())["result"]
