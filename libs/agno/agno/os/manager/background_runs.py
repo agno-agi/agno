@@ -149,6 +149,9 @@ def _makes_a_commit(action: str, detail: str) -> bool:
     words = action.split()
     if not words:
         return False
+    # A fast-forward moves the branch to a commit made elsewhere, as cherry-pick --ff does.
+    if detail.lower().startswith("fast-forward"):
+        return False
     if words[0] in _COMMIT_ACTIONS:
         return True
     if words[0] in ("rebase", "pull") and words[-1] in _COMMIT_STEPS:
@@ -225,6 +228,8 @@ class _History:
     # The branch it is on, and the commit it is at.
     branch: Optional[str] = None
     head: Optional[str] = None
+    # The commit git clone left the clone at, or None when it was not cloned here.
+    cloned_at: Optional[str] = None
     # The commits the agent made in it.
     made_here: Set[str] = field(default_factory=set)
     # Each commit made by amending another, with the commit as it was before.
@@ -279,6 +284,7 @@ def _started_from(gitdir: Path, shared: Path) -> _History:
     found.branch = head[len("ref: refs/heads/") :] if head.startswith("ref: refs/heads/") else None
     found.head = _head_commit(gitdir, shared)
     own = _log_records(gitdir / "logs" / "HEAD", gitdir)
+    found.cloned_at = next((after for _, after, action, _ in own if action.split()[:1] == ["clone"]), None)
     logs = [own, _log_records(shared / "logs" / "HEAD", shared)]
     others: List[Path] = []
     # Each is read when it is there: a clone with no worktree has no folder of them.
@@ -467,6 +473,14 @@ def _workspace_changes(
                         raise _Unreadable(
                             f"The saved files do not hold commit {pinned[:12]}, the one this clone started from."
                         )
+                elif history.head is None and history.cloned_at is not None:
+                    # A branch with no commit yet, such as an orphan branch: its files came with the clone, so
+                    # it is compared with the commit the clone started at.
+                    try:
+                        git("cat-file", "-e", history.cloned_at + "^{commit}")
+                        commit = history.cloned_at
+                    except _Unreadable:
+                        pass
                 elif history.head is not None:
                     # The nearest commit in the history of where the clone is now that the agent did not make,
                     # and that has none of the agent's commits below it: a commit pulled on top of the agent's

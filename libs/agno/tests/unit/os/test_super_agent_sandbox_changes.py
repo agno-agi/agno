@@ -1261,6 +1261,41 @@ def test_a_fast_forward_pull_on_top_of_an_amend_keeps_the_amend_in_the_diff(read
 
 
 @modes
+def test_a_fast_forward_cherry_pick_is_not_counted_as_the_agents_commit(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, upstream = cloned(saved, "website")
+    newer = upstream_moves(upstream)
+    git(target, "fetch", "--quiet", "origin")
+    # The branch only moves to upstream's commit: git logs it as cherry-pick: fast-forward and makes no commit.
+    git(target, "cherry-pick", "--ff", newer)
+    (target / "mine.txt").write_text("the agent's change\n")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result, result
+    assert result["base_commit"] == newer
+    assert [entry["path"] for entry in result["changed_files"]] == ["mine.txt"]
+
+
+@modes
+def test_an_orphan_branch_is_compared_with_the_commit_the_clone_started_at(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, _ = cloned(saved, "website")
+    start = git(target, "rev-parse", "HEAD")
+    # A branch with no commit yet: its files are still upstream's, from the clone.
+    git(target, "checkout", "--quiet", "--orphan", "fresh")
+    (target / "mine.txt").write_text("the agent's change\n")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result, result
+    assert result["base_commit"] == start
+    assert [entry["path"] for entry in result["changed_files"]] == ["mine.txt"]
+
+
+@modes
 def test_a_new_session_does_not_pin_a_folder_named_repository(reader, saved, mode):
     run_context = person()
     # A new session records its first ready repository's commit, and writes no native/repository.json.

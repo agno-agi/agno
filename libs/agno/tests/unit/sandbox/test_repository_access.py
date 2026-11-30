@@ -1,6 +1,8 @@
 """The start-up report of what a sandbox's GitHub token reaches. GitHub is never called."""
 
 import asyncio
+import threading
+import time
 
 import pytest
 
@@ -24,11 +26,11 @@ def github(monkeypatch):
     """GitHub as these tests need it: who a token is, and what git is told for a clone and for a push."""
     asked = []
 
-    def user(path, token):
+    def user(path, token, timeout=10):
         asked.append((path, token))
         return (200, {"login": "octo"}) if token == "good" else (401, {})
 
-    def advertised(slug, service, token):
+    def advertised(slug, service, token, timeout=10):
         asked.append((slug, service, token))
         if token not in (None, "good"):
             return 401
@@ -152,10 +154,10 @@ def test_the_push_line_is_about_the_token_the_agents_own_git_uses(monkeypatch):
     """With two tokens set, the clone step uses the read token and the agent's git pushes with the other."""
     asked = []
 
-    def user(path, token):
+    def user(path, token, timeout=10):
         return (200, {"login": "reader" if token == "read" else "writer"})
 
-    def advertised(slug, service, token):
+    def advertised(slug, service, token, timeout=10):
         asked.append((service, token))
         return 200 if service == "upload-pack" or token == "write" else 403
 
@@ -190,3 +192,49 @@ async def test_a_report_that_fails_is_logged_and_never_raised(monkeypatch):
     monkeypatch.setattr("agno.os.app.log_warning", warned.append)
     await AgentOS._alog_repository_access(Failing())  # type: ignore[arg-type]
     assert warned == ["Could not report what the sandboxes' GitHub tokens reach: registry unavailable"]
+
+
+def test_the_report_asks_github_with_a_short_timeout_and_stops_when_told(monkeypatch):
+    timeouts = []
+
+    def answered(*args):
+        timeouts.append(args[-1])
+        return (200, {"login": "octo"}) if args[0] == "/user" else 200
+
+    monkeypatch.setattr(repository, "_github_get", answered)
+    monkeypatch.setattr(repository, "_git_advertised", answered)
+    repository._access_lines("Coding agent claude-1", "good", [PLATFORM, WEBSITE])
+    assert timeouts and set(timeouts) == {repository._REPORT_HTTP_SECONDS}
+    # Told to stop, it asks GitHub nothing more.
+    timeouts.clear()
+    stop = threading.Event()
+    stop.set()
+    assert repository._access_lines("Coding agent claude-1", "good", [PLATFORM, WEBSITE], stop=stop) == []
+    assert timeouts == []
+
+
+def test_cancelling_the_report_stops_the_requests_it_has_not_made(monkeypatch):
+    asked = []
+    started = threading.Event()
+
+    def slow(*args):
+        asked.append(args[0])
+        started.set()
+        time.sleep(0.3)
+        return 200
+
+    monkeypatch.setattr(repository, "_github_get", lambda *args: (200, {}))
+    monkeypatch.setattr(repository, "_git_advertised", slow)
+    many = [Repository(f"https://github.com/acme/repo-{number}") for number in range(5)]
+
+    async def cancel_during_the_first_request():
+        task = asyncio.create_task(repository.alog_access([agent("claude-1", {}, repositories=many)]))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # Let the request that was running finish, then see that no other one began.
+        await asyncio.sleep(0.8)
+
+    asyncio.run(cancel_during_the_first_request())
+    assert asked == ["acme/repo-0"]
