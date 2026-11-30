@@ -1,7 +1,8 @@
 """Task run routes: authorize, then enter the existing executor route and queue."""
 
+import json
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -28,7 +29,14 @@ from agno.company.execution import (
 )
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.db.base import AsyncBaseDb, BaseDb
-from agno.db.schemas.tasks import TASK_STATUS_MEANING, task_next_attempt, task_run_fields, task_run_id
+from agno.db.schemas.scheduler import COMPANY_TASK_METADATA_KEY
+from agno.db.schemas.tasks import (
+    TASK_STATUS_MEANING,
+    task_next_attempt,
+    task_run_fields,
+    task_run_id,
+    task_sessions,
+)
 from agno.os.auth import get_authentication_dependency
 from agno.os.job_queue import ticket_status_to_api, validate_seam_input
 from agno.os.middleware.user_scope import get_scoped_user_id, resolve_run_user_id
@@ -117,6 +125,7 @@ async def _run_route(
     form: Optional[Dict[str, str]] = None,
     key: Optional[str] = None,
     session_id: Optional[str] = None,
+    run_metadata: Optional[Dict[str, Any]] = None,
 ) -> Response:
     """Enter the executor route with authorized actor grants and a separate session owner."""
     from agno.os.utils import enter_run_route
@@ -133,6 +142,7 @@ async def _run_route(
             form=form,
             key=key,
             session_id=session_id,
+            run_metadata=run_metadata,
         )
         return Response(response.content, status_code=response.status_code, media_type="application/json")
     finally:
@@ -182,6 +192,23 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
             # The run did not finish the work. The Task waits for a person to retry it or close it.
             state["meaning"] = "its run failed or was cancelled, waiting for a person"
     return state
+
+
+def _named_task(run: Dict[str, Any]) -> Optional[str]:
+    """The Task a stored attempt says it is an attempt of, from its metadata or else its input."""
+    data = run.get("run_data") or {}
+    named = (data.get("metadata") or {}).get(COMPANY_TASK_METADATA_KEY)
+    if not isinstance(named, str):
+        sent = data.get("input")
+        content = sent.get("input_content") if isinstance(sent, dict) else sent
+        # An executor with an input schema stores the Task input as an object, any other as text.
+        try:
+            payload = json.loads(content) if isinstance(content, str) else content
+        except ValueError:
+            payload = None
+        context = payload.get("execution_context") if isinstance(payload, dict) else None
+        named = context.get("task_id") if isinstance(context, dict) else None
+    return named if isinstance(named, str) and named else None
 
 
 class _TaskStarter:
@@ -242,8 +269,10 @@ class _TaskStarter:
         # Runs are read back through os.dbs by id, so they must be stored in an instance AgentOS serves.
         if not any(store is run_db for store in self.os.dbs.get(run_db.id, [])):
             raise HTTPException(409, "Task executor database must be a database AgentOS serves")
-        if value.get("job_id") and self.run_database(value) is not run_db:
-            raise HTTPException(409, "A Task session must stay in its original executor database")
+        # Every attempt of a Task is read from the database of its first one, whichever executor ran it.
+        attempted = any(entry.get("attempt") for entry in value.get("transitions") or [])
+        if (value.get("job_id") or attempted) and self.run_database(value) is not run_db:
+            raise HTTPException(409, "A Task's runs must stay in the database of its first run")
         return run_db
 
     async def task_message(self, value: Dict[str, Any]) -> str:
@@ -277,6 +306,134 @@ class _TaskStarter:
         items, note = run_evidence(row.get("run_data") or {})
         return {"evidence": items, **({"evidence_note": note} if note else {})}
 
+    async def runs(self, value: Dict[str, Any], limit: int, page: int) -> Tuple[List[Dict[str, Any]], int]:
+        """One page of the Task's runs and their count, over every session its attempts ran in.
+
+        A Task that changed executor has a session for each executor that ran it. Their runs are
+        listed a session at a time, the earliest executor's first, each in the order its session keeps.
+        """
+        if not any(entry.get("attempt") for entry in value.get("transitions") or []):
+            return [], 0
+        run_db = self.run_database(value)
+        rows: List[Dict[str, Any]] = []
+        total, start = 0, (page - 1) * limit
+        for session_id in task_sessions(value):
+            wanted = limit - len(rows)
+            if wanted <= 0:
+                _, count = await _call(run_db, "get_runs", session_id=session_id, limit=1, page=1, deserialize=False)
+                total += count
+                continue
+            # The part of this session that falls on the page, read in the store's own pages.
+            offset = max(start - total, 0)
+            at, skip, found = offset // limit + 1, offset % limit, []
+            while True:
+                part, count = await _call(
+                    run_db, "get_runs", session_id=session_id, limit=limit, page=at, deserialize=False
+                )
+                found.extend(part[skip:])
+                skip = 0
+                if len(found) >= wanted or at * limit >= count:
+                    break
+                at += 1
+            rows.extend(found[:wanted])
+            total += count
+        return rows, total
+
+    async def _task_of_run(self, store: Any, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The Task a stored run belongs to, or None.
+
+        A run in the Task's current session is found by that session. A run of a session the Task
+        left is found through the attempt it belongs to. That attempt names its Task: in its
+        metadata when it executed, and in its input, which also a run cancelled while queued and a
+        run stored before attempts carried the metadata hold. The Task's own history decides: it
+        must list the session, and the attempt's run id must be the one an attempt of that Task has.
+        """
+        tasks, _ = await _call(self.db, "get_tasks", session_id=row["session_id"], limit=1)
+        if tasks:
+            return tasks[0]
+        top: Optional[Dict[str, Any]] = row
+        for _ in range(10):
+            if top is None or not top.get("parent_run_id"):
+                break
+            top = await _call(store, "get_run", top["parent_run_id"], deserialize=False)
+        task_id = _named_task(top or {})
+        if task_id is None:
+            return None
+        value = await _call(self.db, "get_task", task_id)
+        if value is None or row["session_id"] not in task_sessions(value):
+            return None
+        attempts = [entry["attempt"] for entry in value.get("transitions") or [] if entry.get("attempt")]
+        mine = (top or {}).get("run_id") in {task_run_id(task_id, attempt) for attempt in attempts}
+        return value if mine else None
+
+    async def run_task(self, run_id: str, app: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """A Task run's queue ticket, or what its stored run says once the ticket is gone, and its Task."""
+        if self.db is None:
+            raise HTTPException(503, "Company requires a database")
+        if type(self.db).get_tasks in (BaseDb.get_tasks, AsyncBaseDb.get_tasks):
+            raise HTTPException(503, "Company tasks not supported by the configured database")
+        queue = getattr(app.state, "queue_worker", None)
+        job = await queue.store.get_job(run_id) if queue is not None else None
+        task_id = (job.get("payload") or {}).get("company_task_id") if job else None
+        if job is not None and task_id:
+            return job, await self.task(task_id)
+        # Ordinary run rows outlive their queue tickets. Resolve their owning Task from the run:
+        # by its session, or by the attempt it belongs to, without introducing a run ledger.
+        stores = {id(store): store for group in self.os.dbs.values() for store in group}
+        for store in stores.values():
+            row = await _call(store, "get_run", run_id, deserialize=False)
+            if row is None:
+                continue
+            value = await self._task_of_run(store, row)
+            if value is None:
+                continue
+            kind = row["run_type"]
+            return {
+                "id": run_id,
+                "session_id": row["session_id"],
+                "component_type": kind,
+                "component_id": row.get(kind + "_id"),
+                "status": row["status"].lower(),
+            }, value
+        raise HTTPException(404, "Company run not found")
+
+    async def cancel(self, run_id: str, caller: _StartCaller) -> Response:
+        """Cancel a Task's run through its executor's cancel route, for the HTTP API and the Super Agent alike.
+
+        The caller must be allowed to run the executor. A run the queue no longer holds has its
+        Task result saved here; a live ticket saves its own when the queue settles it.
+        """
+        job, value = await self.run_task(run_id, caller.app)
+        target = {"executor_type": job["component_type"], "executor_id": job["component_id"]}
+        self.executor(target)
+        path = self.endpoint(target)
+        await caller.require_accept(path)
+        if (job.get("payload") or {}).get("company_task_id"):
+            value = await _reserve_task(self.db, job) or value
+        original_db = self.run_database(value)
+        run = await _call(original_db, "get_run", run_id, deserialize=False)
+        if run is not None and run["session_id"] not in task_sessions(value):
+            raise _TaskRunConflict("Run identifier conflicts with another session")
+        owner = _reservation_owner(value, run) if run is not None else job.get("user_id")
+        response = await _run_route(
+            caller,
+            path + f"/{quote(run_id, safe='')}/cancel",
+            "POST",
+            owner=owner,
+            session_id=job["session_id"],
+        )
+        if response.status_code < 300:
+            run = await _call(original_db, "get_run", run_id, deserialize=False)
+            if run is not None:
+                owner = _reservation_owner(value, run)
+                queue = getattr(caller.app.state, "queue_worker", None)
+                await _cancel_ticketless_pending_run(original_db, value, run, owner, queue)
+                ticket = await queue.store.get_job(run_id) if queue is not None else None
+                # A live ticket saves its own Task result when the queue settles it.
+                if ticket is None or ticket["status"] in {"completed", "failed", "cancelled"}:
+                    await _reconcile_task_run(self.db, original_db, value, run, owner, worker=queue)
+        return response
+
     async def submit(
         self,
         task_id: str,
@@ -295,8 +452,9 @@ class _TaskStarter:
         self.executor(value)
         if _automatic_task.get() is None:
             await caller.require_accept(self.endpoint(value))
-        # A sandboxed executor is queued like any other. Each Task has its own session, so its own
-        # sandbox, checkout and checkpoints; the queue's max_concurrency bounds how many run at once.
+        # A sandboxed executor is queued like any other. Each executor of a Task has its own session on
+        # it, so its own sandbox, checkout and checkpoints; the queue's max_concurrency bounds how many
+        # run at once.
         return await self.dispatch(task_id, caller, attempt, value, message)
 
     async def dispatch(
@@ -480,6 +638,7 @@ class _TaskStarter:
                     **({"user_id": owner} if owner is not None else {}),
                 },
                 key=f"company:{task_id}:{attempt}",
+                run_metadata={COMPANY_TASK_METADATA_KEY: task_id},
             )
         finally:
             _task_submission.reset(token)
@@ -627,51 +786,14 @@ def get_company_runs_router(os: Any) -> APIRouter:
     ):
         get_scoped_user_id(request)
         value = await task(task_id)
-        if not value.get("job_id"):
-            rows, total = [], 0
-        else:
-            run_db = run_database(value)
-            if run_db is None:
-                raise HTTPException(503, "Task run database is unavailable")
-            rows, total = await _call(
-                run_db, "get_runs", session_id=value["session_id"], limit=limit, page=page, deserialize=False
-            )
+        rows, total = await starter.runs(value, limit, page)
         return PaginatedResponse(
             data=rows,
             meta=PaginationInfo(page=page, limit=limit, total_count=total, total_pages=(total + limit - 1) // limit),
         )
 
     async def company_run(run_id: str, request: Request):
-        if db is None:
-            raise HTTPException(503, "Company requires a database")
-        if type(db).get_tasks in (BaseDb.get_tasks, AsyncBaseDb.get_tasks):
-            raise HTTPException(503, "Company tasks not supported by the configured database")
-        queue = getattr(request.app.state, "queue_worker", None)
-        job = await queue.store.get_job(run_id) if queue is not None else None
-        task_id = (job.get("payload") or {}).get("company_task_id") if job else None
-        if task_id:
-            value = await task(task_id)
-            return job, value
-        # Ordinary run rows outlive their queue tickets. Resolve their owning
-        # Task through its indexed session, without introducing a run ledger.
-        stores = {id(store): store for group in os.dbs.values() for store in group}
-        for store in stores.values():
-            row = await _call(store, "get_run", run_id, deserialize=False)
-            if row is None:
-                continue
-            tasks, _ = await _call(db, "get_tasks", session_id=row["session_id"], limit=1)
-            if not tasks:
-                continue
-            value = tasks[0]
-            kind = row["run_type"]
-            return {
-                "id": run_id,
-                "session_id": row["session_id"],
-                "component_type": kind,
-                "component_id": row.get(kind + "_id"),
-                "status": row["status"].lower(),
-            }, value
-        raise HTTPException(404, "Company run not found")
+        return await starter.run_task(run_id, request.app)
 
     @router.get("/runs/{run_id}")
     async def get_run(run_id: str, request: Request, _: bool = Depends(auth)):
@@ -696,36 +818,7 @@ def get_company_runs_router(os: Any) -> APIRouter:
 
     async def cancel_task_run(run_id: str, request: Request):
         get_scoped_user_id(request)
-        job, value = await company_run(run_id, request)
-        target = {"executor_type": job["component_type"], "executor_id": job["component_id"]}
-        executor(target)
-        path = endpoint(target)
-        await _require_endpoint_permission(request, path, "POST", action="accept")
-        if (job.get("payload") or {}).get("company_task_id"):
-            value = await _reserve_task(db, job) or value
-        original_db = run_database(value)
-        run = await _call(original_db, "get_run", run_id, deserialize=False)
-        if run is not None and run["session_id"] != value["session_id"]:
-            raise _TaskRunConflict("Run identifier conflicts with another session")
-        owner = _reservation_owner(value, run) if run is not None else job.get("user_id")
-        response = await _run_route(
-            request,
-            path + f"/{quote(run_id, safe='')}/cancel",
-            "POST",
-            owner=owner,
-            session_id=job["session_id"],
-        )
-        if response.status_code < 300:
-            run = await _call(original_db, "get_run", run_id, deserialize=False)
-            if run is not None:
-                owner = _reservation_owner(value, run)
-                queue = getattr(request.app.state, "queue_worker", None)
-                await _cancel_ticketless_pending_run(original_db, value, run, owner, queue)
-                ticket = await queue.store.get_job(run_id) if queue is not None else None
-                # A live ticket saves its own Task result when the queue settles it.
-                if ticket is None or ticket["status"] in {"completed", "failed", "cancelled"}:
-                    await _reconcile_task_run(db, original_db, value, run, owner, worker=queue)
-        return response
+        return await starter.cancel(run_id, _StartCaller.from_request(request))
 
     @router.get("/attention")
     async def attention(request: Request, goal_id: Optional[str] = None, _: bool = Depends(auth)):

@@ -30,6 +30,7 @@ from agno.db.base import AsyncBaseDb
 from agno.db.schemas.scheduler import REQUESTED_FROM_METADATA_KEY
 from agno.os.manager import linked_work
 from agno.os.manager.linked_work import (
+    _RUN_ENDED,
     _RUN_LIVE,
     _UNREAD,
     RUN_STATUS_MEANING,
@@ -71,6 +72,9 @@ def result_part(content: str, offset: Any = 0, run_id: Optional[str] = None) -> 
 
 
 _KINDS = ("agent", "team", "workflow")
+# How long stop_background_run waits to see the run end, so its reply can say it stopped.
+_STOP_WAIT_SECONDS = 5.0
+_STOP_POLL_SECONDS = 0.25
 _ASYNC_ONLY = "Starting a background run needs an asynchronous run. Run the component in the turn instead."
 
 # The most of a sandbox checkout's diff the read tool returns in one call, and the most changed files it
@@ -625,7 +629,7 @@ def _requested_from(run_context: Any, team: Any) -> Dict[str, str]:
 
 
 class BackgroundRunTools(StudioRunnerTools):
-    """StudioRunnerTools for Super Agent, with start_background_run and check_background_run.
+    """StudioRunnerTools for Super Agent, with start_background_run, check_background_run and stop_background_run.
 
     With sandbox_changes on, read_sandbox_changes is added: only an AgentOS with a sandbox has a
     checkout to read.
@@ -642,6 +646,8 @@ class BackgroundRunTools(StudioRunnerTools):
         self.register(self.astart_background_run, name="start_background_run")
         self.register(self.check_background_run)
         self.register(self.acheck_background_run, name="check_background_run")
+        self.register(self.stop_background_run)
+        self.register(self.astop_background_run, name="stop_background_run")
         if sandbox_changes:
             self.register(self.read_sandbox_changes)
             self.register(self.aread_sandbox_changes, name="read_sandbox_changes")
@@ -664,18 +670,20 @@ class BackgroundRunTools(StudioRunnerTools):
         fallback = getattr(agent_os, "db", None)
         return list(stores) if stores else ([fallback] if fallback is not None else [])
 
-    def _person(self, run_context: Any, app: Any) -> Tuple[Any, Optional[str]]:
+    def _person(
+        self, run_context: Any, app: Any, operation: str = "start background runs"
+    ) -> Tuple[Any, Optional[str]]:
         """The chatting person's authority and identity. Raises PermissionError for every other caller."""
         from agno.os.auth import _authorization_enforced
         from agno.os.manager.company_tasks import _user_isolation
         from agno.tools.company import _authority, _identity, _require_human_creation
 
-        _require_human_creation(run_context, "start background runs")
+        _require_human_creation(run_context, operation)
         authority, user_id = _authority(run_context), _identity(run_context)
         agent_os = self._agent_os()
         enforced = bool(getattr(agent_os, "authorization", None)) or _authorization_enforced(app)
         if (authority is None and enforced) or (_user_isolation(agent_os) and not user_id):
-            raise PermissionError("A signed-in person is required to start background runs")
+            raise PermissionError(f"A signed-in person is required to {operation}")
         return authority, user_id
 
     def _resolve(self, component_type: str, component_id: str, actor: Optional[str]) -> Any:
@@ -1106,6 +1114,9 @@ class BackgroundRunTools(StudioRunnerTools):
             payload = json.loads(self._run_payload(f"{kind}_id", component_id, run_output))
             payload["status"] = status
         payload["meaning"] = RUN_STATUS_MEANING.get(status, status.lower())
+        if status == "CANCELLED" and entry.get("stopped"):
+            # The person asked for this here. It is not a failure.
+            payload["meaning"] = "stopped on the person's request"
         content = payload.get("content")
         if isinstance(content, str):
             payload["content"], note = result_part(content, offset)
@@ -1196,6 +1207,118 @@ class BackgroundRunTools(StudioRunnerTools):
         except Exception as exc:
             logger.exception("Failed to read a background run")
             return json.dumps({"error": f"Cannot read the run: {str(exc) or type(exc).__name__}"})
+
+    # ------------------------------------------------------------------
+    # Stop
+    # ------------------------------------------------------------------
+
+    @requires_permission()
+    def stop_background_run(self, run_id: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Stop a run this conversation started in the background.
+
+        Args:
+            run_id (str): The run id from the start_background_run receipt.
+        """
+        return json.dumps({"error": "Stopping a background run needs an asynchronous run."})
+
+    @requires_permission()
+    async def astop_background_run(self, run_id: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Stop a run this conversation started in the background. It does not pause: the person's
+        request is the decision.
+
+        Call it when the person asks to stop or cancel a background run, also one you started by
+        mistake. The run ends at its next step, cancelled, and that is the person's doing, not a
+        failure: say it was stopped. A run that has already ended is left as it is. For a Company
+        Task use cancel_company_task instead.
+
+        Args:
+            run_id (str): The run id from the start_background_run receipt.
+
+        Returns:
+            str: JSON object with 'stopped', the component id, 'run_id', 'status' and a 'note', or an
+                'error' saying why it was not stopped.
+        """
+        from agno.os.utils import enter_run_route
+
+        run_context = _agno_run_context
+        entry = run_entry(run_context, run_id)
+        if entry is None:
+            return json.dumps(
+                {"error": f"Run {run_id} was not started from this conversation. Only runs started here are stopped."}
+            )
+        app = self._app()
+        if app is None:
+            return json.dumps({"error": "Stopping a background run needs a running AgentOS."})
+        kind, component_id = entry.get("component_type"), entry.get("component_id")
+        try:
+            authority, _ = self._person(run_context, app, "stop background runs")
+            if authority is not None:
+                await authority.arequire(f"{kind}s", "run", component_id)
+            row = stored_run(entry, await self._aget_run(entry), run_context)
+            if row is None or row is _UNREAD:
+                return json.dumps({"error": f"Run {run_id} is not a run you started in this conversation."})
+            status = run_state(entry, row)
+            payload: Dict[str, Any] = {f"{kind}_id": component_id, "run_id": run_id}
+            if status in _RUN_ENDED:
+                read_run(run_context, entry, status)
+                words = RUN_STATUS_MEANING.get(status, status.lower())
+                return json.dumps(
+                    {**payload, "stopped": False, "status": status, "note": f"It had already ended: {words}."}
+                )
+            response = await enter_run_route(
+                app,
+                authority,
+                "POST",
+                f"/{kind}s/{quote(str(component_id), safe='')}/runs/{quote(run_id, safe='')}/cancel",
+                # The run's own session and its owner, as the start recorded them.
+                owner=row.get("user_id"),
+                session_id=row.get("session_id"),
+            )
+            if response.status_code >= 300:
+                try:
+                    detail = response.json().get("detail")
+                except ValueError:
+                    detail = None
+                return json.dumps({"error": f"Not stopped: {detail or 'the run refused to stop'}"})
+            # This conversation asked for the end, so it is not reported back to it as finished work.
+            entry["stopped"] = True
+            waited = 0.0
+            while waited < _STOP_WAIT_SECONDS:
+                row = stored_run(entry, await self._aget_run(entry), run_context)
+                status = run_state(entry, row) if isinstance(row, dict) else status
+                if status in _RUN_ENDED:
+                    break
+                await asyncio.sleep(_STOP_POLL_SECONDS)
+                waited += _STOP_POLL_SECONDS
+            if status in _RUN_ENDED:
+                read_run(run_context, entry, status)
+            if status == "PAUSED":
+                # A paused run executes nothing, so it meets no next step at which to stop. The durable
+                # queue ends it with its ticket. Without the queue it stays paused, and that is said.
+                entry.pop("stopped", None)
+                return json.dumps(
+                    {
+                        **payload,
+                        "stopped": False,
+                        "status": status,
+                        "note": "Not stopped: it is paused for a person and stays paused. It ends when the "
+                        "person answers or declines what it asks.",
+                    }
+                )
+            if status == "CANCELLED":
+                note = "Stopped on the person's request."
+            elif status in _RUN_ENDED:
+                note = f"It ended before the stop reached it: {RUN_STATUS_MEANING.get(status, status.lower())}."
+            else:
+                note = "Told to stop. It ends at its next step: its state is read with check_background_run."
+            return json.dumps(
+                {**payload, "stopped": status not in ("COMPLETED", "ERROR"), "status": status, "note": note}
+            )
+        except PermissionError as exc:
+            return json.dumps({"error": f"Not stopped: {exc}"})
+        except Exception as exc:
+            logger.exception("Failed to stop a background run")
+            return json.dumps({"error": f"Not stopped: {str(exc) or type(exc).__name__}"})
 
     # ------------------------------------------------------------------
     # Sandbox changes
