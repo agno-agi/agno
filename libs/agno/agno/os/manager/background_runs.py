@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from threading import Lock
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 from weakref import ReferenceType, ref
@@ -63,6 +64,8 @@ _FILES_LISTED = 50
 _NEWEST_RUNS: Dict[str, Any] = {"limit": 30, "sort_by": "run_index", "sort_order": "desc", "deserialize": False}
 # The longest one git command may take on a restored checkout.
 _GIT_SECONDS = 60
+# The most repositories of one saved sandbox that are compared.
+_REPOSITORIES_READ = 10
 _CHANGE = {"A": "added", "M": "modified", "D": "deleted", "T": "type changed"}
 
 
@@ -95,31 +98,292 @@ def _saved_checkout(
     return None, runs, []
 
 
-def _checkout_changes(archive: Path, commit: str, path: Optional[str] = None, offset: int = 0) -> Dict[str, Any]:
-    """What a saved sandbox checkout changed since a commit: every changed file, and the diff from offset on.
+def _git_layout(checkout: Path, workspace: Path) -> Optional[Tuple[Path, Path]]:
+    """The git directory and the shared git directory of a clone or a worktree in a restored workspace.
+
+    A clone holds both in its .git folder. A worktree's .git is a file naming its own directory inside
+    the clone it belongs to, which holds the objects and the branches. Both must lie in the workspace,
+    and nothing outside it is opened to find out.
+    """
+    dot = checkout / ".git"
+    if dot.is_symlink():
+        return None
+    if dot.is_dir():
+        return dot, dot
+    root = workspace.resolve()
+    try:
+        with dot.open(errors="replace") as stream:
+            text = stream.read(4096).strip()
+        if not text.startswith("gitdir:"):
+            return None
+        named = text[len("gitdir:") :].strip()
+        # The file names a path inside the sandbox, where the workspace is /workspace.
+        gitdir = (
+            workspace / named[len("/workspace/") :] if named.startswith("/workspace/") else checkout / named
+        ).resolve()
+        if not gitdir.is_relative_to(root) or not gitdir.is_dir():
+            return None
+        with (gitdir / "commondir").open(errors="replace") as stream:
+            shared = (gitdir / stream.read(4096).strip()).resolve()
+    except (OSError, ValueError):
+        return None
+    return (gitdir, shared) if shared.is_relative_to(root) and shared.is_dir() else None
+
+
+# The most of one of git's logs that is read, the most logs of one clone, and the most commits of a history
+# that are looked through.
+_LOG_BYTES = 4 * 1024 * 1024
+_LOGS_READ = 200
+_HISTORY_READ = 5000
+# The tree git knows as empty, in every repository.
+_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+# What git names an action in its log when it makes a commit in this clone, and does not take one from
+# somewhere else. A rebase and a pull name each step in brackets at the end of the action.
+_COMMIT_ACTIONS = ("commit", "cherry-pick", "revert", "am")
+_COMMIT_STEPS = ("(pick)", "(continue)", "(squash)", "(fixup)", "(reword)", "(edit)", "(merge)", "(amend)")
+
+
+def _makes_a_commit(action: str, detail: str) -> bool:
+    """Whether a log record is of a commit made here. Only git's own action name is read, never a branch
+    name or a commit message, which follow it."""
+    words = action.split()
+    if not words:
+        return False
+    # A fast-forward moves the branch to a commit made elsewhere, as cherry-pick --ff does.
+    if detail.lower().startswith("fast-forward"):
+        return False
+    if words[0] in _COMMIT_ACTIONS:
+        return True
+    if words[0] in ("rebase", "pull") and words[-1] in _COMMIT_STEPS:
+        return True
+    return words[0] in ("merge", "pull") and detail.startswith("Merge made by")
+
+
+def _log_records(log: Path, inside: Path) -> List[Tuple[str, str, str, str]]:
+    """Each record of one of git's logs, oldest first: the commit before, the commit after, git's name for
+    the action and what it says after it."""
+    records: List[Tuple[str, str, str, str]] = []
+    try:
+        if not log.resolve().is_relative_to(inside.resolve()):
+            return records
+        with log.open(errors="replace") as stream:
+            lines = stream.read(_LOG_BYTES).splitlines()
+    except OSError:
+        return records
+    for line in lines:
+        moved, _, message = line.partition("\t")
+        fields = moved.split()
+        if len(fields) < 2 or not _is_commit_id(fields[1]):
+            continue
+        records.append((fields[0], fields[1], *_action(message)))
+    return records
+
+
+def _action(message: str) -> Tuple[str, str]:
+    """git's name for the action of a log record, and what it says after it.
+
+    The two are divided by the first colon that a space follows. A pull that names a URL has a colon in
+    the action itself, as in ``pull https://github.com/owner/name main: Fast-forward``.
+    """
+    action, divided, detail = message.partition(": ")
+    return (action.strip(), detail.strip()) if divided else (message.strip().rstrip(":"), "")
+
+
+def _is_commit_id(text: str) -> bool:
+    return len(text) == 40 and all(c in "0123456789abcdef" for c in text)
+
+
+def _head_commit(gitdir: Path, shared: Path) -> Optional[str]:
+    """The commit a saved clone is at, read from its files; None for a repository with no commit yet."""
+    try:
+        head = (gitdir / "HEAD").read_text(errors="replace").strip()
+    except OSError:
+        return None
+    if _is_commit_id(head):
+        return head
+    if not head.startswith("ref: refs/"):
+        return None
+    name = head[len("ref: ") :]
+    try:
+        loose = shared / name
+        if loose.resolve().is_relative_to(shared.resolve()) and loose.is_file():
+            with loose.open(errors="replace") as stream:
+                found = stream.read(64).strip()
+            if _is_commit_id(found):
+                return found
+        with (shared / "packed-refs").open(errors="replace") as stream:
+            for line in stream.read(_LOG_BYTES).splitlines():
+                commit, _, packed = line.partition(" ")
+                if packed == name and _is_commit_id(commit):
+                    return commit
+    except OSError:
+        pass
+    return None
+
+
+@dataclass
+class _History:
+    """What git's own logs say of a saved clone."""
+
+    # The branch it is on, and the commit it is at.
+    branch: Optional[str] = None
+    head: Optional[str] = None
+    # The commit git clone left the clone at, or None when it was not cloned here.
+    cloned_at: Optional[str] = None
+    # The commits the agent made in it.
+    made_here: Set[str] = field(default_factory=set)
+    # Each commit made by amending another, with the commit as it was before.
+    amended: Dict[str, str] = field(default_factory=dict)
+    # Each finished rebase of the branch it is on: where the branch was before, and what it was moved onto.
+    rebases: List[Tuple[str, str]] = field(default_factory=list)
+
+    def before_amends(self, commit: str) -> str:
+        """The commit as it was before the agent amended it, however many times."""
+        seen = {commit}
+        while commit in self.amended and self.amended[commit] not in seen:
+            commit = self.amended[commit]
+            seen.add(commit)
+        return commit
+
+
+def _own_work_below(parents: Dict[str, List[str]], made: Any) -> Dict[str, bool]:
+    """For each commit read, whether one of the agent's commits is among its ancestors. A parent outside
+    what was read counts as none."""
+    below: Dict[str, bool] = {}
+    for start in parents:
+        stack = [start]
+        while stack:
+            commit = stack[-1]
+            if commit in below:
+                stack.pop()
+                continue
+            pending = [p for p in parents.get(commit, []) if p in parents and p not in below]
+            if pending:
+                stack.extend(pending)
+                continue
+            stack.pop()
+            below[commit] = any(made(p) or below.get(p, False) for p in parents.get(commit, []))
+    return below
+
+
+def _started_from(gitdir: Path, shared: Path) -> _History:
+    """The branch a saved clone is on, the commit it is at, and what the agent did in it.
+
+    git keeps a log of every commit a branch and a clone moved to, with how: cloned, checked out, pulled,
+    or committed here. The commits made here are read from those logs: of this clone, of every branch
+    and of every worktree it has, so a commit made in a worktree that is since removed is still known by
+    its branch. What the agent changed is compared with the nearest commit in its history that is not
+    one of them: after a rebase or a merge that is the upstream commit the work now sits on, and on a
+    pull request's branch it is the pull request's own last commit.
+    """
+    found = _History()
+    try:
+        head = (gitdir / "HEAD").read_text(errors="replace").strip()
+    except OSError:
+        return found
+    found.branch = head[len("ref: refs/heads/") :] if head.startswith("ref: refs/heads/") else None
+    found.head = _head_commit(gitdir, shared)
+    own = _log_records(gitdir / "logs" / "HEAD", gitdir)
+    found.cloned_at = next((after for _, after, action, _ in own if action.split()[:1] == ["clone"]), None)
+    logs = [own, _log_records(shared / "logs" / "HEAD", shared)]
+    others: List[Path] = []
+    # Each is read when it is there: a clone with no worktree has no folder of them.
+    for listed in (
+        lambda: [path for path in sorted((shared / "logs" / "refs" / "heads").rglob("*")) if path.is_file()],
+        lambda: [path / "logs" / "HEAD" for path in sorted((shared / "worktrees").iterdir())],
+    ):
+        try:
+            others += listed()
+        except OSError:
+            continue
+    logs.extend(_log_records(path, shared) for path in others[:_LOGS_READ])
+    for log in logs:
+        for before, after, action, detail in log:
+            if _makes_a_commit(action, detail):
+                found.made_here.add(after)
+                if action == "commit (amend)" and _is_commit_id(before):
+                    found.amended[after] = before
+    # A rebase starts by moving to the commit it rebases onto, and ends by naming the branch it returns to.
+    started: Optional[Tuple[str, str]] = None
+    for before, after, action, detail in own:
+        words = action.split()
+        if not words or words[0] not in ("rebase", "pull"):
+            continue
+        if words[-1] == "(start)" and _is_commit_id(before):
+            started = (before, after)
+        elif words[-1] == "(abort)":
+            started = None
+        elif words[-1] == "(finish)" and started is not None:
+            if found.branch is None or detail.endswith("refs/heads/" + found.branch):
+                found.rebases.append(started)
+            started = None
+    return found
+
+
+def _saved_repositories(workspace: Path) -> List[Path]:
+    """The clones and worktrees in a restored workspace: the workspace itself when the agent cloned into
+    the folder it started in, its own folders and the folders inside them."""
+    found: List[Path] = [workspace] if (workspace / ".git").exists() else []
+    try:
+        first = sorted(item for item in workspace.iterdir() if item.is_dir() and not item.is_symlink())
+    except OSError:
+        return found
+    for folder in first:
+        if (folder / ".git").exists():
+            found.append(folder)
+            continue
+        try:
+            found.extend(
+                item
+                for item in sorted(folder.iterdir())
+                if item.is_dir() and not item.is_symlink() and (item / ".git").exists()
+            )
+        except OSError:
+            continue
+    return found[:_REPOSITORIES_READ]
+
+
+def _same_repository(wanted: str, entry: Dict[str, Any]) -> bool:
+    """Whether a name the caller gave is this repository: its folder, its URL or its owner/name."""
+    given = wanted.strip().rstrip("/").removesuffix(".git").casefold()
+    url = str(entry.get("repository") or "").rstrip("/").removesuffix(".git").casefold()
+    names = {str(entry["path"]).casefold(), str(entry["path"]).split("/")[-1].casefold(), url}
+    if url:
+        names.add("/".join(url.split("/")[-2:]))
+        names.add(url.split("/")[-1])
+    return given in names
+
+
+def _workspace_changes(
+    archive: Path,
+    recorded: Optional[Dict[str, Any]] = None,
+    repository: Optional[str] = None,
+    path: Optional[str] = None,
+    offset: int = 0,
+) -> Dict[str, Any]:
+    """What a saved sandbox changed in each of its repositories, and the diff of one of them.
 
     The archive is restored into a temporary directory on this host and compared there with git, which
-    must be installed. Everything the agent did since the commit counts, committed or not; new files its
-    .gitignore excludes do not. git tracks what it tracked in the sandbox: a file the agent removed from
-    git is deleted although it is still on disk. git runs on a new repository directory that borrows only
-    the objects and the index of the saved checkout, so no configuration, hook, filter or diff driver
-    written inside the sandbox is read or run. Nothing is written outside the temporary directory, which
-    is removed.
+    must be installed. Each repository is compared with the nearest commit in its history that the
+    agent did not make itself, so everything the agent did counts, committed or not; new files its .gitignore
+    excludes do not. ``recorded`` is the URL, branch and commit a session that began with one pinned
+    checkout at workspace/repository started from, used for that checkout. git runs on a new repository directory that borrows only the objects
+    and the index of the saved clone, so no configuration, hook, filter or diff driver written inside
+    the sandbox is read or run. Nothing is written outside the temporary directory, which is removed.
+
+    The diff is of the repository named, else of the only one, else of the only one that changed. With
+    several changed and none named, ``selected`` is None and the caller is given the list.
     """
     if shutil.which("git") is None:
-        raise _Unreadable("Reading a sandbox checkout needs git on the AgentOS host, and it is not installed.")
+        raise _Unreadable("Reading a sandbox's changes needs git on the AgentOS host, and it is not installed.")
     from agno.sandbox.checkpoint import CheckpointArchive
+    from agno.sandbox.repository import without_credentials
 
     with tempfile.TemporaryDirectory(prefix="agno-sandbox-changes-") as scratch:
         root = Path(scratch)
         CheckpointArchive().restore(archive, root / "restored")
-        checkout = root / "restored" / "workspace" / "repository"
-        objects = checkout / ".git" / "objects"
-        if not objects.is_dir():
-            raise _Unreadable("The saved sandbox holds no repository checkout.")
-        # The saved object store must not lead git to objects anywhere else on this host.
-        (objects / "info" / "alternates").unlink(missing_ok=True)
-        gitdir = root / "git"
+        workspace = root / "restored" / "workspace"
+        legacy = (root / "restored" / "native" / "repository.json").is_file()
         env = {
             "PATH": os.environ.get("PATH", os.defpath),
             "HOME": scratch,
@@ -140,53 +404,184 @@ def _checkout_changes(archive: Path, commit: str, path: Optional[str] = None, of
                             command, cwd=scratch, env=env, stdout=sink, stderr=subprocess.PIPE, timeout=_GIT_SECONDS
                         )
             except subprocess.TimeoutExpired:
-                raise _Unreadable(f"Comparing the saved checkout took over {_GIT_SECONDS} seconds and was stopped.")
+                raise _Unreadable(f"Comparing the saved files took over {_GIT_SECONDS} seconds and was stopped.")
             if done.returncode:
                 detail = done.stderr.decode("utf-8", errors="replace").strip()[:300]
-                raise _Unreadable(f"git could not compare the saved checkout: {detail or 'no reason given'}")
+                raise _Unreadable(f"git could not compare the saved files: {detail or 'no reason given'}")
             return (done.stdout or b"").decode("utf-8", errors="replace") if output is None else ""
 
-        def git(*args: str, output: Optional[Path] = None) -> str:
-            prefix = ["git", "--git-dir", str(gitdir), "--work-tree", str(checkout), "--literal-pathspecs"]
-            return run([*prefix, *args], output)
-
-        run(["git", "init", "--quiet", "--bare", "--template=", str(gitdir)])
-        (gitdir / "objects" / "info").mkdir(parents=True, exist_ok=True)
-        (gitdir / "objects" / "info" / "alternates").write_text(str(objects) + "\n")
-        # Attachments are staged under the checkout's .agno/, which the sandbox keeps out of git too.
-        (gitdir / "info").mkdir(exist_ok=True)
-        (gitdir / "info" / "exclude").write_text("/.agno/\n")
-        try:
-            git("cat-file", "-e", commit + "^{commit}")
-        except _Unreadable:
-            raise _Unreadable(
-                f"The saved checkout does not hold commit {commit[:12]}, the one its sandbox started from, "
-                "so there is nothing to compare it with."
-            )
-        # The new repository's index starts as a copy of the saved checkout's, so git tracks here what it
-        # tracked in the sandbox. A tracked file that .gitignore also matches, or a submodule the sandbox
-        # never fetched, is not taken for a deleted one; a file the agent removed from git is deleted
-        # although it is still on disk; a file it added past .gitignore is added. The index then takes the
-        # checkout as it is; the saved checkout is not written.
-        index = checkout / ".git" / "index"
-        if index.is_file() and not index.is_symlink():
-            shutil.copyfile(index, gitdir / "index")
-        else:
-            git("read-tree", commit)
-        git("add", "--all")
         compare = ["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"]
-        files: Dict[str, Dict[str, Any]] = {}
-        for line in git(*compare, "--raw", "--numstat", commit).splitlines():
-            if line.startswith(":"):
-                meta, _, name = line.partition("\t")
-                files[name] = {"path": name, "change": _CHANGE.get(meta.split()[-1][:1], "changed")}
-            elif line.count("\t") >= 2:
-                added, removed, name = line.split("\t", 2)
-                entry = files.setdefault(name, {"path": name, "change": "changed"})
-                if added.isdigit() and removed.isdigit():
-                    entry.update(lines_added=int(added), lines_removed=int(removed))
+        entries: List[Dict[str, Any]] = []
+        commands: Dict[str, Any] = {}
+        for number, checkout in enumerate(_saved_repositories(workspace)):
+            layout = _git_layout(checkout, workspace)
+            if layout is None or not (layout[1] / "objects").is_dir():
+                continue
+            gitdir, shared = layout
+            objects = shared / "objects"
+            name = checkout.relative_to(workspace).as_posix()
+            entry: Dict[str, Any] = {"path": name}
+            try:
+                url = run(["git", "config", "--file", str(shared / "config"), "--get", "remote.origin.url"]).strip()
+            except _Unreadable:
+                url = ""
+            if url:
+                entry["repository"] = without_credentials(url)
+            history = _started_from(gitdir, shared)
+            if history.branch:
+                entry["branch"] = history.branch
+            pinned: Optional[str] = None
+            # Only a session that began with one pinned checkout wrote native/repository.json. A new
+            # session records its first ready repository too, which must not pin a folder of this name.
+            if name == "repository" and recorded is not None and legacy:
+                pinned = recorded["commit"]
+                entry.setdefault("repository", recorded.get("url"))
+                entry.setdefault("branch", recorded.get("branch"))
+            # The saved object store must not lead git to objects anywhere else on this host.
+            (objects / "info" / "alternates").unlink(missing_ok=True)
+            compared = root / f"git-{number}"
+
+            def git(*args: str, output: Optional[Path] = None, _dir: Path = compared, _tree: Path = checkout) -> str:
+                prefix = ["git", "--git-dir", str(_dir), "--work-tree", str(_tree), "--literal-pathspecs"]
+                return run([*prefix, *args], output)
+
+            try:
+                run(["git", "init", "--quiet", "--bare", "--template=", str(compared)])
+                (compared / "objects" / "info").mkdir(parents=True, exist_ok=True)
+                (compared / "objects" / "info" / "alternates").write_text(str(objects) + "\n")
+                # Attachments are staged under the clone's .agno/, which the sandbox keeps out of git too.
+                (compared / "info").mkdir(exist_ok=True)
+                (compared / "info" / "exclude").write_text("/.agno/\n")
+                # A clone of one commit says in this file where its history stops; without it git looks for
+                # the commits before.
+                shallow = shared / "shallow"
+                if shallow.is_file() and not shallow.is_symlink():
+                    with shallow.open(errors="replace") as stream:
+                        ends = set(stream.read(_LOG_BYTES).split())
+                    # A commit amended from one of these stops in the same place.
+                    grown = True
+                    while grown:
+                        more = {new for new, old in history.amended.items() if old in ends} - ends
+                        grown = bool(more)
+                        ends |= more
+                    (compared / "shallow").write_text("".join(f"{end}\n" for end in sorted(ends) if _is_commit_id(end)))
+                commit: Optional[str] = pinned
+                if pinned is not None:
+                    try:
+                        git("cat-file", "-e", pinned + "^{commit}")
+                    except _Unreadable:
+                        raise _Unreadable(
+                            f"The saved files do not hold commit {pinned[:12]}, the one this clone started from."
+                        )
+                elif history.head is None and history.cloned_at is not None:
+                    # A branch with no commit yet, such as an orphan branch: its files came with the clone, so
+                    # it is compared with the commit the clone started at.
+                    try:
+                        git("cat-file", "-e", history.cloned_at + "^{commit}")
+                        commit = history.cloned_at
+                    except _Unreadable:
+                        pass
+                elif history.head is not None:
+                    # The nearest commit in the history of where the clone is now that the agent did not make,
+                    # and that has none of the agent's commits below it: a commit pulled on top of the agent's
+                    # work must not hide it. A commit the agent amended is compared with that commit as it was
+                    # before. A history git cannot read leaves the repository not compared, with git's reason.
+                    walked = [
+                        entry_line.split()
+                        for entry_line in git(
+                            "rev-list", "--parents", f"--max-count={_HISTORY_READ}", history.head
+                        ).splitlines()
+                    ]
+                    parents = {listed[0]: listed[1:] for listed in walked if listed}
+                    # An amend the agent made is its work here, even of a commit it did not make; the base
+                    # below stays that commit as it was before.
+                    own_below = _own_work_below(
+                        parents, lambda c: c in history.made_here or history.before_amends(c) in history.made_here
+                    )
+                    for listed in walked:
+                        candidate = listed[0]
+                        original = history.before_amends(candidate)
+                        if original not in history.made_here and not own_below[candidate]:
+                            try:
+                                git("cat-file", "-e", original + "^{commit}")
+                            except _Unreadable:
+                                continue
+                            commit = original
+                            break
+                    # A rebase of commits the agent did not make leaves no commit to compare them with.
+                    for tip, onto in history.rebases:
+                        try:
+                            replayed = git("rev-list", f"--max-count={_HISTORY_READ}", tip, "^" + onto).split()
+                        except _Unreadable:
+                            continue
+                        if any(moved not in history.made_here for moved in replayed):
+                            entry["rebased_others"] = True
+                            break
+                    # A merge can bring in two lines of others' work, and one commit cannot be the base of
+                    # both: any commit since the base that the agent did not make is in the diff too.
+                    if commit is not None and not entry.get("rebased_others"):
+                        try:
+                            since = git("rev-list", f"--max-count={_HISTORY_READ}", history.head, "^" + commit).split()
+                        except _Unreadable:
+                            since = []
+                        # A commit the agent made, also by amending another, is its own work.
+                        if any(
+                            other not in history.made_here and history.before_amends(other) not in history.made_here
+                            for other in since
+                        ):
+                            entry["merged_others"] = True
+                # With every commit made here, or none yet, the agent's work is the whole repository.
+                base = commit or _EMPTY_TREE
+                # The new repository's index starts as a copy of the saved clone's, so git tracks here what it
+                # tracked in the sandbox. A tracked file that .gitignore also matches, or a submodule the sandbox
+                # never fetched, is not taken for a deleted one; a file the agent removed from git is deleted
+                # although it is still on disk; a file it added past .gitignore is added. The index then takes the
+                # clone as it is; the saved clone is not written.
+                index = gitdir / "index"
+                if index.is_file() and not index.is_symlink():
+                    shutil.copyfile(index, compared / "index")
                 else:
-                    entry["binary"] = True
+                    git("read-tree", base)
+                git("add", "--all")
+                files: Dict[str, Dict[str, Any]] = {}
+                for line in git(*compare, "--raw", "--numstat", base).splitlines():
+                    if line.startswith(":"):
+                        meta, _, changed = line.partition("\t")
+                        files[changed] = {"path": changed, "change": _CHANGE.get(meta.split()[-1][:1], "changed")}
+                    elif line.count("\t") >= 2:
+                        added, removed, changed = line.split("\t", 2)
+                        item = files.setdefault(changed, {"path": changed, "change": "changed"})
+                        if added.isdigit() and removed.isdigit():
+                            item.update(lines_added=int(added), lines_removed=int(removed))
+                        else:
+                            item["binary"] = True
+                entry.update(base_commit=commit, changed=len(files))
+                commands[name] = (git, base, list(files.values()))
+            except _Unreadable as error:
+                entry["error"] = str(error)
+            entries.append(entry)
+        if not entries:
+            raise _Unreadable("The saved sandbox holds no git repository: the agent cloned none, or removed it.")
+        selected: Optional[Dict[str, Any]] = None
+        if repository:
+            selected = next((entry for entry in entries if _same_repository(repository, entry)), None)
+            if selected is None:
+                names = ", ".join(entry["path"] for entry in entries)
+                raise _Unreadable(f"The saved sandbox holds no repository named {repository}. It holds: {names}.")
+        elif len(entries) == 1:
+            selected = entries[0]
+        else:
+            changed_entries = [entry for entry in entries if entry.get("changed")]
+            if len(changed_entries) == 1:
+                selected = changed_entries[0]
+            elif not changed_entries:
+                selected = next((entry for entry in entries if "error" not in entry), entries[0])
+        result: Dict[str, Any] = {"repositories": entries, "selected": selected}
+        if selected is None:
+            return result
+        if selected["path"] not in commands:
+            raise _Unreadable(f"{selected['path']}: {selected['error']}")
+        git, commit, changed_files = commands[selected["path"]]
         patch = root / "patch"
         git(*compare, commit, *(["--", path] if path else []), output=patch)
         with patch.open(encoding="utf-8", errors="replace") as stream:
@@ -196,7 +591,8 @@ def _checkout_changes(archive: Path, commit: str, path: Optional[str] = None, of
                 start += len(chunk)
             diff = stream.read(DIFF_LENGTH)
             length = start + len(diff) + sum(len(chunk) for chunk in iter(lambda: stream.read(1 << 20), ""))
-        return {"files": list(files.values()), "diff": diff, "diff_offset": start, "diff_length": length}
+        result.update(files=changed_files, diff=diff, diff_offset=start, diff_length=length)
+        return result
 
 
 def _requested_from(run_context: Any, team: Any) -> Dict[str, str]:
@@ -840,21 +1236,19 @@ class BackgroundRunTools(StudioRunnerTools):
 
     @staticmethod
     def _sandboxed(agent: Any) -> str:
-        """The agent's name. Raises when it has no sandbox checkout of a repository."""
+        """The agent's name. Raises when it does not work in a sandbox."""
         from agno.company.sandbox import _is_sandboxed
 
         name = getattr(agent, "name", None) or getattr(agent, "id", None) or "The agent"
         if not _is_sandboxed(agent):
             raise _Unreadable(f"{name} does not work in a sandbox, so it has no checkout of its own to read.")
-        if getattr(agent, "repository", None) is None:
-            raise _Unreadable(f"{name}'s sandbox has no repository, so there is no checkout to compare.")
         return name
 
     @staticmethod
     def _saved_run(
         rows: Any, agent: Any, user_id: Optional[str], where: str
-    ) -> Tuple[Dict[str, Any], str, List[Any], List[Any]]:
-        """The run whose saved checkout is read, the commit it is compared with, and the runs after and before it."""
+    ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], List[Any], List[Any]]:
+        """The run whose saved checkout is read, the pin its sandbox recorded, and the runs after and before it."""
         name = getattr(agent, "name", None) or agent.get_id()
         found = rows[0] if isinstance(rows, tuple) else rows
         # A conversation reads its own person's runs only.
@@ -864,6 +1258,11 @@ class BackgroundRunTools(StudioRunnerTools):
         row, later, earlier = _saved_checkout(mine, agent.get_id())
         if row is None and later:
             status = str(later[0].get("status") or "unknown").lower()
+            unsaved = ((_run_data(later[0]).get("metadata") or {}).get("sandbox") or {}).get("unsaved")
+            if status == "completed" and isinstance(unsaved, str):
+                # The run finished and its files were over a limit, so there is nothing saved to compare.
+                why = unsaved.split(" The next message", 1)[0]
+                raise _Unreadable(f"{name}'s latest run {where} completed, but its changes cannot be read. {why}")
             raise _Unreadable(
                 f"{name} has no completed run {where}: its latest run is {status}. A sandbox saves its "
                 "checkout only when a run completes, so there are no changes to read yet."
@@ -874,11 +1273,8 @@ class BackgroundRunTools(StudioRunnerTools):
         commit = repository.get("commit")
         # The commit is passed to git, and the run recorded it from inside the sandbox.
         if not isinstance(commit, str) or len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
-            raise _Unreadable(
-                f"Run {row.get('run_id')} recorded no commit its sandbox started from, so there is nothing "
-                "to compare its checkout with."
-            )
-        return row, commit, later, earlier
+            return row, None, later, earlier
+        return row, repository, later, earlier
 
     @staticmethod
     def _changes(
@@ -891,25 +1287,17 @@ class BackgroundRunTools(StudioRunnerTools):
         task_id: Any,
     ) -> str:
         """What read_sandbox_changes returns. Everything left out is said in the note, before the diff."""
-        repository = (_run_data(row)["metadata"]["sandbox"]).get("repository") or {}
         run_id = row.get("run_id")
+        entries, selected = changes["repositories"], changes["selected"]
         payload: Dict[str, Any] = {
             **({"task_id": task_id} if task_id else {}),
             "agent_id": agent.get_id(),
             "run_id": run_id,
             "session_id": row.get("session_id"),
-            "repository": repository.get("url"),
-            "branch": repository.get("branch"),
-            "base_commit": repository.get("commit"),
-            "read_from": (
-                "The checkout the sandbox saved when this run completed, compared with base_commit, the commit "
-                "the sandbox started from. Committed and uncommitted changes both count."
-            ),
         }
-        files, diff, length = changes["files"], changes["diff"], changes["diff_length"]
-        # The part of the whole diff this result holds.
-        start = changes["diff_offset"]
-        end = start + len(diff)
+        if len(entries) > 1:
+            # Every repository in the sandbox, with how many files each changed.
+            payload["repositories"] = entries
         notes: List[str] = []
         if later:
             status = str(later[0].get("status") or "unknown").lower()
@@ -917,12 +1305,60 @@ class BackgroundRunTools(StudioRunnerTools):
                 f"A later run ({later[0].get('run_id')}) is {status} and saved no checkout: these are the files "
                 f"as run {run_id} left them."
             )
-        # The sandbox keeps one checkout for the whole session, and base_commit never moves. So after an
-        # earlier run the diff is the session's, and says nothing of which run changed what.
+        if selected is None:
+            names = ", ".join(
+                f"{entry['path']} ({entry['changed']} files)" for entry in entries if entry.get("changed")
+            )
+            notes.append(
+                f"Several repositories changed: {names}. Call again with repository set to one of them to "
+                "read its changed files and diff."
+            )
+            payload["note"] = " ".join(notes)
+            return json.dumps(payload, ensure_ascii=False, default=str)
+        payload.update(
+            repository=selected.get("repository"),
+            path=selected["path"],
+            branch=selected.get("branch"),
+            base_commit=selected.get("base_commit"),
+            read_from=(
+                "The files the sandbox saved when this run completed, compared with base_commit, the nearest "
+                "commit in this repository's history that the agent did not make itself. Committed and "
+                "uncommitted changes both count."
+                if selected.get("base_commit")
+                else "The files the sandbox saved when this run completed. Every commit in this repository "
+                "was made in the sandbox, so all of it is the agent's work. Committed and uncommitted changes "
+                "both count."
+            ),
+        )
+        files, diff, length = changes["files"], changes["diff"], changes["diff_length"]
+        # The part of the whole diff this result holds.
+        start = changes["diff_offset"]
+        end = start + len(diff)
+        # What is said of the other repositories comes from what each of them was found to be.
+        others = [entry for entry in entries if entry is not selected]
+        changed = [entry for entry in others if entry.get("changed")]
+        unread = [entry for entry in others if "error" in entry]
+        if changed:
+            names = ", ".join(f"{entry['path']} ({entry['changed']} files)" for entry in changed)
+            notes.append(
+                f"This is {selected['path']}. Other repositories in the sandbox changed too: {names}. Call again "
+                "with repository set to one of them to read it."
+            )
+        elif others and files and not unread:
+            notes.append(
+                f"Only {selected['path']} changed: the other repositories in the sandbox are as they were cloned."
+            )
+        elif others and not unread:
+            notes.append(f"No repository in the sandbox changed. This is {selected['path']}.")
+        if unread:
+            names = ", ".join(f"{entry['path']} ({entry['error']})" for entry in unread)
+            notes.append(f"Not compared: {names}")
+        # A sandbox is kept for the whole session, and base_commit moves only when the agent changes branch.
+        # So after an earlier run the diff is the session's, and says nothing of which run changed what.
         if not files and earlier:
             notes.append(
-                "No file differs from base_commit: the checkout now matches the commit this session's sandbox "
-                "started from, so anything an earlier run changed has been put back."
+                "No file differs from base_commit, the nearest commit in this repository's history that the "
+                "agent did not make itself."
             )
         elif not files:
             notes.append("No file differs from base_commit: this agent changed nothing in its checkout.")
@@ -930,6 +1366,18 @@ class BackgroundRunTools(StudioRunnerTools):
             notes.append(
                 f"Run {run_id} is not the first run of this session: the diff is everything changed in the "
                 f"session since base_commit, not only what run {run_id} changed."
+            )
+        if files and selected.get("rebased_others"):
+            notes.append(
+                "The agent rebased this branch, and some of the commits on it were not its own. Their changes may "
+                "be in this diff too: it is everything on the branch since base_commit, which can be more than "
+                "the agent wrote."
+            )
+        if files and selected.get("merged_others"):
+            notes.append(
+                "Commits that were not the agent's own came onto this branch with its work, by a merge or a pull. "
+                "Their changes may be in this diff too: it is everything on the branch since base_commit, which "
+                "can be more than the agent wrote."
             )
         if files and path and not length:
             notes.append(f"{path} is not among the changed files.")
@@ -985,15 +1433,17 @@ class BackgroundRunTools(StudioRunnerTools):
         self,
         task_id: Optional[str] = None,
         agent_id: Optional[str] = None,
+        repository: Optional[str] = None,
         path: Optional[str] = None,
         offset: Optional[int] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Read what an agent that works in a sandbox changed in its checkout: the changed files and the diff.
+        """Read what an agent that works in a sandbox changed in its repositories: the changed files and the diff.
 
         Args:
             task_id (Optional[str]): A Company Task a sandboxed agent executed.
             agent_id (Optional[str]): A sandboxed agent this conversation ran (a display name also resolves).
+            repository (Optional[str]): One repository in the sandbox, by folder, owner/name or URL.
             path (Optional[str]): One changed file, to read only its diff.
             offset (Optional[int]): Characters of the diff to skip, to read on from where a cut diff stopped.
         """
@@ -1018,7 +1468,9 @@ class BackgroundRunTools(StudioRunnerTools):
             row, commit, later, earlier = self._saved_run(rows, agent, user_id, "in this conversation")
             run_id = row["run_id"]
             with agent.open_run_checkpoint(run_id) as archive:
-                changes = _checkout_changes(archive, commit, path or None, max(0, int(offset or 0)))
+                changes = _workspace_changes(
+                    archive, commit, repository or None, path or None, max(0, int(offset or 0))
+                )
             return self._changes(agent, row, later, earlier, changes, path or None, None)
         except Exception as exc:
             return self._changes_error(exc, run_id)
@@ -1028,31 +1480,37 @@ class BackgroundRunTools(StudioRunnerTools):
         self,
         task_id: Optional[str] = None,
         agent_id: Optional[str] = None,
+        repository: Optional[str] = None,
         path: Optional[str] = None,
         offset: Optional[int] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Read what an agent that works in a sandbox changed in its checkout: the changed files and the diff.
+        """Read what an agent that works in a sandbox changed in its repositories: the changed files and the diff.
 
-        A sandboxed agent edits its own checkout of the repository, which read_file does not read. Use
-        this to check or quote what it changed. It reads the checkout the sandbox saved when the
-        agent's last completed run ended, compared with the commit the sandbox started from, so it still
-        works after the sandbox is gone, and it shows nothing of a run that failed or is still going.
-        When the agent ran more than once in the session, the diff holds every run's changes, not only
-        the last run's. It only reads. Give exactly one of task_id and agent_id.
+        A sandboxed agent edits its own clones of repositories, which read_file does not read. Use
+        this to check or quote what it changed. It reads the files the sandbox saved when the agent's
+        last completed run ended, and compares each repository with the nearest commit in its history
+        that the agent did not make itself, so it still works after the sandbox is gone, and it shows nothing
+        of a run that failed or is still going. When the agent ran more than once in the session, the
+        diff holds every run's changes on that branch, not only the last run's. It only reads. Give
+        exactly one of task_id and agent_id.
 
         Args:
             task_id (Optional[str]): A Company Task a sandboxed agent executed.
             agent_id (Optional[str]): A sandboxed agent this conversation ran, in the turn or in the
                 background (a display name also resolves).
+            repository (Optional[str]): One repository in the sandbox, by its folder, its owner/name or
+                its URL. Leave it out to read the only repository, or the only one that changed; when
+                several changed, the result lists them and you call again with one.
             path (Optional[str]): One changed file, to read only its diff. Leave it out for every change.
             offset (Optional[int]): Characters of the diff to skip, to read on from where a cut diff
                 stopped: the result of a cut diff names the offset to give. Leave it out to read from the start.
 
         Returns:
-            str: JSON object with 'changed_files' (every changed file), 'diff', the 'run_id' that was
-                read and 'base_commit'; a 'note' when the diff is cut, holds earlier runs' changes or
-                is empty; or an 'error' saying why the changes cannot be read.
+            str: JSON object with the 'repository', its 'branch' and 'base_commit', 'changed_files'
+                (every changed file), 'diff' and the 'run_id' that was read; 'repositories' when the
+                sandbox holds more than one; a 'note' when the diff is cut, holds earlier runs' changes
+                or is empty; or an 'error' saying why the changes cannot be read.
         """
         from agno.tools.company import _authority
 
@@ -1084,7 +1542,7 @@ class BackgroundRunTools(StudioRunnerTools):
             run_id = row["run_id"]
             async with agent.aopen_run_checkpoint(run_id) as archive:
                 changes = await asyncio.to_thread(
-                    _checkout_changes, archive, commit, path or None, max(0, int(offset or 0))
+                    _workspace_changes, archive, commit, repository or None, path or None, max(0, int(offset or 0))
                 )
             return self._changes(agent, row, later, earlier, changes, path or None, task_id or None)
         except Exception as exc:

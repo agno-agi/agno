@@ -91,6 +91,29 @@ def _remembers_people(learning: Any) -> bool:
     return bool(getattr(learning, "user_profile", False) or getattr(learning, "user_memory", False))
 
 
+def _coding_agent_label(coding: Dict[str, Any], access: Optional[str]) -> str:
+    """What the list of components says of a coding agent: where it works, which repositories it has
+    ready, and whether it can change files."""
+    if not coding.get("sandbox"):
+        label = "coding agent on the API host"
+    else:
+        ready = coding.get("repositories") or []
+        if not ready:
+            label = "coding agent in a sandbox, clones any repository"
+        else:
+            listed = ", ".join(
+                "/".join(item["url"].split("/")[-2:]) + (f" ({item['branch']})" if item.get("branch") else "")
+                for item in ready[:5]
+            )
+            more = f" and {len(ready) - 5} more" if len(ready) > 5 else ""
+            label = f"coding agent in a sandbox with {listed}{more} ready, clones any other repository"
+    if access == "read-only":
+        return label.replace("coding agent", "read-only agent", 1)
+    if access == "unknown":
+        return label.replace("coding agent", "agent", 1) + ", write access not set"
+    return label
+
+
 class _ManagerInstructions:
     """Super Agent's instructions for one run: the fixed text, the company details and the components
     the caller can run."""
@@ -130,15 +153,9 @@ class _ManagerInstructions:
             if component_id in seen or component_id in RESERVED_MANAGER_IDS or row.get("status") == "draft":
                 continue
             seen.add(component_id)
-            label = kind
-            if row.get("repository_url"):
-                access = row.get("repository_access")
-                if access == "edit":
-                    label = f"coding agent for {row['repository_url']}"
-                elif access == "read-only":
-                    label = f"read-only agent for {row['repository_url']}"
-                else:
-                    label = f"agent for {row['repository_url']}, write access not set"
+            # Code-defined and published coding agents carry the same fields, so they read the same.
+            coding = row.get("coding_agent")
+            label = _coding_agent_label(coding, row.get("repository_access")) if coding else kind
             rows.append({**row, "kind": kind, "label": label})
         return rows, len(stored) > _CATALOG_LIMIT
 

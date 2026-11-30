@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from agno.agent import Agent
-from agno.company.sandbox import _accept_sandbox, _is_sandboxed
+from agno.company.sandbox import _is_sandboxed
 from agno.company.sources import browse_source, read_source
 from agno.db.schemas.sources import validate_source_fields
 from agno.db.schemas.tasks import task_run_fields, validate_task_fields
@@ -62,10 +62,8 @@ def test_retired_executor_and_derived_capability():
         repository=Repository("https://github.com/a/b"),
     )
     assert _is_sandboxed(agent) is True
-    with pytest.raises(ValueError, match="GITHUB_READ_TOKEN"):
-        _accept_sandbox(
-            agent, [{"id": "s", "type": "git", "reference": agent.repository.url, "credential_ref": "GITHUB_TOKEN"}]
-        )
+    # A sandbox with no repository listed is a sandbox all the same.
+    assert _is_sandboxed(FixtureAgent(sandbox=DockerSandbox("unused", env={"AGNO_SANDBOX_TEST_RUNTIME": "1"}))) is True
 
 
 @pytest.mark.parametrize("field", ["sandboxed", "metadata"])
@@ -82,18 +80,3 @@ def test_task_checkout_and_capability_are_read_only(field):
 )
 def test_git_local_paths_remain_valid(reference):
     validate_source_fields({"type": "git", "reference": reference, "config": {"branch": "main"}})
-
-
-def test_explicit_read_credential_requires_sandbox_environment():
-    agent = FixtureAgent(
-        sandbox=DockerSandbox("unused", env={"AGNO_SANDBOX_TEST_RUNTIME": "1"}),
-        repository=Repository("https://github.com/a/b"),
-    )
-    source = {"id": "s", "type": "git", "reference": agent.repository.url, "credential_ref": "GITHUB_READ_TOKEN"}
-    with pytest.raises(ValueError, match="Sandbox.env"):
-        _accept_sandbox(agent, [source])
-    agent.sandbox.env["GITHUB_READ_TOKEN"] = "test-read-token"
-    assert _accept_sandbox(agent, [source]) == source
-    source["credential_ref"] = None
-    agent.sandbox.env.pop("GITHUB_READ_TOKEN")
-    assert _accept_sandbox(agent, [source]) == source

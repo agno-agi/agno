@@ -265,7 +265,14 @@ class BaseExternalAgent:
     strict_persistence: bool = False
     # Run the whole harness process in a computer from this sandbox each turn, e.g. DockerSandbox(image).
     sandbox: Optional["Sandbox"] = field(default=None, repr=False)
+    # Repositories cloned and ready in every new sandbox of this agent, each at the branch named or, with
+    # none named, at its own default branch. The agent clones anything else the work needs with git; the
+    # list does not limit it. Used only with a sandbox. ``repository`` is deprecated: it is merged in as the
+    # first item of ``repositories``. The first ready repository is the one a run's branch or commit
+    # override applies to, and the folder the agent starts in when it is the only one. A URL listed twice
+    # with different branches is refused.
     repository: Optional["Repository"] = None
+    repositories: Optional[List["Repository"]] = None
 
     _sdk_name: ClassVar[str] = "external"
     # Runtime name the sandbox uses to rebuild this adapter; None means it cannot be sandboxed.
@@ -319,12 +326,19 @@ class BaseExternalAgent:
             validate_native_hitl(self)
             self.store_events = True
         if self.repository is not None:
-            from agno.sandbox.repository import Repository
+            log_warning(
+                f"{type(self).__name__} '{self.id}': repository= is deprecated; use repositories=[Repository(...)]. "
+                "It is merged in as the first item."
+            )
+        if self.repository is not None or self.repositories:
+            from agno.sandbox.repository import ready_repositories
 
-            if not isinstance(self.repository, Repository):
-                raise TypeError("agent.repository must be a Repository")
+            ready_repositories(self.repository, self.repositories)
             if self.sandbox is None:
-                raise ValueError("agent.repository requires sandbox=")
+                log_warning(
+                    f"{type(self).__name__} '{self.id}': repository= and repositories= are used only with "
+                    "sandbox=. Without a sandbox, nothing is cloned."
+                )
         if self.sandbox is not None:
             _sandbox_harness().validate(self)
 

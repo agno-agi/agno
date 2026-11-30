@@ -117,7 +117,6 @@ async def _run_route(
     form: Optional[Dict[str, str]] = None,
     key: Optional[str] = None,
     session_id: Optional[str] = None,
-    checkout: Optional[Dict[str, Any]] = None,
 ) -> Response:
     """Enter the executor route with authorized actor grants and a separate session owner."""
     from agno.os.utils import enter_run_route
@@ -134,7 +133,6 @@ async def _run_route(
             form=form,
             key=key,
             session_id=session_id,
-            state={"metadata": {"repository": {"commit": checkout["commit"]}}} if checkout is not None else None,
         )
         return Response(response.content, status_code=response.status_code, media_type="application/json")
     finally:
@@ -481,7 +479,6 @@ class _TaskStarter:
                     **({"user_id": owner} if owner is not None else {}),
                 },
                 key=f"company:{task_id}:{attempt}",
-                checkout=(value.get("metadata") or {}).get("checkout"),
             )
         finally:
             _task_submission.reset(token)

@@ -118,33 +118,6 @@ def _policy_line(policy: Any) -> str:
     return "; ".join(parts)
 
 
-def _no_sandbox_goal(
-    executor: str, url: str, has: str, goals: List[Dict[str, Any]], unusable: List[Dict[str, Any]], in_project: bool
-) -> str:
-    """Why a sandboxed executor's Task is not recorded, with the Goals it can be filed under."""
-    held = "".join(
-        f" Goal '{row['name']}' ({row['id']}) has one that cannot be used: {row['sandbox_refusal']}."
-        for row in unusable[:10]
-    )
-    if goals:
-        names = ", ".join(f"'{row['name']}' ({row['id']})" for row in goals[:10])
-        then = "Ask the person which Goal it belongs to, then pass that goal_id"
-        if in_project:
-            # Another goal_id with the same Project is refused the same way.
-            then += (
-                " and leave project_id out, or use a Project of that Goal: a Task in a Project takes the Project's Goal"
-            )
-        way = f"Goals that have one: {names}. {then}"
-    elif unusable:
-        way = "No Goal has one that can be used: fix that, then add the Task under that Goal"
-    else:
-        way = f"No Goal has one: add {url} as a git Source to the Goal this work belongs to, then add the Task"
-    return (
-        f"Not done, and nothing was recorded: {executor} works in a sandbox on {url}, so its Task needs a "
-        f"Goal with a git Source for that repository, and {has}.{held} {way}."
-    )
-
-
 def _refusal(authority: Any) -> Optional[str]:
     from agno.company.execution import _automatic_task, _ExecutorAuthorization
     from agno.company.routines import _RoutineAuthorization
@@ -304,8 +277,7 @@ class CompanyTaskTools(Toolkit):
                 Project cannot hold accepted work.
             goal_id: The Goal this Task serves: check list_company_goals. Its executor reads that
                 Goal's Sources, and none with no Goal. Null only when it serves no Goal. In a Project,
-                null takes the Project's Goal and another Goal is refused. For an executor that works
-                in a sandbox, null files the Task under the Goal that has its repository as a git Source.
+                null takes the Project's Goal and another Goal is refused.
             executor_type: agent, team or workflow: the component the person named, or a coding agent
                 for work that changes files in a repository. Null with a null executor_id runs it on
                 Mini Agent, which does the work itself or runs the components the person may run. It
@@ -360,31 +332,10 @@ class CompanyTaskTools(Toolkit):
             # Tasks in one run than a person reads in one request.
             run_id = getattr(_agno_run_context, "run_id", None)
             waits = None
-            goal, filed = _named(goal_id), ""
+            goal = _named(goal_id)
             component = starter.executor(executor)
             if _is_sandboxed(component):
                 waits = f"{kind} {name} runs in a sandbox and can push code"
-                # A sandboxed executor accepts a Task only under a Goal with a git Source for its
-                # repository. A Task that could never be accepted is not recorded; one with no Goal
-                # named is filed under the only Goal that fits.
-                in_default = project is None or is_default_project(project)
-                wanted = goal if in_default else stored["goal_id"]
-                found = await _manager_call(starter.manager, "sandbox_goals", kind, name)
-                goals = [row for row in found if row["sandbox_refusal"] is None]
-                unusable = [row for row in found if row["sandbox_refusal"] is not None]
-                url = component.repository.url
-                if wanted is None and in_default and len(goals) == 1:
-                    goal = goals[0]["id"]
-                    filed = f" It is filed under Goal '{goals[0]['name']}' ({goal}), which has {url} as a git Source."
-                elif wanted not in [row["id"] for row in goals]:
-                    has = "its Project has no Goal" if not in_default else "no Goal was named"
-                    if wanted is not None:
-                        row = await _manager_call(starter.manager, "get", wanted)
-                        if row is None:
-                            return "Not done: Goal not found"
-                        held = wanted in [item["id"] for item in unusable]
-                        has = f"Goal '{row['name']}' " + ("has none it can use" if held else "has none")
-                    return _no_sandbox_goal(f"{kind} {name}", url, has, goals, unusable, not in_default)
             elif not _take_acceptance(run_id):
                 waits = f"this run already added {ACCEPTED_TASKS_PER_RUN} accepted Tasks"
             # Asked only to add it, the Task is held for a person to start: the tick leaves it alone.
@@ -418,7 +369,7 @@ class CompanyTaskTools(Toolkit):
             if waits:
                 then = " Then start it with start_company_task." if start else ""
                 return (
-                    f"Recorded {named} as a proposal, not accepted: {waits}, so the person confirms it.{filed} "
+                    f"Recorded {named} as a proposal, not accepted: {waits}, so the person confirms it. "
                     f"Now call accept_company_task with this Task, updated_at null, executor {kind} {name}, "
                     f"which pauses for their confirmation; pass every waiting Task that takes this executor "
                     f"in one call.{then}"
@@ -1022,10 +973,6 @@ class CompanyTaskTools(Toolkit):
         the repository for work that changes its files. If none is available, leave the Task in Backlog
         and tell the person. For other work pass agent and miniagent. Tasks that take different
         executors need one call each. Accepting does not start a Task; use start_company_task when asked.
-        An executor that works in a sandbox accepts a Task only under a Goal with its repository as a git
-        Source. Before calling this for one, check the Task's Goal. A Task with no Goal can be filed under
-        one that fits with move_company_task, once the person agrees. A Task keeps its Goal: when its Goal
-        lacks that Source, tell the person to add it there.
 
         Args:
             tasks: The Tasks to accept, each as {"title": the stored title, "task_id": the id,
@@ -1037,7 +984,6 @@ class CompanyTaskTools(Toolkit):
         from dataclasses import replace
 
         from agno.company.routines import _manager_call
-        from agno.company.sandbox import _is_sandboxed
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
         from agno.registry._reserved import MINI_AGENT_ID
         from agno.run.authorization import authorization_scope
@@ -1090,51 +1036,8 @@ class CompanyTaskTools(Toolkit):
             await caller.require_accept(starter.endpoint({"executor_type": kind, "executor_id": name}))
             saved = replace(authority, enforce_tools=False) if authority is not None else None
             lines, accepted = [], False
-            component = starter.executor({"executor_type": kind, "executor_id": name})
-            usable: Optional[List[Dict[str, Any]]] = None
-            held: Dict[str, str] = {}
-            found: List[Dict[str, Any]] = []
-            if _is_sandboxed(component):
-                found = await _manager_call(starter.manager, "sandbox_goals", kind, name) or []
-                usable = [row for row in found if row["sandbox_refusal"] is None]
-                held = {row["id"]: row["sandbox_refusal"] for row in found if row["sandbox_refusal"] is not None}
             for value in values:
                 title = value.get("title") or value["id"]
-                if usable is not None and value.get("goal_id") not in [row["id"] for row in usable]:
-                    url = component.repository.url
-                    names = ", ".join(f"'{row['name']}' ({row['id']})" for row in usable[:10])
-                    current = value.get("goal_id")
-                    if current is not None:
-                        # A Task keeps its Goal, so the fix is on that Goal, not a move.
-                        goal_row = await _manager_call(starter.manager, "get", current)
-                        label = f"Goal '{goal_row['name']}' ({current})" if goal_row else f"Goal {current}"
-                        way = (
-                            f"It is under {label}, whose git Source for it cannot be used: "
-                            f"{held[current].rstrip('.')}. Fix that Source, then accept it again"
-                            if current in held
-                            else f"It is under {label}, and a Task keeps its Goal: add {url} as a git Source to "
-                            f"{label}, then accept it again"
-                        )
-                    elif usable:
-                        way = f"Goals that have one: {names}. File it under one with move_company_task, then accept it again"
-                    else:
-                        broken = "".join(
-                            f" Goal '{row['name']}' ({row['id']}) has one that cannot be used: "
-                            f"{row['sandbox_refusal'].rstrip('.')}."
-                            for row in found
-                            if row["sandbox_refusal"] is not None
-                        )
-                        fix = " (or fix one above)" if broken else ""
-                        way = (
-                            f"No Goal has one that can be used.{broken} Ask the person to choose or create a Goal, "
-                            f"add {url} as a git Source there{fix}, file the Task under it with "
-                            "move_company_task, then accept it again"
-                        )
-                    lines.append(
-                        f"Not done: '{title}' (Task {value['id']}) stays in Backlog. {kind} {name} works in a "
-                        f"sandbox on {url}, so the Task needs a Goal with a git Source for that repository. {way}."
-                    )
-                    continue
                 try:
                     with authorization_scope(lambda: saved):
                         record = await _manager_call(
