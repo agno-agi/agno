@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from copy import copy
-from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union
+from copy import copy, deepcopy
+from typing import TYPE_CHECKING, Any, Dict, Optional, TypeVar, Union
 
 if TYPE_CHECKING:
     from agno.run.agent import RunOutput
@@ -80,3 +80,13 @@ def continue_history_session(
     history_session = copy(session)
     history_session.runs = [r for r in session.runs or [] if r.run_id != run.run_id]
     return history_session
+
+
+def paused_run_session_state(run_response: Any, store_run: bool) -> Dict[str, Any]:
+    """The session state a continuation starts from.
+
+    A stored pause left its state on the session row, so the continuation starts empty and loads it.
+    A temporary pause stored nothing: the state the paused run carried is the latest, so it is restored.
+    """
+    carried = getattr(run_response, "session_state", None) if not store_run else None
+    return deepcopy(carried) if carried else {}

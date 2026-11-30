@@ -150,6 +150,41 @@ def needs_confirmation(city: str) -> str:
     return f"sunny in {city}"
 
 
+@tool()
+def set_flag(run_context: RunContext) -> str:
+    """Remember a flag in the session state."""
+    run_context.session_state["flag"] = "set before the pause"
+    return "flag set"
+
+
+@tool(requires_confirmation=True)
+def read_flag(run_context: RunContext) -> str:
+    """Read the flag back once the caller has confirmed the call."""
+    return run_context.session_state.get("flag", "lost")
+
+
+class TwoToolModel(ToolCallingModel):
+    """A model that calls set_flag and read_flag together, then answers once both have results."""
+
+    def __init__(self):
+        super().__init__("set_flag")
+
+    def _resp(self, **kwargs) -> ModelResponse:
+        self._calls += 1
+        messages = list(kwargs.get("messages") or [])
+        if not any(getattr(m, "role", None) == "tool" for m in messages):
+            calls = [
+                {"id": "call-set", "type": "function", "function": {"name": "set_flag", "arguments": "{}"}},
+                {"id": "call-read", "type": "function", "function": {"name": "read_flag", "arguments": "{}"}},
+            ]
+            return ModelResponse(role="assistant", tool_calls=calls, response_usage=MessageMetrics())
+        return ModelResponse(content="team answer", role="assistant", response_usage=MessageMetrics())
+
+
+def _tool_result(output: Any, tool_name: str) -> Optional[str]:
+    return next((t.result for t in output.tools or [] if t.tool_name == tool_name), None)
+
+
 def _runs(db: SqliteDb, session_id: str) -> int:
     runs = db.get_runs(session_id=session_id)
     assert isinstance(runs, list)
@@ -348,6 +383,31 @@ class TestAgent:
         agent.run("hi", session_id="s1")
         assert seen["store_run"] is True
 
+    def test_temporary_continuation_resumes_the_paused_session_state(self, db: SqliteDb):
+        agent = Agent(id="a", name="A", model=TwoToolModel(), tools=[set_flag, read_flag], db=db, session_state={})
+        paused = agent.run("hi", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = agent.continue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert _tool_result(done, "read_flag") == "set before the pause"
+        assert _runs(db, "s1") == 0
+
+    @pytest.mark.asyncio
+    async def test_temporary_continuation_resumes_the_paused_session_state_async(self, db: SqliteDb):
+        agent = Agent(id="a", name="A", model=TwoToolModel(), tools=[set_flag, read_flag], db=db, session_state={})
+        paused = await agent.arun("hi", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = await agent.acontinue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert _tool_result(done, "read_flag") == "set before the pause"
+        assert _runs(db, "s1") == 0
+
 
 class TestTeam:
     def test_temporary_run_writes_neither_team_nor_member_rows(self, db: SqliteDb):
@@ -541,6 +601,49 @@ class TestTeam:
 
         with pytest.raises(ValueError, match="store_run=False"):
             team.arun("hi", session_id="s1", background=True, store_run=False)
+
+    def test_temporary_continuation_resumes_the_paused_session_state(self, db: SqliteDb):
+        member = Agent(id="m", name="M", model=RecordingModel())
+        team = Team(
+            id="t",
+            name="T",
+            members=[member],
+            model=TwoToolModel(),
+            tools=[set_flag, read_flag],
+            db=db,
+            session_state={},
+        )
+        paused = team.run("hi", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = team.continue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert _tool_result(done, "read_flag") == "set before the pause"
+        assert _runs(db, "s1") == 0
+
+    @pytest.mark.asyncio
+    async def test_temporary_continuation_resumes_the_paused_session_state_async(self, db: SqliteDb):
+        member = Agent(id="m", name="M", model=RecordingModel())
+        team = Team(
+            id="t",
+            name="T",
+            members=[member],
+            model=TwoToolModel(),
+            tools=[set_flag, read_flag],
+            db=db,
+            session_state={},
+        )
+        paused = await team.arun("hi", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = await team.acontinue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert _tool_result(done, "read_flag") == "set before the pause"
+        assert _runs(db, "s1") == 0
 
 
 class TestWorkflow:
@@ -801,6 +904,54 @@ class TestWorkflow:
         assert paused.is_paused
         assert paused.transient_session is None
         assert WorkflowRunOutput(run_id="r", transient_session=object()).to_dict().get("transient_session") is None
+
+    def _executor_pause_workflow(self, db: SqliteDb) -> Workflow:
+        agent = Agent(
+            id="confirming-agent",
+            name="ConfirmingAgent",
+            model=ToolCallingModel("needs_confirmation", {"city": "Paris"}),
+            tools=[needs_confirmation],
+            db=db,
+            cache_session=True,
+        )
+        return Workflow(id="w", name="W", steps=[Step(name="s1", agent=agent)], db=db)
+
+    @staticmethod
+    def _confirm_executor_requirements(paused) -> None:
+        for step_req in paused.active_step_requirements:
+            for executor_req in step_req.executor_requirements or []:
+                if isinstance(executor_req, dict):
+                    executor_req["confirmation"] = True
+                    executor_req.setdefault("tool_execution", {})["confirmed"] = True
+                else:
+                    executor_req.confirm()
+
+    def test_temporary_continuation_keeps_the_paused_agent_run_out_of_its_cache(self, db: SqliteDb):
+        workflow = self._executor_pause_workflow(db)
+        paused = workflow.run("private", session_id="s1", store_run=False)
+        assert paused.is_paused
+        self._confirm_executor_requirements(paused)
+
+        done = workflow.continue_run(paused, store_run=False)
+
+        assert done.status == RunStatus.completed
+        assert workflow.steps[0].agent.get_session(session_id="s1") is None
+        assert db.get_session(session_id="s1", session_type=SessionType.AGENT) is None
+        assert _runs(db, "s1") == 0
+
+    @pytest.mark.asyncio
+    async def test_temporary_continuation_keeps_the_paused_agent_run_out_of_its_cache_async(self, db: SqliteDb):
+        workflow = self._executor_pause_workflow(db)
+        paused = await workflow.arun("private", session_id="s1", store_run=False)
+        assert paused.is_paused
+        self._confirm_executor_requirements(paused)
+
+        done = await workflow.acontinue_run(paused, store_run=False)
+
+        assert done.status == RunStatus.completed
+        assert await workflow.steps[0].agent.aget_session(session_id="s1") is None
+        assert db.get_session(session_id="s1", session_type=SessionType.AGENT) is None
+        assert _runs(db, "s1") == 0
 
 
 @dataclass

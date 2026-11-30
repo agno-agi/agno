@@ -95,7 +95,7 @@ from agno.run.team import (
     TeamRunOutputEvent,
 )
 from agno.session import TeamSession
-from agno.session._utils import continue_history_session, is_transient, resolve_run_index
+from agno.session._utils import continue_history_session, is_transient, paused_run_session_state, resolve_run_index
 from agno.team import _compaction
 from agno.team._members import member_storage
 from agno.tools.function import Function
@@ -7681,7 +7681,9 @@ def continue_run_dispatch(
         user_id = _resolve_continue_owner_team(run_response, run_id=run_id_resolved, session=team_session)
 
     # Load session state
-    session_state = _load_session_state(team, session=team_session, session_state={})
+    session_state = _load_session_state(
+        team, session=team_session, session_state=paused_run_session_state(run_response, effective_store_run)
+    )
 
     # A resumed run keeps its runtime-owned metadata: the dispatch lineage,
     # hop count and version stamp live on the paused run row, and rebuilding
@@ -9471,7 +9473,7 @@ def acontinue_run_dispatch(  # type: ignore
         run_id=run_id_resolved,
         session_id=session_id_resolved,
         user_id=user_id,
-        session_state={},
+        session_state=paused_run_session_state(run_response, effective_store_run),
         dependencies=opts.dependencies,
         knowledge_filters=opts.knowledge_filters,
         metadata=opts.metadata,

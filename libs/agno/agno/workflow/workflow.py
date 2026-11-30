@@ -7193,6 +7193,7 @@ class Workflow:
                         step=step,
                         step_req=executor_step_req,
                         workflow_run_response=workflow_run_response,
+                        store_run=False if run_context.store_run is False else None,
                     )
 
                     raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
@@ -7649,6 +7650,7 @@ class Workflow:
         step: Any,
         step_req: Any,
         workflow_run_response: WorkflowRunOutput,
+        store_run: Optional[bool] = None,
     ) -> "StepOutput":
         """Route resolved requirements back to a paused executor (agent/team) within a step.
 
@@ -7694,6 +7696,7 @@ class Workflow:
         with running_as_workflow_step(executor, self.id):
             continued_response = executor.continue_run(
                 run_response=paused_run_response,
+                store_run=store_run,
             )
 
         # Store executor response for potential chained HITL
@@ -7712,6 +7715,7 @@ class Workflow:
         step: Any,
         step_req: Any,
         workflow_run_response: WorkflowRunOutput,
+        store_run: Optional[bool] = None,
         stream_executor_events: bool = True,
         step_index: Optional[int] = None,
     ) -> Iterator[Union["WorkflowRunOutputEvent", "StepOutput"]]:
@@ -7758,6 +7762,7 @@ class Workflow:
                 stream=True,
                 stream_events=True,
                 yield_run_output=True,
+                store_run=store_run,
             )
 
             # Iterate over stream events, yielding them for the user to see
@@ -7802,6 +7807,7 @@ class Workflow:
         step: Any,
         step_req: Any,
         workflow_run_response: WorkflowRunOutput,
+        store_run: Optional[bool] = None,
         stream_executor_events: bool = True,
         step_index: Optional[int] = None,
     ) -> AsyncIterator[Union["WorkflowRunOutputEvent", "StepOutput"]]:
@@ -7849,6 +7855,7 @@ class Workflow:
                 stream=True,
                 stream_events=True,
                 yield_run_output=True,
+                store_run=store_run,
             )
 
             active_executor_run_response = None
@@ -7896,6 +7903,7 @@ class Workflow:
         step: Any,
         step_req: Any,
         workflow_run_response: WorkflowRunOutput,
+        store_run: Optional[bool] = None,
     ) -> "StepOutput":
         """Async variant: Route resolved requirements back to a paused executor."""
         from agno.run.requirement import RunRequirement
@@ -7935,6 +7943,7 @@ class Workflow:
         with running_as_workflow_step(executor, self.id):
             continued_response = await executor.acontinue_run(
                 run_response=paused_run_response,
+                store_run=store_run,
             )
 
         # Store executor response for potential chained HITL
@@ -8050,6 +8059,7 @@ class Workflow:
                         step=step,
                         step_req=executor_step_req,
                         workflow_run_response=workflow_run_response,
+                        store_run=False if run_context.store_run is False else None,
                         stream_executor_events=self.stream_executor_events,
                         step_index=i,
                     ):
@@ -9287,6 +9297,7 @@ class Workflow:
                         step=step,
                         step_req=executor_step_req,
                         workflow_run_response=workflow_run_response,
+                        store_run=False if run_context.store_run is False else None,
                     )
 
                     await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
@@ -9833,6 +9844,7 @@ class Workflow:
                         step=step,
                         step_req=executor_step_req,
                         workflow_run_response=workflow_run_response,
+                        store_run=False if run_context.store_run is False else None,
                         stream_executor_events=self.stream_executor_events,
                         step_index=i,
                     ):
