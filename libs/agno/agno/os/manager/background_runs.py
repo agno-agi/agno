@@ -479,7 +479,11 @@ def _workspace_changes(
                         ).splitlines()
                     ]
                     parents = {listed[0]: listed[1:] for listed in walked if listed}
-                    own_below = _own_work_below(parents, lambda c: history.before_amends(c) in history.made_here)
+                    # An amend the agent made is its work here, even of a commit it did not make; the base
+                    # below stays that commit as it was before.
+                    own_below = _own_work_below(
+                        parents, lambda c: c in history.made_here or history.before_amends(c) in history.made_here
+                    )
                     for listed in walked:
                         candidate = listed[0]
                         original = history.before_amends(candidate)

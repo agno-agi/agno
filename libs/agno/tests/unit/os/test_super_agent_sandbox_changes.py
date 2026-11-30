@@ -1215,6 +1215,33 @@ def test_a_fast_forward_pull_on_top_of_the_agents_commits_keeps_them_in_the_diff
 
 
 @modes
+def test_a_fast_forward_pull_on_top_of_an_amend_keeps_the_amend_in_the_diff(reader, saved, mode):
+    reader.engineer.repository = None
+    run_context = person()
+    shutil.rmtree(saved.checkout)
+    target, upstream = cloned(saved, "website")
+    # The clone starts at someone else's commit, and the agent amends it with a file of its own.
+    tip = git(target, "rev-parse", "HEAD")
+    (target / "mine.txt").write_text("the agent's change\n")
+    git(target, "add", "--all")
+    git(target, "commit", "--quiet", "--amend", "-m", "base, with the agent's file")
+    git(target, "push", "--quiet", "origin", "HEAD:refs/heads/review")
+    git(upstream, "checkout", "--quiet", "review")
+    (upstream / "review.txt").write_text("the reviewer's change\n")
+    git(upstream, "add", "--all")
+    git(upstream, "commit", "--quiet", "-m", "review")
+    git(upstream, "checkout", "--quiet", "main")
+    git(target, "pull", "--quiet", "--ff-only", "origin", "review")
+    unpinned(saved, reader, run_context)
+    result = reader.read(run_context, mode, agent_id="engineer")
+    assert "error" not in result, result
+    # The amend is the agent's work: the base is the commit as it was before it, not the reviewer's tip.
+    assert result["base_commit"] == tip
+    assert {entry["path"] for entry in result["changed_files"]} == {"mine.txt", "review.txt"}
+    assert result["note"] == MERGED_NOTE
+
+
+@modes
 def test_a_new_session_does_not_pin_a_folder_named_repository(reader, saved, mode):
     run_context = person()
     # A new session records its first ready repository's commit, and writes no native/repository.json.

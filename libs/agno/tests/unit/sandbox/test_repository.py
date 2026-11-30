@@ -895,7 +895,7 @@ def test_a_url_listed_twice_at_different_branches_is_refused_and_at_one_branch_k
 
     url = "https://github.com/acme/platform"
     with pytest.raises(ValueError, match="listed twice, at branch default and at branch dev"):
-        repository.ready_repositories(Repository(url), [Repository(url.upper().replace("HTTPS://", "https://"), "dev")])
+        repository.ready_repositories(Repository(url), [Repository("https://github.com/ACME/Platform", "dev")])
     with pytest.raises(ValueError, match="listed twice"):
         ClaudeAgent(id="engineer", repositories=[Repository(url, "main"), Repository(url, "dev")])
     # The single repository goes first, and the same repository at the same branch is kept once.
