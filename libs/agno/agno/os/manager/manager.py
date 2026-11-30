@@ -130,7 +130,16 @@ class _ManagerInstructions:
             if component_id in seen or component_id in RESERVED_MANAGER_IDS or row.get("status") == "draft":
                 continue
             seen.add(component_id)
-            rows.append({**row, "kind": kind})
+            label = kind
+            if row.get("repository_url"):
+                access = row.get("repository_access")
+                if access == "edit":
+                    label = f"coding agent for {row['repository_url']}"
+                elif access == "read-only":
+                    label = f"read-only agent for {row['repository_url']}"
+                else:
+                    label = f"agent for {row['repository_url']}, write access not set"
+            rows.append({**row, "kind": kind, "label": label})
         return rows, len(stored) > _CATALOG_LIMIT
 
     @staticmethod
@@ -143,7 +152,7 @@ class _ManagerInstructions:
         for row in rows[:_CATALOG_LIMIT]:
             description = (row.get("description") or "").strip().split("\n")[0][:120]
             name = row.get("name") or row["id"]
-            lines.append(f"- {name} ({row['kind']}, id {row['id']})" + (f": {description}" if description else ""))
+            lines.append(f"- {name} ({row['label']}, id {row['id']})" + (f": {description}" if description else ""))
         if more or len(rows) > _CATALOG_LIMIT:
             lines.append("More exist: call list_agents, list_teams or list_workflows.")
         return ["Components you can run:\n" + "\n".join(lines)] if lines else []

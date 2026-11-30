@@ -284,7 +284,9 @@ class CompanyTaskTools(Toolkit):
         with start true instead of doing the work in the conversation or running a component. Work
         you suggest yourself is a proposal: use propose_company_task.
         When the work sends, publishes, pushes or spends, say what it involves and ask the person before
-        calling this. For work a Task already covers, start that Task instead of adding another.
+        calling this. Keep work on its existing Task. To change the worker on a Backlog Task, name the
+        new executor when accepting it. For an accepted Task, direct the person to that Task in the
+        Company pages to manage its worker. Never add a second Task to change workers.
 
         Some Tasks are recorded as proposals instead, and the result says so: a Task for an executor
         that pushes code, and every Task after the fifth accepted in one run. Call accept_company_task
@@ -304,10 +306,12 @@ class CompanyTaskTools(Toolkit):
                 Goal's Sources, and none with no Goal. Null only when it serves no Goal. In a Project,
                 null takes the Project's Goal and another Goal is refused. For an executor that works
                 in a sandbox, null files the Task under the Goal that has its repository as a git Source.
-            executor_type: agent, team or workflow, only when the person named a component. Null with a
-                null executor_id runs it on Mini Agent, which does the work itself or runs the components
-                the person may run.
-            executor_id: ID of the component the person named; null when they named none.
+            executor_type: agent, team or workflow: the component the person named, or a coding agent
+                for work that changes files in a repository. Null with a null executor_id runs it on
+                Mini Agent, which does the work itself or runs the components the person may run. It
+                cannot change a repository or run an agent that works in a sandbox.
+            executor_id: ID of that component; null when the person named none and the work changes no
+                repository.
             context: What the run is given beside the brief; null attaches nothing. With start true the
                 run is queued by this call, so attach here: there is no later moment. CONTEXT_KINDS
         """
@@ -1014,9 +1018,14 @@ class CompanyTaskTools(Toolkit):
         plan, list or summarize work is not a request to accept it. Pass every Task the person named in
         one call, so they confirm once. Each Task's Project must be active. Name the executor the person
         named. With none named, pass the executor the Task's proposal suggests, which is the Task's own
-        executor_type and executor_id. When it suggests none, pass agent and miniagent: Mini Agent does
-        the work itself or runs the components the person may run. Tasks that take different executors
-        need one call each. Accepting does not start a Task; use start_company_task when the person asks.
+        executor_type and executor_id. When neither names a worker, choose a coding agent that can edit
+        the repository for work that changes its files. If none is available, leave the Task in Backlog
+        and tell the person. For other work pass agent and miniagent. Tasks that take different
+        executors need one call each. Accepting does not start a Task; use start_company_task when asked.
+        An executor that works in a sandbox accepts a Task only under a Goal with its repository as a git
+        Source. Before calling this for one, check the Task's Goal. A Task with no Goal can be filed under
+        one that fits with move_company_task, once the person agrees. A Task keeps its Goal: when its Goal
+        lacks that Source, tell the person to add it there.
 
         Args:
             tasks: The Tasks to accept, each as {"title": the stored title, "task_id": the id,
@@ -1028,6 +1037,7 @@ class CompanyTaskTools(Toolkit):
         from dataclasses import replace
 
         from agno.company.routines import _manager_call
+        from agno.company.sandbox import _is_sandboxed
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
         from agno.registry._reserved import MINI_AGENT_ID
         from agno.run.authorization import authorization_scope
@@ -1069,18 +1079,62 @@ class CompanyTaskTools(Toolkit):
                     for value in values
                 ]
                 return (
-                    "Not done: the call names no executor, and the person confirms the executor. Call again with "
-                    f"the executor the Task suggests, or agent {MINI_AGENT_ID} when it suggests none: "
-                    + "; ".join(suggested)
-                    + "."
+                    "Not done: the call names no executor, and the person confirms the executor. "
+                    "Pass the worker they named or the one the Task suggests. When neither names one, "
+                    "choose a coding agent that can edit the repository for "
+                    "work that changes its files. If none is available, leave it in Backlog. For other work "
+                    f"pass agent {MINI_AGENT_ID}. Task suggestions: " + "; ".join(suggested) + "."
                 )
             # The transition route's decision: the person must be allowed to run the executor themselves.
             caller = _StartCaller.for_authority(getattr(agent_os, "_company_app", None), authority, user_id)
             await caller.require_accept(starter.endpoint({"executor_type": kind, "executor_id": name}))
             saved = replace(authority, enforce_tools=False) if authority is not None else None
             lines, accepted = [], False
+            component = starter.executor({"executor_type": kind, "executor_id": name})
+            usable: Optional[List[Dict[str, Any]]] = None
+            held: Dict[str, str] = {}
+            found: List[Dict[str, Any]] = []
+            if _is_sandboxed(component):
+                found = await _manager_call(starter.manager, "sandbox_goals", kind, name) or []
+                usable = [row for row in found if row["sandbox_refusal"] is None]
+                held = {row["id"]: row["sandbox_refusal"] for row in found if row["sandbox_refusal"] is not None}
             for value in values:
                 title = value.get("title") or value["id"]
+                if usable is not None and value.get("goal_id") not in [row["id"] for row in usable]:
+                    url = component.repository.url
+                    names = ", ".join(f"'{row['name']}' ({row['id']})" for row in usable[:10])
+                    current = value.get("goal_id")
+                    if current is not None:
+                        # A Task keeps its Goal, so the fix is on that Goal, not a move.
+                        goal_row = await _manager_call(starter.manager, "get", current)
+                        label = f"Goal '{goal_row['name']}' ({current})" if goal_row else f"Goal {current}"
+                        way = (
+                            f"It is under {label}, whose git Source for it cannot be used: "
+                            f"{held[current].rstrip('.')}. Fix that Source, then accept it again"
+                            if current in held
+                            else f"It is under {label}, and a Task keeps its Goal: add {url} as a git Source to "
+                            f"{label}, then accept it again"
+                        )
+                    elif usable:
+                        way = f"Goals that have one: {names}. File it under one with move_company_task, then accept it again"
+                    else:
+                        broken = "".join(
+                            f" Goal '{row['name']}' ({row['id']}) has one that cannot be used: "
+                            f"{row['sandbox_refusal'].rstrip('.')}."
+                            for row in found
+                            if row["sandbox_refusal"] is not None
+                        )
+                        fix = " (or fix one above)" if broken else ""
+                        way = (
+                            f"No Goal has one that can be used.{broken} Ask the person to choose or create a Goal, "
+                            f"add {url} as a git Source there{fix}, file the Task under it with "
+                            "move_company_task, then accept it again"
+                        )
+                    lines.append(
+                        f"Not done: '{title}' (Task {value['id']}) stays in Backlog. {kind} {name} works in a "
+                        f"sandbox on {url}, so the Task needs a Goal with a git Source for that repository. {way}."
+                    )
+                    continue
                 try:
                     with authorization_scope(lambda: saved):
                         record = await _manager_call(

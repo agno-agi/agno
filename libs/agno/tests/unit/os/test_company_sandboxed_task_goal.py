@@ -92,6 +92,49 @@ def test_with_no_goal_named_it_is_filed_under_the_one_goal_that_has_the_reposito
     assert db.get_task(task["id"])["status"] == "ready"
 
 
+def test_accepting_an_unassigned_repository_edit_uses_the_existing_proposal(system):
+    client, db, agent_os, _ = system
+    platform = goal(client, "Platform")
+    response = client.post(
+        "/company/tasks",
+        json={"title": "Update README", "brief": "Edit the platform README.", "goal_id": platform["id"]},
+        headers=headers(ENGINEER_SCOPES),
+    )
+    assert response.status_code == 201, response.text
+    task = response.json()
+    person = context(ENGINEER_SCOPES)
+    retry = accept(agent_os, person, task, executor=(None, None))
+    assert "choose a coding agent that can edit the repository" in retry
+    assert db.get_task(task["id"])["status"] == "backlog"
+    reply = accept(agent_os, person, task, executor=("agent", "engineer"))
+    assert "Accepted 'Update README'" in reply, reply
+    (saved,) = tasks(db)
+    assert (saved["id"], saved["status"], saved["executor_id"]) == (task["id"], "ready", "engineer")
+
+
+def test_accepting_a_task_with_no_goal_for_a_sandboxed_executor_names_the_goal_to_file_it_under(system):
+    client, db, agent_os, _ = system
+    platform = goal(client, "Platform")
+    response = client.post(
+        "/company/tasks",
+        json={"title": "Update README", "brief": "Edit the platform README."},
+        headers=headers(ENGINEER_SCOPES),
+    )
+    assert response.status_code == 201, response.text
+    task = response.json()
+    person = context(ENGINEER_SCOPES)
+    reply = accept(agent_os, person, task, executor=("agent", "engineer"))
+    assert "stays in Backlog" in reply and f"'Platform' ({platform['id']})" in reply, reply
+    assert "move_company_task" in reply, reply
+    assert db.get_task(task["id"])["status"] == "backlog"
+    moved = call(agent_os, "move_company_task", person, task_id=task["id"], project_id=None, goal_id=platform["id"])
+    assert "Platform" in moved, moved
+    task = db.get_task(task["id"])
+    reply = accept(agent_os, person, task, executor=("agent", "engineer"))
+    assert reply.startswith("Accepted 'Update README'"), reply
+    assert db.get_task(task["id"])["status"] == "ready"
+
+
 def test_with_no_goal_that_has_the_repository_nothing_is_recorded(system):
     client, db, agent_os, queue = system
     goal(client, "Docs", reference="https://github.com/a/other")
@@ -192,6 +235,75 @@ def test_a_source_the_sandbox_cannot_read_is_reported_with_its_reason(system):
     # A Goal whose Source can be used is still the one the Task is filed under.
     platform = goal(client, "Platform")
     assert f"filed under Goal 'Platform' ({platform['id']})" in add(agent_os, **ENGINEER)
+
+
+def backlog_task(client, goal_id):
+    response = client.post(
+        "/company/tasks",
+        json={"title": "Update README", "brief": "Edit the platform README.", "goal_id": goal_id},
+        headers=headers(ENGINEER_SCOPES),
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_accepting_a_task_under_a_goal_without_the_repository_says_to_fix_that_goal(system):
+    client, db, agent_os, _ = system
+    goal(client, "Platform")
+    docs = goal(client, "Docs", reference=None)
+    task = backlog_task(client, docs["id"])
+    person = context(ENGINEER_SCOPES)
+    reply = accept(agent_os, person, task, executor=("agent", "engineer"))
+    assert "stays in Backlog" in reply and f"Goal 'Docs' ({docs['id']})" in reply, reply
+    assert "a Task keeps its Goal" in reply and f"add {URL} as a git Source" in reply, reply
+    # A move it cannot make is not suggested.
+    assert "move_company_task" not in reply, reply
+    assert db.get_task(task["id"])["status"] == "backlog"
+    source = client.post(
+        "/company/sources",
+        json={"goal_id": docs["id"], "type": "git", "reference": URL},
+        headers=headers(ENGINEER_SCOPES),
+    )
+    assert source.status_code == 201, source.text
+    reply = accept(agent_os, person, db.get_task(task["id"]), executor=("agent", "engineer"))
+    assert reply.startswith("Accepted 'Update README'"), reply
+
+
+def test_accepting_a_task_with_no_goal_when_no_goal_has_the_repository_says_to_choose_one(system):
+    client, db, agent_os, _ = system
+    task = backlog_task(client, None)
+    person = context(ENGINEER_SCOPES)
+    reply = accept(agent_os, person, task, executor=("agent", "engineer"))
+    assert "stays in Backlog" in reply and "choose or create a Goal" in reply, reply
+    assert f"add {URL} as a git Source there, file the Task under it with move_company_task" in reply, reply
+    assert "its Goal" not in reply and "fix one above" not in reply, reply
+    # Following the message gets the Task accepted.
+    platform = goal(client, "Platform")
+    call(agent_os, "move_company_task", person, task_id=task["id"], project_id=None, goal_id=platform["id"])
+    reply = accept(agent_os, person, db.get_task(task["id"]), executor=("agent", "engineer"))
+    assert reply.startswith("Accepted 'Update README'"), reply
+
+
+def test_accepting_a_task_with_no_goal_names_goals_whose_source_cannot_be_used(system):
+    client, db, agent_os, _ = system
+    private = goal(client, "Private", reference=None)
+    locked_source(db, private["id"])
+    reply = accept(agent_os, context(ENGINEER_SCOPES), backlog_task(client, None), executor=("agent", "engineer"))
+    reason = "Sandboxed executor requires GITHUB_READ_TOKEN in Sandbox.env for this git Source"
+    assert f"Goal 'Private' ({private['id']}) has one that cannot be used: {reason}." in reply, reply
+    assert "(or fix one above)" in reply, reply
+
+
+def test_accepting_a_task_whose_goal_source_cannot_be_used_gives_the_reason(system):
+    client, db, agent_os, _ = system
+    private = goal(client, "Private", reference=None)
+    locked_source(db, private["id"])
+    task = backlog_task(client, private["id"])
+    reply = accept(agent_os, context(ENGINEER_SCOPES), task, executor=("agent", "engineer"))
+    reason = "Sandboxed executor requires GITHUB_READ_TOKEN in Sandbox.env for this git Source"
+    assert f"Goal 'Private' ({private['id']}), whose git Source for it cannot be used: {reason}." in reply, reply
+    assert "Fix that Source" in reply and "move_company_task" not in reply, reply
+    assert db.get_task(task["id"])["status"] == "backlog"
 
 
 def test_in_a_project_the_projects_goal_decides(system):
