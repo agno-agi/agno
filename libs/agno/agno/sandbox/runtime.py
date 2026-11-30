@@ -356,9 +356,13 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
         elif isinstance(prompt, dict) and prompt.get("type") == "custom" and isinstance(prompt.get("prompt"), str):
             config["system_prompt"] = {**prompt, "prompt": prompt["prompt"] + "\n\n" + note}
         elif isinstance(prompt, dict) and prompt.get("type") == "file" and isinstance(prompt.get("path"), str):
-            # A file cannot take the note, so its text and the note become a custom prompt.
+            # A file cannot take the note, so its text and the note become a custom prompt. A relative
+            # path is read from the directory Claude is started in, as Claude reads it.
+            location = Path(prompt["path"])
+            if not location.is_absolute():
+                location = Path(request.get("_sandbox_cwd") or "/workspace") / location
             try:
-                text = Path(prompt["path"]).read_text()
+                text = location.read_text()
             except (OSError, UnicodeDecodeError):
                 print(
                     f"sandbox note left out: system prompt file {prompt['path']} cannot be read here",

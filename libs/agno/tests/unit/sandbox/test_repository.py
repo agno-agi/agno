@@ -497,6 +497,20 @@ def test_the_note_is_added_to_the_instructions_the_agent_already_has(tmp_path):
     # A file the sandbox cannot read is left as it is.
     missing = {"type": "file", "path": str(tmp_path / "missing.md")}
     assert build("claude", {"system_prompt": missing}).system_prompt == missing
+    # A relative path is read from the directory Claude starts in, not the runtime's own.
+    checkout = tmp_path / "checkout"
+    (checkout / "prompts").mkdir(parents=True)
+    (checkout / "prompts" / "agent.md").write_text("From the checkout.")
+    request = {
+        "agent_id": "agent",
+        "sdk": "claude",
+        "config": {"system_prompt": {"type": "file", "path": "prompts/agent.md"}},
+        "_sandbox_cwd": str(checkout),
+        "_sandbox_note": "NOTE",
+    }
+    agent = runtime._agent(request, tmp_path)
+    agent.db.db_engine.dispose()
+    assert agent.system_prompt == {"type": "custom", "prompt": "From the checkout.\n\nNOTE"}
 
 
 @pytest.mark.asyncio
