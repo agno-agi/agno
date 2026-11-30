@@ -238,7 +238,7 @@ def test_a_sent_back_task_starts_again_with_the_reply_and_its_previous_result(sy
 
 
 def saved_result(system, content):
-    """Read a reviewed Task whose saved result is this text, at each offset asked for."""
+    """Read a reviewed Task whose saved result is this text, at each offset asked for, and its run."""
     client, db, agent_os, queue = system
     task = reviewed_task(client, db, queue, content)
     tools = CompanyTaskTools(agent_os)
@@ -247,31 +247,73 @@ def saved_result(system, content):
         status = asyncio.run(tools.aget_company_task_status(task["id"], _agno_run_context=context(), **arguments))
         return json.loads(status)["result"]
 
-    return result
+    return result, task["job_id"]
 
 
 def test_a_result_that_fits_one_read_is_returned_whole_with_no_note(system):
     report = "Five sources.\n" + "x" * 4000 + "\nLast line."
-    assert saved_result(system, report)() == {"content": report}
+    read, _ = saved_result(system, report)
+    assert read() == {"content": report}
 
 
 def test_a_long_result_says_it_is_part_of_a_longer_one_and_the_offset_reads_the_rest(system):
     report = "a" * RESULT_LENGTH + "b" * 500 + "Verdict: merge-ready."
-    result = saved_result(system, report)
+    result, run = saved_result(system, report)
 
     first = result()
     assert first["content"] == "a" * RESULT_LENGTH
     assert first["note"] == (
         f"The result is long: this is the first {RESULT_LENGTH} of {len(report)} characters. "
-        f"Read on with offset={RESULT_LENGTH}."
+        f"Read on with offset={RESULT_LENGTH} and run_id={run}."
     )
-    rest = result(offset=RESULT_LENGTH)
+    rest = result(offset=RESULT_LENGTH, run_id=run)
     assert rest["content"] == "b" * 500 + "Verdict: merge-ready."
     assert rest["note"] == (
         f"The result is long: this is characters {RESULT_LENGTH} to {len(report)} of {len(report)} characters. "
         "This is the end of the result."
     )
     assert first["content"] + rest["content"] == report
+
+
+def test_reading_on_after_a_new_attempt_returns_no_part_of_it(system):
+    client, db, agent_os, queue = system
+    first_report = "a" * RESULT_LENGTH + "Verdict: do not merge."
+    task = reviewed_task(client, db, queue, first_report)
+    tools = CompanyTaskTools(agent_os)
+
+    def read(**arguments):
+        return asyncio.run(tools.aget_company_task_status(task["id"], _agno_run_context=context(), **arguments))
+
+    first = json.loads(read())["result"]
+    assert first["note"].endswith(f"Read on with offset={RESULT_LENGTH} and run_id={task['job_id']}.")
+
+    # The person sends the Task back and attempt 2 starts before the rest of attempt 1 is read.
+    asyncio.run(
+        tools.areview_company_task(
+            "Investigate", "send_back", "Try again", task["id"], task["job_id"], _agno_run_context=context()
+        )
+    )
+    asyncio.run(tools.astart_company_task(task["id"], _agno_run_context=context()))
+    second = task_run_id(task["id"], 2)
+    changed = (
+        f"The Task's result changed since you read it: attempt 2 (run {second}) is now the latest. "
+        "Read it from the start."
+    )
+    # Twice: while attempt 2 runs, and after it saved a different result.
+    assert read(offset=RESULT_LENGTH, run_id=task["job_id"]) == changed
+    queue.store._jobs[second]["status"] = "completed"
+    db.complete_task_run(
+        task["id"],
+        second,
+        {"run_id": second, "status": "COMPLETED", "content": "b" * RESULT_LENGTH + "Verdict: merge-ready."},
+        expected_transitions=db.get_task(task["id"])["transitions"],
+    )
+    assert read(offset=RESULT_LENGTH, run_id=task["job_id"]) == changed
+
+    # Read from the start, attempt 2's result names its own run to read on with.
+    latest = json.loads(read())["result"]
+    assert latest["content"] == "b" * RESULT_LENGTH and f"run_id={second}." in latest["note"]
+    assert json.loads(read(offset=RESULT_LENGTH, run_id=second))["result"]["content"] == "Verdict: merge-ready."
 
 
 def test_an_empty_offset_from_the_model_reads_from_the_start(system):

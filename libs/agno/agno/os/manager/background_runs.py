@@ -53,18 +53,20 @@ from agno.utils.log import logger
 RESULT_LENGTH = 6000
 
 
-def result_part(content: str, offset: Any = 0) -> Tuple[str, Optional[str]]:
+def result_part(content: str, offset: Any = 0, run_id: Optional[str] = None) -> Tuple[str, Optional[str]]:
     """The part of a saved result one call returns, and a note when that is not the whole of it.
 
     The note says the record holds more than is shown, how long the whole is and the offset to read on
-    from, so a reader does not take the cut for the record's own.
+    from, so a reader does not take the cut for the record's own. A run_id is named with the offset when
+    the next read must name the run the part came from.
     """
     start = min(max(offset if isinstance(offset, int) else 0, 0), len(content))
     end = min(start + RESULT_LENGTH, len(content))
     if not start and end == len(content):
         return content, None
     shown = f"characters {start} to {end}" if start else f"the first {end}"
-    more = f" Read on with offset={end}." if end < len(content) else " This is the end of the result."
+    pinned = f" and run_id={run_id}" if run_id else ""
+    more = f" Read on with offset={end}{pinned}." if end < len(content) else " This is the end of the result."
     return content[start:end], f"The result is long: this is {shown} of {len(content)} characters.{more}"
 
 
