@@ -48,9 +48,27 @@ from agno.run.authorization import requires_permission
 from agno.tools.studio_runner import StudioRunnerError, StudioRunnerTools
 from agno.utils.log import logger
 
-# The most of a run's result the check tool returns in one call. A longer result is cut, the result says
-# so, and offset reads on from the cut.
+# The most of a saved result check_background_run or get_company_task_status returns in one call. A longer
+# result is cut, the result says so, and offset reads on from the cut.
 RESULT_LENGTH = 6000
+
+
+def result_part(content: str, offset: Any = 0, run_id: Optional[str] = None) -> Tuple[str, Optional[str]]:
+    """The part of a saved result one call returns, and a note when that is not the whole of it.
+
+    The note says the record holds more than is shown, how long the whole is and the offset to read on
+    from, so a reader does not take the cut for the record's own. A run_id is named with the offset when
+    the next read must name the run the part came from.
+    """
+    start = min(max(offset if isinstance(offset, int) else 0, 0), len(content))
+    end = min(start + RESULT_LENGTH, len(content))
+    if not start and end == len(content):
+        return content, None
+    shown = f"characters {start} to {end}" if start else f"the first {end}"
+    pinned = f" and run_id={run_id}" if run_id else ""
+    more = f" Read on with offset={end}{pinned}." if end < len(content) else " This is the end of the result."
+    return content[start:end], f"The result is long: this is {shown} of {len(content)} characters.{more}"
+
 
 _KINDS = ("agent", "team", "workflow")
 _ASYNC_ONLY = "Starting a background run needs an asynchronous run. Run the component in the turn instead."
@@ -1090,14 +1108,9 @@ class BackgroundRunTools(StudioRunnerTools):
         payload["meaning"] = RUN_STATUS_MEANING.get(status, status.lower())
         content = payload.get("content")
         if isinstance(content, str):
-            # The part of the whole result this call returns.
-            start = min(max(offset if isinstance(offset, int) else 0, 0), len(content))
-            end = min(start + RESULT_LENGTH, len(content))
-            if start or end < len(content):
-                payload["content"] = content[start:end]
-                shown = f"characters {start} to {end}" if start else f"the first {end}"
-                more = f" Read on with offset={end}." if end < len(content) else " This is the end of the result."
-                payload["note"] = f"The result is long: this is {shown} of {len(content)} characters.{more}"
+            payload["content"], note = result_part(content, offset)
+            if note:
+                payload["note"] = note
         # Written as it is. Escaped, a part in Russian or Chinese is five or six times as long, which is
         # over the size at which Super Agent's tool results are stored away and shown as a preview.
         return json.dumps(payload, ensure_ascii=False, default=str)
