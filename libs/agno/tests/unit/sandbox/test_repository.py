@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -489,35 +490,45 @@ def test_the_note_is_added_to_the_instructions_the_agent_already_has(tmp_path):
     assert str(build("codex", {}).cwd) == "/workspace"
     custom = {"type": "custom", "prompt": "Mine."}
     assert build("claude", {"system_prompt": custom}).system_prompt == {**custom, "prompt": "Mine.\n\nNOTE"}
-    # A prompt file is copied with the note outside the checkout, and the copy's path is passed on.
-    combined = tmp_path / "system-prompt.md"
+
+
+def test_a_prompt_file_gets_the_note_in_a_copy_of_its_own_for_the_turn(tmp_path):
+    from agno.sandbox import runtime
+
+    def told(path, cwd=None):
+        """The prompt the agent is given, the copy's text, and whether the copy is gone once released."""
+        request = {"agent_id": "agent", "sdk": "claude", "config": {"system_prompt": {"type": "file", "path": path}}}
+        request.update(_sandbox_note="NOTE", **({"_sandbox_cwd": cwd} if cwd else {}))
+        agent = runtime._agent(request, tmp_path)
+        prompt = agent.system_prompt
+        text = Path(prompt["path"]).read_text() if prompt["path"] != path else None
+        runtime._release(agent)
+        return prompt, text, not Path(prompt["path"]).exists() or prompt["path"] == path
+
     prompt_file = tmp_path / "prompt.md"
     prompt_file.write_text("From a file.")
-    told = build("claude", {"system_prompt": {"type": "file", "path": str(prompt_file)}}).system_prompt
-    assert told == {"type": "file", "path": str(combined)}
-    assert combined.read_text() == "From a file.\n\nNOTE" and prompt_file.read_text() == "From a file."
+    prompt, text, removed = told(str(prompt_file))
+    assert prompt["type"] == "file" and prompt["path"] != str(prompt_file)
+    assert text == "From a file.\n\nNOTE" and prompt_file.read_text() == "From a file." and removed
     # A prompt too long for one command-line argument stays a file, never inline text.
     prompt_file.write_text("x" * 300_000)
-    told = build("claude", {"system_prompt": {"type": "file", "path": str(prompt_file)}}).system_prompt
-    assert told == {"type": "file", "path": str(combined)} and combined.read_text().endswith("\n\nNOTE")
+    prompt, text, removed = told(str(prompt_file))
+    assert prompt["type"] == "file" and text.endswith("\n\nNOTE") and removed
     # A file the sandbox cannot read is left as it is.
-    missing = {"type": "file", "path": str(tmp_path / "missing.md")}
-    assert build("claude", {"system_prompt": missing}).system_prompt == missing
+    missing = str(tmp_path / "missing.md")
+    assert told(missing)[0] == {"type": "file", "path": missing}
     # A relative path is read from the directory Claude starts in, not the runtime's own.
     checkout = tmp_path / "checkout"
     (checkout / "prompts").mkdir(parents=True)
     (checkout / "prompts" / "agent.md").write_text("From the checkout.")
-    request = {
-        "agent_id": "agent",
-        "sdk": "claude",
-        "config": {"system_prompt": {"type": "file", "path": "prompts/agent.md"}},
-        "_sandbox_cwd": str(checkout),
-        "_sandbox_note": "NOTE",
-    }
-    agent = runtime._agent(request, tmp_path)
-    agent.db.db_engine.dispose()
-    assert agent.system_prompt == {"type": "file", "path": str(combined)}
-    assert combined.read_text() == "From the checkout.\n\nNOTE"
+    assert told("prompts/agent.md", cwd=str(checkout))[1] == "From the checkout.\n\nNOTE"
+    # A configured file at the path the runtime once wrote to is never changed, so notes do not pile up.
+    configured = tmp_path / "system-prompt.md"
+    configured.write_text("Mine.")
+    for _ in range(2):
+        prompt, text, removed = told(str(configured))
+        assert text == "Mine.\n\nNOTE" and removed
+    assert configured.read_text() == "Mine."
 
 
 @pytest.mark.asyncio
