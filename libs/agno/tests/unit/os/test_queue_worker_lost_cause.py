@@ -97,6 +97,53 @@ async def test_a_requeued_run_loses_the_cause_when_it_is_executed_again(monkeypa
     assert component.db.rows[RUN_ID]["error_cause"] is None
 
 
+@pytest.mark.asyncio
+async def test_a_continued_run_loses_the_cause_before_it_is_executed_again():
+    from agno.job_queue.config import QueueConfig
+    from agno.os.job_queue import QueueWorker
+    from tests.unit.os.test_sweep_reconciliation import make_stale_ticket
+
+    seen = {}
+
+    class Continues(FakeComponent):
+        async def acontinue_run(self, **kwargs):
+            seen.update(self.db.rows[RUN_ID])
+            return SimpleNamespace(status=RunStatus.completed, content="done")
+
+    lost_row = {"run_id": RUN_ID, "status": "ERROR", "error_cause": "worker_lost", "content": WORKER_LOST_REPLY}
+    component = Continues(dict(lost_row))
+    store = InMemoryQueueStore()
+    ticket = make_stale_ticket(stream=False)
+    await store.enqueue_job({**ticket, "payload": {**ticket["payload"], "continue": {"kwargs": {}}}})
+    worker = QueueWorker(store, lambda kind, id: component, QueueConfig(durable=True), worker_id="next")
+    await worker._execute_claimed(await store.claim_job("next"))
+    # The leg starts from a row that no longer says a lost worker failed it, and keeps the rest.
+    assert seen["error_cause"] is None
+    assert (seen["status"], seen["content"]) == ("ERROR", WORKER_LOST_REPLY)
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_resolves_the_component_once_for_its_read_and_its_write():
+    from agno.job_queue.config import QueueConfig
+    from agno.os.job_queue import QueueWorker
+
+    component = FakeComponent({"run_id": RUN_ID, "status": "RUNNING", "queue_attempt": 1})
+    resolved = []
+
+    def resolve(kind, component_id):
+        resolved.append(component_id)
+        return component
+
+    store = InMemoryQueueStore()
+    await seed_stale_running(store)
+    config = QueueConfig(durable=True, lock_grace_seconds=3)
+    worker = QueueWorker(store, resolve, config, worker_id="sweeper", stop_timeout=0.2)
+    await worker._sweep_exhausted()
+    assert component.db.rows[RUN_ID]["error_cause"] == "worker_lost"
+    # Once to reconcile, once for the read before the write and the write itself.
+    assert len(resolved) == 2
+
+
 # ----------------------------------------------------------------- the unfenced write, read back from SQLite
 
 
@@ -148,6 +195,29 @@ def test_a_swept_run_read_from_the_database_holds_the_cause_and_the_plain_reply(
         session_type = {RunOutput: SessionType.AGENT, TeamRunOutput: SessionType.TEAM}.get(kind)
         if session_type is not None:
             assert system.db.get_session(session_id="work", session_type=session_type).get_messages() == []
+    finally:
+        system.db.close()
+
+
+@pytest.mark.parametrize(
+    "path, pausing",
+    [("/agents/writer/runs", None), ("/teams/crew/runs", "team"), ("/workflows/pipeline/runs", "workflow")],
+)
+def test_the_cause_is_cleared_for_a_continued_run_on_a_store_without_the_fenced_write(tmp_path, path, pausing):
+    system = System(tmp_path, pausing=pausing)
+    try:
+        run_id = queued(system, path)
+        lost(system, run_id)
+        ticket = asyncio.run(system.queue.store.get_job(run_id))
+
+        async def clear():
+            component = await system.queue._aresolve_job_component(ticket)
+            await system.queue._aclear_error_cause(component, ticket)
+
+        asyncio.run(clear())
+        run = system.db.get_run(run_id)
+        assert (run.status, run.error_cause, run.content) == (RunStatus.error, None, WORKER_LOST_REPLY)
+        assert "error_cause" not in system.db.get_run(run_id, deserialize=False)["run_data"]
     finally:
         system.db.close()
 

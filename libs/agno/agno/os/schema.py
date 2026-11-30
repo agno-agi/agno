@@ -951,6 +951,10 @@ CANCELLATION_STAGE_DESCRIPTION = (
     + ", ".join(member.value for member in CancellationStage)
     + ". Absent means unknown."
 )
+ERROR_CAUSE_DESCRIPTION = (
+    "For ERROR runs that AgentOS failed, why. worker_lost: the run was a durable queue job whose worker "
+    "stopped renewing its lease and no attempt was left to run it again. Absent means no cause was recorded."
+)
 
 
 class CompactionSchema(BaseModel):
@@ -999,6 +1003,7 @@ class RunSchema(BaseModel):
     user_id: Optional[str] = Field(None, description="User ID associated with the run")
     status: Optional[str] = Field(None, description="Run status (PENDING, RUNNING, COMPLETED, ERROR, etc.)")
     cancellation_stage: Optional[str] = Field(None, description=CANCELLATION_STAGE_DESCRIPTION)
+    error_cause: Optional[str] = Field(None, description=ERROR_CAUSE_DESCRIPTION)
     run_input: Optional[str] = Field(None, description="Input provided to the run")
     content: Optional[Union[str, dict]] = Field(None, description="Output content from the run")
     run_response_format: Optional[str] = Field(None, description="Format of the response (text/json)")
@@ -1064,6 +1069,7 @@ class RunSchema(BaseModel):
             user_id=run_dict.get("user_id", ""),
             status=run_dict.get("status"),
             cancellation_stage=run_dict.get("cancellation_stage"),
+            error_cause=run_dict.get("error_cause"),
             run_input=run_input,
             content=run_dict.get("content", ""),
             run_response_format=run_response_format,
@@ -1150,6 +1156,7 @@ class TeamRunSchema(BaseModel):
     user_id: Optional[str] = Field(None, description="User ID associated with the run")
     status: Optional[str] = Field(None, description="Run status (PENDING, RUNNING, COMPLETED, ERROR, etc.)")
     cancellation_stage: Optional[str] = Field(None, description=CANCELLATION_STAGE_DESCRIPTION)
+    error_cause: Optional[str] = Field(None, description=ERROR_CAUSE_DESCRIPTION)
     content: Optional[Union[str, dict]] = Field(None, description="Output content from the team run")
     reasoning_content: Optional[str] = Field(None, description="Reasoning content if reasoning was enabled")
     reasoning_steps: Optional[List[dict]] = Field(None, description="List of reasoning steps")
@@ -1205,6 +1212,7 @@ class TeamRunSchema(BaseModel):
             user_id=run_dict.get("user_id"),
             status=run_dict.get("status"),
             cancellation_stage=run_dict.get("cancellation_stage"),
+            error_cause=run_dict.get("error_cause"),
             run_input=run_input,
             content=run_dict.get("content", ""),
             run_response_format=run_response_format,
@@ -1245,6 +1253,7 @@ class WorkflowRunSchema(BaseModel):
     content_type: Optional[str] = Field(None, description="Type of content returned")
     status: Optional[str] = Field(None, description="Status of the workflow run")
     cancellation_stage: Optional[str] = Field(None, description=CANCELLATION_STAGE_DESCRIPTION)
+    error_cause: Optional[str] = Field(None, description=ERROR_CAUSE_DESCRIPTION)
     step_results: Optional[list[dict]] = Field(None, description="Results from each workflow step")
     step_executor_runs: Optional[list[dict]] = Field(None, description="Executor runs for each step")
     step_requirements: Optional[list[dict]] = Field(
@@ -1281,6 +1290,7 @@ class WorkflowRunSchema(BaseModel):
             content_type=run_response.get("content_type", ""),
             status=run_response.get("status", ""),
             cancellation_stage=run_response.get("cancellation_stage"),
+            error_cause=run_response.get("error_cause"),
             metrics=run_response.get("metrics", {}),
             step_results=run_response.get("step_results", []),
             step_executor_runs=run_response.get("step_executor_runs", []),

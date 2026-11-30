@@ -213,9 +213,13 @@ class Team:
 
     # --- Checkpointing ---
     # When to persist run state to the database. Mirrors Agent.checkpoint.
-    #   "runs"  — default, write only at terminal states (today's behavior)
-    #   "tool-batch" — write after each team-level model turn (post-gather barrier)
-    #   "tools" — reserved for 3.0; raises NotImplementedError in 2.x
+    #   "runs" - default, write only at terminal states
+    #   "tool-batch" - also save the run and the session state after each completed tool batch.
+    #       Each checkpoint writes the run row and the session row once more. A run whose process
+    #       dies keeps what its last checkpoint saved; the tool batch in flight is not in it. A run
+    #       is not resumed by itself: it stays RUNNING, is left out of other runs' history, and can
+    #       be continued with continue_run. Super Agent turns this on.
+    #   "tools" - reserved for 3.0; raises NotImplementedError in 2.x
     # None during construction means "fall back to OS-level setting, else 'runs'".
     checkpoint: Optional[Literal["runs", "tool-batch", "tools"]] = None
 

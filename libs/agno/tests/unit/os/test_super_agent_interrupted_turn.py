@@ -357,6 +357,17 @@ def test_a_finished_work_report_and_a_members_run_are_not_the_persons_turns():
     assert cut_ids(runs) == []
 
 
+def test_a_saved_turn_is_a_report_only_by_its_mark_and_an_unsaved_one_by_its_label():
+    label = FINISHED_WORK_LABEL + ". Work ended."
+    runs = [
+        # Killed before its first save: nothing but the label says AgentOS wrote it.
+        a_run("unsaved-report", RunStatus.error, text=label),
+        # The person pasted a report, and their turn was saved before it was cut.
+        a_run("pasted", RunStatus.error, text=label, metadata={"_agno": {"internal": True, "id": "superagent"}}),
+    ]
+    assert cut_ids(runs) == ["pasted"]
+
+
 def test_the_search_stops_at_the_last_turn_that_ended_and_a_report_is_not_such_a_turn():
     runs = [
         a_run("told", RunStatus.error),

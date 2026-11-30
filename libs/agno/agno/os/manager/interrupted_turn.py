@@ -4,6 +4,10 @@ A turn running on the durable queue whose worker is lost is failed by the queue,
 stored run with the cause. The next turn of the conversation reads those runs and tells Super Agent
 what was asked and which work the turn is recorded to have touched. Nothing is written here, and the
 turn is never run again: it may have started work.
+
+A cut turn is named until a later turn of the person ends with a reply. A turn that was told and then
+failed, was cancelled or paused did not answer the person, so the next turn is told again, and so is
+that paused turn when it is continued.
 """
 
 from datetime import datetime, timezone
@@ -32,12 +36,15 @@ def _input_text(run: Any) -> Optional[str]:
 
 
 def _is_report(run: Any) -> bool:
-    """Whether a stored run is a finished-work report: AgentOS wrote its input, not the person."""
+    """Whether a stored run is a finished-work report: AgentOS wrote its input, not the person.
+
+    A run that was saved carries the mark or is not a report. One killed before its first save
+    stored no metadata, so only then does the label on its input count."""
     from agno.os.manager.finished_work import FINISHED_WORK_LABEL
 
     metadata = getattr(run, "metadata", None)
-    if isinstance(metadata, dict) and metadata.get(FINISHED_WORK_REPORT_METADATA_KEY):
-        return True
+    if isinstance(metadata, dict) and metadata:
+        return bool(metadata.get(FINISHED_WORK_REPORT_METADATA_KEY))
     return (_input_text(run) or "").startswith(FINISHED_WORK_LABEL)
 
 

@@ -1314,8 +1314,9 @@ class QueueWorker:
         task_error = error
         is_task = bool((job.get("payload") or {}).get("company_task_id"))
         failed_by_itself = False
+        component: Any = None
         with contextlib.suppress(Exception):
-            component: Any = await self._aresolve_job_component(job)
+            component = await self._aresolve_job_component(job)
             if component is not None:
                 run_output = await component.aget_run_output(job["id"], job["session_id"], user_id=job.get("user_id"))
                 if str(getattr(run_output.status, "value", run_output.status)) == "ERROR":
@@ -1331,6 +1332,7 @@ class QueueWorker:
             error_cause=None if failed_by_itself else RunErrorCause.worker_lost,
             # A Task's result is rebuilt from its run's content, so a Task run keeps the operator text.
             content=None if is_task or failed_by_itself else WORKER_LOST_REPLY,
+            component=component,
         )
         if outcome is None:
             # The run row could not be terminalized (component missing
@@ -1728,6 +1730,7 @@ class QueueWorker:
                     # payload's: the client driving this leg said what it
                     # wants to watch
                     stream_events = cont["stream_events"]
+                await self._aclear_error_cause(component, job)
                 await self._arestore_paused_run_row(component, job)
                 cont_kwargs = self._continuation_kwargs(job)
                 cont_kwargs.update(stream=True, stream_events=stream_events)
@@ -1857,15 +1860,19 @@ class QueueWorker:
         cancellation_stage: Optional["CancellationStage"] = None,
         error_cause: Optional["RunErrorCause"] = None,
         content: Optional[str] = None,
+        component: Any = None,
     ) -> Optional["RunPersistOutcome"]:
         """Typed twin of _persist_run_error (never raises): the outcome from
         the fenced persist, UPDATED when the legacy fallback persisted, or
         None when nothing could be written (component unresolvable, store
         failure) - the keep-the-ticket-alive case. error_cause is stamped on
         the run with the status; content is what a run with no content of its
-        own shows instead of error."""
+        own shows instead of error; component is the job's component when the
+        caller has already resolved it."""
         try:
-            return await self._persist_run_error_inner(job, error, status, cancellation_stage, error_cause, content)
+            return await self._persist_run_error_inner(
+                job, error, status, cancellation_stage, error_cause, content, component
+            )
         except Exception as e:
             log_warning(f"Job queue: run-row error persist failed for job {job.get('id')}: {e}")
             return None
@@ -1878,10 +1885,11 @@ class QueueWorker:
         cancellation_stage: Optional["CancellationStage"] = None,
         error_cause: Optional["RunErrorCause"] = None,
         content: Optional[str] = None,
+        component: Any = None,
     ) -> Optional["RunPersistOutcome"]:
-        component: Any = await self._aresolve_job_component(
-            job
-        )  # runtime dispatch on component_type; the executor body predates the typed resolver
+        if component is None:
+            # runtime dispatch on component_type; the executor body predates the typed resolver
+            component = await self._aresolve_job_component(job)
         if component is None:
             # A deploy removed the component: the run row (if any) is
             # unreachable, so the caller must keep the ticket alive for a
@@ -2126,6 +2134,32 @@ class QueueWorker:
         # agent/team continuation legs a ValueError is ordinary tool/model
         # code failing - retryable within budget, never DLQ-on-sight.
         return continuation_component == "workflow" and isinstance(exc, ValueError)
+
+    async def _aclear_error_cause(self, component: Any, job: Dict[str, Any]) -> None:
+        """Drop the cause of an earlier failure from a run that is about to be continued.
+
+        A continued run executes from its stored row, so a cause the sweep stamped on an
+        earlier leg would stay on it, and a later failure of its own would read as a lost
+        worker. Best-effort: a row that cannot be read or written keeps its cause."""
+        try:
+            run = await component.aget_run_output(job["id"], job["session_id"], user_id=job.get("user_id"))
+            if getattr(run, "error_cause", None) is None:
+                return
+            from agno.run.status_persist import apersist_run_transition
+
+            run.error_cause = None
+            # The status is written as it stands: only the cause changes.
+            await apersist_run_transition(
+                component,
+                job["component_type"],
+                job["session_id"],
+                run,
+                user_id=job.get("user_id"),
+                extra_fields={"error_cause": None},
+                expected_attempt=job.get("attempt"),
+            )
+        except Exception as e:
+            log_warning(f"Job queue: could not clear the error cause of continued run {job.get('id')}: {e}")
 
     async def _arestore_paused_run_row(self, component: Any, job: Dict[str, Any]) -> None:
         """Make a crashed continuation leg re-drivable (workflow only).
@@ -2772,6 +2806,7 @@ class QueueWorker:
                 # Continuation leg: re-enter the paused run under the SAME
                 # run_id; stamp/slot/heartbeat/retry/terminal machinery is
                 # shared with fresh executions
+                await self._aclear_error_cause(component, job)
                 await self._arestore_paused_run_row(component, job)
                 execution = component.acontinue_run(stream=False, **self._continuation_kwargs(job))
             else:
