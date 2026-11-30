@@ -109,14 +109,17 @@ _SCHEMA_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitio
 _ANNOTATIONS = frozenset(
     {"title", "description", "examples", "default", "deprecated", "readOnly", "writeOnly", "$comment"}
 )
-# Keywords whose meaning depends on other keywords in the same schema
-_INTERACTING = frozenset(
+# Bounds where requiring both sides means keeping the tighter one
+_LOWER_BOUNDS = frozenset({"minimum", "exclusiveMinimum", "minLength", "minItems", "minProperties"})
+_UPPER_BOUNDS = frozenset({"maximum", "exclusiveMaximum", "maxLength", "maxItems", "maxProperties"})
+# Keywords whose meaning depends on sibling keywords in ways a merge cannot keep
+_UNMERGEABLE = frozenset(
     {
-        "properties",
         "patternProperties",
-        "additionalProperties",
         "unevaluatedProperties",
-        "items",
+        "propertyNames",
+        "dependentSchemas",
+        "dependentRequired",
         "prefixItems",
         "unevaluatedItems",
         "contains",
@@ -127,6 +130,10 @@ _INTERACTING = frozenset(
         "else",
     }
 )
+
+
+class _Unmergeable(Exception):
+    pass
 
 
 def _ref_siblings(schema: dict) -> List[str]:
@@ -146,42 +153,104 @@ def _local_definition(root: dict, ref: str) -> Optional[dict]:
     return None
 
 
-def _conjoin(base: Any, extra: Any) -> Any:
-    """A schema that requires both base and extra, using a single-item anyOf since OpenAI rejects allOf."""
-    if extra is True:
-        return base
-    if not isinstance(base, dict) or not isinstance(extra, dict):
-        return extra
-    constraints = {key for key in extra if key not in _ANNOTATIONS}
-    if not constraints & base.keys() and not (constraints & _INTERACTING and base.keys() & _INTERACTING):
-        return {**base, **extra}
-    if "anyOf" not in extra:
-        return {"anyOf": [base], **extra}
-    rest = {key: value for key, value in extra.items() if key != "anyOf"}
-    return {"anyOf": [_conjoin(base, option) for option in extra["anyOf"]], **rest}
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _conflicts(root: dict, definition: dict) -> bool:
-    """True when the root and definition set the same constraint to different values, which merging cannot keep."""
-    return any(
-        key not in _ANNOTATIONS and key not in ("$ref", "properties", "required") and key in root and root[key] != value
-        for key, value in definition.items()
-    )
+def _conjoin_types(base: Any, extra: Any) -> Any:
+    """The types both sides allow, or False when there are none; an integer is also a number."""
+    left = set(base) if isinstance(base, list) else {base}
+    right = set(extra) if isinstance(extra, list) else {extra}
+    both = left & right
+    if ("number" in left and "integer" in right) or ("integer" in left and "number" in right):
+        both.add("integer")
+    if not both:
+        return False
+    return next(iter(both)) if len(both) == 1 else sorted(both)
 
 
-def _merge_definition(root: dict, definition: dict) -> None:
-    """Merge a definition into the root; keywords beside a $ref apply on top of it, so neither side's fields are lost."""
-    for key, value in definition.items():
-        current = root.get(key)
-        if key == "properties" and isinstance(current, dict) and isinstance(value, dict):
-            merged = dict(value)
-            for name, extra in current.items():
-                merged[name] = _conjoin(merged[name], extra) if name in merged else extra
-            root[key] = merged
-        elif key == "required" and isinstance(current, list) and isinstance(value, list):
-            root[key] = value + [name for name in current if name not in value]
+def _conjoin_objects(merged: dict, base: dict, extra: dict, root: dict) -> None:
+    """Merge property maps; a name one side leaves out is held to that side's additionalProperties."""
+    base_properties, extra_properties = base.get("properties", {}), extra.get("properties", {})
+    base_rest, extra_rest = base.get("additionalProperties", True), extra.get("additionalProperties", True)
+    properties = {}
+    forbidden = set()
+    for name in [*base_properties, *(name for name in extra_properties if name not in base_properties)]:
+        value = _conjoin(base_properties.get(name, base_rest), extra_properties.get(name, extra_rest), root)
+        if value is False:
+            forbidden.add(name)
         else:
-            root.setdefault(key, value)
+            properties[name] = value
+    if forbidden & {*base.get("required", []), *extra.get("required", [])}:
+        raise _Unmergeable
+    if properties or "properties" in base or "properties" in extra:
+        merged["properties"] = properties
+    rest = _conjoin(base_rest, extra_rest, root)
+    if rest is not True:
+        merged["additionalProperties"] = rest
+
+
+def _conjoin(base: Any, extra: Any, root: dict, wrap: bool = True) -> Any:
+    """
+    A schema that requires both base and extra, since OpenAI rejects allOf. Objects merge field by field
+    so the strict sanitizer can close them once; a conflict that cannot merge goes beside a single-item anyOf.
+    """
+    if extra is True or extra == {}:
+        return base
+    if base is True or base == {}:
+        return extra
+    if base is False or extra is False:
+        return False
+    if not isinstance(base, dict) or not isinstance(extra, dict):
+        raise _Unmergeable
+    constraints = [key for key in extra if key not in _ANNOTATIONS]
+    if not constraints:
+        return {**base, **extra}
+    seen = set()
+    while isinstance(base.get("$ref"), str) and base["$ref"] not in seen:
+        seen.add(base["$ref"])
+        target = _local_definition(root, base["$ref"])
+        if target is None:
+            raise _Unmergeable
+        base = {**copy.deepcopy(target), **{key: value for key, value in base.items() if key != "$ref"}}
+    if "$ref" in base or any(key in _UNMERGEABLE for key in [*base, *constraints]):
+        raise _Unmergeable
+
+    merged = dict(base)
+    if any(key in schema for key in ("properties", "additionalProperties") for schema in (base, extra)):
+        _conjoin_objects(merged, base, extra, root)
+    outside = {}
+    for key in constraints:
+        value, current = extra[key], base.get(key)
+        if key in ("properties", "additionalProperties") or (key in base and current == value):
+            continue
+        if key not in base:
+            merged[key] = value
+        elif key == "type":
+            merged[key] = _conjoin_types(current, value)
+            if merged[key] is False:
+                return False
+        elif key == "required" and isinstance(current, list) and isinstance(value, list):
+            merged[key] = current + [name for name in value if name not in current]
+        elif key in _LOWER_BOUNDS and _is_number(current) and _is_number(value):
+            merged[key] = max(current, value)
+        elif key in _UPPER_BOUNDS and _is_number(current) and _is_number(value):
+            merged[key] = min(current, value)
+        elif key == "items":
+            merged[key] = _conjoin(current, value, root)
+        elif key == "anyOf" and isinstance(current, list) and isinstance(value, list):
+            options = [_conjoin(left, right, root) for left in current for right in value]
+            merged[key] = [option for option in options if option is not False]
+            if not merged[key]:
+                return False
+        else:
+            outside[key] = value
+    merged.update({key: value for key, value in extra.items() if key in _ANNOTATIONS})
+    if not outside:
+        return merged
+    if not wrap:
+        raise _Unmergeable
+    return {"anyOf": [merged], **outside}
 
 
 def sanitize_response_schema(schema: dict):
@@ -197,10 +266,9 @@ def sanitize_response_schema(schema: dict):
     - Moves a "$ref" that has sibling keywords (title, description, examples, default)
       into a single-item "anyOf", since OpenAI rejects any keyword beside "$ref" but
       accepts them beside "anyOf".
-    - A root "$ref" with sibling keywords (a RootModel) is replaced by its local definition,
-      with the siblings kept on top, since the root must be an object schema. A property both
-      sides constrain must satisfy both, so it becomes the definition's schema in a single-item
-      "anyOf" with the root's constraints beside it.
+    - A root "$ref" with sibling keywords (a RootModel) is replaced by its local definition
+      merged with those siblings, since the root must be an object schema. The merge keeps
+      what both sides require; when it cannot, the root "$ref" is left for OpenAI to report.
     - Leaves values under "default", "examples", "const" and "enum" untouched: they are data.
     """
     # Follow a chain of root refs (a RootModel of a RootModel) to the object; seen stops a cycle
@@ -208,10 +276,18 @@ def sanitize_response_schema(schema: dict):
     while isinstance(schema, dict) and _ref_siblings(schema) and schema["$ref"] not in seen:
         seen.add(schema["$ref"])
         definition = _local_definition(schema, schema["$ref"])
-        if definition is None or _conflicts(schema, definition):
+        if definition is None:
             break
-        schema.pop("$ref")
-        _merge_definition(schema, copy.deepcopy(definition))
+        siblings = {key: schema[key] for key in _ref_siblings(schema)}
+        try:
+            merged = _conjoin(copy.deepcopy(definition), siblings, schema, wrap=False)
+        except _Unmergeable:
+            break
+        if not isinstance(merged, dict):
+            break
+        for key in ["$ref", *siblings]:
+            schema.pop(key)
+        schema.update(merged)
     # An anyOf root is never valid, so an unresolved root $ref is left for OpenAI to report
     _sanitize_schema_node(schema, wrap_ref=False)
 
