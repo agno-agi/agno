@@ -549,8 +549,49 @@ def test_an_executor_that_pushes_code_keeps_the_confirmed_path(system, monkeypat
     before, queued = state(db), jobs(queue)
     monkeypatch.setattr("agno.company.sandbox._is_sandboxed", lambda component: True)
     reply = message(agent_os, context(), task["id"])
-    assert reply.startswith("Not sent: agent writer runs in a sandbox") and "review_company_task" in reply, reply
+    assert reply.startswith("Held for the person's confirmation: agent writer runs in a sandbox"), reply
+    # The result names the confirmed step and the run it reviews, so it is taken in the same turn.
+    assert "review_company_task with task_title 'Draft', outcome send_back" in reply
+    assert f"reviewed_run_id {db.get_task(task['id'])['job_id']}" in reply
     assert state(db) == before and jobs(queue) == queued
+    assert review(agent_os, context(), task, "send_back", MESSAGE).startswith("Sent 'Draft'")
+
+
+def test_context_given_with_a_held_message_is_attached_before_the_send_back(system, monkeypatch):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, earlier = records(client)
+    in_review(client, db, queue, earlier["id"])
+    _, task = records(client)
+    in_review(client, db, queue, task["id"])
+    attached = [{"kind": "task", "ref": earlier["id"]}]
+    monkeypatch.setattr("agno.company.sandbox._is_sandboxed", lambda component: True)
+
+    reply = message(agent_os, context(), task["id"], context=attached)
+    assert "Nothing is attached yet: first call update_company_task_context with the context." in reply
+    assert not db.get_task(task["id"]).get("context")
+    # Without context the reply does not mention it.
+    assert "update_company_task_context" not in message(agent_os, context(), task["id"])
+    # Attached to the Task, it goes with the attempt the confirmed send-back starts.
+    CompanyManager(db).change_task_context(task["id"], add=attached, user_id="alice")
+    assert review(agent_os, context(), task, "send_back", MESSAGE).startswith("Sent 'Draft'")
+    assert "Queued" in call(agent_os, "start_company_task", context(), task_id=task["id"])
+    _, sent = sent_input(db, queue, task["id"])
+    assert sent["review_feedback"] == MESSAGE and "context" in sent
+
+
+@pytest.mark.parametrize("how", ["failed", "cancelled"])
+def test_a_failed_run_of_an_executor_that_pushes_code_takes_the_confirmed_path_too(system, monkeypatch, how):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    # A run that failed or was cancelled leaves its Task in review, where a send-back is confirmed.
+    ended(client, db, queue, task["id"], how)
+    before, queued = state(db), jobs(queue)
+    monkeypatch.setattr("agno.company.sandbox._is_sandboxed", lambda component: True)
+    reply = message(agent_os, context(), task["id"])
+    assert reply.startswith("Held for the person's confirmation: agent writer runs in a sandbox"), reply
+    assert state(db) == before and jobs(queue) == queued
+    assert review(agent_os, context(), task, "send_back", MESSAGE).startswith("Sent 'Draft'")
+    assert _review_feedback(db.get_task(task["id"])) == MESSAGE
 
 
 # ----------------------------------------------------------------- context sent with the message
@@ -762,8 +803,8 @@ def test_a_task_a_policy_accepted_keeps_the_confirmed_path(system, stage):  # no
     accepted_by_policy(db, task["id"])
     before, queued = state(db), jobs(queue)
     reply = message(agent_os, context(), task["id"])
-    assert reply.startswith("Not sent: a Routine's policy accepted 'Draft'"), reply
-    assert ("review_company_task" in reply) is (stage == "review")
+    assert reply.startswith("Held for the person's confirmation: a Routine's policy accepted 'Draft'"), reply
+    assert "review_company_task" in reply
     assert state(db) == before and jobs(queue) == queued
     # A person who sent it back themselves has accepted it, and may message it from then on.
     if stage == "review":

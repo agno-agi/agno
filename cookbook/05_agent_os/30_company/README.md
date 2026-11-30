@@ -1713,7 +1713,7 @@ the deadline null after release on SQL and MongoDB storage.
 ### Sandboxed engineering executors
 
 [09_sandboxed_engineers.py](09_sandboxed_engineers.py) configures one reusable
-ClaudeAgent and one CodexAgent with `repository=Repository(...)`. Select either
+ClaudeAgent and one CodexAgent with `repositories=[Repository(...)]`. Select either
 with `--executor claude` or `--executor codex`. Both use the public
 `octocat/Hello-World` repository, Docker `network="isolated"`, and an explicit
 `checkpoints=FileCheckpointStore(...)`. `--config-only` makes no model calls.

@@ -117,7 +117,6 @@ async def _run_route(
     form: Optional[Dict[str, str]] = None,
     key: Optional[str] = None,
     session_id: Optional[str] = None,
-    checkout: Optional[Dict[str, Any]] = None,
 ) -> Response:
     """Enter the executor route with authorized actor grants and a separate session owner."""
     from agno.os.utils import enter_run_route
@@ -134,7 +133,6 @@ async def _run_route(
             form=form,
             key=key,
             session_id=session_id,
-            state={"metadata": {"repository": {"commit": checkout["commit"]}}} if checkout is not None else None,
         )
         return Response(response.content, status_code=response.status_code, media_type="application/json")
     finally:
@@ -176,7 +174,8 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
     if result and result.get("run_id") == value.get("job_id"):
         content = result.get("content")
         state["run_status"] = result.get("status") or state.get("run_status")
-        state["result"] = {"content": content[:1500] if isinstance(content, str) else content}
+        # The whole saved result. A caller that shows part of it says so.
+        state["result"] = {"content": content}
         if result.get("invoked"):
             state["invoked"] = result["invoked"]
         if value["status"] == "in_review" and result.get("status") in ("ERROR", "CANCELLED"):
@@ -481,7 +480,6 @@ class _TaskStarter:
                     **({"user_id": owner} if owner is not None else {}),
                 },
                 key=f"company:{task_id}:{attempt}",
-                checkout=(value.get("metadata") or {}).get("checkout"),
             )
         finally:
             _task_submission.reset(token)
