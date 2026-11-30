@@ -7467,6 +7467,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         user_id: Optional[str] = None,
         expected_status: Optional[str] = None,
         moved_by: Optional[str] = None,
+        goal_id: Optional[str] = None,
         **fields: Any,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.tasks import MOVABLE_TASK_STATUSES, validate_task_fields
@@ -7503,7 +7504,7 @@ class AsyncSqliteDb(AsyncBaseDb):
             )
             if current is not None and fields.get("project_id") is not None:
                 fields.update(
-                    await sess.run_sync(require_move, goals, projects, current, fields["project_id"], moved_by)
+                    await sess.run_sync(require_move, goals, projects, current, fields["project_id"], moved_by, goal_id)
                 )
             result = (
                 await sess.execute(stmt.values(**fields, updated_at=int(time.time())).returning(table))
@@ -7629,7 +7630,6 @@ class AsyncSqliteDb(AsyncBaseDb):
         job_id: str,
         result: Dict[str, Any],
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
-        checkout: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         from sqlalchemy import JSON, or_
 
@@ -7656,8 +7656,6 @@ class AsyncSqliteDb(AsyncBaseDb):
             if expected_transitions is not None and existing["transitions"] != expected_transitions:
                 return None
             fields: Dict[str, Any] = task_run_end_fields(existing, result)
-            if checkout is not None:
-                fields["metadata"] = {**(existing.get("metadata") or {}), "checkout": checkout}
             stmt = (
                 table.update()
                 .where(

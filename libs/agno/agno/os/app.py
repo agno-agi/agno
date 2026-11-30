@@ -250,12 +250,18 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
         agent_os._initialize_sync_databases()
         await agent_os._initialize_async_databases()
     await agent_os._acheck_sandbox_tables()
-    if agent_os._authz_role_store is not None:
-        # Roles an async database deferred are stored first, so the policy check sees them too
-        await agent_os._authz_role_store._aapply_pending_setup()
-        await agent_os._authz_role_store._araise_if_former_manager_policies()
+    # Reports what each sandboxed agent's GitHub token reaches. Start-up does not wait for it.
+    access_check = asyncio.create_task(agent_os._alog_repository_access())
+    try:
+        if agent_os._authz_role_store is not None:
+            # Roles an async database deferred are stored first, so the policy check sees them too
+            await agent_os._authz_role_store._aapply_pending_setup()
+            await agent_os._authz_role_store._araise_if_former_manager_policies()
 
-    yield
+        yield
+    finally:
+        # Also when start-up fails before it finishes.
+        access_check.cancel()
 
     # Let in-flight cancel-persist tasks finish writing before the pool closes
     await _drain_cancel_persist_tasks()
@@ -812,6 +818,13 @@ class AgentOS:
         # The Routine API's read and its PATCH handler, set when the Company routes are built.
         self._routine_api_read: Any = None
         self._routine_api_update: Any = None
+        self._routine_api_resume: Any = None
+        self._routine_api_live_runs: Any = None
+        self._routine_api_pause: Any = None
+        self._routine_api_delete: Any = None
+        self._schedule_api_disable: Any = None
+        self._schedule_api_enable: Any = None
+        self._schedule_api_delete: Any = None
         if self.company is not None:
             from agno.company.execution import _mount_executors
             from agno.company.mini_agent import _build_mini_agent
@@ -837,6 +850,7 @@ class AgentOS:
 
         self._manager: Optional["_Manager"] = None
         self._manager_app: Optional[Any] = None
+        self._schedule_app: Optional[FastAPI] = None
         if manager is not None and not isinstance(manager, (bool, OSManager)):
             raise TypeError("AgentOS.manager must be True, False, None, or OSManager")
         if manager:
@@ -1129,7 +1143,7 @@ class AgentOS:
             from agno.os.routers.company.tasks import get_tasks_router
 
             updated_routers.append(get_company_details_router(self))
-            updated_routers.append(get_goals_router(db=self._company_db, settings=self.settings))
+            updated_routers.append(get_goals_router(db=self._company_db, settings=self.settings, schedule_db=self.db))
             updated_routers.append(get_heartbeat_router(self))
             updated_routers.append(get_projects_router(db=self._company_db, settings=self.settings))
             updated_routers.append(
@@ -1370,6 +1384,21 @@ class AgentOS:
             from agno.sandbox import _harness
 
             await _harness.acheck_tables(entry, create=self.auto_provision_dbs)
+
+    async def _alog_repository_access(self) -> None:
+        """Log, once, whether each sandboxed agent's GitHub token is accepted and can clone and push to the
+        repositories the agent has ready. Nothing fails because of the answer."""
+        try:
+            agents = self._sandboxed_agents()
+            if agents:
+                from agno.sandbox.repository import alog_access
+
+                await alog_access(agents)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            # A report only: its failure is logged, never left as an unretrieved task exception.
+            log_warning(f"Could not report what the sandboxes' GitHub tokens reach: {error}")
 
     @staticmethod
     def _nearest_postgres(db: Any, inherited_db: Any) -> Any:
@@ -2291,7 +2320,7 @@ class AgentOS:
             from agno.os.routers.company.tasks import get_tasks_router
 
             routers.append(get_company_details_router(self))
-            routers.append(get_goals_router(db=self._company_db, settings=self.settings))
+            routers.append(get_goals_router(db=self._company_db, settings=self.settings, schedule_db=self.db))
             routers.append(get_heartbeat_router(self))
             routers.append(get_projects_router(db=self._company_db, settings=self.settings))
             routers.append(get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry))
@@ -2580,6 +2609,8 @@ class AgentOS:
         if self.base_app is not None:
             self._base_app_prepared = True
 
+        if self._manager is not None:
+            self._schedule_app = fastapi_app
         return fastapi_app
 
     def _get_service_account_verifier(self) -> Optional[Any]:
@@ -2819,9 +2850,12 @@ class AgentOS:
         middleware_kwargs["excluded_route_paths"] = excluded_route_paths
 
         class _AppAuthMiddleware(AuthMiddleware):
+            @staticmethod
+            def _route_scope_mappings(scope_mappings: Optional[Dict[str, List[str]]]) -> Dict[str, List[str]]:
+                return fastapi_app.state.scope_mappings
+
             def _set_scope_mappings(self, scope_mappings: Optional[Dict[str, List[str]]]) -> None:
-                self.scope_mappings = fastapi_app.state.scope_mappings
-                self.service_account_scope_mappings = self.scope_mappings
+                self.scope_mappings = self.service_account_scope_mappings = self._route_scope_mappings(scope_mappings)
 
         fastapi_app.add_middleware(_AppAuthMiddleware, **middleware_kwargs)
 
