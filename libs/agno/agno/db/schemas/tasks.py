@@ -211,10 +211,6 @@ def task_transition_fields(
     return fields
 
 
-# The reason recorded when a person gives a Task to another executor and states none.
-TASK_GIVEN_NOTE = "Given to another executor in chat"
-
-
 def _session_attempt(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The latest attempt that ran in the Task's current session, or None when none has."""
     for entry in reversed(task.get("transitions") or []):

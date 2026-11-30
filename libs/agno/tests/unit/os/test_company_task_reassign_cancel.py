@@ -13,7 +13,6 @@ from agno.company import CompanyConfig
 from agno.company.execution import _automatic_task, _review_feedback
 from agno.db.schemas.scheduler import COMPANY_TASK_METADATA_KEY, RESERVED_RUN_METADATA_KEYS
 from agno.db.schemas.tasks import (
-    TASK_GIVEN_NOTE,
     task_run_fields,
     task_run_id,
     task_sessions,
@@ -289,7 +288,8 @@ def test_a_proposal_cancelled_after_a_run_goes_to_its_next_executor_in_a_new_ses
 def test_an_attempt_stored_without_its_executor_keeps_the_tasks_one_session():
     existing = after_attempt()
     for entry in existing["transitions"]:
-        entry.pop("executor_type", None), entry.pop("executor_id", None)
+        entry.pop("executor_type", None)
+        entry.pop("executor_id", None)
     backlog = {**existing, **task_transition_fields(existing, "backlog", "Rethink")}
     fields = task_transition_fields(backlog, "ready", "Accepted", "bob", "agent", "editor")
     assert "session_id" not in fields and "worker_changed" not in fields["transitions"][-1]
@@ -316,7 +316,10 @@ def test_a_new_executor_is_given_no_reason_of_the_change_and_no_reply_made_to_th
     pending = {**existing, **task_transition_fields(existing, "ready", "Add a section", "bob", "agent", "writer")}
     moved = {**pending, **task_transition_fields(pending, "ready", PERSONS_SENTENCE, "bob", "agent", "editor")}
     assert _review_feedback(moved) is None
-    noted = {**existing, **task_transition_fields(existing, "ready", TASK_GIVEN_NOTE, "bob", "agent", "editor")}
+    noted = {
+        **existing,
+        **task_transition_fields(existing, "ready", "Given to another executor in chat", "bob", "agent", "editor"),
+    }
     assert _review_feedback(noted) is None
     # The first executor's result goes to nobody: the Task holds none after the change.
     assert given["result"] is None and noted["result"] is None
@@ -364,7 +367,7 @@ def test_a_task_that_was_not_started_changes_executor_and_stays_not_started(syst
     assert (stored["brief"], stored["session_id"]) == (before["brief"], before["session_id"])
     assert not queue.store._jobs
     last = stored["transitions"][-1]
-    assert last["user_id"] == "bob" and last["reason"] == TASK_GIVEN_NOTE
+    assert last["user_id"] == "bob" and last["reason"] == "Given to another executor in chat"
     assert last["worker_changed"] == {"from": {"executor_type": "agent", "executor_id": "writer"}}
     assert [entry["id"] for entry in run_context.session_state[LINKED_WORK_KEY]] == [task["id"]]
 
@@ -496,7 +499,7 @@ def test_a_proposal_given_to_someone_stays_a_proposal(system):
     assert db.get_task(task["id"])["brief"] == stored["brief"]
 
 
-def test_a_cancelled_proposal_given_to_someone_comes_back_as_a_proposal(system, monkeypatch):
+def test_a_cancelled_proposal_given_to_someone_comes_back_as_a_proposal(system):
     client, db, agent_os, queue = system
     _, task = records(client)
     cancel(agent_os, person("bob"), task["id"])

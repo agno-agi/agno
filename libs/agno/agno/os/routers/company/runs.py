@@ -698,8 +698,6 @@ def get_company_runs_router(os: Any) -> APIRouter:
             raise HTTPException(409, str(exc)) from exc
 
     async def start_task(task_id: str, request: Request, body: TaskRunCreate):
-        import json
-
         from agno.company.routines import _manager_call
 
         value = await task(task_id)
