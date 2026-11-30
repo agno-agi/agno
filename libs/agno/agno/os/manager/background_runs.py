@@ -357,6 +357,7 @@ def _workspace_changes(
         root = Path(scratch)
         CheckpointArchive().restore(archive, root / "restored")
         workspace = root / "restored" / "workspace"
+        legacy = (root / "restored" / "native" / "repository.json").is_file()
         env = {
             "PATH": os.environ.get("PATH", os.defpath),
             "HOME": scratch,
@@ -404,7 +405,9 @@ def _workspace_changes(
             if history.branch:
                 entry["branch"] = history.branch
             pinned: Optional[str] = None
-            if name == "repository" and recorded is not None:
+            # Only a session that began with one pinned checkout wrote native/repository.json. A new
+            # session records its first ready repository too, which must not pin a folder of this name.
+            if name == "repository" and recorded is not None and legacy:
                 pinned = recorded["commit"]
                 entry.setdefault("repository", recorded.get("url"))
                 entry.setdefault("branch", recorded.get("branch"))
@@ -467,6 +470,15 @@ def _workspace_changes(
                         if any(moved not in history.made_here for moved in replayed):
                             entry["rebased_others"] = True
                             break
+                    # A merge can bring in two lines of others' work, and one commit cannot be the base of
+                    # both: any commit since the base that the agent did not make is in the diff too.
+                    if commit is not None and not entry.get("rebased_others"):
+                        try:
+                            since = git("rev-list", f"--max-count={_HISTORY_READ}", history.head, "^" + commit).split()
+                        except _Unreadable:
+                            since = []
+                        if any(history.before_amends(other) not in history.made_here for other in since):
+                            entry["merged_others"] = True
                 # With every commit made here, or none yet, the agent's work is the whole repository.
                 base = commit or _EMPTY_TREE
                 # The new repository's index starts as a copy of the saved clone's, so git tracks here what it
@@ -1309,6 +1321,11 @@ class BackgroundRunTools(StudioRunnerTools):
                 "The agent rebased this branch, and some of the commits on it were not its own. Their changes may "
                 "be in this diff too: it is everything on the branch since base_commit, which can be more than "
                 "the agent wrote."
+            )
+        if files and selected.get("merged_others"):
+            notes.append(
+                "The agent merged commits that were not its own into this branch. Their changes may be in this "
+                "diff too: it is everything on the branch since base_commit, which can be more than the agent wrote."
             )
         if files and path and not length:
             notes.append(f"{path} is not among the changed files.")
