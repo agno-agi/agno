@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List
 
 import pytest
 
@@ -226,39 +226,24 @@ def test_a_rare_term_is_not_buried_by_a_common_one(team):
     assert lines[-1].endswith("narrow the search.")
 
 
-async def _agent_tool_names(agent: Agent, async_mode: bool, session: Optional[AgentSession] = None) -> List[str]:
+async def _agent_tool_names(agent: Agent, async_mode: bool) -> List[str]:
     from agno.agent import _tools
     from agno.run import RunContext
 
     kwargs = dict(
         run_response=RunOutput(run_id="r", session_id="s1"),
         run_context=RunContext(run_id="r", session_id="s1"),
-        session=session or AgentSession(session_id="s1"),
+        session=AgentSession(session_id="s1"),
     )
     tools = await _tools.aget_tools(agent, **kwargs) if async_mode else _tools.get_tools(agent, **kwargs)  # type: ignore[arg-type]
     return [getattr(tool, "__name__", getattr(tool, "name", "")) for tool in tools]
 
 
-def _numbered_session(runs: int) -> AgentSession:
-    return AgentSession(
-        session_id="s1",
-        agent_id="agent-1",
-        runs=[
-            RunOutput(
-                run_id=f"r{i}",
-                session_id="s1",
-                agent_id="agent-1",
-                messages=[
-                    Message(id=f"m{2 * i}", role="user", content=f"question {i}"),
-                    Message(id=f"m{2 * i + 1}", role="assistant", content=f"answer {i}"),
-                ],
-            )
-            for i in range(runs)
-        ],
-    )
-
-
-async def _tools_after_folds(tmp_path, async_mode: bool, folds: List) -> List[str]:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_the_compacted_history_search_does_not_replace_the_chat_history_search(tmp_path, async_mode):
+    # Each covers turns the other can miss: the archive holds tool results, the session holds turns
+    # no stored fold covers. So each flag adds its own tool.
     from agno.compaction import Compaction
     from agno.compaction.types import CompactionRecord
     from agno.db.sqlite import SqliteDb
@@ -266,37 +251,16 @@ async def _tools_after_folds(tmp_path, async_mode: bool, folds: List) -> List[st
 
     db = SqliteDb(db_file=str(tmp_path / "agent.db"))
     compaction = Compaction(search_compacted_messages=True)
-    archive = compaction.archive_for("s1", db)
-    for index, (compacted, anchor) in enumerate(folds):
-        archive.write(  # type: ignore[union-attr]
-            CompactionRecord(messages_compacted=compacted, summary="s", first_kept_message_id=anchor, id=f"c{index}"),
-            [Message(role="user", content="archived")],
-        )
-    model = OpenAIResponses(id="gpt-5.6-luna")
-    agent = Agent(
-        id="agent-1", model=model, db=db, compaction=compaction, read_chat_history=True, search_chat_history=True
+    compaction.archive_for("s1", db).write(  # type: ignore[union-attr]
+        CompactionRecord(messages_compacted=1, summary="s", first_kept_message_id="m1", id="c1"),
+        [Message(role="user", content="archived")],
     )
-    return await _agent_tool_names(agent, async_mode, _numbered_session(5))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("async_mode", [False, True])
-@pytest.mark.parametrize("folds", [[(4, "m4")], [(4, "m4"), (2, "m6")]])
-async def test_an_agent_that_searches_its_compacted_history_gets_one_search_tool(tmp_path, async_mode, folds):
-    # The folds cover every message before the latest anchor, so the archive search replaces the chat search.
-    names = await _tools_after_folds(tmp_path, async_mode, folds)
-    assert "search_compacted_history" in names and "get_chat_history" in names
-    assert "search_chat_history" not in names
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("async_mode", [False, True])
-@pytest.mark.parametrize("folds", [[(2, "m4")], [(2, "m2"), (2, "m6")], [(4, "missing")]])
-async def test_turns_no_fold_archived_keep_the_chat_history_search(tmp_path, async_mode, folds):
-    # The first fold reads a bounded window, so on a long session the turns before it are neither
-    # replayed nor archived; only the chat search still finds them.
-    names = await _tools_after_folds(tmp_path, async_mode, folds)
-    assert "search_compacted_history" in names and "search_chat_history" in names
+    model = OpenAIResponses(id="gpt-5.6-luna")
+    for search_chat_history in (True, False):
+        agent = Agent(model=model, db=db, compaction=compaction, search_chat_history=search_chat_history)
+        names = await _agent_tool_names(agent, async_mode)
+        assert "search_compacted_history" in names
+        assert ("search_chat_history" in names) is search_chat_history
 
 
 @pytest.mark.asyncio

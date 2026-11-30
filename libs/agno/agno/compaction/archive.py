@@ -131,16 +131,6 @@ class CompactionArchive:
             log_warning(f"Could not store compaction record: {e}")
         return False
 
-    def records(self) -> List[Dict[str, Any]]:
-        """Every stored record for the session, newest first; empty when they cannot be read."""
-        try:
-            return self._method("get_compactions_for_session")(self.session_id) or []
-        except NotImplementedError:
-            return []
-        except Exception as e:  # noqa: BLE001
-            log_warning(f"Could not read compaction records: {e}")
-            return []
-
     def latest(self, up_to_run_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """The record in force, as of ``up_to_run_id`` when one is given.
 
@@ -148,7 +138,13 @@ class CompactionArchive:
         summarizes turns the earlier run never had, and its anchor sits ahead of where that run
         was, so applying it would show the resumed run a summary of its own future.
         """
-        rows = self.records()
+        try:
+            rows = self._method("get_compactions_for_session")(self.session_id)
+        except NotImplementedError:
+            return None
+        except Exception as e:  # noqa: BLE001
+            log_warning(f"Could not read compaction records: {e}")
+            return None
         if not rows:
             return None
         if up_to_run_id is None:

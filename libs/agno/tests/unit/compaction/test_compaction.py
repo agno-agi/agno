@@ -3864,54 +3864,26 @@ def test_a_later_folds_before_is_what_was_sent_not_the_whole_session():
     assert later.tokens_before < whole_session * 0.75  # was the whole session, folded turns included
 
 
-def _history_search_tools(agent):
-    from agno.agent import _tools
+def test_after_folds_an_agent_keeps_both_history_searches():
+    from agno.agent import Agent, _tools
     from agno.run import RunContext
     from agno.run.agent import RunOutput
 
-    session = agent.get_session(session_id="s")
+    agent = Agent(
+        model=_RecordingModel.build(),
+        db=_db(),
+        session_id="s",
+        add_history_to_context=True,
+        search_chat_history=True,
+        compaction=Compaction(compact_at_tokens=2_000, search_compacted_messages=True, model=_StubModel()),
+    )
+    folds = sum(agent.run(f"question {i} " + "word " * 480).compaction is not None for i in range(12))
+    assert folds >= 2
     tools = _tools.get_tools(
         agent,
         run_response=RunOutput(run_id="r", session_id="s"),
         run_context=RunContext(run_id="r", session_id="s"),
-        session=session,
+        session=agent.get_session(session_id="s"),  # type: ignore[arg-type]
     )
     names = {getattr(tool, "__name__", getattr(tool, "name", "")) for tool in tools}
-    return names & {"search_chat_history", "search_compacted_history"}
-
-
-def _folding_agent(db, **kwargs):
-    from agno.agent import Agent
-
-    compaction = Compaction(compact_at_tokens=2_000, search_compacted_messages=True, model=_StubModel())
-    return Agent(
-        model=_RecordingModel.build(),
-        db=db,
-        session_id="s",
-        add_history_to_context=True,
-        search_chat_history=True,
-        compaction=compaction,
-        **kwargs,
-    )
-
-
-def test_folds_that_cover_the_whole_session_replace_the_chat_history_search():
-    agent = _folding_agent(_db())
-    folds = sum(agent.run(f"question {i} " + "word " * 480).compaction is not None for i in range(12))
-    assert folds >= 2
-    assert _history_search_tools(agent) == {"search_compacted_history"}
-
-
-def test_a_first_fold_that_misses_older_turns_keeps_the_chat_history_search(monkeypatch):
-    from agno.agent import Agent, _messages
-
-    # The planner reads at most this many runs; a session longer than that before its first fold
-    # keeps the older turns out of the archive.
-    monkeypatch.setattr(_messages, "_PLANNER_WINDOW_MAX_RUNS", 8)
-    db = _db()
-    plain = Agent(model=_RecordingModel.build(), db=db, session_id="s", add_history_to_context=True)
-    for i in range(10):
-        plain.run(f"question {i} " + "word " * 100)
-    agent = _folding_agent(db, num_history_runs=1)
-    assert any(agent.run(f"late question {i} " + "word " * 480).compaction is not None for i in range(8))
-    assert _history_search_tools(agent) == {"search_chat_history", "search_compacted_history"}
+    assert {"search_chat_history", "search_compacted_history"} <= names

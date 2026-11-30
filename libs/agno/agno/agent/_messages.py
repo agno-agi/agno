@@ -293,28 +293,6 @@ def _history_for_run(
     return history, record, Counter(m.id for m in replay if m.id is not None)
 
 
-def archive_covers_history(agent: "Agent", session: AgentSession) -> bool:
-    """Whether the compaction archive holds every message in front of the latest fold's anchor.
-
-    Each fold archives the span after the previous one, so the folds are complete exactly when their
-    counts add up to the anchor's position. The first fold reads a bounded window, so on a session
-    longer than that window the older turns are neither replayed nor archived.
-    """
-    compaction = agent_compaction(agent)
-    archive = compaction.archive_for(session.session_id, agent.db) if compaction is not None else None
-    rows = archive.records() if archive is not None else []
-    if not rows:
-        return False
-    skip_role = agent.system_message_role if agent.system_message_role not in ["user", "assistant", "tool"] else None
-    messages = session.get_messages(
-        skip_roles=[skip_role] if skip_role else None,
-        agent_id=agent.id if agent.team_id is not None else None,
-    )
-    anchor = rows[0].get("first_kept_message_id")
-    position = next((i for i, m in enumerate(messages) if m.id == anchor), None)
-    return position is not None and position <= sum(row.get("messages_compacted") or 0 for row in rows)
-
-
 def _replayed_view(
     compaction: Any, history: List[Message], record: Any, replay_ids: Optional[Counter[str]]
 ) -> List[Message]:
