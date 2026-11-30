@@ -144,6 +144,13 @@ def needs_ok(city: str) -> str:
     return f"sunny in {city}"
 
 
+@approval(type="audit")
+@tool(requires_confirmation=True)
+def audited(city: str) -> str:
+    """Return the weather for a city, recording an audit approval once the caller has confirmed the call."""
+    return f"sunny in {city}"
+
+
 @tool(requires_confirmation=True)
 def needs_confirmation(city: str) -> str:
     """Return the weather for a city once the caller has confirmed the call."""
@@ -406,6 +413,39 @@ class TestAgent:
         done = await agent.acontinue_run(run_response=paused, requirements=paused.requirements, store_run=False)
 
         assert _tool_result(done, "read_flag") == "set before the pause"
+        assert _runs(db, "s1") == 0
+
+    def test_temporary_continuation_records_no_audit_approval(self, db: SqliteDb):
+        agent = Agent(id="a", name="A", model=ToolCallingModel("audited", {"city": "Paris"}), tools=[audited], db=db)
+        paused = agent.run("hi", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = agent.continue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert _tool_result(done, "audited") == "sunny in Paris"
+        assert _approvals(db) == 0
+        assert _runs(db, "s1") == 0
+
+        stored = agent.run("hi", session_id="s1")
+        for requirement in stored.requirements or []:
+            requirement.confirm()
+        agent.continue_run(run_response=stored, requirements=stored.requirements)
+        assert _approvals(db) == 1
+
+    @pytest.mark.asyncio
+    async def test_temporary_continuation_records_no_audit_approval_async(self, db: SqliteDb):
+        agent = Agent(id="a", name="A", model=ToolCallingModel("audited", {"city": "Paris"}), tools=[audited], db=db)
+        paused = await agent.arun("hi", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = await agent.acontinue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert _tool_result(done, "audited") == "sunny in Paris"
+        assert _approvals(db) == 0
         assert _runs(db, "s1") == 0
 
 

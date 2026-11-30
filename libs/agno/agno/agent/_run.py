@@ -3769,7 +3769,13 @@ def _continue_run(
         for attempt in range(num_attempts):
             try:
                 # 1. Handle the updated tools
-                handle_tool_call_updates(agent, run_response=run_response, run_messages=run_messages, tools=tools)
+                handle_tool_call_updates(
+                    agent,
+                    run_response=run_response,
+                    run_messages=run_messages,
+                    tools=tools,
+                    store_run=run_context.store_run,
+                )
 
                 # Check for cancellation before model call
                 raise_if_cancelled(run_response.run_id)  # type: ignore
@@ -4019,6 +4025,7 @@ def _continue_run_stream(
                     run_messages=run_messages,
                     tools=tools,
                     stream_events=stream_events,
+                    store_run=run_context.store_run,
                 ):
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
@@ -5040,7 +5047,11 @@ async def _acontinue_run(
 
                 # 7. Handle the updated tools
                 await ahandle_tool_call_updates(
-                    agent, run_response=run_response, run_messages=run_messages, tools=_tools
+                    agent,
+                    run_response=run_response,
+                    run_messages=run_messages,
+                    tools=_tools,
+                    store_run=run_context.store_run,
                 )
 
                 # 8. Get model response
@@ -5579,6 +5590,7 @@ async def _acontinue_run_stream(
                     run_messages=run_messages,
                     tools=_tools,
                     stream_events=stream_events,
+                    store_run=run_context.store_run,
                 ):
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
