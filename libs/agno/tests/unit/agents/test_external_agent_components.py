@@ -1246,6 +1246,25 @@ class TestAgentOS:
         assert code["id"] == "echo-code"
         assert not code.get("is_component")
 
+    def test_a_stored_external_agent_served_from_code_is_not_a_component(self, db, registry, echo_storable):
+        """The detail route agrees with the listing: an external agent is not copied, so its stamp survives."""
+        EchoAgent(id="echo-stored", name="Echo").save(db=db)
+        loaded = get_agent_by_id(db=db, id="echo-stored", registry=registry)
+        assert loaded is not None and loaded._version == 1
+        app = AgentOS(id="test-os", db=db, registry=registry, agents=[loaded]).get_app()
+        client = TestClient(app, raise_server_exceptions=False)
+
+        listed = client.get("/agents")
+        detail = client.get("/agents/echo-stored")
+
+        assert listed.status_code == 200, listed.text
+        assert detail.status_code == 200, detail.text
+        for response in (listed.json()[0], detail.json()):
+            assert response["id"] == "echo-stored"
+            assert not response.get("is_component")
+            assert response.get("current_version") is None
+            assert response.get("stage") is None
+
     def test_run_executes_a_stored_external_agent(self, client, db):
         response = client.post(
             "/agents/echo-stored/runs", data={"message": "hi", "session_id": "s1", "stream": "false"}

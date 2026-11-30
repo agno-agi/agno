@@ -95,6 +95,7 @@ from agno.os.utils import (
     get_agent_by_id,
     get_request_kwargs,
     is_form_field_omitted,
+    is_served_from_code,
     parse_files_metadata,
     process_audio,
     process_document,
@@ -2271,13 +2272,15 @@ def get_agent_router(
         if agent is None:
             raise HTTPException(status_code=404, detail="Agent not found")
 
+        # As in the listing: one this OS was given is not a component, even when it was loaded from the db.
+        is_component = not is_served_from_code(agent_id, os.agents)
         if isinstance(agent, RemoteAgent):
             return await agent.get_agent_config()
         elif isinstance(agent, Agent):
-            return await AgentResponse.from_agent(agent=agent)
+            return await AgentResponse.from_agent(agent=agent, is_component=is_component)
         else:
             # External framework agent -- return minimal response
-            return _external_agent_response(agent)
+            return _external_agent_response(agent, is_component=is_component)
 
     @router.get(
         "/agents/{agent_id}/runs/{run_id}",
