@@ -1,8 +1,7 @@
 import asyncio
 import contextlib
 import json
-from time import time
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable, Dict, List, Literal, Optional, Union, cast
 from uuid import uuid4
 
 from fastapi import (
@@ -26,13 +25,11 @@ from agno.compaction.types import CompactionResult, CompactionStatus
 from agno.db.base import BaseDb, SessionType
 from agno.db.schemas.jobs import QueuedJob
 from agno.exceptions import (
-    AgentBusyError,
     ComponentRehydrationError,
     InputCheckError,
     OutputCheckError,
     RunNotContinuableError,
     RunNotFoundError,
-    SessionBusyError,
 )
 from agno.media import Audio, Image, Video
 from agno.media import File as FileMedia
@@ -1994,7 +1991,7 @@ def get_agent_router(
             "- ``nothing_to_fold`` - the kept tail covers the whole conversation\n"
             "- ``already_compacted`` - a previous fold already covers everything up to the only "
             "safe cut point\n"
-            "- ``no_history`` - the session exists but has no stored history yet\n"
+            "- ``no_history`` - the session exists but has no history this agent can compact yet\n"
             "- ``not_enabled`` - compaction is not configured on this agent\n"
             "- ``not_supported`` - on-demand compaction is unavailable for this agent\n"
             "- ``summary_failed`` - the summarizer returned nothing"
@@ -2038,8 +2035,8 @@ def get_agent_router(
                 },
             },
             404: {"description": "Agent or session not found", "model": NotFoundResponse},
-            409: {"description": "Codex is busy with another run"},
-            504: {"description": "Timed out waiting for Codex to finish compaction"},
+            409: {"description": "The agent or session is busy with another run or compaction"},
+            504: {"description": "Timed out waiting for compaction to finish"},
         },
         dependencies=[Depends(require_resource_access("agents", "run", "agent_id"))],
     )
@@ -2049,7 +2046,7 @@ def get_agent_router(
         request: Request,
         user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        from agno.agents.codex import CodexAgent
+        from agno.agents.base import ON_DEMAND_COMPACTION_UNAVAILABLE, BaseExternalAgent
 
         if hasattr(request.state, "user_id") and request.state.user_id is not None:
             user_id = request.state.user_id
@@ -2092,35 +2089,21 @@ def get_agent_router(
                 if await get_session(session_id=session_id, user_id=effective_user_id) is None:
                     raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
 
+        compact: Callable[..., Awaitable[CompactionResult]]
         if isinstance(agent, Agent):
-            result = await agent.acompact(session_id=session_id, user_id=effective_user_id)
-            return result.to_dict()
-
-        if isinstance(agent, CodexAgent) and agent.supports_on_demand_compaction:
-            try:
-                compacted = await agent.acompact(session_id=session_id, user_id=effective_user_id)
-            except (AgentBusyError, SessionBusyError) as e:
-                raise HTTPException(status_code=409, detail=str(e)) from e
-            except TimeoutError as e:
-                raise HTTPException(status_code=504, detail="Timed out waiting for Codex to finish compaction.") from e
-            if compacted:
-                # Codex records the fold in its own thread and does not return token counts.
-                return {
-                    "status": CompactionStatus.COMPACTED.value,
-                    "message": "Compacted the Codex conversation.",
-                    "compacted": True,
-                    "record": {"created_at": int(time())},
-                    "metrics": None,
-                }
+            compact = agent.acompact
+        elif isinstance(agent, BaseExternalAgent):
+            compact = agent.acompact_session
+        else:
             return CompactionResult(
-                status=CompactionStatus.NO_HISTORY,
-                message="This session has no resumable Codex conversation to compact.",
+                status=CompactionStatus.NOT_SUPPORTED, message=ON_DEMAND_COMPACTION_UNAVAILABLE
             ).to_dict()
-
-        return CompactionResult(
-            status=CompactionStatus.NOT_SUPPORTED,
-            message="On-demand compaction is unavailable for this agent in AgentOS.",
-        ).to_dict()
+        # A busy agent or session is a 409 from the AgentOS exception handlers, as on the run routes.
+        try:
+            result = await compact(session_id=session_id, user_id=effective_user_id)
+        except (TimeoutError, asyncio.TimeoutError) as e:
+            raise HTTPException(status_code=504, detail="Timed out waiting for compaction to finish.") from e
+        return result.to_dict()
 
     @router.get(
         "/agents",
