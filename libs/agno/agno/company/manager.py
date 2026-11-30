@@ -832,61 +832,7 @@ class CompanyManager:
         """Check that the executor can accept this Task before it enters Ready."""
         from agno.company.execution import _executor
 
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
-        from agno.company.sandbox import _accept_checkout, _accept_sandbox, _is_sandboxed
-
-        if _is_sandboxed(component):
-            sources = []
-            page = 1
-            # A Task with no Goal has no Sources: an unfiltered read would return every Goal's.
-            while task["goal_id"] is not None:
-                rows, total = self.db.get_sources(goal_id=task["goal_id"], limit=100, page=page)
-                sources.extend(rows)
-                if page * 100 >= total:
-                    break
-                page += 1
-            _accept_sandbox(component, sources)
-        _accept_checkout(component, task)
-
-    def sandbox_goals(self, executor_type: Optional[str], executor_id: Optional[str]) -> Optional[List[Dict[str, Any]]]:
-        """The Goals that have a sandboxed executor's repository as a git Source, or None for an
-        executor with no sandbox.
-
-        Each Goal carries sandbox_refusal: None when the acceptance check takes one of its Sources, so
-        a Task under it can be accepted, and otherwise the reason the check gives. Goals are
-        company-wide, so every Goal is read whoever created it.
-        """
-        from agno.company.execution import _executor
-        from agno.company.sandbox import _accept_sandbox, _is_sandboxed, _repository_sources
-
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
-        if not _is_sandboxed(component):
-            return None
-        if component.repository is None:
-            raise ValueError("Sandboxed executor requires repository=Repository(url, branch)")
-        sources: Dict[str, List[Dict[str, Any]]] = {}
-        page = 1
-        while True:
-            rows, total = self.db.get_sources(limit=100, page=page)
-            for row in rows:
-                sources.setdefault(row["goal_id"], []).append(row)
-            if page * 100 >= total:
-                break
-            page += 1
-        goals = []
-        for goal_id in sorted(sources):
-            if not _repository_sources(component, sources[goal_id]):
-                continue
-            goal = self.db.get_goal(goal_id)
-            if goal is None:
-                continue
-            refusal = None
-            try:
-                _accept_sandbox(component, sources[goal_id])
-            except ValueError as exc:
-                refusal = str(exc)
-            goals.append({**goal, "sandbox_refusal": refusal})
-        return goals
+        _executor(self.registry, executor_type, executor_id, accepting=True)
 
     def transition_task(
         self,
@@ -2006,63 +1952,7 @@ class AsyncCompanyManager:
         """Check that the executor can accept this Task before it enters Ready."""
         from agno.company.execution import _executor
 
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
-        from agno.company.sandbox import _accept_checkout, _accept_sandbox, _is_sandboxed
-
-        if _is_sandboxed(component):
-            sources = []
-            page = 1
-            # A Task with no Goal has no Sources: an unfiltered read would return every Goal's.
-            while task["goal_id"] is not None:
-                rows, total = await self.db.get_sources(goal_id=task["goal_id"], limit=100, page=page)
-                sources.extend(rows)
-                if page * 100 >= total:
-                    break
-                page += 1
-            _accept_sandbox(component, sources)
-        _accept_checkout(component, task)
-
-    async def sandbox_goals(
-        self, executor_type: Optional[str], executor_id: Optional[str]
-    ) -> Optional[List[Dict[str, Any]]]:
-        """The Goals that have a sandboxed executor's repository as a git Source, or None for an
-        executor with no sandbox.
-
-        Each Goal carries sandbox_refusal: None when the acceptance check takes one of its Sources, so
-        a Task under it can be accepted, and otherwise the reason the check gives. Goals are
-        company-wide, so every Goal is read whoever created it.
-        """
-        from agno.company.execution import _executor
-        from agno.company.sandbox import _accept_sandbox, _is_sandboxed, _repository_sources
-
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
-        if not _is_sandboxed(component):
-            return None
-        if component.repository is None:
-            raise ValueError("Sandboxed executor requires repository=Repository(url, branch)")
-        sources: Dict[str, List[Dict[str, Any]]] = {}
-        page = 1
-        while True:
-            rows, total = await self.db.get_sources(limit=100, page=page)
-            for row in rows:
-                sources.setdefault(row["goal_id"], []).append(row)
-            if page * 100 >= total:
-                break
-            page += 1
-        goals = []
-        for goal_id in sorted(sources):
-            if not _repository_sources(component, sources[goal_id]):
-                continue
-            goal = await self.db.get_goal(goal_id)
-            if goal is None:
-                continue
-            refusal = None
-            try:
-                _accept_sandbox(component, sources[goal_id])
-            except ValueError as exc:
-                refusal = str(exc)
-            goals.append({**goal, "sandbox_refusal": refusal})
-        return goals
+        _executor(self.registry, executor_type, executor_id, accepting=True)
 
     async def transition_task(
         self,

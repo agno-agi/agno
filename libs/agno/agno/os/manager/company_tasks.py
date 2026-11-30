@@ -118,33 +118,6 @@ def _policy_line(policy: Any) -> str:
     return "; ".join(parts)
 
 
-def _no_sandbox_goal(
-    executor: str, url: str, has: str, goals: List[Dict[str, Any]], unusable: List[Dict[str, Any]], in_project: bool
-) -> str:
-    """Why a sandboxed executor's Task is not recorded, with the Goals it can be filed under."""
-    held = "".join(
-        f" Goal '{row['name']}' ({row['id']}) has one that cannot be used: {row['sandbox_refusal']}."
-        for row in unusable[:10]
-    )
-    if goals:
-        names = ", ".join(f"'{row['name']}' ({row['id']})" for row in goals[:10])
-        then = "Ask the person which Goal it belongs to, then pass that goal_id"
-        if in_project:
-            # Another goal_id with the same Project is refused the same way.
-            then += (
-                " and leave project_id out, or use a Project of that Goal: a Task in a Project takes the Project's Goal"
-            )
-        way = f"Goals that have one: {names}. {then}"
-    elif unusable:
-        way = "No Goal has one that can be used: fix that, then add the Task under that Goal"
-    else:
-        way = f"No Goal has one: add {url} as a git Source to the Goal this work belongs to, then add the Task"
-    return (
-        f"Not done, and nothing was recorded: {executor} works in a sandbox on {url}, so its Task needs a "
-        f"Goal with a git Source for that repository, and {has}.{held} {way}."
-    )
-
-
 def _refusal(authority: Any) -> Optional[str]:
     from agno.company.execution import _automatic_task, _ExecutorAuthorization
     from agno.company.routines import _RoutineAuthorization
@@ -280,11 +253,17 @@ class CompanyTaskTools(Toolkit):
         as the one who accepted it, and the run does not pause.
 
         Call this only for work the person asked for in this conversation, in their words: to add a
-        Task, or to do a task. When they ask you to do a task and no Task records it yet, call this
-        with start true instead of doing the work in the conversation or running a component. Work
-        you suggest yourself is a proposal: use propose_company_task.
+        Task, or to do a task. When they ask you to do a task, call this with start true instead of
+        doing the work in the conversation or running a component. Work you suggest yourself is a
+        proposal: use propose_company_task.
         When the work sends, publishes, pushes or spends, say what it involves and ask the person before
-        calling this. For work a Task already covers, start that Task instead of adding another.
+        calling this, unless the executor is a coding agent in a sandbox: its Task waits for the
+        person's confirmation, which is the ask. A request gets a new Task, also when an existing Task
+        covers similar work: attach that one as context when the request repeats or builds on it and
+        it has a result. Only when the person points to an existing Task, start that Task instead of
+        adding another. To change the worker on a Backlog Task, name the new executor when accepting
+        it. For an accepted Task, direct the person to that Task in the Company pages to manage its
+        worker. Never add a second Task to change workers.
 
         Some Tasks are recorded as proposals instead, and the result says so: a Task for an executor
         that pushes code, and every Task after the fifth accepted in one run. Call accept_company_task
@@ -302,12 +281,13 @@ class CompanyTaskTools(Toolkit):
                 Project cannot hold accepted work.
             goal_id: The Goal this Task serves: check list_company_goals. Its executor reads that
                 Goal's Sources, and none with no Goal. Null only when it serves no Goal. In a Project,
-                null takes the Project's Goal and another Goal is refused. For an executor that works
-                in a sandbox, null files the Task under the Goal that has its repository as a git Source.
-            executor_type: agent, team or workflow, only when the person named a component. Null with a
-                null executor_id runs it on Mini Agent, which does the work itself or runs the components
-                the person may run.
-            executor_id: ID of the component the person named; null when they named none.
+                null takes the Project's Goal and another Goal is refused.
+            executor_type: agent, team or workflow: the component the person named, or a coding agent
+                for work that changes files in a repository. Null with a null executor_id runs it on
+                Mini Agent, which does the work itself or runs the components the person may run. It
+                cannot change a repository or run an agent that works in a sandbox.
+            executor_id: ID of that component; null when the person named none and the work changes no
+                repository.
             context: What the run is given beside the brief; null attaches nothing. With start true the
                 run is queued by this call, so attach here: there is no later moment. CONTEXT_KINDS
         """
@@ -356,31 +336,10 @@ class CompanyTaskTools(Toolkit):
             # Tasks in one run than a person reads in one request.
             run_id = getattr(_agno_run_context, "run_id", None)
             waits = None
-            goal, filed = _named(goal_id), ""
+            goal = _named(goal_id)
             component = starter.executor(executor)
             if _is_sandboxed(component):
                 waits = f"{kind} {name} runs in a sandbox and can push code"
-                # A sandboxed executor accepts a Task only under a Goal with a git Source for its
-                # repository. A Task that could never be accepted is not recorded; one with no Goal
-                # named is filed under the only Goal that fits.
-                in_default = project is None or is_default_project(project)
-                wanted = goal if in_default else stored["goal_id"]
-                found = await _manager_call(starter.manager, "sandbox_goals", kind, name)
-                goals = [row for row in found if row["sandbox_refusal"] is None]
-                unusable = [row for row in found if row["sandbox_refusal"] is not None]
-                url = component.repository.url
-                if wanted is None and in_default and len(goals) == 1:
-                    goal = goals[0]["id"]
-                    filed = f" It is filed under Goal '{goals[0]['name']}' ({goal}), which has {url} as a git Source."
-                elif wanted not in [row["id"] for row in goals]:
-                    has = "its Project has no Goal" if not in_default else "no Goal was named"
-                    if wanted is not None:
-                        row = await _manager_call(starter.manager, "get", wanted)
-                        if row is None:
-                            return "Not done: Goal not found"
-                        held = wanted in [item["id"] for item in unusable]
-                        has = f"Goal '{row['name']}' " + ("has none it can use" if held else "has none")
-                    return _no_sandbox_goal(f"{kind} {name}", url, has, goals, unusable, not in_default)
             elif not _take_acceptance(run_id):
                 waits = f"this run already added {ACCEPTED_TASKS_PER_RUN} accepted Tasks"
             # Asked only to add it, the Task is held for a person to start: the tick leaves it alone.
@@ -414,7 +373,7 @@ class CompanyTaskTools(Toolkit):
             if waits:
                 then = " Then start it with start_company_task." if start else ""
                 return (
-                    f"Recorded {named} as a proposal, not accepted: {waits}, so the person confirms it.{filed} "
+                    f"Recorded {named} as a proposal, not accepted: {waits}, so the person confirms it. "
                     f"Now call accept_company_task with this Task, updated_at null, executor {kind} {name}, "
                     f"which pauses for their confirmation; pass every waiting Task that takes this executor "
                     f"in one call.{then}"
@@ -648,9 +607,10 @@ class CompanyTaskTools(Toolkit):
         restriction". It takes a Task waiting for review, and one whose last run failed or was
         cancelled. A Task that is still running is refused and nothing is queued or kept for later:
         tell the person, who asks again when its run has ended. To complete a Task use
-        review_company_task; to retry a failed run unchanged use start_company_task. A Task that a
-        Routine's policy accepted, or whose executor pushes code, is refused too: the person confirms
-        those through review_company_task. The turn does not end: the result is a receipt, not the work.
+        review_company_task; to retry a failed run unchanged use start_company_task. For a Task that a
+        Routine's policy accepted, or whose executor pushes code, the person confirms the message: the
+        result says to send it through review_company_task, which you call in the same turn without
+        asking. The turn does not end: the result is a receipt, not the work.
 
         Args:
             task_id: The Task to message.
@@ -722,32 +682,42 @@ class CompanyTaskTools(Toolkit):
                 kind, name = "agent", MINI_AGENT_ID
             executor = {"executor_type": kind, "executor_id": name}
             await _StartCaller.for_authority(app, authority, user_id).require_accept(starter.endpoint(executor))
-            confirmed = (
-                "send it back with review_company_task, which pauses for their confirmation, then start it"
-                if status == "in_review" and not ended
-                else "retry it unchanged with start_company_task, or send it back from the Company pages"
-            )
+            # The run this message answers. A Task that moves on to another run is not returned to Ready.
+            answered = value.get("job_id")
+
+            def confirmed(why: str) -> str:
+                """What to do with a message the person confirms: in review, the send-back that pauses for them."""
+                if status == "in_review":
+                    # The send-back takes no context, and the Task's own context goes with its next attempt.
+                    attach = "Nothing is attached yet: first call update_company_task_context with the context. "
+                    return (
+                        f"Held for the person's confirmation: {why}. {attach if context else ''}"
+                        f"Now call review_company_task with task_title "
+                        f"'{title}', outcome send_back, the message as the reason and reviewed_run_id {answered}, "
+                        "which pauses for their confirmation, then start it with start_company_task. Ask nothing "
+                        "in words: the pause is the ask."
+                    )
+                return (
+                    f"Not sent: {why}, so the person confirms it: retry it unchanged with start_company_task, "
+                    "or send it back from the Company pages."
+                )
+
             if _is_sandboxed(starter.executor(executor)):
                 # Work for an executor that pushes code is confirmed by the person, as when it is added.
-                return (
-                    f"Not sent: {kind} {name} runs in a sandbox and can push code, so the person confirms "
-                    f"what '{title}' is asked to do: {confirmed}."
-                )
+                return confirmed(f"{kind} {name} runs in a sandbox and can push code")
             acceptances = [entry for entry in value.get("transitions") or [] if entry.get("target") == "ready"]
             if acceptances and acceptances[-1].get("auto_accept"):
                 # A return to Ready is the person's own acceptance, and it lifts the limits of the policy
                 # that accepted the Task. The person confirms that, as when they send it back from review.
-                return (
-                    f"Not sent: a Routine's policy accepted '{title}', and a message would put it under the "
-                    f"person's own acceptance, so the person confirms it: {confirmed}."
+                return confirmed(
+                    f"a Routine's policy accepted '{title}', and a message would put it under the person's "
+                    "own acceptance"
                 )
             # What the start would refuse is refused before the Task leaves its stage.
             starter.worker(app)
             blocked = await _project_run_block(starter.db, value)
             if blocked:
                 return f"Not sent: {blocked}"
-            # The run this message answers. A Task that moves on to another run is not returned to Ready.
-            answered = value.get("job_id")
             saved = replace(authority, enforce_tools=False) if authority is not None else None
             with authorization_scope(lambda: saved):
                 if context:
@@ -797,15 +767,29 @@ class CompanyTaskTools(Toolkit):
 
         return await self._decide(call)
 
-    def get_company_task_status(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
+    def get_company_task_status(
+        self,
+        task_id: str,
+        offset: _OptionalInt = 0,
+        run_id: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 
         Args:
             task_id: The Task to inspect.
+            offset: Where in a long result to read from, as a count of characters, with the run_id the note names.
+            run_id: The run whose result you are reading on in. Required with an offset past the start.
         """
         return "Reading Task status needs an asynchronous run. Open the Task in AgentOS instead."
 
-    async def aget_company_task_status(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
+    async def aget_company_task_status(
+        self,
+        task_id: str,
+        offset: _OptionalInt = 0,
+        run_id: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 
         Reports what is recorded: the Task status, the latest attempt and its run, the reviewer's
@@ -813,16 +797,33 @@ class CompanyTaskTools(Toolkit):
         actually ran, read from the run. Report that evidence, and say when there is none. A finished run is not proof
         the outcome was achieved.
 
+        The saved result is whole. A long one comes in parts: the result's 'note' says how much was
+        returned and the offset and run_id to read on with. Read the rest before you show or judge a
+        result whose end you have not seen.
+
         Args:
             task_id: The Task to inspect.
+            offset: Where in a long result to read from, as a count of characters. Give it with the
+                run_id the note names. Leave it out to read from the start.
+            run_id: The run_id the note names, so the rest comes from the same result. Required with an
+                offset past the start. When the Task has a newer attempt, nothing is returned from it and
+                the reply says to read it from the start.
         """
         from fastapi import HTTPException
 
+        from agno.os.manager.background_runs import result_part
         from agno.os.routers.company.runs import _task_state, _TaskStarter
 
         agent_os = self._agent_os()
         if agent_os is None:
             return "Company is not running here."
+        reading_on = (offset or 0) > 0
+        if reading_on and not run_id:
+            # An offset alone could read on into a newer attempt's result and pass it off as the same one.
+            return (
+                f"Not read: reading on from offset {offset} needs the run_id the note named with it. "
+                "Call again with both, or leave out offset to read the Task's latest result from the start."
+            )
         authority, _ = _run_context_identity(_agno_run_context)
         try:
             if authority is not None:
@@ -835,7 +836,18 @@ class CompanyTaskTools(Toolkit):
             return f"Cannot read the Task: {exc.detail}"
         app = getattr(agent_os, "_company_app", None)
         state = await starter.state(value, app) if app is not None else _task_state(value)
+        if reading_on and run_id != state.get("run_id"):
+            # A part of one attempt's result read on into another's would be taken for one result.
+            return (
+                f"The Task's result changed since you read it: attempt {state.get('attempt')} "
+                f"(run {state.get('run_id')}) is now the latest. Read it from the start."
+            )
         state.update(await starter.run_evidence(value))
+        result = state.get("result")
+        if result and isinstance(result.get("content"), str):
+            result["content"], note = result_part(result["content"], offset, state.get("run_id"))
+            if note:
+                result["note"] = note
         return json.dumps(state, ensure_ascii=False, default=str)
 
     def _person(self, agent_os: Any, run_context: Any, operation: str = "decide Company work") -> Any:
@@ -1014,9 +1026,10 @@ class CompanyTaskTools(Toolkit):
         plan, list or summarize work is not a request to accept it. Pass every Task the person named in
         one call, so they confirm once. Each Task's Project must be active. Name the executor the person
         named. With none named, pass the executor the Task's proposal suggests, which is the Task's own
-        executor_type and executor_id. When it suggests none, pass agent and miniagent: Mini Agent does
-        the work itself or runs the components the person may run. Tasks that take different executors
-        need one call each. Accepting does not start a Task; use start_company_task when the person asks.
+        executor_type and executor_id. When neither names a worker, choose a coding agent that can edit
+        the repository for work that changes its files. If none is available, leave the Task in Backlog
+        and tell the person. For other work pass agent and miniagent. Tasks that take different
+        executors need one call each. Accepting does not start a Task; use start_company_task when asked.
 
         Args:
             tasks: The Tasks to accept, each as {"title": the stored title, "task_id": the id,
@@ -1069,10 +1082,11 @@ class CompanyTaskTools(Toolkit):
                     for value in values
                 ]
                 return (
-                    "Not done: the call names no executor, and the person confirms the executor. Call again with "
-                    f"the executor the Task suggests, or agent {MINI_AGENT_ID} when it suggests none: "
-                    + "; ".join(suggested)
-                    + "."
+                    "Not done: the call names no executor, and the person confirms the executor. "
+                    "Pass the worker they named or the one the Task suggests. When neither names one, "
+                    "choose a coding agent that can edit the repository for "
+                    "work that changes its files. If none is available, leave it in Backlog. For other work "
+                    f"pass agent {MINI_AGENT_ID}. Task suggestions: " + "; ".join(suggested) + "."
                 )
             # The transition route's decision: the person must be allowed to run the executor themselves.
             caller = _StartCaller.for_authority(getattr(agent_os, "_company_app", None), authority, user_id)
@@ -1148,7 +1162,8 @@ class CompanyTaskTools(Toolkit):
         the Task by title and ID, the reviewed run, the outcome and the reason.
 
         Call this only when the person asked, in this conversation, to complete this Task or send it
-        back. Show them the saved result first when they have not seen it. complete moves the Task to
+        back, or when message_company_task's result says to send their message through it. Show them
+        the saved result first when they have not seen it. complete moves the Task to
         Done. send_back returns it to Ready with the same executor; the reason is given to the executor
         on its next attempt, which starts when the person asks, with start_company_task. A Task that
         names no executor is sent back to Mini Agent: pass agent and miniagent, so the person confirms it.

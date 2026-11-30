@@ -252,7 +252,7 @@ def test_work_for_an_executor_that_pushes_code_is_a_proposal_the_person_confirms
     from tests.unit.os.test_company_sandboxed_task_goal import writer_pushes_code
 
     client, db, agent_os, queue = system
-    goal_id = writer_pushes_code(monkeypatch, client, agent_os)
+    writer_pushes_code(monkeypatch, client, agent_os)
     reply = add(agent_os, context(), start=True, executor_type="agent", executor_id="writer")
     task = only_task(db)
     assert reply.startswith("Recorded") and "runs in a sandbox and can push code" in reply, reply
@@ -261,7 +261,8 @@ def test_work_for_an_executor_that_pushes_code_is_a_proposal_the_person_confirms
         None,
         "writer",
         None,
-        goal_id,
+        # No Goal was named, and none is looked for.
+        None,
     )
     # It took none of the run's places for accepted work.
     for number in range(ACCEPTED_TASKS_PER_RUN):

@@ -958,7 +958,18 @@ class CompactionSchema(BaseModel):
 
     id: Optional[str] = Field(None, description="Unique identifier for the compaction record")
     run_id: Optional[str] = Field(
-        None, description="Run that compacted its own context. Not set for a manual compaction, which no run made"
+        None,
+        description=(
+            "Run the compaction was made in. For a team member's history it is the team run that delegated "
+            "to the member. Not set for a manual compaction, which no run made"
+        ),
+    )
+    owner_id: Optional[str] = Field(
+        None,
+        description=(
+            "ID of the agent or team whose conversation was compacted. A team and its members share one "
+            "session, so a team session can hold the leader's compactions and its members'"
+        ),
     )
     messages_compacted: int = Field(0, description="Number of history messages the compaction replaced")
     tokens_before: Optional[int] = Field(None, description="Context size before the compaction, in tokens")
@@ -971,6 +982,7 @@ class CompactionSchema(BaseModel):
         return cls(
             id=record.get("compaction_id"),
             run_id=record.get("run_id"),
+            owner_id=record.get("owner_id"),
             messages_compacted=record.get("messages_compacted") or 0,
             tokens_before=record.get("tokens_before"),
             tokens_after=record.get("tokens_after"),
@@ -1161,6 +1173,10 @@ class TeamRunSchema(BaseModel):
     files: Optional[List[dict]] = Field(None, description="Files included in the run")
     response_audio: Optional[dict] = Field(None, description="Audio response if generated")
     followups: Optional[List[str]] = Field(None, description="Followup suggestions generated after the run")
+    metadata: Optional[dict] = Field(
+        None,
+        description="Run metadata. A run AgentOS started to report finished work carries agno_finished_work_report",
+    )
     # set when the team run was created via /continue (fork /
     # regenerate / time-travel) or via /sessions/{id}/branch. Client consumes
     # these to render parent → child relationships in the run timeline.
@@ -1214,6 +1230,8 @@ class TeamRunSchema(BaseModel):
             response_audio=run_dict.get("response_audio", None),
             input_media=extract_input_media(run_dict),
             followups=run_dict.get("followups", None),
+            # Copied, so a caller changing the response does not change the stored run
+            metadata=dict(run_dict["metadata"]) if isinstance(run_dict.get("metadata"), dict) else None,
             forked_from_run_id=run_dict.get("forked_from_run_id"),
             forked_from_message_index=run_dict.get("forked_from_message_index"),
             forked_from_session_id=run_dict.get("forked_from_session_id"),
