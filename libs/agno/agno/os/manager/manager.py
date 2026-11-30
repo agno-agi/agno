@@ -18,6 +18,8 @@ from agno.os.manager.prompts import (
     COMPANY_INSTRUCTIONS,
     DOCS_INSTRUCTIONS,
     EARLIER_TURNS_INSTRUCTIONS,
+    FINISHED_WORK_ON_ASKING_INSTRUCTIONS,
+    FINISHED_WORK_REPORTS_INSTRUCTIONS,
     FOCUSED_EXECUTION_INSTRUCTIONS,
     GITHUB_INSTRUCTIONS,
     LINKED_WORK_INSTRUCTIONS,
@@ -129,8 +131,15 @@ class _ManagerInstructions:
         self.linked_work: Any = None
 
     def _said(self, parts: List[str]) -> List[str]:
+        from agno.run.background import turn_from_run_route
+
         shown = self.linked_work is None or self.linked_work()
-        left_out = _SAID_WITHOUT_THE_BLOCK if shown else _SAID_WITH_THE_BLOCK
+        left_out = list(_SAID_WITHOUT_THE_BLOCK if shown else _SAID_WITH_THE_BLOCK)
+        # A report is promised only on a turn whose client reads the conversation's stored runs.
+        reported = (
+            shown and turn_from_run_route.get() and any(part is FINISHED_WORK_REPORTS_INSTRUCTIONS for part in parts)
+        )
+        left_out.append(FINISHED_WORK_ON_ASKING_INSTRUCTIONS if reported else FINISHED_WORK_REPORTS_INSTRUCTIONS)
         return [part for part in parts if not any(part is other for other in left_out)]
 
     def __copy__(self) -> "_ManagerInstructions":
@@ -478,6 +487,10 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     instructions.append(PERSON_INSTRUCTIONS)
     # What Super Agent is told about its background runs depends on whether its model is sent the block.
     instructions.extend([BACKGROUND_RUNS_SHOWN_INSTRUCTIONS, BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS])
+    # A report reads the linked-work block, so a model that is not sent the block gets no report.
+    if config.report_finished_work:
+        instructions.append(FINISHED_WORK_REPORTS_INSTRUCTIONS)
+    instructions.append(FINISHED_WORK_ON_ASKING_INSTRUCTIONS)
     if has_sandbox:
         instructions.append(SANDBOX_CHANGES_INSTRUCTIONS)
     if config.access_docs:
