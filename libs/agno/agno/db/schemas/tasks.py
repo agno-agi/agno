@@ -131,6 +131,7 @@ def task_transition_fields(
     accepted_by: Optional[str] = None,
     executor_type: Optional[str] = None,
     executor_id: Optional[str] = None,
+    start_on_request: bool = False,
 ) -> Dict[str, Any]:
     """Build lifecycle fields after validating a transition; callers persist atomically.
 
@@ -140,6 +141,9 @@ def task_transition_fields(
     so the new executor starts from the brief, apart from the earlier executor's conversation,
     files and result. The reason of the change stays on this entry for people to read and is not
     given to the new executor. Earlier attempts stay in the Task's history and in the sessions it lists.
+
+    start_on_request holds an acceptance from Backlog: the automation tick leaves the Task Ready until
+    someone starts it. A Task created to be started later is held without it.
     """
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("A transition requires a non-empty reason")
@@ -195,7 +199,9 @@ def task_transition_fields(
         fields["transitions"][-1][AUTHORIZATION_KEY] = authorization_snapshot()
         # A person asked for this Task to be added, not done, and it waited for their confirmation.
         # Accepted now, it is held until someone starts it, like a Task that was added accepted.
-        if existing["status"] == "backlog" and (existing.get("metadata") or {}).get("start_on_request"):
+        # So is a Task accepted in chat: accepting does not start it.
+        asked_to_add = (existing.get("metadata") or {}).get("start_on_request")
+        if existing["status"] == "backlog" and (start_on_request or asked_to_add):
             fields["transitions"][-1]["start_on_request"] = True
         # A Ready Task that changes executor keeps the hold of the acceptance it replaces. A Task
         # brought back from Cancelled is held: nobody asked for it to start.
