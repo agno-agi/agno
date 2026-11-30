@@ -1978,10 +1978,10 @@ def test_strict_native_resume_rejects_ephemeral_threads():
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("reasoning", [False, True])
-def test_a_codex_turn_with_no_reply_and_no_tool_call_is_stored_as_failed(fake_sdk, tmp_db, stream, reasoning):
-    thought = [_completed(_item(type="reasoning", id="r1"))] if reasoning else []
-    fake_sdk.notifications = [*thought, _turn_completed()]
+@pytest.mark.parametrize("kind", [None, "reasoning", "contextCompaction"])
+def test_a_codex_turn_with_no_reply_and_no_tool_call_is_stored_as_failed(fake_sdk, tmp_db, stream, kind):
+    items = [_completed(_item(type=kind, id="r1"))] if kind else []
+    fake_sdk.notifications = [*items, _turn_completed()]
     agent = CodexAgent(name="Codex 1", id="codex-1", db=tmp_db)
     if stream:
         run = list(agent.run("add the sentence", session_id="s", stream=True, yield_run_output=True))[-1]

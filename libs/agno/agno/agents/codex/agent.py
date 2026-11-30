@@ -95,6 +95,9 @@ _PERMANENT_TURN_ERRORS = {
 }
 # JSON-RPC codes for requests the app-server rejects as malformed.
 _PERMANENT_RPC_CODES = {-32700, -32600, -32601, -32602}
+# Thread items a turn holds without producing output: the person's message, a hook's prompt, reasoning
+# and the compaction Codex runs on its own.
+_NOT_OUTPUT_ITEMS = {"userMessage", "hookPrompt", "reasoning", "contextCompaction"}
 
 
 class CodexCompactionBusyError(SessionBusyError, RuntimeError):
@@ -107,10 +110,6 @@ class CodexTurnError(RuntimeError):
     def __init__(self, message: str, codex_error_info: Optional[str] = None) -> None:
         super().__init__(message)
         self.codex_error_info = codex_error_info
-
-
-# Thread items a turn holds without producing them: the person's message, a hook's prompt and reasoning.
-_NOT_OUTPUT_ITEMS = frozenset({"userMessage", "hookPrompt", "reasoning"})
 
 
 def _item_root(item: Any) -> Any:

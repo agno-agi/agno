@@ -2382,6 +2382,7 @@ class BaseExternalAgent:
             )
             # Tool calls from attempts that failed; they ran, so the stored run keeps them.
             carried_tools: Dict[str, ToolExecution] = {}
+            result: Optional[ExternalRunResult] = None
             attempts_made = 0
             timer = RunMetrics()
             timer.start_timer()
@@ -2393,6 +2394,7 @@ class BaseExternalAgent:
                     num_attempts = self.retries + 1
                     for attempt in range(num_attempts):
                         attempts_made = attempt + 1
+                        result = None
                         try:
                             content = await self._arun_adapter(
                                 prompt, history=history, run_id=run_id, session=session, run_state=run_state, **kwargs
@@ -2457,9 +2459,16 @@ class BaseExternalAgent:
                     str(error),
                     RunStatus.error,
                     tools=list(carried_tools.values()) or None,
+                    metrics=(
+                        self._finish_metrics(timer, result.metrics)
+                        if result is not None and result.metrics is not None
+                        else None
+                    ),
                     media=kwargs.get("media"),
                     metadata=kwargs.get("metadata"),
                 )
+                if result is not None and result.warnings:
+                    run_output.metadata = {**(run_output.metadata or {}), "warnings": result.warnings}
                 run_output.metadata = {**(run_output.metadata or {}), **self._failure_metadata(error)}
             if attempts_made > 1:
                 run_output.metadata = {**(run_output.metadata or {}), "attempts": attempts_made}
