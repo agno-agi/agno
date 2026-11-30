@@ -121,8 +121,9 @@ Use deployment storage accessible to every coordinator replica for checkpoint by
 
 ## Repository workspaces
 
-`repository_workspace.py` configures `repository=Repository(url, branch="main")` on a
-sandboxed Codex agent. ClaudeAgent uses the same field, and `repositories=[...]` takes several.
+`repository_workspace.py` configures `repositories=[Repository(url)]` on a sandboxed Codex
+agent; ClaudeAgent takes the same field. `repository=` still works but is deprecated: it is
+merged in as the first item. A URL listed twice with different branches is refused.
 A sandbox starts empty and the agent clones what the work needs with git. The listed
 repositories are cloned for it first, each at one branch and one commit deep, under
 `/workspace/<name>`. With no branch named, a repository is cloned at its own default branch. With one listed the harness starts inside it; with none or several it

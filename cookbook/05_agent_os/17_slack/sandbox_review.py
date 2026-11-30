@@ -52,12 +52,14 @@ reviewer = CodexAgent(
             Path.home() / ".agno" / "sandbox" / "checkpoints"
         ),
     ),
-    repository=Repository(
-        url=os.getenv(
-            "REVIEW_REPOSITORY_URL", "https://github.com/octocat/Hello-World"
-        ),
-        branch=os.getenv("REVIEW_REPOSITORY_BRANCH", "master"),
-    ),
+    repositories=[
+        Repository(
+            url=os.getenv(
+                "REVIEW_REPOSITORY_URL", "https://github.com/octocat/Hello-World"
+            ),
+            branch=os.getenv("REVIEW_REPOSITORY_BRANCH", "master"),
+        )
+    ],
     sandbox_mode="full-access",
     approval_policy="untrusted",
     hitl_timeout=900,

@@ -34,7 +34,7 @@ instructions = "Inspect the checked-out repository, name a file you read and rep
 claude = ClaudeAgent(
     id="claude-engineer",
     db=db,
-    repository=repository,
+    repositories=[repository],
     sandbox=DockerSandbox(
         image,
         namespace="company-claude",
@@ -48,7 +48,7 @@ claude = ClaudeAgent(
 codex = CodexAgent(
     id="codex-engineer",
     db=db,
-    repository=repository,
+    repositories=[repository],
     sandbox=DockerSandbox(
         image,
         namespace="company-codex",

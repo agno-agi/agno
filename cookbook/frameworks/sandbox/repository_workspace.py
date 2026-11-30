@@ -40,10 +40,12 @@ engineer = CodexAgent(
             environ.get("SANDBOX_CHECKPOINTS", "tmp/repository-workspace")
         ),
     ),
-    repository=Repository(
-        url=environ.get("REPOSITORY_URL", "https://github.com/octocat/Hello-World"),
-        branch=environ.get("REPOSITORY_BRANCH"),
-    ),
+    repositories=[
+        Repository(
+            url=environ.get("REPOSITORY_URL", "https://github.com/octocat/Hello-World"),
+            branch=environ.get("REPOSITORY_BRANCH"),
+        )
+    ],
     # Codex's own command sandbox cannot start inside a sandbox container; the container is the boundary.
     sandbox_mode="full-access",
     instructions="Inspect the repository, run its checks if it has any, and report actual results. Do not push, merge or deploy.",
