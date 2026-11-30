@@ -257,6 +257,26 @@ class _History:
         return commit
 
 
+def _own_work_below(parents: Dict[str, List[str]], made: Any) -> Dict[str, bool]:
+    """For each commit read, whether one of the agent's commits is among its ancestors. A parent outside
+    what was read counts as none."""
+    below: Dict[str, bool] = {}
+    for start in parents:
+        stack = [start]
+        while stack:
+            commit = stack[-1]
+            if commit in below:
+                stack.pop()
+                continue
+            pending = [p for p in parents.get(commit, []) if p in parents and p not in below]
+            if pending:
+                stack.extend(pending)
+                continue
+            stack.pop()
+            below[commit] = any(made(p) or below.get(p, False) for p in parents.get(commit, []))
+    return below
+
+
 def _started_from(gitdir: Path, shared: Path) -> _History:
     """The branch a saved clone is on, the commit it is at, and what the agent did in it.
 
@@ -464,13 +484,26 @@ def _workspace_changes(
                             f"The saved files do not hold commit {pinned[:12]}, the one this clone started from."
                         )
                 elif history.head is not None:
-                    # The nearest commit in the history of where the clone is now that the agent did not make.
-                    # A commit the agent amended is compared with that commit as it was before.
-                    # A history git cannot read leaves the repository not compared, with git's reason.
-                    walked = git("rev-list", f"--max-count={_HISTORY_READ}", history.head).split()
-                    for candidate in walked:
+                    # The nearest commit in the history of where the clone is now that the agent did not make,
+                    # and that has none of the agent's commits below it: a commit pulled on top of the agent's
+                    # work must not hide it. A commit the agent amended is compared with that commit as it was
+                    # before. A history git cannot read leaves the repository not compared, with git's reason.
+                    walked = [
+                        entry_line.split()
+                        for entry_line in git(
+                            "rev-list", "--parents", f"--max-count={_HISTORY_READ}", history.head
+                        ).splitlines()
+                    ]
+                    parents = {listed[0]: listed[1:] for listed in walked if listed}
+                    # An amend the agent made is its work here, even of a commit it did not make; the base
+                    # below stays that commit as it was before.
+                    own_below = _own_work_below(
+                        parents, lambda c: c in history.made_here or history.before_amends(c) in history.made_here
+                    )
+                    for listed in walked:
+                        candidate = listed[0]
                         original = history.before_amends(candidate)
-                        if original not in history.made_here:
+                        if original not in history.made_here and not own_below[candidate]:
                             try:
                                 git("cat-file", "-e", original + "^{commit}")
                             except _Unreadable:
@@ -493,7 +526,11 @@ def _workspace_changes(
                             since = git("rev-list", f"--max-count={_HISTORY_READ}", history.head, "^" + commit).split()
                         except _Unreadable:
                             since = []
-                        if any(history.before_amends(other) not in history.made_here for other in since):
+                        # A commit the agent made, also by amending another, is its own work.
+                        if any(
+                            other not in history.made_here and history.before_amends(other) not in history.made_here
+                            for other in since
+                        ):
                             entry["merged_others"] = True
                 # With every commit made here, or none yet, the agent's work is the whole repository.
                 base = commit or _EMPTY_TREE
@@ -1335,8 +1372,9 @@ class BackgroundRunTools(StudioRunnerTools):
             )
         if files and selected.get("merged_others"):
             notes.append(
-                "The agent merged commits that were not its own into this branch. Their changes may be in this "
-                "diff too: it is everything on the branch since base_commit, which can be more than the agent wrote."
+                "Commits that were not the agent's own came onto this branch with its work, by a merge or a pull. "
+                "Their changes may be in this diff too: it is everything on the branch since base_commit, which "
+                "can be more than the agent wrote."
             )
         if files and path and not length:
             notes.append(f"{path} is not among the changed files.")

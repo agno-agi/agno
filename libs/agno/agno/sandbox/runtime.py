@@ -15,6 +15,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -344,6 +345,7 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
     config.pop("repository", None)
     config.pop("repositories", None)
     note = request.get("_sandbox_note")
+    prompt_copy: Optional[str] = None
     if note and request["sdk"] == "claude":
         prompt = config.get("system_prompt")
         if prompt is None or isinstance(prompt, str):
@@ -356,8 +358,9 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
         elif isinstance(prompt, dict) and prompt.get("type") == "custom" and isinstance(prompt.get("prompt"), str):
             config["system_prompt"] = {**prompt, "prompt": prompt["prompt"] + "\n\n" + note}
         elif isinstance(prompt, dict) and prompt.get("type") == "file" and isinstance(prompt.get("path"), str):
-            # A file cannot take the note, so its text and the note become a custom prompt. A relative
-            # path is read from the directory Claude is started in, as Claude reads it.
+            # The note is added to a copy of the file, removed when the turn ends. It stays a file: the SDK
+            # passes inline text as one command-line argument, which a long prompt overflows. A relative path
+            # is read from the directory Claude is started in, as Claude reads it.
             location = Path(prompt["path"])
             if not location.is_absolute():
                 location = Path(request.get("_sandbox_cwd") or "/workspace") / location
@@ -370,7 +373,12 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
                     flush=True,
                 )
             else:
-                config["system_prompt"] = {"type": "custom", "prompt": (text + "\n\n" if text else "") + note}
+                # A file of this turn's own, never the configured one, and not saved with the session.
+                handle, combined = tempfile.mkstemp(prefix="agno-system-prompt-", suffix=".md")
+                with os.fdopen(handle, "w") as stream:
+                    stream.write((text + "\n\n" if text else "") + note)
+                config["system_prompt"] = {"type": "file", "path": combined}
+                prompt_copy = combined
     elif note:
         config["instructions"] = (config["instructions"] + "\n\n" if config.get("instructions") else "") + note
     config.update(
@@ -383,16 +391,32 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
         strict_persistence=True,
         store_events=True,
     )
-    if request["sdk"] == "claude":
-        from agno.agents.claude import ClaudeAgent
+    try:
+        if request["sdk"] == "claude":
+            from agno.agents.claude import ClaudeAgent
 
-        agent: Any = ClaudeAgent(**config)
-    else:
-        from agno.agents.codex import CodexAgent
+            agent: Any = ClaudeAgent(**config)
+        else:
+            from agno.agents.codex import CodexAgent
 
-        agent = CodexAgent(**config)
+            agent = CodexAgent(**config)
+    except BaseException:
+        if prompt_copy is not None:
+            Path(prompt_copy).unlink(missing_ok=True)
+        raise
     agent._nested_native_hitl = nested_hitl
+    agent._sandbox_prompt_copy = prompt_copy
     return agent
+
+
+def _release(agent: Any) -> None:
+    """Close the agent's local database and remove the prompt copy made for this turn."""
+    try:
+        agent.db.db_engine.dispose()
+    finally:
+        copy = getattr(agent, "_sandbox_prompt_copy", None)
+        if copy:
+            Path(copy).unlink(missing_ok=True)
 
 
 async def _prepare_codex(native: Path) -> None:
@@ -554,7 +578,7 @@ async def _execute_harness(directory: Path, request: Dict[str, Any], waits: Opti
             raise SandboxError("SDK runtime did not durably retain its exact execution result")
         return {"type": "execution_finished", "run": run.to_dict(), "session": session.to_dict(include_runs=False)}
     finally:
-        agent.db.db_engine.dispose()
+        _release(agent)
 
 
 def _worker(directory: Path) -> None:
@@ -685,7 +709,7 @@ def _resolve(root: Path, request: Dict[str, Any]) -> Dict[str, Any]:
         except ValueError as error:
             raise SandboxError(str(error)) from error
         finally:
-            agent.db.db_engine.dispose()
+            _release(agent)
         if not accepted:
             raise SandboxError("Native request was already decided differently")
         return {"version": _VERSION, "execution_id": request["execution_id"], "accepted": True}

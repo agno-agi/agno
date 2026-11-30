@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -270,6 +271,11 @@ def test_no_repository_starts_in_an_empty_workspace(tmp_path):
     assert "Clone any other repository the work needs under /workspace" in note
     # Only the folder a harness starts in has its rules given to it, so the agent is told to read the others.
     assert "Before you work in a repository, read its AGENTS.md or CLAUDE.md when it has one." in note
+    # A command left in the background is stopped with the turn, and the next turn starts with a notice of it.
+    assert note.endswith(
+        "Nothing keeps running between turns, so finish or stop background commands before you end a turn, "
+        "and wait for a clone to finish."
+    )
 
 
 def test_several_repositories_are_cloned_side_by_side_and_one_that_fails_is_noted(tmp_path, local_repository):
@@ -489,28 +495,45 @@ def test_the_note_is_added_to_the_instructions_the_agent_already_has(tmp_path):
     assert str(build("codex", {}).cwd) == "/workspace"
     custom = {"type": "custom", "prompt": "Mine."}
     assert build("claude", {"system_prompt": custom}).system_prompt == {**custom, "prompt": "Mine.\n\nNOTE"}
-    # A prompt file takes no note: its text and the note become a custom prompt.
+
+
+def test_a_prompt_file_gets_the_note_in_a_copy_of_its_own_for_the_turn(tmp_path):
+    from agno.sandbox import runtime
+
+    def told(path, cwd=None):
+        """The prompt the agent is given, the copy's text, and whether the copy is gone once released."""
+        request = {"agent_id": "agent", "sdk": "claude", "config": {"system_prompt": {"type": "file", "path": path}}}
+        request.update(_sandbox_note="NOTE", **({"_sandbox_cwd": cwd} if cwd else {}))
+        agent = runtime._agent(request, tmp_path)
+        prompt = agent.system_prompt
+        text = Path(prompt["path"]).read_text() if prompt["path"] != path else None
+        runtime._release(agent)
+        return prompt, text, not Path(prompt["path"]).exists() or prompt["path"] == path
+
     prompt_file = tmp_path / "prompt.md"
     prompt_file.write_text("From a file.")
-    told = build("claude", {"system_prompt": {"type": "file", "path": str(prompt_file)}}).system_prompt
-    assert told == {"type": "custom", "prompt": "From a file.\n\nNOTE"}
+    prompt, text, removed = told(str(prompt_file))
+    assert prompt["type"] == "file" and prompt["path"] != str(prompt_file)
+    assert text == "From a file.\n\nNOTE" and prompt_file.read_text() == "From a file." and removed
+    # A prompt too long for one command-line argument stays a file, never inline text.
+    prompt_file.write_text("x" * 300_000)
+    prompt, text, removed = told(str(prompt_file))
+    assert prompt["type"] == "file" and text.endswith("\n\nNOTE") and removed
     # A file the sandbox cannot read is left as it is.
-    missing = {"type": "file", "path": str(tmp_path / "missing.md")}
-    assert build("claude", {"system_prompt": missing}).system_prompt == missing
+    missing = str(tmp_path / "missing.md")
+    assert told(missing)[0] == {"type": "file", "path": missing}
     # A relative path is read from the directory Claude starts in, not the runtime's own.
     checkout = tmp_path / "checkout"
     (checkout / "prompts").mkdir(parents=True)
     (checkout / "prompts" / "agent.md").write_text("From the checkout.")
-    request = {
-        "agent_id": "agent",
-        "sdk": "claude",
-        "config": {"system_prompt": {"type": "file", "path": "prompts/agent.md"}},
-        "_sandbox_cwd": str(checkout),
-        "_sandbox_note": "NOTE",
-    }
-    agent = runtime._agent(request, tmp_path)
-    agent.db.db_engine.dispose()
-    assert agent.system_prompt == {"type": "custom", "prompt": "From the checkout.\n\nNOTE"}
+    assert told("prompts/agent.md", cwd=str(checkout))[1] == "From the checkout.\n\nNOTE"
+    # A configured file at the path the runtime once wrote to is never changed, so notes do not pile up.
+    configured = tmp_path / "system-prompt.md"
+    configured.write_text("Mine.")
+    for _ in range(2):
+        prompt, text, removed = told(str(configured))
+        assert text == "Mine.\n\nNOTE" and removed
+    assert configured.read_text() == "Mine."
 
 
 @pytest.mark.asyncio
@@ -865,3 +888,50 @@ def test_with_no_token_git_is_left_as_it_is(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     repository.git_sign_in(tmp_path / "native")
     assert not (tmp_path / "native" / ".gitconfig").exists()
+
+
+def test_a_url_listed_twice_at_different_branches_is_refused_and_at_one_branch_kept_once():
+    from agno.agents.claude import ClaudeAgent
+
+    url = "https://github.com/acme/platform"
+    with pytest.raises(ValueError, match="listed twice, at branch default and at branch dev"):
+        repository.ready_repositories(Repository(url), [Repository("https://github.com/ACME/Platform", "dev")])
+    with pytest.raises(ValueError, match="listed twice"):
+        ClaudeAgent(id="engineer", repositories=[Repository(url, "main"), Repository(url, "dev")])
+    # The single repository goes first, and the same repository at the same branch is kept once.
+    ready = repository.ready_repositories(
+        Repository(url, "main"), [Repository("https://github.com/acme/web"), Repository(url, "main")]
+    )
+    assert [(item.url, item.branch) for item in ready] == [(url, "main"), ("https://github.com/acme/web", None)]
+
+
+def test_repository_is_deprecated_and_repositories_without_a_sandbox_are_said_to_do_nothing(monkeypatch):
+    from agno.agents.claude import ClaudeAgent
+
+    logged = []
+    monkeypatch.setattr("agno.agents.base.log_warning", logged.append)
+    ClaudeAgent(id="old", repository=Repository("https://github.com/acme/platform"))
+    assert logged == [
+        "ClaudeAgent 'old': repository= is deprecated; use repositories=[Repository(...)]. It is merged in as the "
+        "first item.",
+        "ClaudeAgent 'old': repository= and repositories= are used only with sandbox=. Without a sandbox, nothing is cloned.",
+    ]
+    logged.clear()
+    ClaudeAgent(id="plain")
+    assert logged == []
+
+
+def test_a_repository_that_was_not_cloned_is_logged_on_the_host(monkeypatch):
+    from agno.sandbox import postgres
+
+    logged = []
+    monkeypatch.setattr(postgres, "log_warning", logged.append)
+    failed = [{"url": "https://github.com/acme/private", "error": "it is private or missing"}]
+    metadata = postgres._repository_metadata(
+        {"repositories_not_cloned": failed}, {"agent_id": "engineer", "run_id": "run-1"}
+    )
+    assert metadata == {"repositories_not_cloned": failed}
+    assert logged == [
+        "Sandboxed agent engineer run run-1: https://github.com/acme/private was not cloned: it is private or "
+        "missing. The turn went on without it."
+    ]

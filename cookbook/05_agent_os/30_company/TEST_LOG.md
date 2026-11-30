@@ -1315,3 +1315,13 @@ The first wording let a Task be added without a look at the Projects, so the bra
 **Result:** Configuration check passed without model calls. The full run, with a model and a sandbox, was not repeated.
 
 ---
+
+### 09_sandboxed_engineers.py (live, Claude and Codex)
+
+**Status:** PASS
+
+**Description:** Ran `09_sandboxed_engineers.py --executor claude` and `--executor codex` on November 30, 2026 with a real Docker sandbox (`agno-sandbox:pr12024`, built from this branch with `build_image.py`), PostgreSQL and Redis, a fresh schema, no GitHub token, against the public `octocat/Hello-World`. With the earlier `sandbox_mode="workspace-write"`, the Codex run timed out after an hour: Codex's own command sandbox needs Linux namespaces, which cannot be created inside the sandbox container, so its first shell command failed and Codex waited for an approval to run it outside that sandbox, which the script never gives. The example now uses `sandbox_mode="full-access"`, so the sandbox container is the boundary.
+
+**Result:** Both Tasks reached review. Claude read `/workspace/Hello-World/README` and reported "Hello World!". Codex looked for `AGENTS.md` and `CLAUDE.md`, read the README, reported "Hello World!" and that the clone was on `master` with no changes. The start-up report logged that the sandbox has no GitHub token, so public repositories can be cloned and nothing can be pushed, and that `octocat/Hello-World` can be cloned.
+
+---

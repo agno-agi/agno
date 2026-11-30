@@ -97,15 +97,25 @@ def validate_repositories(value: Any) -> List[Dict[str, Optional[str]]]:
 
 
 def ready_repositories(repository: Any, repositories: Any) -> List[Repository]:
-    """An agent's ready repositories in order: its single ``repository`` first, then ``repositories``."""
+    """An agent's ready repositories in order: its single ``repository`` first, then ``repositories``.
+
+    A repository listed twice at the same branch is kept once. Listed twice at different branches, it is
+    refused: only one clone of it can be ready.
+    """
     found: List[Repository] = []
     for item in [repository, *(repositories or [])]:
         if item is None:
             continue
         if not isinstance(item, Repository):
             raise TypeError("agent.repository and agent.repositories take Repository(url, branch)")
-        if all(item.url.lower() != other.url.lower() for other in found):
+        same = next((other for other in found if other.url.lower() == item.url.lower()), None)
+        if same is None:
             found.append(item)
+        elif same.branch != item.branch:
+            raise ValueError(
+                f"{item.url} is listed twice, at branch {same.branch or 'default'} and at branch "
+                f"{item.branch or 'default'}. List it once."
+            )
     return found
 
 
@@ -123,7 +133,7 @@ def validate_repository_override(
     if not isinstance(value, dict) or set(value) not in ({"commit"}, {"branch"}):
         raise ValueError("metadata.repository requires exactly commit or branch; url cannot be overridden")
     if repository is None:
-        raise ValueError("metadata.repository requires agent.repository=Repository(...)")
+        raise ValueError("metadata.repository requires a ready repository: repositories=[Repository(...)]")
     if "branch" in value:
         validate_repository({**repository, "branch": value["branch"]})
         return dict(value)
@@ -509,6 +519,10 @@ def agent_note(state: Mapping[str, Any], workspace: str = "/workspace") -> str:
         "pull request. Before you work in a repository, read its AGENTS.md or CLAUDE.md when it has one. "
         "Make a change on a new branch. Use a git worktree only for two pieces of work side by "
         "side: every file here counts toward the sandbox's memory, and a worktree is a second copy of them."
+    )
+    lines.append(
+        "Nothing keeps running between turns, so finish or stop background commands before you end a turn, "
+        "and wait for a clone to finish."
     )
     return " ".join(lines)
 
