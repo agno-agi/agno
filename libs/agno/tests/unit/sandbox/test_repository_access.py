@@ -44,12 +44,20 @@ def github(monkeypatch):
     return asked
 
 
-def logged(monkeypatch, agents):
+def logged(monkeypatch, agents, use_async=True):
     lines = []
     for level in ("info", "error", "debug"):
         monkeypatch.setattr(f"agno.utils.log.log_{level}", lambda text, level=level: lines.append((level, text)))
-    asyncio.run(repository.alog_access(agents))
+    if use_async:
+        asyncio.run(repository.alog_access(agents))
+    else:
+        repository.log_access(agents)
     return lines
+
+
+def test_the_sync_report_logs_what_the_async_one_does(monkeypatch, github):
+    agents = [agent("claude-1", {"GH_TOKEN": "good"}, repositories=[PLATFORM, WEBSITE, PRIVATE])]
+    assert logged(monkeypatch, agents, use_async=False) == logged(monkeypatch, agents)
 
 
 def test_a_token_is_reported_with_what_it_can_do_with_each_listed_repository(monkeypatch, github):

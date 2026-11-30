@@ -558,7 +558,7 @@ def _github_get(path: str, token: Optional[str]) -> Tuple[int, Dict[str, Any]]:
         return error.code, {}
 
 
-def check_token(token: Optional[str]) -> Tuple[Optional[bool], str]:
+def _check_token(token: Optional[str]) -> Tuple[Optional[bool], str]:
     """Whether GitHub accepts the token, and the account it belongs to. None when GitHub could not be asked."""
     if not token:
         return False, ""
@@ -641,7 +641,7 @@ def _access_lines(
             )
         )
     else:
-        accepted, account = check_token(token)
+        accepted, account = _check_token(token)
         if accepted:
             lines.append(("info", f"{names}: GitHub token accepted" + (f" (account {account})." if account else ".")))
         elif accepted is False:
@@ -651,7 +651,7 @@ def _access_lines(
         else:
             lines.append(("debug", f"{names}: GitHub could not be asked about the sandbox's token."))
     if push_token and push_token != token:
-        accepted, account = check_token(push_token)
+        accepted, account = _check_token(push_token)
         if accepted:
             lines.append(
                 (
@@ -687,7 +687,24 @@ def _access_lines(
     return lines
 
 
-async def alog_access(agents: Sequence[Any]) -> None:
+def _access_groups(agents: Sequence[Any]) -> List[Tuple[str, Optional[str], List[Repository], Optional[str]]]:
+    """Sandboxed agents that share a token and a list of ready repositories, as one line's subject each."""
+    groups: Dict[Tuple[Optional[str], Optional[str], Tuple[str, ...]], Tuple[List[str], List[Repository]]] = {}
+    for agent in agents:
+        sandbox = getattr(agent, "sandbox", None)
+        if sandbox is None:
+            continue
+        ready = ready_repositories(getattr(agent, "repository", None), getattr(agent, "repositories", None))
+        environment = dict(sandbox.env or {})
+        key = (_token(environment), _token(environment, AGENT_TOKEN_VARIABLES), tuple(item.url for item in ready))
+        groups.setdefault(key, ([], ready))[0].append(str(agent.get_id()))
+    return [
+        (("Coding agent " if len(ids) == 1 else "Coding agents ") + ", ".join(sorted(set(ids))), token, ready, push)
+        for (token, push, _), (ids, ready) in groups.items()
+    ]
+
+
+def log_access(agents: Sequence[Any]) -> None:
     """Log what each sandboxed agent's GitHub token reaches: the token, then every repository the agent has ready.
 
     It reports and nothing more: no agent, run or start-up depends on the answer, and it never raises.
@@ -695,19 +712,22 @@ async def alog_access(agents: Sequence[Any]) -> None:
     """
     from agno.utils.log import log_debug, log_error, log_info
 
+    write = {"info": log_info, "error": log_error, "debug": log_debug}
     try:
-        groups: Dict[Tuple[Optional[str], Optional[str], Tuple[str, ...]], Tuple[List[str], List[Repository]]] = {}
-        for agent in agents:
-            sandbox = getattr(agent, "sandbox", None)
-            if sandbox is None:
-                continue
-            ready = ready_repositories(getattr(agent, "repository", None), getattr(agent, "repositories", None))
-            environment = dict(sandbox.env or {})
-            key = (_token(environment), _token(environment, AGENT_TOKEN_VARIABLES), tuple(item.url for item in ready))
-            groups.setdefault(key, ([], ready))[0].append(str(agent.get_id()))
-        write = {"info": log_info, "error": log_error, "debug": log_debug}
-        for (token, push_token, _), (ids, ready) in groups.items():
-            names = ("Coding agent " if len(ids) == 1 else "Coding agents ") + ", ".join(sorted(set(ids)))
+        for names, token, ready, push_token in _access_groups(agents):
+            for level, line in _access_lines(names, token, ready, push_token):
+                write[level](line)
+    except Exception as error:
+        log_debug(f"GitHub access of sandboxed agents was not checked: {type(error).__name__}")
+
+
+async def alog_access(agents: Sequence[Any]) -> None:
+    """Log what each sandboxed agent's GitHub token reaches, as ``log_access`` does, asking GitHub off the event loop."""
+    from agno.utils.log import log_debug, log_error, log_info
+
+    write = {"info": log_info, "error": log_error, "debug": log_debug}
+    try:
+        for names, token, ready, push_token in _access_groups(agents):
             for level, line in await asyncio.to_thread(_access_lines, names, token, ready, push_token):
                 write[level](line)
     except Exception as error:
