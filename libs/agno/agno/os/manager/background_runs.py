@@ -49,9 +49,27 @@ from agno.run.authorization import requires_permission
 from agno.tools.studio_runner import StudioRunnerError, StudioRunnerTools
 from agno.utils.log import logger
 
-# The most of a run's result the check tool returns in one call. A longer result is cut, the result says
-# so, and offset reads on from the cut.
+# The most of a saved result check_background_run or get_company_task_status returns in one call. A longer
+# result is cut, the result says so, and offset reads on from the cut.
 RESULT_LENGTH = 6000
+
+
+def result_part(content: str, offset: Any = 0, run_id: Optional[str] = None) -> Tuple[str, Optional[str]]:
+    """The part of a saved result one call returns, and a note when that is not the whole of it.
+
+    The note says the record holds more than is shown, how long the whole is and the offset to read on
+    from, so a reader does not take the cut for the record's own. A run_id is named with the offset when
+    the next read must name the run the part came from.
+    """
+    start = min(max(offset if isinstance(offset, int) else 0, 0), len(content))
+    end = min(start + RESULT_LENGTH, len(content))
+    if not start and end == len(content):
+        return content, None
+    shown = f"characters {start} to {end}" if start else f"the first {end}"
+    pinned = f" and run_id={run_id}" if run_id else ""
+    more = f" Read on with offset={end}{pinned}." if end < len(content) else " This is the end of the result."
+    return content[start:end], f"The result is long: this is {shown} of {len(content)} characters.{more}"
+
 
 _KINDS = ("agent", "team", "workflow")
 # How long stop_background_run waits to see the run end, so its reply can say it stopped.
@@ -153,6 +171,9 @@ def _makes_a_commit(action: str, detail: str) -> bool:
     words = action.split()
     if not words:
         return False
+    # A fast-forward moves the branch to a commit made elsewhere, as cherry-pick --ff does.
+    if detail.lower().startswith("fast-forward"):
+        return False
     if words[0] in _COMMIT_ACTIONS:
         return True
     if words[0] in ("rebase", "pull") and words[-1] in _COMMIT_STEPS:
@@ -229,6 +250,8 @@ class _History:
     # The branch it is on, and the commit it is at.
     branch: Optional[str] = None
     head: Optional[str] = None
+    # The commit git clone left the clone at, or None when it was not cloned here.
+    cloned_at: Optional[str] = None
     # The commits the agent made in it.
     made_here: Set[str] = field(default_factory=set)
     # Each commit made by amending another, with the commit as it was before.
@@ -243,6 +266,26 @@ class _History:
             commit = self.amended[commit]
             seen.add(commit)
         return commit
+
+
+def _own_work_below(parents: Dict[str, List[str]], made: Any) -> Dict[str, bool]:
+    """For each commit read, whether one of the agent's commits is among its ancestors. A parent outside
+    what was read counts as none."""
+    below: Dict[str, bool] = {}
+    for start in parents:
+        stack = [start]
+        while stack:
+            commit = stack[-1]
+            if commit in below:
+                stack.pop()
+                continue
+            pending = [p for p in parents.get(commit, []) if p in parents and p not in below]
+            if pending:
+                stack.extend(pending)
+                continue
+            stack.pop()
+            below[commit] = any(made(p) or below.get(p, False) for p in parents.get(commit, []))
+    return below
 
 
 def _started_from(gitdir: Path, shared: Path) -> _History:
@@ -263,6 +306,7 @@ def _started_from(gitdir: Path, shared: Path) -> _History:
     found.branch = head[len("ref: refs/heads/") :] if head.startswith("ref: refs/heads/") else None
     found.head = _head_commit(gitdir, shared)
     own = _log_records(gitdir / "logs" / "HEAD", gitdir)
+    found.cloned_at = next((after for _, after, action, _ in own if action.split()[:1] == ["clone"]), None)
     logs = [own, _log_records(shared / "logs" / "HEAD", shared)]
     others: List[Path] = []
     # Each is read when it is there: a clone with no worktree has no folder of them.
@@ -361,6 +405,7 @@ def _workspace_changes(
         root = Path(scratch)
         CheckpointArchive().restore(archive, root / "restored")
         workspace = root / "restored" / "workspace"
+        legacy = (root / "restored" / "native" / "repository.json").is_file()
         env = {
             "PATH": os.environ.get("PATH", os.defpath),
             "HOME": scratch,
@@ -408,7 +453,9 @@ def _workspace_changes(
             if history.branch:
                 entry["branch"] = history.branch
             pinned: Optional[str] = None
-            if name == "repository" and recorded is not None:
+            # Only a session that began with one pinned checkout wrote native/repository.json. A new
+            # session records its first ready repository too, which must not pin a folder of this name.
+            if name == "repository" and recorded is not None and legacy:
                 pinned = recorded["commit"]
                 entry.setdefault("repository", recorded.get("url"))
                 entry.setdefault("branch", recorded.get("branch"))
@@ -448,14 +495,35 @@ def _workspace_changes(
                         raise _Unreadable(
                             f"The saved files do not hold commit {pinned[:12]}, the one this clone started from."
                         )
+                elif history.head is None and history.cloned_at is not None:
+                    # A branch with no commit yet, such as an orphan branch: its files came with the clone, so
+                    # it is compared with the commit the clone started at.
+                    try:
+                        git("cat-file", "-e", history.cloned_at + "^{commit}")
+                        commit = history.cloned_at
+                    except _Unreadable:
+                        pass
                 elif history.head is not None:
-                    # The nearest commit in the history of where the clone is now that the agent did not make.
-                    # A commit the agent amended is compared with that commit as it was before.
-                    # A history git cannot read leaves the repository not compared, with git's reason.
-                    walked = git("rev-list", f"--max-count={_HISTORY_READ}", history.head).split()
-                    for candidate in walked:
+                    # The nearest commit in the history of where the clone is now that the agent did not make,
+                    # and that has none of the agent's commits below it: a commit pulled on top of the agent's
+                    # work must not hide it. A commit the agent amended is compared with that commit as it was
+                    # before. A history git cannot read leaves the repository not compared, with git's reason.
+                    walked = [
+                        entry_line.split()
+                        for entry_line in git(
+                            "rev-list", "--parents", f"--max-count={_HISTORY_READ}", history.head
+                        ).splitlines()
+                    ]
+                    parents = {listed[0]: listed[1:] for listed in walked if listed}
+                    # An amend the agent made is its work here, even of a commit it did not make; the base
+                    # below stays that commit as it was before.
+                    own_below = _own_work_below(
+                        parents, lambda c: c in history.made_here or history.before_amends(c) in history.made_here
+                    )
+                    for listed in walked:
+                        candidate = listed[0]
                         original = history.before_amends(candidate)
-                        if original not in history.made_here:
+                        if original not in history.made_here and not own_below[candidate]:
                             try:
                                 git("cat-file", "-e", original + "^{commit}")
                             except _Unreadable:
@@ -471,6 +539,19 @@ def _workspace_changes(
                         if any(moved not in history.made_here for moved in replayed):
                             entry["rebased_others"] = True
                             break
+                    # A merge can bring in two lines of others' work, and one commit cannot be the base of
+                    # both: any commit since the base that the agent did not make is in the diff too.
+                    if commit is not None and not entry.get("rebased_others"):
+                        try:
+                            since = git("rev-list", f"--max-count={_HISTORY_READ}", history.head, "^" + commit).split()
+                        except _Unreadable:
+                            since = []
+                        # A commit the agent made, also by amending another, is its own work.
+                        if any(
+                            other not in history.made_here and history.before_amends(other) not in history.made_here
+                            for other in since
+                        ):
+                            entry["merged_others"] = True
                 # With every commit made here, or none yet, the agent's work is the whole repository.
                 base = commit or _EMPTY_TREE
                 # The new repository's index starts as a copy of the saved clone's, so git tracks here what it
@@ -1038,14 +1119,9 @@ class BackgroundRunTools(StudioRunnerTools):
             payload["meaning"] = "stopped on the person's request"
         content = payload.get("content")
         if isinstance(content, str):
-            # The part of the whole result this call returns.
-            start = min(max(offset if isinstance(offset, int) else 0, 0), len(content))
-            end = min(start + RESULT_LENGTH, len(content))
-            if start or end < len(content):
-                payload["content"] = content[start:end]
-                shown = f"characters {start} to {end}" if start else f"the first {end}"
-                more = f" Read on with offset={end}." if end < len(content) else " This is the end of the result."
-                payload["note"] = f"The result is long: this is {shown} of {len(content)} characters.{more}"
+            payload["content"], note = result_part(content, offset)
+            if note:
+                payload["note"] = note
         # Written as it is. Escaped, a part in Russian or Chinese is five or six times as long, which is
         # over the size at which Super Agent's tool results are stored away and shown as a preview.
         return json.dumps(payload, ensure_ascii=False, default=str)
@@ -1432,6 +1508,12 @@ class BackgroundRunTools(StudioRunnerTools):
                 "The agent rebased this branch, and some of the commits on it were not its own. Their changes may "
                 "be in this diff too: it is everything on the branch since base_commit, which can be more than "
                 "the agent wrote."
+            )
+        if files and selected.get("merged_others"):
+            notes.append(
+                "Commits that were not the agent's own came onto this branch with its work, by a merge or a pull. "
+                "Their changes may be in this diff too: it is everything on the branch since base_commit, which "
+                "can be more than the agent wrote."
             )
         if files and path and not length:
             notes.append(f"{path} is not among the changed files.")

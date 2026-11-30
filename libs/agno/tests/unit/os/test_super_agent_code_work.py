@@ -90,7 +90,7 @@ def test_published_and_code_defined_repositories_reach_both_catalogs(tmp_path, m
     os.manager.run("hello")
     lines = catalog(model.system[0])
     assert any(f"read-only agent {READY}, id reviewer" in line for line in lines), lines
-    assert any(f"coding agent for {URL}, id published" in line for line in lines), lines
+    assert any(f"coding agent {READY}, id published" in line for line in lines), lines
     runner = os.manager.instructions.runner
     rows = {row["id"]: row for row in json.loads(runner.list_agents())["agents"]}
     assert rows["reviewer"]["repository_access"] == "read-only"
@@ -135,20 +135,13 @@ def test_codex_sandbox_options_reach_both_catalogs(tmp_path, settings, access):
     os.manager.run("hello")
     lines = catalog(model.system[0])
     rows = {row["id"]: row for row in json.loads(os.manager.instructions.runner.list_agents())["agents"]}
-    # A code-defined agent says what it has ready; a published one names the repository its config holds.
-    labels = {
-        "registered": {
-            "read-only": f"read-only agent {READY}",
-            "edit": f"coding agent {READY}",
-            "unknown": f"agent {READY}, write access not set",
-        }[access],
-        "published": {
-            "read-only": f"read-only agent for {URL}",
-            "edit": f"coding agent for {URL}",
-            "unknown": f"agent for {URL}, write access not set",
-        }[access],
-    }
-    for agent_id, label in labels.items():
+    # Code-defined and published agents read the same.
+    label = {
+        "read-only": f"read-only agent {READY}",
+        "edit": f"coding agent {READY}",
+        "unknown": f"agent {READY}, write access not set",
+    }[access]
+    for agent_id in ("registered", "published"):
         assert rows[agent_id]["repository_access"] == access
         assert any(f"({label}, id {agent_id})" in line for line in lines), lines
 
@@ -173,7 +166,62 @@ def test_claude_repository_access_uses_tool_availability_and_permission_mode(tmp
     ClaudeAgent(id="published", sandbox=sandbox, repository=Repository(URL), **settings).save(db=os.db)
     os.manager.run("hello")
     role = "coding agent" if access == "edit" else "read-only agent"
-    assert any(f"{role} for {URL}, id published" in line for line in catalog(model.system[0]))
+    assert any(f"{role} {READY}, id published" in line for line in catalog(model.system[0]))
+
+
+def test_published_coding_agents_with_no_or_several_repositories_are_coding_agents(tmp_path):
+    from agno.registry import Registry
+    from agno.sandbox.docker import DockerSandbox
+
+    sandbox = DockerSandbox("unused", id="shared", network="isolated")
+    unserved = DockerSandbox("unused", id="elsewhere", network="isolated")
+    os, model = build(tmp_path, company=True, registry=Registry(sandboxes=[sandbox]))
+    website = Repository("https://github.com/acme/website", branch="dev")
+    ClaudeAgent(id="empty", sandbox=sandbox).save(db=os.db)
+    ClaudeAgent(id="plural", sandbox=sandbox, repositories=[Repository(URL), website]).save(db=os.db)
+    CodexAgent(id="host", sandbox_mode="workspace-write").save(db=os.db)
+    # A sandbox this AgentOS does not serve cannot run the agent.
+    ClaudeAgent(id="unserved", sandbox=unserved).save(db=os.db)
+    os.manager.run("hello")
+    lines = catalog(model.system[0])
+    assert "- empty (coding agent in a sandbox, clones any repository, id empty)" in lines, lines
+    assert (
+        "- plural (coding agent in a sandbox with acme/platform, acme/website (dev) ready, clones any other "
+        "repository, id plural)"
+    ) in lines, lines
+    assert "- host (coding agent on the API host, id host)" in lines, lines
+    assert "- unserved (agent, id unserved)" in lines, lines
+    rows = {row["id"]: row for row in json.loads(os.manager.instructions.runner.list_agents())["agents"]}
+    assert rows["empty"]["coding_agent"] == {"sandbox": True, "repositories": []}
+    assert "repository_url" not in rows["empty"]
+    assert rows["plural"]["repository_url"] == URL
+    assert [item["url"] for item in rows["plural"]["coding_agent"]["repositories"]] == [URL, website.url]
+    assert rows["host"]["coding_agent"]["sandbox"] is False
+    assert "coding_agent" not in rows["unserved"]
+
+
+@pytest.mark.parametrize(
+    ("settings", "label"),
+    [
+        ({"options_kwargs": {"permission_mode": "plan"}}, "read-only agent on the API host"),
+        ({"options_kwargs": {"tools": ["Read"]}}, "read-only agent on the API host"),
+        # options_kwargs keeps its legacy precedence over the named setting, as a run does.
+        (
+            {"permission_mode": "plan", "options_kwargs": {"permission_mode": "acceptEdits"}},
+            "coding agent on the API host",
+        ),
+        (
+            {"permission_mode": "acceptEdits", "options_kwargs": {"permission_mode": "plan"}},
+            "read-only agent on the API host",
+        ),
+    ],
+)
+def test_claude_on_the_api_host_uses_the_options_a_run_uses(tmp_path, settings, label):
+    with pytest.warns(DeprecationWarning):
+        agent = ClaudeAgent(id="host", **settings)
+    os, model = build(tmp_path, agents=[agent], company=True)
+    os.manager.run("hello")
+    assert f"- host ({label}, id host)" in catalog(model.system[0])
 
 
 def test_codex_sandbox_mode_that_is_not_text_is_unknown():
@@ -221,9 +269,11 @@ def test_configs_are_read_only_for_listings_that_can_show_repository_agents(tmp_
     assert reads == []
     runner._list_db_component_rows("agent")
     assert len(reads) == 1
-    monkeypatch.setattr(runner.registry, "sandboxes", [])
+    # An agent that is not Claude Code or Codex has no config to read.
+    Agent(id="notes", model=RecordingModel()).save(db=os.db)
+    reads.clear()
     runner._list_db_component_rows("agent")
-    assert len(reads) == 1
+    assert [read["component_id"] for read in reads] == ["published"]
 
 
 def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
@@ -265,17 +315,6 @@ def test_add_company_task_describes_the_executor_the_same_way():
         "start that Task instead of adding another. When its executor cannot do the work or is not the "
         "one the person asked for, give that Task to the right executor with reassign_company_task."
     ) in described
-
-
-def test_accept_company_task_describes_the_executor_the_same_way():
-    described = " ".join(inspect.getdoc(CompanyTaskTools.aaccept_company_task).split())
-    assert "When it suggests none, pass agent and miniagent" not in described
-    assert (
-        "When neither names a worker, choose a coding agent that can edit the repository for work that "
-        "changes its files."
-    ) in described
-    assert "For other work pass agent and miniagent" in described
-    assert "It cannot change a repository or run an agent that works in a sandbox." in described
 
 
 def test_accept_and_add_describe_repository_work_consistently():

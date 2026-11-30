@@ -135,6 +135,10 @@ def run_coroutine_sync(coro: Awaitable[Any]) -> Any:
     return asyncio.run(coro)  # type: ignore[arg-type]
 
 
+class EmptyRunError(RuntimeError):
+    """A turn that ended with no reply, no tool call and no other output."""
+
+
 @dataclass
 class ExternalRunWarningEvent(CustomEvent):
     """Nonfatal adapter warning emitted to streaming consumers."""
@@ -267,7 +271,10 @@ class BaseExternalAgent:
     sandbox: Optional["Sandbox"] = field(default=None, repr=False)
     # Repositories cloned and ready in every new sandbox of this agent, each at the branch named or, with
     # none named, at its own default branch. The agent clones anything else the work needs with git; the
-    # list does not limit it. Unused without a sandbox.
+    # list does not limit it. Used only with a sandbox. ``repository`` is deprecated: it is merged in as the
+    # first item of ``repositories``. The first ready repository is the one a run's branch or commit
+    # override applies to, and the folder the agent starts in when it is the only one. A URL listed twice
+    # with different branches is refused.
     repository: Optional["Repository"] = None
     repositories: Optional[List["Repository"]] = None
 
@@ -300,6 +307,9 @@ class BaseExternalAgent:
 
     # Adapters that pass output_schema to their framework set this; others reject the option.
     _supports_output_schema: ClassVar[bool] = False
+    # Adapters that report everything a turn produces set this: a turn of theirs that reports no reply,
+    # no tool call and no other output did nothing, and its run ends in error.
+    _reports_all_output: ClassVar[bool] = False
     # A second concurrent turn on a session is refused, so the durable queue always serializes these.
     one_turn_per_session: ClassVar[bool] = True
     # Adapters whose settings are plain data can be stored as component configs (to_dict / save).
@@ -322,10 +332,20 @@ class BaseExternalAgent:
 
             validate_native_hitl(self)
             self.store_events = True
+        if self.repository is not None:
+            log_warning(
+                f"{type(self).__name__} '{self.id}': repository= is deprecated; use repositories=[Repository(...)]. "
+                "It is merged in as the first item."
+            )
         if self.repository is not None or self.repositories:
             from agno.sandbox.repository import ready_repositories
 
             ready_repositories(self.repository, self.repositories)
+            if self.sandbox is None:
+                log_warning(
+                    f"{type(self).__name__} '{self.id}': repository= and repositories= are used only with "
+                    "sandbox=. Without a sandbox, nothing is cloned."
+                )
         if self.sandbox is not None:
             _sandbox_harness().validate(self)
 
@@ -1578,6 +1598,22 @@ class BaseExternalAgent:
         run.content = parsed
         run.content_type = content_type
 
+    def _check_not_empty(self, content: Any, tools: Any, structured_output: Any, run_state: Dict[str, Any]) -> None:
+        """Raise for a turn that did nothing, so its run is stored as failed and never as completed.
+
+        Text, a tool call and structured output each count as work done, and so does any other
+        output the adapter marks in ``run_state["other_output"]``, such as an image it made.
+        """
+        if not self._reports_all_output:
+            return
+        replied = bool(content.strip()) if isinstance(content, str) else content is not None
+        if replied or tools or structured_output is not None or run_state.get("other_output"):
+            return
+        raise EmptyRunError(
+            f"{self.name or self.get_id()} ended this turn without a reply, a tool call or any other output. "
+            "It recorded no work, so the run is stored as failed. Run it again."
+        )
+
     def _retry_delay(self, attempt: int) -> int:
         if self.exponential_backoff:
             return self.delay_between_retries * (2**attempt)
@@ -2360,6 +2396,7 @@ class BaseExternalAgent:
             )
             # Tool calls from attempts that failed; they ran, so the stored run keeps them.
             carried_tools: Dict[str, ToolExecution] = {}
+            result: Optional[ExternalRunResult] = None
             attempts_made = 0
             timer = RunMetrics()
             timer.start_timer()
@@ -2371,9 +2408,14 @@ class BaseExternalAgent:
                     num_attempts = self.retries + 1
                     for attempt in range(num_attempts):
                         attempts_made = attempt + 1
+                        result = None
                         try:
                             content = await self._arun_adapter(
                                 prompt, history=history, run_id=run_id, session=session, run_state=run_state, **kwargs
+                            )
+                            result = content if isinstance(content, ExternalRunResult) else ExternalRunResult(content)
+                            self._check_not_empty(
+                                result.content, result.tools or carried_tools, result.structured_output, run_state
                             )
                             break
                         except RunCancelledException:
@@ -2431,9 +2473,16 @@ class BaseExternalAgent:
                     str(error),
                     RunStatus.error,
                     tools=list(carried_tools.values()) or None,
+                    metrics=(
+                        self._finish_metrics(timer, result.metrics)
+                        if result is not None and result.metrics is not None
+                        else None
+                    ),
                     media=kwargs.get("media"),
                     metadata=kwargs.get("metadata"),
                 )
+                if result is not None and result.warnings:
+                    run_output.metadata = {**(run_output.metadata or {}), "warnings": result.warnings}
                 run_output.metadata = {**(run_output.metadata or {}), **self._failure_metadata(error)}
             if attempts_made > 1:
                 run_output.metadata = {**(run_output.metadata or {}), "attempts": attempts_made}
@@ -2655,6 +2704,7 @@ class BaseExternalAgent:
                             finally:
                                 if bridge is not None:
                                     await source.aclose()  # type: ignore[attr-defined]
+                            self._check_not_empty(accumulated_content, tools, structured_output, run_state)
                             break
                         except RunCancelledException:
                             raise

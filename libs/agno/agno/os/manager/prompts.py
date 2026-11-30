@@ -152,8 +152,8 @@ Company work:
   say which in a phrase, and name the repository, and the branch or pull request when there is one, in
   the brief. Mini Agent cannot change a repository or run a coding agent that works in a sandbox: with
   none named and no such component, say so and add no Task. Other work with none named takes no
-  executor. First say what it involves and ask when the work sends, publishes, pushes or spends, unless
-  its executor is a coding agent in a sandbox: the confirmation below is then the one ask.
+  executor. First say what it involves and ask when the work sends, publishes, pushes or spends,
+  unless its executor is a coding agent in a sandbox: the confirmation below is then the one ask.
   The tool refuses an executor the person may not run. It records as a proposal a Task for an executor
   that pushes code and every Task past five in one request: call accept_company_task for those in the
   same turn, which pauses for the person's confirmation.

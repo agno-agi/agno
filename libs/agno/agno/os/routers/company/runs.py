@@ -184,7 +184,8 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
     if result and result.get("run_id") == value.get("job_id"):
         content = result.get("content")
         state["run_status"] = result.get("status") or state.get("run_status")
-        state["result"] = {"content": content[:1500] if isinstance(content, str) else content}
+        # The whole saved result. A caller that shows part of it says so.
+        state["result"] = {"content": content}
         if result.get("invoked"):
             state["invoked"] = result["invoked"]
         if value["status"] == "in_review" and result.get("status") in ("ERROR", "CANCELLED"):

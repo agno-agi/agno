@@ -1289,15 +1289,29 @@ class CompanyTaskTools(Toolkit):
             return f"{said} {receipt}"
         return f"{said} {receipt} It is Ready with {kind} {name}: start it with start_company_task."
 
-    def get_company_task_status(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
+    def get_company_task_status(
+        self,
+        task_id: str,
+        offset: _OptionalInt = 0,
+        run_id: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 
         Args:
             task_id: The Task to inspect.
+            offset: Where in a long result to read from, as a count of characters, with the run_id the note names.
+            run_id: The run whose result you are reading on in. Required with an offset past the start.
         """
         return "Reading Task status needs an asynchronous run. Open the Task in AgentOS instead."
 
-    async def aget_company_task_status(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
+    async def aget_company_task_status(
+        self,
+        task_id: str,
+        offset: _OptionalInt = 0,
+        run_id: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 
         Reports what is recorded: the Task status, the latest attempt and its run, the reviewer's
@@ -1305,16 +1319,33 @@ class CompanyTaskTools(Toolkit):
         actually ran, read from the run. Report that evidence, and say when there is none. A finished run is not proof
         the outcome was achieved.
 
+        The saved result is whole. A long one comes in parts: the result's 'note' says how much was
+        returned and the offset and run_id to read on with. Read the rest before you show or judge a
+        result whose end you have not seen.
+
         Args:
             task_id: The Task to inspect.
+            offset: Where in a long result to read from, as a count of characters. Give it with the
+                run_id the note names. Leave it out to read from the start.
+            run_id: The run_id the note names, so the rest comes from the same result. Required with an
+                offset past the start. When the Task has a newer attempt, nothing is returned from it and
+                the reply says to read it from the start.
         """
         from fastapi import HTTPException
 
+        from agno.os.manager.background_runs import result_part
         from agno.os.routers.company.runs import _task_state, _TaskStarter
 
         agent_os = self._agent_os()
         if agent_os is None:
             return "Company is not running here."
+        reading_on = (offset or 0) > 0
+        if reading_on and not run_id:
+            # An offset alone could read on into a newer attempt's result and pass it off as the same one.
+            return (
+                f"Not read: reading on from offset {offset} needs the run_id the note named with it. "
+                "Call again with both, or leave out offset to read the Task's latest result from the start."
+            )
         authority, _ = _run_context_identity(_agno_run_context)
         try:
             if authority is not None:
@@ -1327,7 +1358,18 @@ class CompanyTaskTools(Toolkit):
             return f"Cannot read the Task: {exc.detail}"
         app = getattr(agent_os, "_company_app", None)
         state = await starter.state(value, app) if app is not None else _task_state(value)
+        if reading_on and run_id != state.get("run_id"):
+            # A part of one attempt's result read on into another's would be taken for one result.
+            return (
+                f"The Task's result changed since you read it: attempt {state.get('attempt')} "
+                f"(run {state.get('run_id')}) is now the latest. Read it from the start."
+            )
         state.update(await starter.run_evidence(value))
+        result = state.get("result")
+        if result and isinstance(result.get("content"), str):
+            result["content"], note = result_part(result["content"], offset, state.get("run_id"))
+            if note:
+                result["note"] = note
         return json.dumps(state, ensure_ascii=False, default=str)
 
     def _person(self, agent_os: Any, run_context: Any, operation: str = "decide Company work") -> Any:
@@ -1508,10 +1550,8 @@ class CompanyTaskTools(Toolkit):
         named. With none named, pass the executor the Task's proposal suggests, which is the Task's own
         executor_type and executor_id. When neither names a worker, choose a coding agent that can edit
         the repository for work that changes its files. If none is available, leave the Task in Backlog
-        and tell the person. For other work pass agent and miniagent: Mini Agent does the work itself or
-        runs the components the person may run. It cannot change a repository or run an agent that works
-        in a sandbox. Tasks that take different executors need one call each.
-        Accepting does not start a Task; use start_company_task when the person asks.
+        and tell the person. For other work pass agent and miniagent. Tasks that take different
+        executors need one call each. Accepting does not start a Task; use start_company_task when asked.
 
         Args:
             tasks: The Tasks to accept, each as {"title": the stored title, "task_id": the id,
