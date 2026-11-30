@@ -1,3 +1,4 @@
+import sys
 import types
 import weakref
 from collections import OrderedDict
@@ -10,6 +11,7 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
+    Iterator,
     List,
     Literal,
     Optional,
@@ -20,17 +22,20 @@ from typing import (
     TypeVar,
     Union,
     get_args,
+    get_origin,
     get_type_hints,
 )
 
 from docstring_parser import parse
 from packaging.version import Version
 from pydantic import BaseModel, Field, field_validator, validate_call
+from pydantic.fields import FieldInfo
 
 from agno.exceptions import AgentRunException, RunCancelledException
 from agno.media import Audio, File, Image, Video
 from agno.run import RunContext
 from agno.tools.annotations import validate_tool_annotations
+from agno.utils.json_schema import is_origin_union_type
 from agno.utils.log import log_debug, log_exception, log_warning
 from agno.utils.schema import (
     AGNO_INJECTED_PARAMS,
@@ -1110,6 +1115,103 @@ class UserFeedbackQuestion:
         )
 
 
+def _params_left_out_as_none(entrypoint: Optional[Callable]) -> Iterator[Tuple[str, Any]]:
+    """Each parameter that is None when the model leaves it out, with its type as written.
+
+    That is a default of None (including `Field(default=None)`) or no default; leaving out
+    `max_results: Optional[int] = 5` means 5, so it does not qualify.
+    """
+    from inspect import signature
+
+    if entrypoint is None:
+        return
+    try:
+        hints = _declared_type_hints(entrypoint)
+        params = signature(entrypoint).parameters
+    except Exception:
+        return
+    for name, param in params.items():
+        default = param.default
+        if isinstance(default, FieldInfo):
+            if default.default_factory is not None:
+                continue
+            default = param.empty if default.is_required() else default.default
+        # Identity checks: a default whose __eq__ misbehaves (a numpy array) must not raise here.
+        if default is param.empty or default is None:
+            yield name, hints.get(name)
+
+
+def _add_null_branches(parameters: Dict[str, Any], entrypoint: Optional[Callable]) -> None:
+    """Give a null branch to each property that strict mode made required but the callable can leave as None."""
+    properties = parameters.get("properties")
+    if not isinstance(properties, dict):
+        return
+    for name, hint in _params_left_out_as_none(entrypoint):
+        schema = properties.get(name)
+        if not isinstance(schema, dict) or not _admits_none(hint) or _schema_accepts_null(schema):
+            continue
+        nullable: Dict[str, Any] = {
+            "anyOf": [{k: v for k, v in schema.items() if k != "description"}, {"type": "null"}]
+        }
+        if "description" in schema:
+            nullable["description"] = schema["description"]
+        properties[name] = nullable
+
+
+def _remove_null_branches(parameters: Dict[str, Any], entrypoint: Optional[Callable]) -> None:
+    """Undo _add_null_branches where get_json_schema rendered the parameter without null.
+
+    That is a typing `Optional[X]`; an `X | None` parameter admitted null before the strict pass and keeps it.
+    """
+    from agno.utils.json_schema import optional_inner_type
+
+    properties = parameters.get("properties")
+    if not isinstance(properties, dict):
+        return
+    for name, hint in _params_left_out_as_none(entrypoint):
+        schema = properties.get(name)
+        if not isinstance(schema, dict) or optional_inner_type(hint) is None:
+            continue
+        branches = schema.get("anyOf")
+        if not (isinstance(branches, list) and len(branches) == 2 and branches[1] == {"type": "null"}):
+            continue
+        if not isinstance(branches[0], dict):
+            continue
+        restored = dict(branches[0])
+        if "description" in schema:
+            restored["description"] = schema["description"]
+        properties[name] = restored
+
+
+def _declared_type_hints(entrypoint: Callable) -> Dict[str, Any]:
+    """The parameter types as written.
+
+    Python 3.9 and 3.10 read `version: int = None` as `Optional[int]`, but pydantic validates it as `int`.
+    """
+    if sys.version_info >= (3, 11):
+        return get_type_hints(entrypoint)
+    from inspect import unwrap
+
+    # get_type_hints adds that Optional from the defaults it reads off `__code__`; this object has none.
+    annotations_only = types.SimpleNamespace(__annotations__=getattr(entrypoint, "__annotations__", {}))
+    return get_type_hints(annotations_only, globalns=getattr(unwrap(entrypoint), "__globals__", {}))
+
+
+def _admits_none(hint: Any) -> bool:
+    return hint is type(None) or (is_origin_union_type(get_origin(hint)) and type(None) in get_args(hint))
+
+
+def _schema_accepts_null(schema: Dict[str, Any]) -> bool:
+    schema_type = schema.get("type")
+    if schema_type == "null" or (isinstance(schema_type, list) and "null" in schema_type):
+        return True
+    return any(
+        isinstance(branch, dict) and _schema_accepts_null(branch)
+        for key in ("anyOf", "oneOf")
+        for branch in schema.get(key) or []
+    )
+
+
 # What Function.to_dict() writes and from_dict() reads back: the choices that
 # belong to the saved component, so a later registry edit must not rewrite them.
 SERIALIZED_FIELDS = (
@@ -1327,6 +1429,8 @@ class Function(BaseModel):
     # Parameters process_entrypoint kept out of the model-facing schema because the
     # framework supplies them, by name or by type annotation (e.g. `ctx: RunContext`).
     _framework_params: Optional[Set[str]] = None
+
+    # Properties the strict pass made nullable, so a model that cannot take them can send them as before.
 
     # Media context that the function is associated with
     _images: Optional[Sequence[Image]] = None
@@ -1594,6 +1698,8 @@ class Function(BaseModel):
             # A param whose type has no JSON schema (e.g. `fc: FunctionCall`) is skipped by
             # get_json_schema, so requiring it would describe a property that does not exist.
             parameters["required"] = [name for name in parameters["required"] if name in parameters["properties"]]
+            if strict:
+                _add_null_branches(parameters, c)
 
             # log_debug(f"JSON schema for {function_name}: {parameters}")
         except Exception as e:
@@ -1893,6 +1999,14 @@ class Function(BaseModel):
             and name not in FRAMEWORK_INJECTED_PARAMS
             and name not in AGNO_INJECTED_PARAMS
         ]
+
+        _add_null_branches(self.parameters, self.entrypoint)
+
+    def parameters_without_strict_null_branches(self) -> Dict[str, Any]:
+        """A copy of the parameters with each `Optional[X] = None` parameter as plain X, as get_json_schema renders it."""
+        parameters = _copy_schema(self.parameters)
+        _remove_null_branches(parameters, self.entrypoint)
+        return parameters
 
     @staticmethod
     def _get_run_context_identity(entrypoint_args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
