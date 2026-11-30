@@ -17,6 +17,7 @@ from agno.os.manager.prompts import (
     COMPANY_FILES_INSTRUCTIONS,
     COMPANY_INSTRUCTIONS,
     DOCS_INSTRUCTIONS,
+    EARLIER_TURNS_INSTRUCTIONS,
     FINISHED_WORK_ON_ASKING_INSTRUCTIONS,
     FINISHED_WORK_REPORTS_INSTRUCTIONS,
     FOCUSED_EXECUTION_INSTRUCTIONS,
@@ -100,17 +101,27 @@ def _is_coding_agent(agent: Any) -> bool:
 
 
 def _coding_agent_label(agent: Any) -> str:
-    """What the list of components says of a coding agent: where it works and which repositories it has ready."""
+    """What the list of components says of a coding agent: where it works, which repositories it has
+    ready, and whether it can change files."""
     from agno.sandbox.repository import ready_repositories
+    from agno.tools.studio_runner import StudioRunnerTools
 
     if agent.sandbox is None:
-        return "coding agent on the API host"
-    ready = ready_repositories(agent.repository, agent.repositories)
-    if not ready:
-        return "coding agent in a sandbox, clones any repository"
-    listed = ", ".join(item.slug + (f" ({item.branch})" if item.branch else "") for item in ready[:5])
-    more = f" and {len(ready) - 5} more" if len(ready) > 5 else ""
-    return f"coding agent in a sandbox with {listed}{more} ready, clones any other repository"
+        label = "coding agent on the API host"
+    else:
+        ready = ready_repositories(agent.repository, agent.repositories)
+        if not ready:
+            label = "coding agent in a sandbox, clones any repository"
+        else:
+            listed = ", ".join(item.slug + (f" ({item.branch})" if item.branch else "") for item in ready[:5])
+            more = f" and {len(ready) - 5} more" if len(ready) > 5 else ""
+            label = f"coding agent in a sandbox with {listed}{more} ready, clones any other repository"
+    access = StudioRunnerTools._repository_access(agent.sdk, vars(agent))
+    if access == "read-only":
+        return label.replace("coding agent", "read-only agent", 1)
+    if access == "unknown":
+        return label.replace("coding agent", "agent", 1) + ", write access not set"
+    return label
 
 
 class _ManagerInstructions:
@@ -164,7 +175,18 @@ class _ManagerInstructions:
             if component_id in seen or component_id in RESERVED_MANAGER_IDS or row.get("status") == "draft":
                 continue
             seen.add(component_id)
-            label = coding.get(component_id, kind)
+            label = kind
+            if component_id in coding:
+                label = coding[component_id]
+            elif row.get("repository_url"):
+                # A published agent: its stored config names the repository and decides its access.
+                access = row.get("repository_access")
+                if access == "edit":
+                    label = f"coding agent for {row['repository_url']}"
+                elif access == "read-only":
+                    label = f"read-only agent for {row['repository_url']}"
+                else:
+                    label = f"agent for {row['repository_url']}, write access not set"
             rows.append({**row, "kind": kind, "label": label})
         return rows, len(stored) > _CATALOG_LIMIT
 
@@ -359,6 +381,15 @@ def _diagnostics_tool(agent_os: "AgentOS", required_env: Sequence[str]) -> Any:
     )
 
 
+def _earlier_turns_window(turns: int) -> str:
+    """How many earlier turns Super Agent is sent, as the start of a sentence."""
+    if turns == 0:
+        return "no earlier turn of this conversation is"
+    if turns == 1:
+        return "only the last turn of this conversation is"
+    return f"only the last {turns} turns of this conversation are"
+
+
 def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     """Create the manager using the OS registry and database.
 
@@ -547,6 +578,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
             instructions.append(
                 PRIVATE_MEMORY_INSTRUCTIONS if _remembers_people(config.learning) else NO_PRIVATE_PLACE_INSTRUCTIONS
             )
+    instructions.append(EARLIER_TURNS_INSTRUCTIONS.format(window=_earlier_turns_window(config.num_history_runs)))
     if _reads_github(config.tools):
         instructions.append(GITHUB_INSTRUCTIONS)
     if config.instructions:
@@ -569,6 +601,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         tool_call_limit=config.tool_call_limit,
         search_past_sessions=True,
         read_chat_history=True,
+        search_chat_history=True,
         add_history_to_context=True,
         num_history_runs=config.num_history_runs,
         compaction=config.compaction,

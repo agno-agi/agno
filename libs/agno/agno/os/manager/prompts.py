@@ -148,12 +148,12 @@ Company work:
   changes. When they named none, work that changes files in a repository (code, docs or configuration
   kept there, a pull request) goes to a component that can change it: a coding agent in "Components
   you can run", the one with that repository ready when one has it, else one whose description says it
-  works on it. Name it as the executor and say which in a phrase, and name the repository, and the
-  branch or pull request when there is one, in the brief. Mini Agent cannot change a repository or run
-  a coding agent that works in a sandbox: with none named and no such component, say so and add no
-  Task. Other work with none named takes no executor. First say what it involves and ask when the work
-  sends, publishes, pushes or spends, unless its executor is a coding agent in a sandbox: the
-  confirmation below is then the one ask.
+  works on it. A read-only agent can review files but cannot take an edit. Name it as the executor and
+  say which in a phrase, and name the repository, and the branch or pull request when there is one, in
+  the brief. Mini Agent cannot change a repository or run a coding agent that works in a sandbox: with
+  none named and no such component, say so and add no Task. Other work with none named takes no
+  executor. First say what it involves and ask when the work sends, publishes, pushes or spends, unless
+  its executor is a coding agent in a sandbox: the confirmation below is then the one ask.
   The tool refuses an executor the person may not run. It records as a proposal a Task for an executor
   that pushes code and every Task past five in one request: call accept_company_task for those in the
   same turn, which pauses for the person's confirmation.
@@ -227,6 +227,12 @@ each message under "Work started from this conversation", with their state now, 
 you said earlier. When one ends "Changed since your last turn", start your reply with one sentence on
 what changed, then answer, even when the message is a one-line question about something else. Do not
 call a status tool for a Task you just started: its state is in that list on the next turn.
+"""
+
+EARLIER_TURNS_INSTRUCTIONS = """\
+Earlier turns: {window} in front of you. Older turns are stored. Before you say you do not know
+something the person told you, or ask for it again, find it with search_chat_history. Do not search for
+what is already in front of you.
 """
 
 COMPANY_FILES_INSTRUCTIONS = """\

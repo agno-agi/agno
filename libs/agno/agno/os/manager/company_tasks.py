@@ -1506,10 +1506,11 @@ class CompanyTaskTools(Toolkit):
         plan, list or summarize work is not a request to accept it. Pass every Task the person named in
         one call, so they confirm once. Each Task's Project must be active. Name the executor the person
         named. With none named, pass the executor the Task's proposal suggests, which is the Task's own
-        executor_type and executor_id. When it suggests none, pass a coding agent for that repository
-        when the work changes files in one, and agent and miniagent for other work: Mini Agent does the
-        work itself or runs the components the person may run. It cannot change a repository or run an
-        agent that works in a sandbox. Tasks that take different executors need one call each.
+        executor_type and executor_id. When neither names a worker, choose a coding agent that can edit
+        the repository for work that changes its files. If none is available, leave the Task in Backlog
+        and tell the person. For other work pass agent and miniagent: Mini Agent does the work itself or
+        runs the components the person may run. It cannot change a repository or run an agent that works
+        in a sandbox. Tasks that take different executors need one call each.
         Accepting does not start a Task; use start_company_task when the person asks.
 
         Args:
@@ -1563,9 +1564,11 @@ class CompanyTaskTools(Toolkit):
                     for value in values
                 ]
                 return (
-                    "Not done: the call names no executor, and the person confirms the executor. Call again with "
-                    f"the executor the Task suggests, or agent {MINI_AGENT_ID} when it suggests none (a coding "
-                    "agent when the work changes files in a repository): " + "; ".join(suggested) + "."
+                    "Not done: the call names no executor, and the person confirms the executor. "
+                    "Pass the worker they named or the one the Task suggests. When neither names one, "
+                    "choose a coding agent that can edit the repository for "
+                    "work that changes its files. If none is available, leave it in Backlog. For other work "
+                    f"pass agent {MINI_AGENT_ID}. Task suggestions: " + "; ".join(suggested) + "."
                 )
             # The transition route's decision: the person must be allowed to run the executor themselves.
             caller = _StartCaller.for_authority(getattr(agent_os, "_company_app", None), authority, user_id)
