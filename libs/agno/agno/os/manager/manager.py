@@ -17,6 +17,7 @@ from agno.os.manager.prompts import (
     COMPANY_FILES_INSTRUCTIONS,
     COMPANY_INSTRUCTIONS,
     DOCS_INSTRUCTIONS,
+    EARLIER_TURNS_INSTRUCTIONS,
     FOCUSED_EXECUTION_INSTRUCTIONS,
     GITHUB_INSTRUCTIONS,
     LINKED_WORK_INSTRUCTIONS,
@@ -129,7 +130,16 @@ class _ManagerInstructions:
             if component_id in seen or component_id in RESERVED_MANAGER_IDS or row.get("status") == "draft":
                 continue
             seen.add(component_id)
-            rows.append({**row, "kind": kind})
+            label = kind
+            if row.get("repository_url"):
+                access = row.get("repository_access")
+                if access == "edit":
+                    label = f"coding agent for {row['repository_url']}"
+                elif access == "read-only":
+                    label = f"read-only agent for {row['repository_url']}"
+                else:
+                    label = f"agent for {row['repository_url']}, write access not set"
+            rows.append({**row, "kind": kind, "label": label})
         return rows, len(stored) > _CATALOG_LIMIT
 
     @staticmethod
@@ -142,7 +152,7 @@ class _ManagerInstructions:
         for row in rows[:_CATALOG_LIMIT]:
             description = (row.get("description") or "").strip().split("\n")[0][:120]
             name = row.get("name") or row["id"]
-            lines.append(f"- {name} ({row['kind']}, id {row['id']})" + (f": {description}" if description else ""))
+            lines.append(f"- {name} ({row['label']}, id {row['id']})" + (f": {description}" if description else ""))
         if more or len(rows) > _CATALOG_LIMIT:
             lines.append("More exist: call list_agents, list_teams or list_workflows.")
         return ["Components you can run:\n" + "\n".join(lines)] if lines else []
@@ -321,6 +331,15 @@ def _diagnostics_tool(agent_os: "AgentOS", required_env: Sequence[str]) -> Any:
         tools=[run_diagnostics],
         async_tools=[(arun_diagnostics, "run_diagnostics")],
     )
+
+
+def _earlier_turns_window(turns: int) -> str:
+    """How many earlier turns Super Agent is sent, as the start of a sentence."""
+    if turns == 0:
+        return "no earlier turn of this conversation is"
+    if turns == 1:
+        return "only the last turn of this conversation is"
+    return f"only the last {turns} turns of this conversation are"
 
 
 def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
@@ -507,6 +526,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
             instructions.append(
                 PRIVATE_MEMORY_INSTRUCTIONS if _remembers_people(config.learning) else NO_PRIVATE_PLACE_INSTRUCTIONS
             )
+    instructions.append(EARLIER_TURNS_INSTRUCTIONS.format(window=_earlier_turns_window(config.num_history_runs)))
     if _reads_github(config.tools):
         instructions.append(GITHUB_INSTRUCTIONS)
     if config.instructions:
@@ -529,6 +549,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         tool_call_limit=config.tool_call_limit,
         search_past_sessions=True,
         read_chat_history=True,
+        search_chat_history=True,
         add_history_to_context=True,
         num_history_runs=config.num_history_runs,
         compaction=config.compaction,
