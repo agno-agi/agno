@@ -89,7 +89,8 @@ class FakeState:
     """Shared, scripted behaviour for the fake SDK."""
 
     def __init__(self) -> None:
-        self.notifications: List[Any] = []
+        # A turn a test does not script answers "ok".
+        self.notifications: List[Any] = [_completed(_item(type="agentMessage", id="m1", text="ok")), _turn_completed()]
         self.unresumable: set = set()
         self.thread_counter = 0
         self.calls: List[Dict[str, Any]] = []
@@ -1652,7 +1653,7 @@ def test_images_go_to_codex_natively_and_files_through_the_workspace(
     fake_sdk.notifications = (
         [_agent_message("m1", _MOVIE_JSON), _turn_completed()]
         if structured
-        else [_delta("m1", "seen"), _turn_completed()]
+        else [_delta("m1", "seen"), _agent_message("m1", "seen"), _turn_completed()]
     )
     monkeypatch.chdir(tmp_path)
     workspace = tmp_path / "workspace"
@@ -1715,7 +1716,7 @@ def test_codex_rejects_audio(fake_sdk, tmp_db):
 def test_earlier_attachments_are_restaged_for_later_codex_turns(fake_sdk, tmp_db, tmp_path):
     from agno.media import File
 
-    fake_sdk.notifications = [_delta("m1", "ok"), _turn_completed()]
+    fake_sdk.notifications = [_delta("m1", "ok"), _agent_message("m1", "ok"), _turn_completed()]
     agent = CodexAgent(name="Codex", id="codex", db=tmp_db, cwd=str(tmp_path))
     first = agent.run(
         "read it", session_id="s", files=[File(content=b"a,b", filename="data.csv", mime_type="text/csv")]
@@ -1748,7 +1749,7 @@ def test_earlier_attachments_are_restaged_for_later_codex_turns(fake_sdk, tmp_db
 def test_active_writer_rejection_is_a_session_busy_error(fake_sdk, tmp_db, monkeypatch, stream):
     from agno.exceptions import SessionBusyError
 
-    fake_sdk.notifications = [_delta("m1", "ok"), _turn_completed()]
+    fake_sdk.notifications = [_delta("m1", "ok"), _agent_message("m1", "ok"), _turn_completed()]
     agent = CodexAgent(name="Codex", id="codex", db=tmp_db)
     _collect(agent, "first", session_id="s1")
 
@@ -1920,7 +1921,7 @@ def test_metrics_page_counts_codex_runs_per_model(fake_sdk, tmp_db):
 
     from agno.os import AgentOS
 
-    fake_sdk.notifications = [_delta("m1", "ok"), _turn_completed()]
+    fake_sdk.notifications = [_delta("m1", "ok"), _agent_message("m1", "ok"), _turn_completed()]
     agent = CodexAgent(name="Codex", id="codex", db=tmp_db, model="gpt-5.6-luna")
     with TestClient(AgentOS(agents=[agent], db=tmp_db, telemetry=False).get_app()) as client:
         for _ in range(2):
@@ -1969,3 +1970,39 @@ def test_strict_native_resume_does_not_start_another_thread(fake_sdk, tmp_db, st
 def test_strict_native_resume_rejects_ephemeral_threads():
     with pytest.raises(ValueError, match="ephemeral"):
         CodexAgent(require_native_resume=True, ephemeral=True)
+
+
+# ---------------------------------------------------------------------------
+# A turn that did nothing
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", [None, "reasoning", "contextCompaction"])
+def test_a_codex_turn_with_no_reply_and_no_tool_call_is_stored_as_failed(fake_sdk, tmp_db, stream, kind):
+    items = [_completed(_item(type=kind, id="r1"))] if kind else []
+    fake_sdk.notifications = [*items, _turn_completed()]
+    agent = CodexAgent(name="Codex 1", id="codex-1", db=tmp_db)
+    if stream:
+        run = list(agent.run("add the sentence", session_id="s", stream=True, yield_run_output=True))[-1]
+    else:
+        run = agent.run("add the sentence", session_id="s")
+    assert run.status == RunStatus.error
+    assert run.content == (
+        "Codex 1 ended this turn without a reply, a tool call or any other output. "
+        "It recorded no work, so the run is stored as failed. Run it again."
+    )
+    assert run.metadata["error_type"] == "EmptyRunError"
+    assert agent.get_run_output(run.run_id, "s").status == RunStatus.error
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", ["imageGeneration", "plan", "fileChange"])
+def test_a_codex_turn_with_output_but_no_reply_is_completed(fake_sdk, tmp_db, stream, kind):
+    fake_sdk.notifications = [_completed(_item(type=kind, id="i1", status="completed", changes=[])), _turn_completed()]
+    agent = CodexAgent(name="Codex 1", id="codex-1", db=tmp_db)
+    if stream:
+        run = list(agent.run("draw it", session_id="s", stream=True, yield_run_output=True))[-1]
+    else:
+        run = agent.run("draw it", session_id="s")
+    assert run.status == RunStatus.completed
