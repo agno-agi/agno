@@ -465,6 +465,9 @@ class TestPersistence:
         assert loaded.id == "cx"
         assert loaded.sandbox_mode == "read-only"
         assert loaded.db is db
+        # The stored version and stage, so a response can tell it from an agent written in code.
+        assert loaded._version == 1
+        assert loaded._stage == "published"
 
     def test_get_agents_lists_adapters_with_native_agents(self, db, registry):
         Agent(id="native", name="Native", db=db).save()
@@ -1207,6 +1210,41 @@ class TestAgentOS:
         assert response.status_code == 200, response.text
         assert response.json()["name"] == "Coder"
         assert response.json()["metadata"]["sdk"] == "claude-agent-sdk"
+        assert response.json()["is_component"] is True
+        assert response.json()["current_version"] == 1
+        assert response.json()["stage"] == "published"
+
+    def test_a_workflow_marks_which_step_agents_are_stored(self, client):
+        """A stored step agent is a component; one written in code is not."""
+        created = client.post(
+            "/components",
+            json={
+                "name": "wf",
+                "component_id": "wf",
+                "component_type": "workflow",
+                "stage": "published",
+                "config": {
+                    "id": "wf",
+                    "name": "wf",
+                    "steps": [
+                        {"type": "Step", "name": "stored", "step_id": "stored", "agent_id": "echo-stored"},
+                        {"type": "Step", "name": "code", "step_id": "code", "agent_id": "echo-code"},
+                    ],
+                },
+            },
+        )
+        assert created.status_code == 201, created.text
+
+        response = client.get("/workflows/wf")
+
+        assert response.status_code == 200, response.text
+        stored, code = [step["agent"] for step in response.json()["steps"]]
+        assert stored["id"] == "echo-stored"
+        assert stored["is_component"] is True
+        assert stored["current_version"] == 1
+        assert stored["stage"] == "published"
+        assert code["id"] == "echo-code"
+        assert not code.get("is_component")
 
     def test_run_executes_a_stored_external_agent(self, client, db):
         response = client.post(

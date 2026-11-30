@@ -73,8 +73,12 @@ class TeamResponse(BaseModel):
     async def from_team(
         cls,
         team: Team,
-        is_component: bool = False,
+        is_component: Optional[bool] = None,
     ) -> "TeamResponse":
+        # Not told: a team loaded from the db carries its stored version, one defined in code does not.
+        if is_component is None:
+            is_component = getattr(team, "_version", None) is not None
+
         def filter_meaningful_config(d: Dict[str, Any], defaults: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             """Filter out fields that match their default values, keeping only meaningful user configurations"""
             filtered = {}
