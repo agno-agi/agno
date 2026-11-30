@@ -805,6 +805,40 @@ def test_a_teammate_cancels_a_running_task_and_the_record_says_who(system):
     assert cancel(agent_os, person("bob"), task["id"]) == f"'Draft' (Task {task['id']}) is already cancelled."
 
 
+def test_the_last_run_of_a_cancelled_task_is_running_until_its_run_ends(system):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    task_id = task["id"]
+    run_id = running(client, queue, task_id)
+
+    def shown():
+        value = client.get(f"/company/tasks/{task_id}", headers=headers(scopes=EVERYONE)).json()
+        allowed = {option["target"]: option["allowed"] for option in value["allowed_transitions"]}
+        return value["last_run"]["status"], allowed
+
+    assert cancel(agent_os, person(), task_id).startswith("Cancelled")
+    status, while_running = shown()
+    assert status == "RUNNING"
+    for target in ("done", "in_review"):
+        # A Task is not closed while its run still executes.
+        response = client.post(
+            f"/company/tasks/{task_id}/transitions",
+            json={"target": target, "reason": "Close it"},
+            headers=headers(scopes=EVERYONE),
+        )
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == "The previous Task run is still active"
+        assert not while_running[target]
+    assert while_running["ready"] and while_running["backlog"]
+    assert restore(agent_os, person(), task_id).startswith("Brought back")
+    assert shown()[0] == "RUNNING"
+    assert cancel(agent_os, person(), task_id).startswith("Cancelled")
+    attempt = ticket(queue, run_id)["attempt"]
+    assert asyncio.run(queue.store.complete_job(run_id, queue.worker_id, attempt, "cancelled"))
+    status, after = shown()
+    assert status == "CANCELLED" and after == {**while_running, "done": True, "in_review": True}
+
+
 def test_a_queued_run_is_withdrawn_when_its_task_is_cancelled(system):
     client, db, agent_os, queue = system
     _, task = records(client)
@@ -996,6 +1030,24 @@ def test_a_run_withdrawn_while_queued_is_still_opened_after_its_ticket_is_gone(s
     assert first in [row["run_id"] for row in listed["data"]]
     found = client.get(f"/company/runs/{first}", headers=headers(scopes=EVERYONE))
     assert found.status_code == 200 and found.json()["status"] == "CANCELLED", found.text
+
+
+def test_the_api_keeps_the_result_when_the_new_executor_keeps_its_runs_elsewhere(system, tmp_path):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    queued(client, task["id"])
+    finish(db, queue, task["id"])
+    other = SqliteDb(db_file=str(tmp_path / "other.db"), id="other")
+    agent_os.registry.agents.append(Agent(id="elsewhere", db=other))
+    before = db.get_task(task["id"])
+    response = client.post(
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "ready", "reason": "Try it", "executor_type": "agent", "executor_id": "elsewhere"},
+        headers=headers(scopes=[*EVERYONE, "agents:elsewhere:run"]),
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "A Task's runs must stay in the database of its first run"
+    assert db.get_task(task["id"]) == before
 
 
 def test_a_ready_task_changes_executor_through_the_api_too(system):

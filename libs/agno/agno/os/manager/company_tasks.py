@@ -1164,7 +1164,9 @@ class CompanyTaskTools(Toolkit):
                     "transition_task",
                     task_id=value["id"],
                     expected_updated_at=value["updated_at"],
+                    # Seconds cannot tell two writes in one second apart. The stage and the run can.
                     expected_status=value["status"],
+                    expected_job_id=value.get("job_id"),
                     **fields,
                 )
             if record is not None:

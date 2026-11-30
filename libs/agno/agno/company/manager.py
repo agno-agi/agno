@@ -832,9 +832,10 @@ class CompanyManager:
 
     def _accept_task(self, task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str]) -> None:
         """Check that the executor can accept this Task before it enters Ready."""
-        from agno.company.execution import _executor
+        from agno.company.execution import _check_run_database, _executor
 
-        _executor(self.registry, executor_type, executor_id, accepting=True)
+        component = _executor(self.registry, executor_type, executor_id, accepting=True)
+        _check_run_database(task, executor_type, executor_id, component)
 
     def transition_task(
         self,
@@ -1956,9 +1957,10 @@ class AsyncCompanyManager:
         self, task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str]
     ) -> None:
         """Check that the executor can accept this Task before it enters Ready."""
-        from agno.company.execution import _executor
+        from agno.company.execution import _check_run_database, _executor
 
-        _executor(self.registry, executor_type, executor_id, accepting=True)
+        component = _executor(self.registry, executor_type, executor_id, accepting=True)
+        _check_run_database(task, executor_type, executor_id, component)
 
     async def transition_task(
         self,

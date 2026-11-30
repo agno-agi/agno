@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.tasks import task_run_id
+from agno.db.schemas.tasks import task_run_id, task_worker
 from agno.exceptions import ComponentRehydrationError, InputCheckError
 from agno.registry._reserved import MINI_AGENT_ID, RESERVED_MANAGER_IDS
 from agno.run.authorization import RunAuthorization
@@ -175,6 +175,19 @@ def _task_run_database(os: Any, task: Dict[str, Any]) -> Any:
             return stores[0]
         raise _TaskRunUnavailable("Task session database is unavailable or ambiguous")
     return getattr(_executor(os.registry, task["executor_type"], task["executor_id"]), "db", None)
+
+
+def _check_run_database(
+    task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str], component: Any
+) -> None:
+    """Check that a change of executor keeps the Task's runs in the database of its first run."""
+    if task_worker(task) in (None, (executor_type, executor_id)):
+        return
+    store_ids = [entry.get("run_db_id") for entry in task.get("transitions") or [] if entry.get("attempt")]
+    # The stored history names the database by id only.
+    run_db = getattr(component, "db", None)
+    if store_ids and store_ids[0] and (run_db is None or run_db.id != store_ids[0]):
+        raise ValueError("A Task's runs must stay in the database of its first run")
 
 
 def _reservation_owner(task: Dict[str, Any], run: Dict[str, Any]) -> Optional[str]:
