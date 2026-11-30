@@ -3490,6 +3490,57 @@ async def aprepare_accepted_or_abort(
     log_info(f"{component_type.capitalize()} queued: {getattr(component, 'id', component_type)} run={run_id}")
 
 
+async def aaccept_queued_run(
+    queue_worker: Any,
+    component: Any,
+    component_type: str,
+    component_id: str,
+    run_id: str,
+    session_id: str,
+    user_id: Optional[str],
+    payload: Dict[str, Any],
+    max_attempts: Optional[int] = None,
+    idempotency_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Accept a run on the durable queue: its ticket, then its PENDING run row, then the worker's wake.
+
+    One sequence for every door that queues a run. Returns the store's enqueue result. Only an
+    accepted ticket gets a run row and a wake: a full queue or a duplicate key leaves nothing
+    behind, and the caller answers from ``reason`` and ``job``. A streaming payload is registered
+    in the event stream before the prepare, so a tail attached at once finds the run.
+    ``max_attempts`` overrides the queue's own for this ticket. The prepare failing raises as
+    aprepare_accepted_or_abort does, with the ticket cancelled.
+    """
+    from agno.db.schemas.jobs import QueuedJob
+
+    job = QueuedJob(
+        id=run_id,
+        component_type=component_type,
+        component_id=component_id,
+        session_id=session_id,
+        user_id=user_id,
+        payload=payload,
+        max_attempts=queue_worker.config.max_attempts if max_attempts is None else max_attempts,
+        deployment_id=queue_worker.config.deployment_id,
+        idempotency_key=idempotency_key,
+    ).to_dict()
+    result = await aenqueue_ticket(queue_worker, job, component)
+    if not result["accepted"]:
+        return result
+    if payload.get("stream"):
+        from agno.os.event_streams import get_event_stream
+        from agno.run.base import RunStatus
+
+        # Fail-open: the ticket is committed, and a tail degrades to the stored run
+        with contextlib.suppress(Exception):
+            await get_event_stream().register_run(run_id, RunStatus.pending)
+    await aprepare_accepted_or_abort(
+        queue_worker, component, component_type, run_id, session_id, user_id, payload.get("input")
+    )
+    wake_queue_worker(queue_worker)
+    return result
+
+
 async def aticket_poll_fallback(
     queue_worker: Any,
     run_id: str,
