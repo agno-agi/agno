@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from agno.agent import Agent, AgentFactory, RemoteAgent
     from agno.agent.protocol import AgentProtocol
     from agno.db.base import AsyncBaseDb, BaseDb
-    from agno.run.base import CancellationStage
+    from agno.run.base import CancellationStage, RunErrorCause
     from agno.run.status_persist import RunPersistOutcome
     from agno.team import RemoteTeam, Team, TeamFactory
     from agno.workflow import RemoteWorkflow, Workflow, WorkflowFactory
@@ -158,6 +158,10 @@ _DEFAULT_STOP_TIMEOUT = 30
 _WARM_SWEEP_SECONDS = 180.0
 # How long a ticket handed back because its agent was busy waits before it is claimed again.
 _BUSY_RETRY_SECONDS = 5
+# What a run failed for a lost worker shows as its reply. The operator detail stays on the ticket.
+WORKER_LOST_REPLY = (
+    "This message was not answered because the server stopped or restarted while it was being worked on."
+)
 
 
 def resolve_stop_timeout(config: QueueConfig) -> int:
@@ -1286,9 +1290,10 @@ class QueueWorker:
         # own recovery path.
         if await self._areconcile_swept_job(job):
             return
-        # The message is the operator surface (it lands on job.error and
-        # the polled run's content): it must answer the next question -
-        # "why did my durable run not re-execute?" - not just state facts
+        # The message is the operator surface (it lands on job.error, the
+        # log and a Task's result): it must answer the next question -
+        # "why did my durable run not re-execute?" - not just state facts.
+        # The run itself shows WORKER_LOST_REPLY, which is what a person reads.
         allowed = job.get("max_attempts", 1)
         error = (
             "Worker lost and attempt budget exhausted; the run will not be executed again automatically. "
@@ -1307,16 +1312,26 @@ class QueueWorker:
         # A run that failed on its own keeps its error on the Task result. Read before the
         # write below, which turns an unsettled row ERROR and keeps any partial draft in it.
         task_error = error
-        if self._company_db is not None and (job.get("payload") or {}).get("company_task_id"):
-            with contextlib.suppress(Exception):
-                component: Any = await self._aresolve_job_component(job)
-                if component is not None:
-                    run_output = await component.aget_run_output(
-                        job["id"], job["session_id"], user_id=job.get("user_id")
-                    )
-                    if str(getattr(run_output.status, "value", run_output.status)) == "ERROR" and run_output.content:
+        is_task = bool((job.get("payload") or {}).get("company_task_id"))
+        failed_by_itself = False
+        with contextlib.suppress(Exception):
+            component: Any = await self._aresolve_job_component(job)
+            if component is not None:
+                run_output = await component.aget_run_output(job["id"], job["session_id"], user_id=job.get("user_id"))
+                if str(getattr(run_output.status, "value", run_output.status)) == "ERROR":
+                    failed_by_itself = True
+                    if is_task and self._company_db is not None and run_output.content:
                         task_error = run_output.content
-        outcome = await self._persist_run_error_outcome(job, error)
+        from agno.run.base import RunErrorCause
+
+        outcome = await self._persist_run_error_outcome(
+            job,
+            error,
+            # A row that is already ERROR failed before its worker was lost: that is not the cause.
+            error_cause=None if failed_by_itself else RunErrorCause.worker_lost,
+            # A Task's result is rebuilt from its run's content, so a Task run keeps the operator text.
+            content=None if is_task or failed_by_itself else WORKER_LOST_REPLY,
+        )
         if outcome is None:
             # The run row could not be terminalized (component missing
             # after a deploy, session store fault). Failing the ticket now
@@ -1840,13 +1855,17 @@ class QueueWorker:
         error: str,
         status: str = "error",
         cancellation_stage: Optional["CancellationStage"] = None,
+        error_cause: Optional["RunErrorCause"] = None,
+        content: Optional[str] = None,
     ) -> Optional["RunPersistOutcome"]:
         """Typed twin of _persist_run_error (never raises): the outcome from
         the fenced persist, UPDATED when the legacy fallback persisted, or
         None when nothing could be written (component unresolvable, store
-        failure) - the keep-the-ticket-alive case."""
+        failure) - the keep-the-ticket-alive case. error_cause is stamped on
+        the run with the status; content is what a run with no content of its
+        own shows instead of error."""
         try:
-            return await self._persist_run_error_inner(job, error, status, cancellation_stage)
+            return await self._persist_run_error_inner(job, error, status, cancellation_stage, error_cause, content)
         except Exception as e:
             log_warning(f"Job queue: run-row error persist failed for job {job.get('id')}: {e}")
             return None
@@ -1857,6 +1876,8 @@ class QueueWorker:
         error: str,
         status: str,
         cancellation_stage: Optional["CancellationStage"] = None,
+        error_cause: Optional["RunErrorCause"] = None,
+        content: Optional[str] = None,
     ) -> Optional["RunPersistOutcome"]:
         component: Any = await self._aresolve_job_component(
             job
@@ -1881,7 +1902,10 @@ class QueueWorker:
 
         terminal_writer = queue_terminal_writer(component)
         if terminal_writer is not None:
-            return await terminal_writer(job, error, status, cancellation_stage)
+            extra = {"error_cause": error_cause.value, "content": content} if error_cause is not None else {}
+            return await terminal_writer(job, error, status, cancellation_stage, **extra)
+        # What the run shows when it holds no content of its own.
+        shown = content or error
 
         fields: Dict[str, Any] = {
             "status": RunStatus.cancelled.value if status == "cancelled" else RunStatus.error.value,
@@ -1892,13 +1916,15 @@ class QueueWorker:
             # Rides the same fenced patch as the status: the adapters apply
             # fields onto the stored run, so no adapter knows the key
             fields["cancellation_stage"] = cancellation_stage.value
+        if error_cause is not None:
+            fields["error_cause"] = error_cause.value
         result = await apersist_run_status(
             component,
             job["component_type"],
             session_id=job["session_id"],
             run_id=job["id"],
             fields=fields,
-            content_if_absent=error,
+            content_if_absent=shown,
             user_id=job.get("user_id"),
             expected_attempt=job.get("attempt"),
         )
@@ -1916,9 +1942,11 @@ class QueueWorker:
             hook_run = await component.aget_run_output(job["id"], job["session_id"], user_id=job.get("user_id"))
             if hook_run is not None and hook_run.status not in (RunStatus.completed, RunStatus.cancelled):
                 hook_run.status = RunStatus.cancelled if status == "cancelled" else RunStatus.error
-                hook_run.content = hook_run.content or error
+                hook_run.content = hook_run.content or shown
                 if cancellation_stage is not None:
                     hook_run.cancellation_stage = cancellation_stage
+                if error_cause is not None:
+                    hook_run.error_cause = error_cause
                 await persist_fallback(job["session_id"], hook_run, job.get("user_id"))
         elif component_type == "agent":
             from agno.agent._session import asave_run, asave_session
@@ -1929,9 +1957,11 @@ class QueueWorker:
             run = session.get_run(job["id"])
             if isinstance(run, RunOutput) and run.status not in (RunStatus.completed, RunStatus.cancelled):
                 run.status = RunStatus.cancelled if status == "cancelled" else RunStatus.error
-                run.content = run.content or error
+                run.content = run.content or shown
                 if cancellation_stage is not None:
                     run.cancellation_stage = cancellation_stage
+                if error_cause is not None:
+                    run.error_cause = error_cause
                 session.upsert_run(run=run)
                 # v3 substrate: the run persists via the O(1) per-run save;
                 # asave_session writes only the session row
@@ -1953,9 +1983,11 @@ class QueueWorker:
                 RunStatus.cancelled,
             ):
                 team_run.status = RunStatus.cancelled if status == "cancelled" else RunStatus.error
-                team_run.content = team_run.content or error
+                team_run.content = team_run.content or shown
                 if cancellation_stage is not None:
                     team_run.cancellation_stage = cancellation_stage
+                if error_cause is not None:
+                    team_run.error_cause = error_cause
                 team_session.upsert_run(run_response=team_run)
                 await team_asave_run(component, run=team_run, session_id=job["session_id"], user_id=job.get("user_id"))
                 await team_asave_session(component, session=team_session)
@@ -1970,9 +2002,11 @@ class QueueWorker:
             workflow_run = workflow_session.get_run(job["id"])
             if workflow_run is not None and workflow_run.status not in (RunStatus.completed, RunStatus.cancelled):
                 workflow_run.status = RunStatus.cancelled if status == "cancelled" else RunStatus.error
-                workflow_run.content = workflow_run.content or error
+                workflow_run.content = workflow_run.content or shown
                 if cancellation_stage is not None:
                     workflow_run.cancellation_stage = cancellation_stage
+                if error_cause is not None:
+                    workflow_run.error_cause = error_cause
                 workflow_session.upsert_run(run=workflow_run)
                 # asave_* absorbs a sync DB; branching would take the sync media path, which raises on an async backend.
                 await component.asave_run(run=workflow_run, session_id=job["session_id"], user_id=job.get("user_id"))
@@ -2675,7 +2709,8 @@ class QueueWorker:
                         job.get("component_type", ""),
                         session_id=job["session_id"],
                         run_id=job_id,
-                        fields={"status": _RS.running.value},
+                        # A requeued run starts again: the cause of its earlier failure goes.
+                        fields={"status": _RS.running.value, "error_cause": None},
                         user_id=job.get("user_id"),
                         expected_attempt=attempt,
                     )
@@ -2696,6 +2731,7 @@ class QueueWorker:
                         stamp_outcome = _RPO.TERMINAL_REFUSED
                     elif hook_run is not None and persist_fallback is not None:
                         hook_run.status = _RS.running
+                        hook_run.error_cause = None
                         try:
                             await persist_fallback(job["session_id"], hook_run, job.get("user_id"))
                         except Exception as e:

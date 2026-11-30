@@ -1,0 +1,171 @@
+"""A run the durable queue fails for a lost worker says why on its row and reads as one plain sentence.
+
+The operator detail (attempt budget, QueueConfig.max_attempts, the requeue endpoint) stays on the ticket.
+"""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from agno.db.base import SessionType
+from agno.job_queue.store import InMemoryQueueStore
+from agno.os.job_queue import WORKER_LOST_REPLY
+from agno.run.agent import RunOutput
+from agno.run.base import RunErrorCause, RunStatus
+from agno.run.team import TeamRunOutput
+from agno.run.workflow import WorkflowRunOutput
+from tests.unit.os.test_mini_agent_tasks import SCOPES, System, headers
+from tests.unit.os.test_sweep_reconciliation import RUN_ID, FakeComponent, seed_stale_running, sweep_once
+
+pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
+
+OPERATOR = "Worker lost and attempt budget exhausted"
+
+
+# ----------------------------------------------------------------- the field
+
+
+@pytest.mark.parametrize("kind", [RunOutput, TeamRunOutput, WorkflowRunOutput])
+def test_the_cause_survives_a_round_trip(kind):
+    run = kind(run_id="r", status=RunStatus.error, error_cause=RunErrorCause.worker_lost)
+    stored = run.to_dict()
+    assert stored["error_cause"] == "worker_lost"
+    assert kind.from_dict(stored).error_cause is RunErrorCause.worker_lost
+
+
+@pytest.mark.parametrize("kind", [RunOutput, TeamRunOutput, WorkflowRunOutput])
+def test_a_run_that_failed_by_itself_stores_no_cause_and_a_newer_cause_is_kept_as_written(kind):
+    assert "error_cause" not in kind(run_id="r", status=RunStatus.error).to_dict()
+    newer = {**kind(run_id="r", status=RunStatus.error).to_dict(), "error_cause": "a_cause_from_a_newer_server"}
+    assert kind.from_dict(newer).error_cause == "a_cause_from_a_newer_server"
+
+
+# ----------------------------------------------------------------- the fenced write
+
+
+async def swept(row):
+    component = FakeComponent({"run_id": RUN_ID, **row})
+    store = InMemoryQueueStore()
+    await seed_stale_running(store)
+    await sweep_once(component, store)
+    return component.db.rows[RUN_ID], await store.get_job(RUN_ID)
+
+
+@pytest.mark.asyncio
+async def test_the_fenced_sweep_stamps_the_cause_and_the_ticket_keeps_the_operator_text():
+    row, ticket = await swept({"status": "RUNNING", "queue_attempt": 1})
+    assert (row["status"], row["error_cause"], row["content"]) == ("ERROR", "worker_lost", WORKER_LOST_REPLY)
+    assert ticket["status"] == "failed" and ticket["error"].startswith(OPERATOR)
+    assert "QueueConfig.max_attempts" in ticket["error"] and "/requeue" in ticket["error"]
+    assert OPERATOR not in row["content"]
+
+
+@pytest.mark.asyncio
+async def test_a_partial_draft_stays_as_the_content_of_a_stamped_run():
+    row, _ = await swept({"status": "RUNNING", "queue_attempt": 1, "content": "Half an answer"})
+    assert (row["error_cause"], row["content"]) == ("worker_lost", "Half an answer")
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_had_failed_before_its_worker_was_lost_is_not_stamped():
+    row, ticket = await swept({"status": "ERROR", "queue_attempt": 1, "content": "The model is down"})
+    assert "error_cause" not in row and row["content"] == "The model is down"
+    assert ticket["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_requeued_run_loses_the_cause_when_it_is_executed_again(monkeypatch):
+    from agno.job_queue.config import QueueConfig
+    from agno.os import job_queue
+    from agno.os.job_queue import QueueWorker
+    from tests.unit.os.test_sweep_reconciliation import make_stale_ticket
+
+    class Runs(FakeComponent):
+        async def arun(self, **kwargs):
+            return SimpleNamespace(status=RunStatus.completed, content="done")
+
+    async def prepared(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(job_queue, "aprepare_queued_run", prepared)
+    component = Runs({"run_id": RUN_ID, "status": "ERROR", "error_cause": "worker_lost", "content": WORKER_LOST_REPLY})
+    store = InMemoryQueueStore()
+    await store.enqueue_job(make_stale_ticket(stream=False))
+    worker = QueueWorker(store, lambda kind, id: component, QueueConfig(durable=True), worker_id="next")
+    await worker._execute_claimed(await store.claim_job("next"))
+    assert component.db.rows[RUN_ID]["error_cause"] is None
+
+
+# ----------------------------------------------------------------- the unfenced write, read back from SQLite
+
+
+def lost(system, run_id):
+    """A worker claims the queued run and is lost before it writes anything; the sweep fails the run."""
+
+    async def claim_then_sweep():
+        job = await system.queue.store.claim_job("lost-worker", system.queue.config.lock_grace_seconds)
+        assert job["id"] == run_id
+        system.queue.store._jobs[run_id]["locked_at"] -= 1000
+        await system.queue._sweep_exhausted()
+        return await system.queue.store.get_job(run_id)
+
+    return asyncio.run(claim_then_sweep())
+
+
+def queued(system, path):
+    scopes = SCOPES + ["agents:run", "teams:run", "workflows:run"]
+    form = {"message": "Write the notes", "session_id": "work", "background": "true", "stream": "false"}
+    response = system.client.post(path, data=form, headers=headers(scopes))
+    assert response.status_code == 202, response.text
+    return response.json()["run_id"]
+
+
+@pytest.mark.parametrize(
+    "path, pausing, kind",
+    [
+        ("/agents/writer/runs", None, RunOutput),
+        ("/teams/crew/runs", "team", TeamRunOutput),
+        ("/workflows/pipeline/runs", "workflow", WorkflowRunOutput),
+    ],
+)
+def test_a_swept_run_read_from_the_database_holds_the_cause_and_the_plain_reply(tmp_path, path, pausing, kind):
+    system = System(tmp_path, pausing=pausing)
+    try:
+        run_id = queued(system, path)
+        ticket = lost(system, run_id)
+        run = system.db.get_run(run_id)
+        assert isinstance(run, kind)
+        assert (run.status, run.error_cause, run.content) == (
+            RunStatus.error,
+            RunErrorCause.worker_lost,
+            WORKER_LOST_REPLY,
+        )
+        assert system.db.get_run(run_id, deserialize=False)["run_data"]["error_cause"] == "worker_lost"
+        assert ticket["status"] == "failed" and ticket["error"].startswith(OPERATOR)
+        assert "QueueConfig.max_attempts" in ticket["error"]
+        # The run is still left out of the history a later run is sent.
+        session_type = {RunOutput: SessionType.AGENT, TeamRunOutput: SessionType.TEAM}.get(kind)
+        if session_type is not None:
+            assert system.db.get_session(session_id="work", session_type=session_type).get_messages() == []
+    finally:
+        system.db.close()
+
+
+def test_a_run_that_fails_by_itself_on_the_queue_holds_no_cause(tmp_path):
+    from tests.unit.os.test_mini_agent_tasks import FailingModel
+
+    system = System(tmp_path)
+    try:
+        system.writer.model = FailingModel()
+        run_id = queued(system, "/agents/writer/runs")
+
+        async def execute():
+            await system.queue._execute_claimed(await system.queue.store.claim_job(system.queue.worker_id))
+
+        asyncio.run(execute())
+        run = system.db.get_run(run_id)
+        assert run.status == RunStatus.error and run.error_cause is None
+        assert "The model is down" in str(run.content)
+    finally:
+        system.db.close()

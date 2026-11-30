@@ -95,7 +95,7 @@ from agno.run.team import (
     TeamRunOutputEvent,
 )
 from agno.session import TeamSession
-from agno.session._utils import continue_history_session, resolve_run_index
+from agno.session._utils import resolve_run_index
 from agno.team import _compaction
 from agno.team._members import member_storage
 from agno.tools.function import Function
@@ -5408,9 +5408,7 @@ def _build_continue_run_messages(
     if add_history_to_context and session is not None and not input_has_history:
         from agno.utils.message import copy_history_message, filter_tool_calls
 
-        history, stored_record, replay_ids = _compaction.history_for_run(
-            team, continue_history_session(session, run_response), run_response
-        )
+        history, stored_record, replay_ids = _compaction.history_for_run(team, session, run_response)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]

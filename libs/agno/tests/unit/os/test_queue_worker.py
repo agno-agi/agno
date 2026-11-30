@@ -1014,7 +1014,7 @@ class TestSweepOwnership:
 
         persists = {"fail": True, "calls": 0}
 
-        async def flaky_persist(job, error, status="error"):
+        async def flaky_persist(job, error, status="error", **kwargs):
             from agno.run.status_persist import RunPersistOutcome
 
             persists["calls"] += 1

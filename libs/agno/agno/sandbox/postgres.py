@@ -594,6 +594,8 @@ class _SandboxStore:
                     stop_status=None,
                     stop_reason=None,
                     stop_retryable=False,
+                    stop_content=None,
+                    stop_cause=None,
                     execution_id=uuid4().hex,
                     result=None,
                     staged_checkpoint=None,
@@ -968,7 +970,9 @@ class _SandboxStore:
                     run["cancellation_stage"] = CancellationStage.executing.value
                 # Like core run termination: the reason fills content only when there is none.
                 if not run.get("content"):
-                    run["content"] = record["stop_reason"]
+                    run["content"] = record.get("stop_content") or record["stop_reason"]
+                if run["status"] == "ERROR" and record.get("stop_cause"):
+                    run["error_cause"] = record["stop_cause"]
                 sandbox = {
                     "native_metadata": staged.get("metadata") or {},
                     "recovery_run_id": record.get("last_run_id"),
@@ -1203,8 +1207,13 @@ class _SandboxStore:
         status: str,
         reason: str,
         cancellation_stage: Optional[str] = None,
+        error_cause: Optional[str] = None,
+        content: Optional[str] = None,
     ) -> Any:
-        """Fence execution before a queue terminal path retires its compute."""
+        """Fence execution before a queue terminal path retires its compute.
+
+        error_cause is stamped on a run this stop turns ERROR; content is what a run with no
+        content of its own shows instead of reason."""
         from agno.run.status_persist import RunPersistOutcome
 
         if status not in ("ERROR", "CANCELLED"):
@@ -1260,7 +1269,9 @@ class _SandboxStore:
             if not active:
                 if str(row["status"]).upper() in ("COMPLETED", "CANCELLED"):
                     return RunPersistOutcome.TERMINAL_REFUSED
-                run.update(status=status, content=run.get("content") or reason)
+                run.update(status=status, content=run.get("content") or content or reason)
+                if status == "ERROR" and error_cause is not None:
+                    run["error_cause"] = error_cause
                 run["metadata"] = {**(run.get("metadata") or {}), "retryable": False}
                 if foreign or binding["epoch"] == 0:
                     run["metadata"]["sandbox"] = {"never_executed": True}
@@ -1275,7 +1286,14 @@ class _SandboxStore:
                 return RunPersistOutcome.UPDATED
             # Take over an interrupted stop without rewriting the status it already committed to.
             if record["phase"] != "stopping":
-                record.update(phase="stopping", stop_status=status, stop_reason=reason, stop_retryable=False)
+                record.update(
+                    phase="stopping",
+                    stop_status=status,
+                    stop_reason=reason,
+                    stop_retryable=False,
+                    stop_content=content,
+                    stop_cause=error_cause if status == "ERROR" else None,
+                )
             if record.get("computer") is None:
                 record["computer_stopped"] = True
             now: datetime = connection.execute(select(func.clock_timestamp())).scalar_one()
