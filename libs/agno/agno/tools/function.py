@@ -1142,13 +1142,16 @@ def _params_left_out_as_none(entrypoint: Optional[Callable]) -> Iterator[Tuple[s
 
 
 def _add_null_branches(parameters: Dict[str, Any], entrypoint: Optional[Callable]) -> None:
-    """Give a null branch to each property that strict mode made required but the callable can leave as None."""
+    """Give a null branch to each required property that the callable can leave as None."""
     properties = parameters.get("properties")
+    required = parameters.get("required") or []
     if not isinstance(properties, dict):
         return
     for name, hint in _params_left_out_as_none(entrypoint):
         schema = properties.get(name)
-        if not isinstance(schema, dict) or not _admits_none(hint) or _schema_accepts_null(schema):
+        if name not in required or not isinstance(schema, dict):
+            continue
+        if not _admits_none(hint) or _schema_accepts_null(schema):
             continue
         nullable: Dict[str, Any] = {
             "anyOf": [{k: v for k, v in schema.items() if k != "description"}, {"type": "null"}]
@@ -1156,31 +1159,6 @@ def _add_null_branches(parameters: Dict[str, Any], entrypoint: Optional[Callable
         if "description" in schema:
             nullable["description"] = schema["description"]
         properties[name] = nullable
-
-
-def _remove_null_branches(parameters: Dict[str, Any], entrypoint: Optional[Callable]) -> None:
-    """Undo _add_null_branches where get_json_schema rendered the parameter without null.
-
-    That is a typing `Optional[X]`; an `X | None` parameter admitted null before the strict pass and keeps it.
-    """
-    from agno.utils.json_schema import optional_inner_type
-
-    properties = parameters.get("properties")
-    if not isinstance(properties, dict):
-        return
-    for name, hint in _params_left_out_as_none(entrypoint):
-        schema = properties.get(name)
-        if not isinstance(schema, dict) or optional_inner_type(hint) is None:
-            continue
-        branches = schema.get("anyOf")
-        if not (isinstance(branches, list) and len(branches) == 2 and branches[1] == {"type": "null"}):
-            continue
-        if not isinstance(branches[0], dict):
-            continue
-        restored = dict(branches[0])
-        if "description" in schema:
-            restored["description"] = schema["description"]
-        properties[name] = restored
 
 
 def _declared_type_hints(entrypoint: Callable) -> Dict[str, Any]:
@@ -1429,8 +1407,6 @@ class Function(BaseModel):
     # Parameters process_entrypoint kept out of the model-facing schema because the
     # framework supplies them, by name or by type annotation (e.g. `ctx: RunContext`).
     _framework_params: Optional[Set[str]] = None
-
-    # Properties the strict pass made nullable, so a model that cannot take them can send them as before.
 
     # Media context that the function is associated with
     _images: Optional[Sequence[Image]] = None
@@ -1698,8 +1674,6 @@ class Function(BaseModel):
             # A param whose type has no JSON schema (e.g. `fc: FunctionCall`) is skipped by
             # get_json_schema, so requiring it would describe a property that does not exist.
             parameters["required"] = [name for name in parameters["required"] if name in parameters["properties"]]
-            if strict:
-                _add_null_branches(parameters, c)
 
             # log_debug(f"JSON schema for {function_name}: {parameters}")
         except Exception as e:
@@ -2000,12 +1974,13 @@ class Function(BaseModel):
             and name not in AGNO_INJECTED_PARAMS
         ]
 
-        _add_null_branches(self.parameters, self.entrypoint)
+    def parameters_with_nullable_optionals(self) -> Dict[str, Any]:
+        """A copy of the parameters where each required one that the function can leave as None also accepts null.
 
-    def parameters_without_strict_null_branches(self) -> Dict[str, Any]:
-        """A copy of the parameters with each `Optional[X] = None` parameter as plain X, as get_json_schema renders it."""
+        Strict mode requires every parameter, and this is how OpenAI expresses an optional one.
+        """
         parameters = _copy_schema(self.parameters)
-        _remove_null_branches(parameters, self.entrypoint)
+        _add_null_branches(parameters, self.entrypoint)
         return parameters
 
     @staticmethod

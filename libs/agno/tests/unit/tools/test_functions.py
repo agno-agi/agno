@@ -369,8 +369,9 @@ def test_strict_optional_parameter_is_required_but_nullable(from_callable):
         function = Function(name="get_component", entrypoint=get_component)
         function.process_entrypoint(strict=True)
 
-    assert function.parameters["required"] == ["component_id", "version"]
-    assert function.parameters["properties"]["version"]["anyOf"] == [{"type": "integer"}, {"type": "null"}]
+    parameters = function.parameters_with_nullable_optionals()
+    assert parameters["required"] == ["component_id", "version"]
+    assert parameters["properties"]["version"]["anyOf"] == [{"type": "integer"}, {"type": "null"}]
 
 
 class _VersionedKit(Toolkit):
@@ -401,20 +402,21 @@ def _decorated_read(item_id: str, version: Optional[int] = None) -> str:
 
 @pytest.mark.parametrize("source", ["decorated", "toolkit"])
 def test_strict_keeps_a_decorated_optional_parameter_nullable(source):
-    """@tool builds its schema before strict mode is known; strict processing must add the null branch."""
+    """@tool builds its schema before strict mode is known; the null branch must still be added."""
     if source == "decorated":
         function = _decorated_read._per_run_copy()
     else:
         function = _VersionedKit().get_functions()["read"]._per_run_copy()
 
     function.process_entrypoint(strict=True)
+    parameters = function.parameters_with_nullable_optionals()
 
-    assert function.parameters["required"] == ["item_id", "version"]
-    assert function.parameters["properties"]["version"] == {
+    assert parameters["required"] == ["item_id", "version"]
+    assert parameters["properties"]["version"] == {
         "anyOf": [{"type": "integer"}, {"type": "null"}],
         "description": "Stored version. Leave out for the latest.",
     }
-    assert function.parameters["properties"]["item_id"] == {"type": "string", "description": "The item id."}
+    assert parameters["properties"]["item_id"] == {"type": "string", "description": "The item id."}
 
 
 def _search_with_defaults(query: str, limit: int = 10, max_results: Optional[int] = 5) -> str:
@@ -440,8 +442,9 @@ def test_strict_does_not_make_a_parameter_with_a_non_none_default_nullable(sourc
         function = tool(_search_with_defaults)._per_run_copy()
         function.process_entrypoint(strict=True)
 
-    properties = function.parameters["properties"]
-    assert function.parameters["required"] == ["query", "limit", "max_results"]
+    parameters = function.parameters_with_nullable_optionals()
+    properties = parameters["properties"]
+    assert parameters["required"] == ["query", "limit", "max_results"]
     assert properties["limit"] == {"type": "integer", "description": "Row limit."}
     assert properties["max_results"] == {"type": "integer", "description": "Result count."}
 
@@ -473,7 +476,7 @@ def test_strict_makes_an_optional_without_a_default_or_with_a_field_none_default
         function = Function(name="read", entrypoint=_read_with_unset_versions)
         function.process_entrypoint(strict=True)
 
-    properties = function.parameters["properties"]
+    properties = function.parameters_with_nullable_optionals()["properties"]
     for name in ("required_version", "field_version", "described_version"):
         assert properties[name]["anyOf"] == [{"type": "integer"}, {"type": "null"}], name
     # Leaving `tags` out means the factory's [], not None.
@@ -499,7 +502,8 @@ def test_strict_does_not_make_an_implicit_optional_nullable(from_callable):
         function = Function(name="read", entrypoint=_read_with_an_implicit_optional)
         function.process_entrypoint(strict=True)
 
-    assert function.parameters["properties"]["version"] == {"type": "integer", "description": "Version."}
+    properties = function.parameters_with_nullable_optionals()["properties"]
+    assert properties["version"] == {"type": "integer", "description": "Version."}
 
 
 def _read_with_two_nullables(item_id: str, version: Optional[int] = None, tag: Union[int, str, None] = None) -> str:
@@ -531,18 +535,17 @@ def _strict_copies(from_callable: bool):
 
 
 @pytest.mark.parametrize("from_callable", [False, True])
-def test_parameters_without_strict_null_branches_removes_only_the_added_ones(from_callable):
-    """`tag` admitted null before the strict pass, so it keeps it; `version` goes back to a plain integer."""
+def test_the_null_branch_is_added_on_request_and_never_stored(from_callable):
+    """Other providers and saved components read `parameters`, so the null branch only exists in the copy."""
     for label, function in _strict_copies(from_callable).items():
-        assert function.parameters["properties"]["version"]["anyOf"] == [{"type": "integer"}, {"type": "null"}]
+        assert function.parameters["properties"]["version"] == {"type": "integer", "description": "Version."}, label
 
-        parameters = function.parameters_without_strict_null_branches()
+        parameters = function.parameters_with_nullable_optionals()
 
         properties = parameters["properties"]
-        assert properties["version"] == {"type": "integer", "description": "Version."}, label
-        assert {"type": "null"} in properties["tag"]["anyOf"], label
+        assert properties["version"]["anyOf"] == [{"type": "integer"}, {"type": "null"}], label
+        assert properties["tag"] == function.parameters["properties"]["tag"], label
         assert parameters["required"] == ["item_id", "version", "tag"], label
-        assert function.parameters["properties"]["version"]["anyOf"][1] == {"type": "null"}, label
 
 
 def test_strict_leaves_a_dict_inside_a_union_open():
@@ -578,9 +581,10 @@ def test_strict_leaves_a_schema_without_python_types_unchanged():
         parameters={"type": "object", "properties": {"version": {"type": "integer"}}, "required": []},
     )
     function.process_entrypoint(strict=True)
+    parameters = function.parameters_with_nullable_optionals()
 
-    assert function.parameters["properties"]["version"] == {"type": "integer"}
-    assert function.parameters["required"] == ["version"]
+    assert parameters["properties"]["version"] == {"type": "integer"}
+    assert parameters["required"] == ["version"]
 
 
 def test_strict_closes_an_optional_object_parameter():
@@ -595,7 +599,7 @@ def test_strict_closes_an_optional_object_parameter():
     function = Function(name="search", entrypoint=search)
     function.process_entrypoint(strict=True)
 
-    object_schema, null_schema = function.parameters["properties"]["filter"]["anyOf"]
+    object_schema, null_schema = function.parameters_with_nullable_optionals()["properties"]["filter"]["anyOf"]
     assert object_schema["additionalProperties"] is False
     assert null_schema == {"type": "null"}
 

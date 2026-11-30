@@ -1,7 +1,6 @@
 """Claude rejects a request whose strict schemas hold more than 16 union-typed parameters.
 
-The strict pass gives an optional parameter a null branch, which is one of those unions, so Claude
-receives strict tools without them, as it did before they existed.
+The null branch OpenAI needs for an optional parameter is one of those unions, so Claude must not get it.
 """
 
 from typing import Optional, Union
@@ -28,7 +27,7 @@ class _Answer(BaseModel):
     answer: str
 
 
-def test_a_structured_output_run_sends_claude_strict_tools_without_the_added_null_branch():
+def test_a_structured_output_run_sends_claude_strict_tools_without_the_openai_null_branch():
     sent = []
 
     def create(**kwargs):
