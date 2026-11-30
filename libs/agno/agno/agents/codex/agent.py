@@ -724,16 +724,26 @@ class CodexAgent(BaseExternalAgent):
 
     @classmethod
     def _effective_sandbox_mode(cls, config: Dict[str, Any]) -> Optional[str]:
-        """Resolve sandbox access from a live or published configuration using native turn and thread precedence."""
+        """Resolve sandbox access from a live or published configuration using native turn and thread precedence.
+
+        None when nothing sets it: Codex then uses the policy configured where it runs.
+        """
         mode = config.get("sandbox_mode")
+        thread: Dict[str, Any] = {}
         for level in ("turn", "thread"):
-            if mode is not None:
-                break
             options = config.get(f"{level}_options")
             if options is None:
                 options = config.get(f"{level}_kwargs")
-            mode = (options or {}).get("sandbox")
-        return cls._sandbox_mode_name(mode) if mode is not None else None
+            if level == "thread":
+                thread = options or {}
+            if mode is None:
+                mode = (options or {}).get("sandbox")
+        if mode is None:
+            # The native config's sandbox_mode applies only when no sandbox is passed explicitly.
+            native = config.get("config") if config.get("config") is not None else thread.get("config")
+            mode = (native or {}).get("sandbox_mode") if isinstance(native, dict) else None
+        mode = getattr(mode, "value", mode)
+        return cls._sandbox_mode_name(mode) if isinstance(mode, str) else None
 
     @staticmethod
     def _sandbox_mode_name(value: str) -> str:

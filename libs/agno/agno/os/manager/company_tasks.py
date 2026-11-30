@@ -1022,6 +1022,9 @@ class CompanyTaskTools(Toolkit):
         the repository for work that changes its files. If none is available, leave the Task in Backlog
         and tell the person. For other work pass agent and miniagent. Tasks that take different
         executors need one call each. Accepting does not start a Task; use start_company_task when asked.
+        An executor that works in a sandbox accepts a Task only under a Goal with its repository as a git
+        Source. Before calling this for one, check the Task's Goal; when it has none that fits, tell the
+        person which Goal it needs and, once they agree, file it there with move_company_task first.
 
         Args:
             tasks: The Tasks to accept, each as {"title": the stored title, "task_id": the id,
@@ -1033,6 +1036,7 @@ class CompanyTaskTools(Toolkit):
         from dataclasses import replace
 
         from agno.company.routines import _manager_call
+        from agno.company.sandbox import _is_sandboxed
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
         from agno.registry._reserved import MINI_AGENT_ID
         from agno.run.authorization import authorization_scope
@@ -1085,8 +1089,26 @@ class CompanyTaskTools(Toolkit):
             await caller.require_accept(starter.endpoint({"executor_type": kind, "executor_id": name}))
             saved = replace(authority, enforce_tools=False) if authority is not None else None
             lines, accepted = [], False
+            component = starter.executor({"executor_type": kind, "executor_id": name})
+            usable: Optional[List[Dict[str, Any]]] = None
+            if _is_sandboxed(component):
+                found = await _manager_call(starter.manager, "sandbox_goals", kind, name)
+                usable = [row for row in found or [] if row["sandbox_refusal"] is None]
             for value in values:
                 title = value.get("title") or value["id"]
+                if usable is not None and value.get("goal_id") not in [row["id"] for row in usable]:
+                    url = component.repository.url
+                    names = ", ".join(f"'{row['name']}' ({row['id']})" for row in usable[:10])
+                    way = (
+                        f"Goals that have one: {names}. File it under one with move_company_task, then accept it again"
+                        if usable
+                        else f"No Goal has one that can be used: add {url} as a git Source to its Goal first"
+                    )
+                    lines.append(
+                        f"Not done: '{title}' (Task {value['id']}) stays in Backlog. {kind} {name} works in a "
+                        f"sandbox on {url}, so the Task needs a Goal with a git Source for that repository. {way}."
+                    )
+                    continue
                 try:
                     with authorization_scope(lambda: saved):
                         record = await _manager_call(

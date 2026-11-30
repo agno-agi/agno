@@ -137,6 +137,11 @@ if TYPE_CHECKING:
 # Page size for the display-name fallback lookup, which scans the components
 # table when an identifier is not an exact id.
 _NAME_LOOKUP_PAGE = 100
+# Claude built-in tools that only read files, and those that can change them.
+_CLAUDE_READ_TOOLS = frozenset({"Read", "Glob", "Grep"})
+_CLAUDE_EDIT_TOOLS = frozenset({"Bash", "Edit", "MultiEdit", "NotebookEdit", "Write"})
+# The agent SDKs whose stored configs can name a sandbox and a repository.
+_REPOSITORY_SDKS = frozenset({"codex", "claude-agent-sdk"})
 
 
 # How deep the dispatch checks walk a component graph. A graph deeper than this
@@ -2318,16 +2323,24 @@ class StudioRunnerTools(Toolkit):
 
         read_only = sdk == "codex" and CodexAgent._effective_sandbox_mode(config) == "read-only"
         if sdk == "claude-agent-sdk":
-            # allowed_tools only pre-approves calls. An explicit tools list selects the built-ins.
+            # allowed_tools only pre-approves calls; tools selects the built-ins and disallowed_tools removes them.
             tools = config.get("tools")
-            only_read_tools = isinstance(tools, list) and all(tool in ("Read", "Glob", "Grep") for tool in tools)
+            disallowed = set(config.get("disallowed_tools") or [])
+            if isinstance(tools, list):
+                only_read_tools = all(tool in _CLAUDE_READ_TOOLS for tool in tools if tool not in disallowed)
+            else:
+                only_read_tools = _CLAUDE_EDIT_TOOLS <= disallowed
             read_only = config.get("permission_mode") == "plan" or (
                 only_read_tools and not config.get("mcp_servers") and not config.get("plugins")
             )
         return {"repository_url": url, "repository_access": "read-only" if read_only else "edit"}
 
     def _list_db_component_rows(
-        self, component_type: str, limit: Optional[int] = None, user_id: Optional[str] = None
+        self,
+        component_type: str,
+        limit: Optional[int] = None,
+        user_id: Optional[str] = None,
+        repository_fields: bool = True,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """Thin DB component summaries ({id, name, description}) plus the total count.
 
@@ -2349,6 +2362,13 @@ class StudioRunnerTools(Toolkit):
             # Not every db adapter implements component storage; degrade to an
             # empty listing like the other db helpers here.
             return [], 0
+        # Only a stored agent that can use a registered sandbox can be a repository agent.
+        with_repository = (
+            repository_fields
+            and component_type == "agent"
+            and self.registry is not None
+            and bool(self.registry.get_sandbox_ids())
+        )
         summaries = []
         for r in rows:
             entry: Dict[str, Any] = {
@@ -2360,23 +2380,35 @@ class StudioRunnerTools(Toolkit):
             # the refusal it hits is its first sign the row was a draft.
             if r.get("current_version") is None:
                 entry["status"] = "draft"
-            elif component_type == "agent" and (r.get("metadata") or {}).get("sdk") and self.registry is not None:
-                # Use the published version, even when a newer draft changes the repository.
-                stored = self.db.get_config(component_id=r["component_id"], version=r["current_version"])
-                config = (stored or {}).get("config") or {}
-                sandbox = config.get("sandbox") or {}
-                repository = config.get("repository") or {}
-                if (
-                    isinstance(sandbox, dict)
-                    and isinstance(repository, dict)
-                    and repository.get("url")
-                    and config.get("sdk") in {"codex", "claude-agent-sdk"}
-                    and sandbox.get("id")
-                    and self.registry.get_sandbox(sandbox["id"]) is not None
-                ):
-                    entry.update(self._repository_fields(repository["url"], config["sdk"], config))
+            elif with_repository and (r.get("metadata") or {}).get("sdk") in _REPOSITORY_SDKS:
+                entry.update(self._stored_repository_fields(r["component_id"], r["current_version"]))
             summaries.append(entry)
         return summaries, total
+
+    def _stored_repository_fields(self, component_id: str, version: int) -> Dict[str, Any]:
+        """Repository fields of a stored agent's published version; none when it cannot be read."""
+        if self.db is None:
+            return {}
+        try:
+            # Use the published version, even when a newer draft changes the repository.
+            stored = self.db.get_config(component_id=component_id, version=version)
+        except Exception:
+            logger.warning("Failed to read the published config of agent %s", component_id, exc_info=True)
+            return {}
+        config = (stored or {}).get("config") or {}
+        sandbox = config.get("sandbox") or {}
+        repository = config.get("repository") or {}
+        if (
+            isinstance(sandbox, dict)
+            and isinstance(repository, dict)
+            and repository.get("url")
+            and config.get("sdk") in _REPOSITORY_SDKS
+            and sandbox.get("id")
+            and self.registry is not None
+            and self.registry.get_sandbox(sandbox["id"]) is not None
+        ):
+            return self._repository_fields(repository["url"], config["sdk"], config)
+        return {}
 
     # ------------------------------------------------------------------
     # Discovery
@@ -2524,7 +2556,7 @@ class StudioRunnerTools(Toolkit):
                 admitted = self._admitted_code_components(sibling_type)
                 total = len(admitted)
                 if self.db is not None:
-                    _, db_total = self._list_db_component_rows(sibling_type, user_id=actor)
+                    _, db_total = self._list_db_component_rows(sibling_type, user_id=actor, repository_fields=False)
                     shadowed = sum(1 for entry in admitted if self._db_component_exists(sibling_type, entry["id"]))
                     total += db_total - shadowed
                 counts[plural] = total

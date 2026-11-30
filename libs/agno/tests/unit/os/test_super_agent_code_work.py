@@ -91,6 +91,10 @@ def test_published_and_code_defined_repositories_reach_both_catalogs(tmp_path, m
         ({"thread_options": {"sandbox": "read-only"}}, "read-only"),
         ({"thread_options": {"sandbox": "workspace-write"}, "turn_options": {"sandbox": "read-only"}}, "read-only"),
         ({"sandbox_mode": "workspace-write", "turn_options": {"sandbox": "read-only"}}, "edit"),
+        ({"config": {"sandbox_mode": "read-only"}}, "read-only"),
+        ({"thread_options": {"config": {"sandbox_mode": "read-only"}}}, "read-only"),
+        # An explicit sandbox overrides the native config's sandbox_mode.
+        ({"sandbox_mode": "workspace-write", "config": {"sandbox_mode": "read-only"}}, "edit"),
     ],
 )
 def test_codex_sandbox_options_reach_both_catalogs(tmp_path, settings, access):
@@ -123,6 +127,9 @@ def test_codex_sandbox_options_reach_both_catalogs(tmp_path, settings, access):
         ({"tools": ["Read", "Grep"]}, "read-only"),
         ({"permission_mode": "plan"}, "read-only"),
         ({"allowed_tools": ["Read"]}, "edit"),
+        ({"tools": ["Read", "Edit"], "disallowed_tools": ["Edit"]}, "read-only"),
+        ({"disallowed_tools": ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write"]}, "read-only"),
+        ({"disallowed_tools": ["Edit"]}, "edit"),
     ],
 )
 def test_claude_repository_access_uses_tool_availability_and_permission_mode(tmp_path, settings, access):
@@ -135,6 +142,58 @@ def test_claude_repository_access_uses_tool_availability_and_permission_mode(tmp
     os.manager.run("hello")
     role = "coding agent" if access == "edit" else "read-only agent"
     assert any(f"{role} for {URL}, id published" in line for line in catalog(model.system[0]))
+
+
+def test_codex_sandbox_mode_that_is_not_text_is_unknown():
+    from enum import Enum
+
+    from agno.agents.codex import CodexAgent
+
+    class Mode(Enum):
+        READ_ONLY = "read-only"
+
+    assert CodexAgent._effective_sandbox_mode({"thread_options": {"sandbox": Mode.READ_ONLY}}) == "read-only"
+    assert CodexAgent._effective_sandbox_mode({"thread_options": {"sandbox": 3}}) is None
+    assert CodexAgent._effective_sandbox_mode({"config": "not a dict"}) is None
+
+
+def stored_sandboxed_agent(tmp_path):
+    from agno.registry import Registry
+    from agno.sandbox.docker import DockerSandbox
+
+    sandbox = DockerSandbox("unused", id="shared", network="isolated")
+    os, model = build(tmp_path, company=True, registry=Registry(sandboxes=[sandbox]))
+    ClaudeAgent(id="published", sandbox=sandbox, repository=Repository(URL)).save(db=os.db)
+    return os, model
+
+
+def test_a_config_that_cannot_be_read_leaves_the_agent_listed_without_repository_fields(tmp_path, monkeypatch):
+    os, model = stored_sandboxed_agent(tmp_path)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(os.db, "get_config", fail)
+    os.manager.run("hello")
+    assert any("- published (agent, id published)" in line for line in catalog(model.system[0]))
+    rows = {row["id"]: row for row in json.loads(os.manager.instructions.runner.list_agents())["agents"]}
+    assert "published" in rows and "repository_url" not in rows["published"]
+
+
+def test_configs_are_read_only_for_listings_that_can_show_repository_agents(tmp_path, monkeypatch):
+    os, _ = stored_sandboxed_agent(tmp_path)
+    runner = os.manager.instructions.runner
+    reads = []
+    original = os.db.get_config
+    monkeypatch.setattr(os.db, "get_config", lambda *a, **k: reads.append(k) or original(*a, **k))
+    runner._list_db_component_rows("agent", repository_fields=False)
+    json.loads(runner.list_teams())
+    assert reads == []
+    runner._list_db_component_rows("agent")
+    assert len(reads) == 1
+    monkeypatch.setattr(runner.registry, "sandboxes", [])
+    runner._list_db_component_rows("agent")
+    assert len(reads) == 1
 
 
 def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
