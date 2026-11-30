@@ -752,7 +752,9 @@ class CompanyTaskTools(Toolkit):
 
         return await self._decide(call)
 
-    def get_company_task_status(self, task_id: str, offset: int = 0, _agno_run_context: Optional[Any] = None) -> str:
+    def get_company_task_status(
+        self, task_id: str, offset: _OptionalInt = 0, _agno_run_context: Optional[Any] = None
+    ) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 
         Args:
@@ -762,7 +764,7 @@ class CompanyTaskTools(Toolkit):
         return "Reading Task status needs an asynchronous run. Open the Task in AgentOS instead."
 
     async def aget_company_task_status(
-        self, task_id: str, offset: int = 0, _agno_run_context: Optional[Any] = None
+        self, task_id: str, offset: _OptionalInt = 0, _agno_run_context: Optional[Any] = None
     ) -> str:
         """Read a Company Task's saved state, latest run and recorded evidence without waiting for it.
 

@@ -48,8 +48,8 @@ from agno.run.authorization import requires_permission
 from agno.tools.studio_runner import StudioRunnerError, StudioRunnerTools
 from agno.utils.log import logger
 
-# The most of a run's result the check tool returns in one call. A longer result is cut, the result says
-# so, and offset reads on from the cut.
+# The most of a saved result check_background_run or get_company_task_status returns in one call. A longer
+# result is cut, the result says so, and offset reads on from the cut.
 RESULT_LENGTH = 6000
 
 
