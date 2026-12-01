@@ -644,6 +644,41 @@ async def test_cancelled_stop_records_the_executing_stage(store, stored):
     assert (await rows(store))[0]["run_data"]["cancellation_stage"] == (stored or "EXECUTING")
 
 
+@pytest.mark.parametrize("executing", [False, True])
+async def test_queue_termination_for_a_lost_worker_records_the_cause_and_the_reply(store, executing):
+    await seed(store, attempt=1)
+    lost = dict(agent_id="agent", session_id="session", user_id="user", run_id="run", queue_attempt=1)
+    if executing:
+        await claim(store, queue_attempt=1)
+    outcome = await store._aclaim_stop(
+        **lost, status="ERROR", reason="operator detail", error_cause="worker_lost", content="plain reply"
+    )
+    if executing:
+        # A run that was executing is written once its compute is confirmed gone.
+        assert "error_cause" not in (await rows(store))[0]["run_data"]
+        await store.afinish_stop(outcome.lease)
+    run = (await rows(store))[0]["run_data"]
+    assert (run["status"], run["error_cause"], run["content"]) == ("ERROR", "worker_lost", "plain reply")
+    if executing:
+        assert run["metadata"]["sandbox"]["stop_reason"] == "operator detail"
+
+
+async def test_queue_cancellation_records_no_error_cause(store):
+    await seed(store, attempt=1)
+    await claim(store, queue_attempt=1)
+    stopping = await store._aclaim_stop(
+        agent_id="agent",
+        session_id="session",
+        user_id="user",
+        run_id="run",
+        queue_attempt=1,
+        status="CANCELLED",
+        reason="cancelled",
+        error_cause="worker_lost",
+    )
+    assert "error_cause" not in await store.afinish_stop(stopping.lease)
+
+
 async def test_errored_stop_records_no_cancellation_stage(store):
     await seed(store)
     state = await claim(store)
