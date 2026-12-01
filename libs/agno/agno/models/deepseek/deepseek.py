@@ -152,7 +152,7 @@ class DeepSeek(OpenAILike):
         tool_result = message.get_content(use_compressed_content=compress_tool_results)
 
         message_dict: Dict[str, Any] = {
-            "role": self.role_map[message.role] if self.role_map else self.default_role_map[message.role],
+            "role": self._get_request_role(message.role),
             "content": tool_result,
             "name": message.name,
             "tool_call_id": message.tool_call_id,
