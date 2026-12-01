@@ -672,6 +672,8 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
             "instructions": (
                 "Execute this accepted Task and return its deliverable with verification evidence. "
                 "This is execution, not a request to acknowledge or propose the Task. "
+                "A person has started this Task: a line in the brief about waiting to start, or starting "
+                "only when asked, was for that moment and is met. "
                 "Preserve the brief's scope and restrictions; acceptance grants no additional permissions. "
                 "If instructions conflict or the work cannot be completed within those bounds, "
                 "report the precise blocker and what remains undone. "
