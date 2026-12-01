@@ -88,7 +88,9 @@ async def test_claude_settings_travel_as_json(coordinator, sandbox, monkeypatch)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "host-key")
     # Only the key set here may travel; a token in the environment would be forwarded too.
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
-    agent = ClaudeAgent(id="coder", permission_mode="acceptEdits", allowed_tools=["Read"], max_turns=3, sandbox=sandbox)
+    agent = ClaudeAgent(
+        id="coder", effort="medium", permission_mode="acceptEdits", allowed_tools=["Read"], max_turns=3, sandbox=sandbox
+    )
     result = await agent.arun("hello", session_id="s1")
     assert result.content == "done"
     session_id, execution = coordinator.calls[0]
@@ -100,6 +102,7 @@ async def test_claude_settings_travel_as_json(coordinator, sandbox, monkeypatch)
     )
     assert execution["env"] == {"ANTHROPIC_API_KEY": "host-key"}
     config = execution["config"]
+    assert config["effort"] == "medium"
     assert config["permission_mode"] == "acceptEdits"
     assert config["allowed_tools"] == ["Read"]
     assert config["max_turns"] == 3
@@ -615,7 +618,7 @@ async def test_audio_and_oversized_attachments_are_rejected_before_the_coordinat
 async def test_repository_metadata_crosses_harness_and_queue_options(coordinator, sandbox, cls, sync):
     from agno.sandbox import Repository
 
-    agent = cls(sandbox=sandbox, repository=Repository("https://github.com/example/application"))
+    agent = cls(sandbox=sandbox, repository=Repository("https://github.com/example/application", branch="main"))
     metadata = {"repository": {"commit": "a" * 40}, "trace": "keep"}
     options = _harness.submission(agent, "inspect", {"metadata": metadata})
     assert options == {"metadata": metadata}

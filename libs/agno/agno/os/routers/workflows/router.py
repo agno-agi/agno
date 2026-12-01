@@ -93,6 +93,7 @@ from agno.os.utils import (
     get_workflow_by_id,
     get_workflow_by_id_async,
     is_form_field_omitted,
+    is_served_from_code,
     no_stored_events_replay_meta,
     queued_run_tail_streamer,
     replayed_payload_to_sse,
@@ -1749,7 +1750,10 @@ def get_workflow_router(
         if isinstance(workflow, RemoteWorkflow):
             return await workflow.get_workflow_config()
         else:
-            return await WorkflowResponse.from_workflow(workflow=workflow)
+            # As in the listing: one this OS was given is not a component, even when it was loaded from the db.
+            return await WorkflowResponse.from_workflow(
+                workflow=workflow, is_component=not is_served_from_code(workflow_id, os.workflows)
+            )
 
     @router.post(
         "/workflows/{workflow_id}/runs",

@@ -28,6 +28,15 @@ except ImportError as e:
     raise ImportError("`openai` not installed. Please install using `pip install openai -U`") from e
 
 
+def _collapse_type_lists(tool_dict: Dict[str, Any]) -> None:
+    # A strict tool keeps a list like ["integer", "null"]: its first type alone would make the parameter non-null.
+    if tool_dict.get("strict"):
+        return
+    for prop in tool_dict.get("parameters", {}).get("properties", {}).values():
+        if isinstance(prop.get("type", ""), list):
+            prop["type"] = prop["type"][0]
+
+
 @dataclass
 class OpenAIResponses(Model):
     """
@@ -598,6 +607,10 @@ class OpenAIResponses(Model):
             time.sleep(1)
         return vector_store.id
 
+    def _format_function(self, function: Function) -> Dict[str, Any]:
+        # Strict mode requires every parameter; without a null option the model must invent a value for an optional one.
+        return {**super()._format_function(function), "parameters": function.parameters_with_nullable_optionals()}
+
     def _format_tool_params(
         self, messages: List[Message], tools: Optional[List[Union[Function, Dict[str, Any]]]] = None
     ) -> List[Dict[str, Any]]:
@@ -606,23 +619,19 @@ class OpenAIResponses(Model):
         if tools:
             for _tool in tools:
                 if isinstance(_tool, Function):
-                    _tool_dict = _tool.to_dict()
+                    _tool_dict = self._format_function(_tool)
                     _tool_dict["type"] = "function"
                     # The Responses API treats a function sent without "strict" as strict: every
                     # optional parameter becomes required, so the model has to write a value for
                     # an argument it was told to leave out. A tool is strict only when it says so.
                     _tool_dict.setdefault("strict", False)
-                    for prop in _tool_dict.get("parameters", {}).get("properties", {}).values():
-                        if isinstance(prop.get("type", ""), list):
-                            prop["type"] = prop["type"][0]
+                    _collapse_type_lists(_tool_dict)
                     formatted_tools.append(_tool_dict)
                 elif _tool.get("type") == "function":
                     _tool_dict = _tool.get("function", {})
                     _tool_dict["type"] = "function"
                     _tool_dict.setdefault("strict", False)
-                    for prop in _tool_dict.get("parameters", {}).get("properties", {}).values():
-                        if isinstance(prop.get("type", ""), list):
-                            prop["type"] = prop["type"][0]
+                    _collapse_type_lists(_tool_dict)
                     formatted_tools.append(_tool_dict)
                 else:
                     formatted_tools.append(_tool)

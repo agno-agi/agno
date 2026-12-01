@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 from agno.agent import Agent
 from agno.agent._init import has_filesystem
 from agno.models.message import Message
-from agno.os.schema import ModelResponse
+from agno.os.schema import ModelResponse, stored_component_fields
 from agno.os.utils import (
     format_tools,
 )
@@ -83,13 +83,14 @@ class AgentResponse(BaseModel):
             role=agent.role,
             metadata=summary.metadata or {"sdk": agent.sdk},
             sandboxed=summary.sandboxed,
+            **stored_component_fields(agent),
         )
 
     @classmethod
     async def from_agent(
         cls,
         agent: Agent,
-        is_component: bool = False,
+        is_component: Optional[bool] = None,
     ) -> "AgentResponse":
         def filter_meaningful_config(d: Dict[str, Any], defaults: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             """Filter out fields that match their default values, keeping only meaningful user configurations"""
@@ -342,7 +343,5 @@ class AgentResponse(BaseModel):
             introduction=agent.introduction,
             metadata=agent.metadata,
             input_schema=input_schema_dict,
-            is_component=is_component,
-            current_version=getattr(agent, "_version", None),
-            stage=getattr(agent, "_stage", None),
+            **stored_component_fields(agent, is_component),
         )

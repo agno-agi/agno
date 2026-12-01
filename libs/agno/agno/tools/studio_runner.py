@@ -140,7 +140,7 @@ _NAME_LOOKUP_PAGE = 100
 # Claude built-in tools that only read files, and those that can change them.
 _CLAUDE_READ_TOOLS = frozenset({"Read", "Glob", "Grep"})
 _CLAUDE_EDIT_TOOLS = frozenset({"Bash", "Edit", "MultiEdit", "NotebookEdit", "Write"})
-# The agent SDKs whose stored configs can name a sandbox and a repository.
+# The coding agent SDKs: Claude Code and Codex, on the API host or in a sandbox.
 _REPOSITORY_SDKS = frozenset({"codex", "claude-agent-sdk"})
 
 
@@ -981,8 +981,8 @@ class StudioRunnerTools(Toolkit):
     def _refuse_sandboxed_agent_in_task_run(component: Any) -> None:
         """Refuse a sandboxed agent inside a Company Task run, at any version.
 
-        Starting a Task on a sandboxed executor checks its repository. A run from inside another Task
-        skips that check.
+        A sandboxed agent can push code, so a person confirms the Task it executes. A run from inside
+        another Task has no such confirmation.
         """
         if isinstance(component, BaseExternalAgent) and component.sandbox is not None and _company_task_authority():
             raise StudioRunnerError(
@@ -2318,16 +2318,34 @@ class StudioRunnerTools(Toolkit):
             return []
 
     @staticmethod
-    def _repository_fields(url: str, sdk: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    def _coding_fields(
+        sdk: str, sandboxed: bool, ready: List[Dict[str, Any]], config: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """List fields of a coding agent: where it runs, the repositories it has ready, and its access."""
+        fields: Dict[str, Any] = {
+            "coding_agent": {"sandbox": sandboxed, "repositories": ready},
+            "repository_access": StudioRunnerTools._repository_access(sdk, config),
+        }
+        if ready:
+            fields["repository_url"] = ready[0]["url"]
+        return fields
+
+    @staticmethod
+    def _repository_access(sdk: str, config: Dict[str, Any]) -> str:
+        """Whether a coding agent can change files: edit, read-only, or unknown when no setting decides it."""
+        from agno.agents.claude import ClaudeAgent
         from agno.agents.codex import CodexAgent
 
         if sdk == "codex":
             # With no mode set, Codex uses the policy configured where it runs, which may be read-only.
             mode = CodexAgent._effective_sandbox_mode(config)
-            access = {"read-only": "read-only", "workspace-write": "edit", "full-access": "edit"}.get(mode or "")
-            return {"repository_url": url, "repository_access": access or "unknown"}
+            return {"read-only": "read-only", "workspace-write": "edit", "full-access": "edit"}.get(
+                mode or "", "unknown"
+            )
         read_only = False
         if sdk == "claude-agent-sdk":
+            # The settings a run uses: native options, then named settings, then options_kwargs.
+            config = ClaudeAgent._effective_access_settings(config)
             # allowed_tools only pre-approves calls; tools selects the built-ins and disallowed_tools removes them.
             tools = config.get("tools")
             disallowed = set(config.get("disallowed_tools") or [])
@@ -2338,7 +2356,7 @@ class StudioRunnerTools(Toolkit):
             read_only = config.get("permission_mode") == "plan" or (
                 only_read_tools and not config.get("mcp_servers") and not config.get("plugins")
             )
-        return {"repository_url": url, "repository_access": "read-only" if read_only else "edit"}
+        return "read-only" if read_only else "edit"
 
     def _list_db_component_rows(
         self,
@@ -2367,13 +2385,8 @@ class StudioRunnerTools(Toolkit):
             # Not every db adapter implements component storage; degrade to an
             # empty listing like the other db helpers here.
             return [], 0
-        # Only a stored agent that can use a registered sandbox can be a repository agent.
-        with_repository = (
-            repository_fields
-            and component_type == "agent"
-            and self.registry is not None
-            and bool(self.registry.get_sandbox_ids())
-        )
+        # Only a stored Claude Code or Codex agent can be a coding agent; its config says where it runs.
+        with_coding = repository_fields and component_type == "agent"
         summaries = []
         for r in rows:
             entry: Dict[str, Any] = {
@@ -2385,13 +2398,13 @@ class StudioRunnerTools(Toolkit):
             # the refusal it hits is its first sign the row was a draft.
             if r.get("current_version") is None:
                 entry["status"] = "draft"
-            elif with_repository and (r.get("metadata") or {}).get("sdk") in _REPOSITORY_SDKS:
-                entry.update(self._stored_repository_fields(r["component_id"], r["current_version"]))
+            elif with_coding and (r.get("metadata") or {}).get("sdk") in _REPOSITORY_SDKS:
+                entry.update(self._stored_coding_fields(r["component_id"], r["current_version"]))
             summaries.append(entry)
         return summaries, total
 
-    def _stored_repository_fields(self, component_id: str, version: int) -> Dict[str, Any]:
-        """Repository fields of a stored agent's published version; none when it cannot be read."""
+    def _stored_coding_fields(self, component_id: str, version: int) -> Dict[str, Any]:
+        """Coding agent fields of a stored agent's published version; none when it cannot be read or run."""
         if self.db is None:
             return {}
         try:
@@ -2401,19 +2414,23 @@ class StudioRunnerTools(Toolkit):
             logger.warning("Failed to read the published config of agent %s", component_id, exc_info=True)
             return {}
         config = (stored or {}).get("config") or {}
-        sandbox = config.get("sandbox") or {}
-        repository = config.get("repository") or {}
-        if (
-            isinstance(sandbox, dict)
-            and isinstance(repository, dict)
-            and repository.get("url")
-            and config.get("sdk") in _REPOSITORY_SDKS
-            and sandbox.get("id")
-            and self.registry is not None
-            and self.registry.get_sandbox(sandbox["id"]) is not None
-        ):
-            return self._repository_fields(repository["url"], config["sdk"], config)
-        return {}
+        if config.get("sdk") not in _REPOSITORY_SDKS:
+            return {}
+        sandbox = config.get("sandbox")
+        if sandbox is not None:
+            # A sandbox this AgentOS does not serve cannot run the agent.
+            if not isinstance(sandbox, dict) or not sandbox.get("id") or self.registry is None:
+                return {}
+            if self.registry.get_sandbox(sandbox["id"]) is None:
+                return {}
+        listed = [config.get("repository"), *(config.get("repositories") or [])]
+        ready: List[Dict[str, Any]] = []
+        for item in listed:
+            if not isinstance(item, dict) or not isinstance(item.get("url"), str):
+                continue
+            if all(item["url"].lower() != other["url"].lower() for other in ready):
+                ready.append({"url": item["url"], "branch": item.get("branch")})
+        return self._coding_fields(config["sdk"], sandbox is not None, ready, config)
 
     # ------------------------------------------------------------------
     # Discovery
@@ -2428,9 +2445,10 @@ class StudioRunnerTools(Toolkit):
         registry under include_all_components). What can be run can be found.
 
         Returns:
-            str: JSON object with 'agents' (each has id, name and description; sandboxed repository
-                agents also have repository_url and repository_access: edit, read-only, or unknown when
-                no setting decides it; a draft cannot dispatch until published), 'count' (returned),
+            str: JSON object with 'agents' (each has id, name and description; a coding agent also has
+                coding_agent (sandbox, and the repositories it has ready), repository_access (edit,
+                read-only, or unknown when no setting decides it) and, with a repository ready,
+                repository_url; a draft cannot dispatch until published), 'count' (returned),
                 'total' (every component this runner can run; total > count means the list is capped --
                 components beyond the cap still
                 run by exact id) and 'other_components' (how many runnable teams and
@@ -2606,8 +2624,14 @@ class StudioRunnerTools(Toolkit):
                 "name": getattr(component, "name", None),
                 "description": self._listing_description(component_id, getattr(component, "description", None)),
             }
-            if isinstance(component, BaseExternalAgent) and component.sandbox is not None and component.repository:
-                row.update(self._repository_fields(component.repository.url, component.sdk, vars(component)))
+            if isinstance(component, BaseExternalAgent) and component.sdk in _REPOSITORY_SDKS:
+                from agno.sandbox.repository import ready_repositories
+
+                ready = [
+                    {"url": item.url, "branch": item.branch}
+                    for item in ready_repositories(component.repository, component.repositories)
+                ]
+                row.update(self._coding_fields(component.sdk, component.sandbox is not None, ready, vars(component)))
             rows.append(row)
         return rows
 
@@ -3236,9 +3260,10 @@ class StudioRunnerTools(Toolkit):
         registry under include_all_components). What can be run can be found.
 
         Returns:
-            str: JSON object with 'agents' (each has id, name and description; sandboxed repository
-                agents also have repository_url and repository_access: edit, read-only, or unknown when
-                no setting decides it; a draft cannot dispatch until published), 'count' (returned),
+            str: JSON object with 'agents' (each has id, name and description; a coding agent also has
+                coding_agent (sandbox, and the repositories it has ready), repository_access (edit,
+                read-only, or unknown when no setting decides it) and, with a repository ready,
+                repository_url; a draft cannot dispatch until published), 'count' (returned),
                 'total' (every component this runner can run; total > count means the list is capped --
                 components beyond the cap still
                 run by exact id) and 'other_components' (how many runnable teams and

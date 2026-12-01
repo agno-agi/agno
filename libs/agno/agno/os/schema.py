@@ -392,6 +392,19 @@ class TeamSummaryResponse(BaseModel):
         )
 
 
+def stored_component_fields(entity: Any, is_component: Optional[bool] = None) -> Dict[str, Any]:
+    """The is_component, current_version and stage fields of an agent, team or workflow response."""
+    version = getattr(entity, "_version", None)
+    # Not told: an entity loaded from the db carries its stored version, one defined in code does not.
+    if is_component is None:
+        is_component = version is not None
+    return {
+        "is_component": is_component,
+        "current_version": version if is_component else None,
+        "stage": getattr(entity, "_stage", None) if is_component else None,
+    }
+
+
 class WorkflowSummaryResponse(BaseModel):
     id: Optional[str] = Field(None, description="Unique identifier for the workflow")
     name: Optional[str] = Field(None, description="Name of the workflow")
@@ -431,9 +444,7 @@ class WorkflowSummaryResponse(BaseModel):
             name=workflow.name,
             description=workflow.description,
             db_id=db_id,
-            is_component=is_component,
-            current_version=getattr(workflow, "_version", None),
-            stage=getattr(workflow, "_stage", None),
+            **stored_component_fields(workflow, is_component),
         )
 
 
@@ -1180,6 +1191,10 @@ class TeamRunSchema(BaseModel):
     files: Optional[List[dict]] = Field(None, description="Files included in the run")
     response_audio: Optional[dict] = Field(None, description="Audio response if generated")
     followups: Optional[List[str]] = Field(None, description="Followup suggestions generated after the run")
+    metadata: Optional[dict] = Field(
+        None,
+        description="Run metadata. A run AgentOS started to report finished work carries agno_finished_work_report",
+    )
     # set when the team run was created via /continue (fork /
     # regenerate / time-travel) or via /sessions/{id}/branch. Client consumes
     # these to render parent → child relationships in the run timeline.
@@ -1234,6 +1249,8 @@ class TeamRunSchema(BaseModel):
             response_audio=run_dict.get("response_audio", None),
             input_media=extract_input_media(run_dict),
             followups=run_dict.get("followups", None),
+            # Copied, so a caller changing the response does not change the stored run
+            metadata=dict(run_dict["metadata"]) if isinstance(run_dict.get("metadata"), dict) else None,
             forked_from_run_id=run_dict.get("forked_from_run_id"),
             forked_from_message_index=run_dict.get("forked_from_message_index"),
             forked_from_session_id=run_dict.get("forked_from_session_id"),

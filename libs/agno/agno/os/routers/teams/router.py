@@ -88,6 +88,7 @@ from agno.os.utils import (
     get_request_kwargs,
     get_team_by_id,
     is_form_field_omitted,
+    is_served_from_code,
     parse_files_metadata,
     process_audio,
     process_document,
@@ -102,6 +103,7 @@ from agno.os.utils import (
 )
 from agno.registry import Registry
 from agno.run.agent import RunOutput
+from agno.run.background import turn_from_run_route
 from agno.run.base import RunStatus
 from agno.run.team import RunErrorEvent as TeamRunErrorEvent
 from agno.run.team import TeamRunOutput
@@ -662,6 +664,7 @@ def get_team_router(
             if "metadata" in kwargs:
                 log_warning("Metadata parameter passed in both request state and kwargs, using request state")
             kwargs["metadata"] = metadata
+        turn_from_run_route.set(True)
 
         # No raw message content in logs: user input can carry PII/secrets
         # and belongs in the run record, not the log stream
@@ -2190,7 +2193,8 @@ def get_team_router(
         if isinstance(team, RemoteTeam):
             return await team.get_team_config()
         else:
-            return await TeamResponse.from_team(team=team)
+            # As in the listing: one this OS was given is not a component, even when it was loaded from the db.
+            return await TeamResponse.from_team(team=team, is_component=not is_served_from_code(team_id, os.teams))
 
     @router.get(
         "/teams/{team_id}/runs/{run_id}",
