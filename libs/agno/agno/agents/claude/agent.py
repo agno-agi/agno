@@ -1129,6 +1129,7 @@ class ClaudeAgent(BaseExternalAgent):
                 continue_from=continue_from,
                 additional_instructions=additional_instructions,
                 stream=stream,
+                **kwargs,
             )
             return sync_events(continuation) if stream else run_coroutine_sync(continuation)
         self._check_continue_args(requirements, updated_tools, regenerate, replace_original, additional_instructions)
@@ -1222,6 +1223,7 @@ class ClaudeAgent(BaseExternalAgent):
                 regenerate=regenerate,
                 continue_from=continue_from,
                 additional_instructions=additional_instructions,
+                **kwargs,
             )
         self._check_continue_args(requirements, updated_tools, regenerate, replace_original, additional_instructions)
         kwargs.pop("background_tasks", None)

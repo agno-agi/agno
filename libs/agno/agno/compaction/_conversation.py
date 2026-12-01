@@ -21,6 +21,7 @@ from agno.metrics import RunMetrics, SessionMetrics, merge_background_metrics
 from agno.models.message import Message
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
+from agno.session._utils import is_transient
 from agno.utils.log import log_info, log_warning
 
 if TYPE_CHECKING:
@@ -65,6 +66,11 @@ def records_db(owner: "CompactionOwner") -> Any:
         if stores_compaction_records(team.db):
             return team.db
     return owner.db
+
+
+def records_db_for_writes(owner: "CompactionOwner", session: "CompactionSession") -> Any:
+    """Where a new fold record goes: nowhere for a temporary run, whose session is never stored."""
+    return None if is_transient(session) else records_db(owner)
 
 
 def reader_id(owner: "CompactionOwner") -> Optional[str]:
@@ -513,7 +519,7 @@ def compact_history(
     new_record = compaction.compact(
         history,
         session_id=session.session_id,
-        db=records_db(owner),
+        db=records_db_for_writes(owner, session),
         user_id=session.user_id,
         owner_id=owner.id,
         previous=record,
@@ -558,7 +564,7 @@ async def acompact_history(
     new_record = await compaction.acompact(
         history,
         session_id=session.session_id,
-        db=records_db(owner),
+        db=records_db_for_writes(owner, session),
         user_id=session.user_id,
         owner_id=owner.id,
         previous=record,
@@ -709,7 +715,7 @@ def _overflow_fold_kwargs(
 ) -> Dict[str, Any]:
     return dict(
         session_id=session.session_id,
-        db=records_db(owner),
+        db=records_db_for_writes(owner, session),
         user_id=session.user_id,
         owner_id=owner.id,
         previous=_stored_compaction(owner, session, messages=messages, own_message_ids=own_message_ids),
@@ -847,7 +853,7 @@ def apply_compaction(
     new_record = compaction.compact(
         history,
         session_id=session.session_id,
-        db=records_db(owner),
+        db=records_db_for_writes(owner, session),
         user_id=session.user_id,
         owner_id=owner.id,
         previous=record,
@@ -920,7 +926,7 @@ async def aapply_compaction(
     new_record = await compaction.acompact(
         history,
         session_id=session.session_id,
-        db=records_db(owner),
+        db=records_db_for_writes(owner, session),
         user_id=session.user_id,
         owner_id=owner.id,
         previous=record,

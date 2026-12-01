@@ -90,6 +90,7 @@ from agno.os.utils import (
     find_factory_by_id,
     format_sse_event,
     get_request_kwargs,
+    temporary_run_or_400,
     get_workflow_by_id,
     get_workflow_by_id_async,
     is_form_field_omitted,
@@ -1800,6 +1801,13 @@ def get_workflow_router(
             False,
             description="Run workflow in background (survives client disconnect). Requires database. Use /resume to reconnect.",
         ),
+        # A string, not ``bool = Form(True)``: recent FastAPI resolves an absent bool form field to
+        # False whatever its default, which would turn every run into a temporary one.
+        store_run: Optional[str] = Form(
+            None,
+            description="Set to false for a temporary run: the response is returned but neither the run nor "
+            "its session is saved to the database. Defaults to true. Cannot be combined with background=true",
+        ),
         session_id: Optional[str] = Form(
             None, description="Session ID for conversation continuity. If not provided, a new session is created"
         ),
@@ -1813,6 +1821,8 @@ def get_workflow_router(
         kwargs = await get_request_kwargs(request, create_workflow_run)
         if await is_form_field_omitted(request, "stream"):
             stream = True
+        if temporary_run_or_400(store_run, allow_temporary_runs=os.allow_temporary_runs, background=background):
+            kwargs["store_run"] = False
 
         # Scoped non-admin callers always get their JWT sub as user_id.
         # Admins and unscoped callers fall through to middleware/form values.
@@ -2248,9 +2258,16 @@ def get_workflow_router(
             None,
             description="JSON object with factory-specific parameters for dynamic workflow reconstruction",
         ),
+        store_run: Optional[str] = Form(
+            None,
+            description="Set to false to continue the run temporarily: the continuation is returned but not "
+            "saved to the database. Defaults to true. Cannot be combined with background=true",
+        ),
     ):
         if await is_form_field_omitted(request, "stream"):
             stream = True
+        temporary = temporary_run_or_400(store_run, allow_temporary_runs=os.allow_temporary_runs, background=background)
+        continue_store_run: Optional[bool] = False if temporary else None
 
         if hasattr(request.state, "user_id") and request.state.user_id is not None:
             user_id = request.state.user_id
@@ -2481,6 +2498,7 @@ def get_workflow_router(
                     step_requirements=parsed_requirements,
                     background_tasks=background_tasks,
                     queue_worker=getattr(request.app.state, "queue_worker", None),
+                    store_run=continue_store_run,
                 ),
                 media_type="text/event-stream",
             )
@@ -2495,6 +2513,7 @@ def get_workflow_router(
                     step_requirements=parsed_requirements,
                     stream=False,
                     background_tasks=background_tasks,
+                    store_run=continue_store_run,
                 )
                 return run_response.to_dict()
             # Same typed mapping as the agents continue endpoint: a

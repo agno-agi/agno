@@ -84,17 +84,27 @@ def take_local_run_options(
 
     A RunContext cannot cross the wire, so its dependencies, metadata and knowledge filters fill
     the ones the caller left unset, as they would for a local run. Returns those three values.
+    A temporary run (``run_context.store_run`` False) is forwarded as the ``store_run`` form field
+    so the remote OS does not store it either.
     """
     kwargs.pop("background_tasks", None)
     kwargs.pop("debug_mode", None)
     run_context = kwargs.pop("run_context", None)
     if run_context is None:
         return dependencies, metadata, knowledge_filters
+    if "store_run" not in kwargs and getattr(run_context, "store_run", True) is False:
+        kwargs["store_run"] = False
     return (
         dependencies if dependencies is not None else run_context.dependencies,
         metadata if metadata is not None else run_context.metadata,
         knowledge_filters if knowledge_filters is not None else run_context.knowledge_filters,
     )
+
+
+def check_temporary_run_over_a2a(kwargs: Dict[str, Any]) -> None:
+    """A2A has no field for a temporary run, so refuse one instead of letting the remote OS store it."""
+    if kwargs.get("store_run") is False:
+        raise ValueError("store_run=False is not supported over A2A: the remote OS would store the run")
 
 
 @dataclass

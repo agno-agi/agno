@@ -897,9 +897,7 @@ async def test_codex_transport_accepts_any_version_from_the_minimum(monkeypatch,
     from agno.agents.codex._hitl import human_client
 
     real = importlib.metadata.version
-    monkeypatch.setattr(
-        importlib.metadata, "version", lambda name: installed if name == "openai-codex" else real(name)
-    )
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: installed if name == "openai-codex" else real(name))
     if supported:
         assert human_client(None, None)._client._sync is not None
     else:
@@ -1484,3 +1482,51 @@ async def test_reclaimed_terminal_native_run_settles_ticket_without_execution(tm
     assert (await store.get_job("run"))["status"] == status.value.lower()
     assert agent.calls == 0
     assert (await agent.aget_run_output("run", "session")).status == status
+
+
+# ---------------------------------------------------------------------------
+# Temporary continuations
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("option", ["kwarg", "run_context"])
+async def test_temporary_continuation_is_refused_before_the_decision_is_delivered(tmp_path, option):
+    """A native decision resumes the harness's own conversation, so store_run=False is refused, not stored."""
+    from agno.run.base import RunContext
+
+    db = SqliteDb(db_file=str(tmp_path / "temporary.db"))
+    agent = Harness(id="test", db=db, hitl_timeout=5)
+    task = asyncio.create_task(agent.arun("work", session_id="session", run_id="run"))
+    try:
+        run = await pending(agent)
+        if option == "kwarg":
+            extra: dict = {"store_run": False}
+        else:
+            extra = {"run_context": RunContext(run_id="run", session_id="session", store_run=False)}
+        with pytest.raises(ValueError, match="store_run=False is not supported"):
+            await agent.acontinue_run(run_id="run", session_id="session", updated_tools=answered(run, True), **extra)
+        assert agent.executions == 0
+        still_paused = await agent.aget_run_output("run", session_id="session")
+        assert still_paused is not None and still_paused.status == RunStatus.paused
+
+        await submit_decisions(agent, "run", "session", None, answered(run, True))
+        result = await asyncio.wait_for(task, 3)
+        assert result.status == RunStatus.completed and agent.executions == 1
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_claude_public_continuation_refuses_a_temporary_native_decision(tmp_path, stream):
+    """The Claude agent forwards the option into the native path, so the refusal happens before any SDK call."""
+    from agno.agents.claude import ClaudeAgent
+
+    agent = ClaudeAgent(id="claude", db=SqliteDb(db_file=str(tmp_path / "claude.db")))
+    live = RunOutput(run_id="run", session_id="session", status=RunStatus.paused, metadata={KEY: {"pending": ["p1"]}})
+
+    with pytest.raises(ValueError, match="store_run=False is not supported"):
+        agent.continue_run(run_response=live, stream=stream, store_run=False)
+    with pytest.raises(ValueError, match="store_run=False is not supported"):
+        agent.acontinue_run(run_response=live, stream=stream, store_run=False)

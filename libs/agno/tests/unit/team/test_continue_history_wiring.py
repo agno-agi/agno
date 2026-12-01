@@ -146,7 +146,7 @@ def _patch_sync_dispatch(monkeypatch: pytest.MonkeyPatch, team_session: TeamSess
     monkeypatch.setattr(
         _storage,
         "_read_or_create_session",
-        lambda team, session_id=None, user_id=None: team_session,
+        lambda team, session_id=None, user_id=None, **kwargs: team_session,
     )
     monkeypatch.setattr(_storage, "_update_metadata", lambda team, session=None: None)
     monkeypatch.setattr(
@@ -174,7 +174,7 @@ def _patch_async_dispatch(monkeypatch: pytest.MonkeyPatch, team_session: TeamSes
     """Patch everything ``_acontinue_run``/``_acontinue_run_stream`` touch
     before the message-builder call, other than the message builder itself."""
 
-    async def fake_asetup_session(team, run_context, session_id, user_id, run_id):
+    async def fake_asetup_session(team, run_context, session_id, user_id, run_id, replace_session_state=False):
         return team_session
 
     async def fake_aregister_run(run_id):

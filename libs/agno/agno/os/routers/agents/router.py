@@ -96,6 +96,8 @@ from agno.os.utils import (
     get_request_kwargs,
     is_form_field_omitted,
     is_served_from_code,
+    refuse_temporary_run_for_harness_agent,
+    temporary_run_or_400,
     parse_files_metadata,
     process_audio,
     process_document,
@@ -723,6 +725,13 @@ def get_agent_router(
         background: bool = Form(
             False, description="Run in background and return immediately with run metadata (requires database)"
         ),
+        # A string, not ``bool = Form(True)``: recent FastAPI resolves an absent bool form field to
+        # False whatever its default, which would turn every run into a temporary one.
+        store_run: Optional[str] = Form(
+            None,
+            description="Set to false for a temporary run: the response is returned but neither the run nor "
+            "its session is saved to the database. Defaults to true. Cannot be combined with background=true",
+        ),
         factory_input: Optional[str] = Form(
             None,
             description="JSON object with factory-specific parameters for dynamic agent construction",
@@ -731,6 +740,8 @@ def get_agent_router(
         kwargs = await get_request_kwargs(request, create_agent_run)
         if await is_form_field_omitted(request, "stream"):
             stream = True
+        if temporary_run_or_400(store_run, allow_temporary_runs=os.allow_temporary_runs, background=background):
+            kwargs["store_run"] = False
 
         files_metadata_list = parse_files_metadata(files_metadata)
 
@@ -874,6 +885,8 @@ def get_agent_router(
         auth_token = get_auth_token_from_request(request)
 
         from agno.agents.base import BaseExternalAgent
+
+        refuse_temporary_run_for_harness_agent(agent, store_run)
 
         if isinstance(agent, BaseExternalAgent) and agent.sandbox is not None:
             from agno.os.routers.agents.sandbox import sandbox_run_response
@@ -1461,8 +1474,15 @@ def get_agent_router(
             False,
             description="Run continue in background (survives client disconnect). Requires database. Use /resume to reconnect.",
         ),
+        store_run: Optional[str] = Form(
+            None,
+            description="Set to false to continue the run temporarily: the continuation is returned but not "
+            "saved to the database. Defaults to true. Cannot be combined with background=true",
+        ),
     ):
         kwargs = await get_request_kwargs(request, continue_agent_run)
+        if temporary_run_or_400(store_run, allow_temporary_runs=os.allow_temporary_runs, background=background):
+            kwargs["store_run"] = False
         if await is_form_field_omitted(request, "stream"):
             stream = True
         if await is_form_field_omitted(request, "replace_original"):
@@ -1523,6 +1543,7 @@ def get_agent_router(
         if agent is None:
             raise HTTPException(status_code=404, detail="Agent not found")
 
+        refuse_temporary_run_for_harness_agent(agent, store_run)
         _require_capability(agent, "acontinue_run", "continue_run")
 
         if (session_id is None or session_id == "") and not isinstance(agent, RemoteAgent):

@@ -818,6 +818,10 @@ class WorkflowRunOutput:
     # Kind of pause currently active: "step" or "executor". None when not paused.
     pause_kind: Optional[Union[PauseKind, str]] = None
 
+    # The private session of a temporary run that paused, so its continuation resumes from the
+    # state the run reached. Held in memory only, never serialized.
+    transient_session: Optional[Any] = field(default=None, repr=False, compare=False)
+
     @property
     def is_paused(self) -> bool:
         """Check if the workflow is paused waiting for step confirmation or router selection"""
@@ -902,6 +906,7 @@ class WorkflowRunOutput:
             "workflow_agent_run",
             "step_requirements",
             "error_requirements",
+            "transient_session",
         }
         _dict = {}
         for f in fields(self):

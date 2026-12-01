@@ -851,10 +851,10 @@ def handle_ask_user_tool_update(
 
 
 def _maybe_create_audit_approval(
-    agent: "Agent", tool_execution: ToolExecution, run_response: RunOutput, status: str
+    agent: "Agent", tool_execution: ToolExecution, run_response: RunOutput, status: str, store_run: bool = True
 ) -> None:
-    """Create an audit approval record if the tool has approval_type='audit'."""
-    if getattr(tool_execution, "approval_type", None) == "audit":
+    """Create an audit approval record if the tool has approval_type='audit'. A temporary run records none."""
+    if store_run and getattr(tool_execution, "approval_type", None) == "audit":
         from agno.run.approval import create_audit_approval
 
         create_audit_approval(
@@ -868,10 +868,10 @@ def _maybe_create_audit_approval(
 
 
 async def _amaybe_create_audit_approval(
-    agent: "Agent", tool_execution: ToolExecution, run_response: RunOutput, status: str
+    agent: "Agent", tool_execution: ToolExecution, run_response: RunOutput, status: str, store_run: bool = True
 ) -> None:
-    """Async: create an audit approval record if the tool has approval_type='audit'."""
-    if getattr(tool_execution, "approval_type", None) == "audit":
+    """Async: create an audit approval record if the tool has approval_type='audit'. A temporary run records none."""
+    if store_run and getattr(tool_execution, "approval_type", None) == "audit":
         from agno.run.approval import acreate_audit_approval
 
         await acreate_audit_approval(
@@ -1104,7 +1104,11 @@ async def arun_tool(
 
 
 def handle_tool_call_updates(
-    agent: Agent, run_response: RunOutput, run_messages: RunMessages, tools: List[Union[Function, dict]]
+    agent: Agent,
+    run_response: RunOutput,
+    run_messages: RunMessages,
+    tools: List[Union[Function, dict]],
+    store_run: bool = True,
 ):
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
@@ -1121,13 +1125,15 @@ def handle_tool_call_updates(
                 _t.confirmed = False
                 _t.confirmation_note = _t.confirmation_note or "Tool call was rejected"
                 _t.tool_call_error = True
-            _maybe_create_audit_approval(agent, _t, run_response, "approved" if _t.confirmed is True else "rejected")
+            _maybe_create_audit_approval(
+                agent, _t, run_response, "approved" if _t.confirmed is True else "rejected", store_run=store_run
+            )
             _t.requires_confirmation = False
 
         # Case 2: Handle external execution required tools
         elif _t.external_execution_required is not None and _t.external_execution_required is True:
             handle_external_execution_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
-            _maybe_create_audit_approval(agent, _t, run_response, "approved")
+            _maybe_create_audit_approval(agent, _t, run_response, "approved", store_run=store_run)
 
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -1148,7 +1154,7 @@ def handle_tool_call_updates(
             _t.answered = True
             # Consume the generator without yielding
             deque(run_tool(agent, run_response, run_messages, _t, functions=_functions), maxlen=0)
-            _maybe_create_audit_approval(agent, _t, run_response, "approved")
+            _maybe_create_audit_approval(agent, _t, run_response, "approved", store_run=store_run)
 
 
 def handle_tool_call_updates_stream(
@@ -1157,6 +1163,7 @@ def handle_tool_call_updates_stream(
     run_messages: RunMessages,
     tools: List[Union[Function, dict]],
     stream_events: bool = False,
+    store_run: bool = True,
 ) -> Iterator[RunOutputEvent]:
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
@@ -1174,13 +1181,15 @@ def handle_tool_call_updates_stream(
                 _t.confirmed = False
                 _t.confirmation_note = _t.confirmation_note or "Tool call was rejected"
                 _t.tool_call_error = True
-            _maybe_create_audit_approval(agent, _t, run_response, "approved" if _t.confirmed is True else "rejected")
+            _maybe_create_audit_approval(
+                agent, _t, run_response, "approved" if _t.confirmed is True else "rejected", store_run=store_run
+            )
             _t.requires_confirmation = False
 
         # Case 2: Handle external execution required tools
         elif _t.external_execution_required is not None and _t.external_execution_required is True:
             handle_external_execution_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
-            _maybe_create_audit_approval(agent, _t, run_response, "approved")
+            _maybe_create_audit_approval(agent, _t, run_response, "approved", store_run=store_run)
 
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -1202,11 +1211,15 @@ def handle_tool_call_updates_stream(
             )
             _t.requires_user_input = False
             _t.answered = True
-            _maybe_create_audit_approval(agent, _t, run_response, "approved")
+            _maybe_create_audit_approval(agent, _t, run_response, "approved", store_run=store_run)
 
 
 async def ahandle_tool_call_updates(
-    agent: Agent, run_response: RunOutput, run_messages: RunMessages, tools: List[Union[Function, dict]]
+    agent: Agent,
+    run_response: RunOutput,
+    run_messages: RunMessages,
+    tools: List[Union[Function, dict]],
+    store_run: bool = True,
 ):
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
@@ -1224,7 +1237,7 @@ async def ahandle_tool_call_updates(
                 _t.confirmation_note = _t.confirmation_note or "Tool call was rejected"
                 _t.tool_call_error = True
             await _amaybe_create_audit_approval(
-                agent, _t, run_response, "approved" if _t.confirmed is True else "rejected"
+                agent, _t, run_response, "approved" if _t.confirmed is True else "rejected", store_run=store_run
             )
             _t.requires_confirmation = False
 
@@ -1234,7 +1247,7 @@ async def ahandle_tool_call_updates(
             await asyncio.to_thread(
                 handle_external_execution_update, agent, run_messages=run_messages, tool=_t, run_response=run_response
             )
-            await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
+            await _amaybe_create_audit_approval(agent, _t, run_response, "approved", store_run=store_run)
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
             # The handler may offload an oversized result; the write must not run on the event loop.
@@ -1258,7 +1271,7 @@ async def ahandle_tool_call_updates(
                 pass
             _t.requires_user_input = False
             _t.answered = True
-            await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
+            await _amaybe_create_audit_approval(agent, _t, run_response, "approved", store_run=store_run)
 
 
 async def ahandle_tool_call_updates_stream(
@@ -1267,6 +1280,7 @@ async def ahandle_tool_call_updates_stream(
     run_messages: RunMessages,
     tools: List[Union[Function, dict]],
     stream_events: bool = False,
+    store_run: bool = True,
 ) -> AsyncIterator[RunOutputEvent]:
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
@@ -1286,7 +1300,7 @@ async def ahandle_tool_call_updates_stream(
                 _t.confirmation_note = _t.confirmation_note or "Tool call was rejected"
                 _t.tool_call_error = True
             await _amaybe_create_audit_approval(
-                agent, _t, run_response, "approved" if _t.confirmed is True else "rejected"
+                agent, _t, run_response, "approved" if _t.confirmed is True else "rejected", store_run=store_run
             )
             _t.requires_confirmation = False
 
@@ -1296,7 +1310,7 @@ async def ahandle_tool_call_updates_stream(
             await asyncio.to_thread(
                 handle_external_execution_update, agent, run_messages=run_messages, tool=_t, run_response=run_response
             )
-            await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
+            await _amaybe_create_audit_approval(agent, _t, run_response, "approved", store_run=store_run)
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
             # The handler may offload an oversized result; the write must not run on the event loop.
@@ -1322,4 +1336,4 @@ async def ahandle_tool_call_updates_stream(
                 yield event
             _t.requires_user_input = False
             _t.answered = True
-            await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
+            await _amaybe_create_audit_approval(agent, _t, run_response, "approved", store_run=store_run)

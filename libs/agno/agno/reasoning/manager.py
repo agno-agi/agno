@@ -190,6 +190,11 @@ class ReasoningManager:
             run_context=self.config.run_context,
         )
 
+    def _reasoning_store_run(self) -> Optional[bool]:
+        """False when the run being reasoned about is temporary, so the reasoning agent's run is too."""
+        run_context = self.config.run_context
+        return False if run_context is not None and run_context.store_run is False else None
+
     def is_native_reasoning_model(self, model: Optional[Model] = None) -> bool:
         """Check if the model is a native reasoning model."""
         model = model or self.config.reasoning_model
@@ -215,6 +220,7 @@ class ReasoningManager:
             return ReasoningResult(success=False, error="Not a native reasoning model")
 
         reasoning_agent = self._get_reasoning_agent(model)
+        store_run = self._reasoning_store_run()
         reasoning_message: Optional[Message] = None
         run_metrics = self.config.run_metrics
 
@@ -223,55 +229,73 @@ class ReasoningManager:
                 from agno.reasoning.deepseek import get_deepseek_reasoning
 
                 log_debug("Starting DeepSeek Reasoning", center=True, symbol="=")
-                reasoning_message = get_deepseek_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = get_deepseek_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "moonshot":
                 from agno.reasoning.moonshot import get_moonshot_reasoning
 
                 log_debug("Starting Kimi Reasoning", center=True, symbol="=")
-                reasoning_message = get_moonshot_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = get_moonshot_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "anthropic":
                 from agno.reasoning.anthropic import get_anthropic_reasoning
 
                 log_debug("Starting Anthropic Claude Reasoning", center=True, symbol="=")
-                reasoning_message = get_anthropic_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = get_anthropic_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type in ("openai", "openrouter"):
                 from agno.reasoning.openai import get_openai_reasoning
 
                 log_debug("Starting OpenAI Reasoning", center=True, symbol="=")
-                reasoning_message = get_openai_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = get_openai_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "groq":
                 from agno.reasoning.groq import get_groq_reasoning
 
                 log_debug("Starting Groq Reasoning", center=True, symbol="=")
-                reasoning_message = get_groq_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = get_groq_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "ollama":
                 from agno.reasoning.ollama import get_ollama_reasoning
 
                 log_debug("Starting Ollama Reasoning", center=True, symbol="=")
-                reasoning_message = get_ollama_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = get_ollama_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "ai_foundry":
                 from agno.reasoning.azure_ai_foundry import get_ai_foundry_reasoning
 
                 log_debug("Starting Azure AI Foundry Reasoning", center=True, symbol="=")
-                reasoning_message = get_ai_foundry_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = get_ai_foundry_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "gemini":
                 from agno.reasoning.gemini import get_gemini_reasoning
 
                 log_debug("Starting Gemini Reasoning", center=True, symbol="=")
-                reasoning_message = get_gemini_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = get_gemini_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "vertexai":
                 from agno.reasoning.vertexai import get_vertexai_reasoning
 
                 log_debug("Starting VertexAI Reasoning", center=True, symbol="=")
-                reasoning_message = get_vertexai_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = get_vertexai_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
         except Exception as e:
             log_error(f"Reasoning error: {str(e)}")
@@ -297,6 +321,7 @@ class ReasoningManager:
             return ReasoningResult(success=False, error="Not a native reasoning model")
 
         reasoning_agent = self._get_reasoning_agent(model)
+        store_run = self._reasoning_store_run()
         reasoning_message: Optional[Message] = None
         run_metrics = self.config.run_metrics
 
@@ -305,55 +330,73 @@ class ReasoningManager:
                 from agno.reasoning.deepseek import aget_deepseek_reasoning
 
                 log_debug("Starting DeepSeek Reasoning", center=True, symbol="=")
-                reasoning_message = await aget_deepseek_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = await aget_deepseek_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "moonshot":
                 from agno.reasoning.moonshot import aget_moonshot_reasoning
 
                 log_debug("Starting Kimi Reasoning", center=True, symbol="=")
-                reasoning_message = await aget_moonshot_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = await aget_moonshot_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "anthropic":
                 from agno.reasoning.anthropic import aget_anthropic_reasoning
 
                 log_debug("Starting Anthropic Claude Reasoning", center=True, symbol="=")
-                reasoning_message = await aget_anthropic_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = await aget_anthropic_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type in ("openai", "openrouter"):
                 from agno.reasoning.openai import aget_openai_reasoning
 
                 log_debug("Starting OpenAI Reasoning", center=True, symbol="=")
-                reasoning_message = await aget_openai_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = await aget_openai_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "groq":
                 from agno.reasoning.groq import aget_groq_reasoning
 
                 log_debug("Starting Groq Reasoning", center=True, symbol="=")
-                reasoning_message = await aget_groq_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = await aget_groq_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "ollama":
                 from agno.reasoning.ollama import aget_ollama_reasoning
 
                 log_debug("Starting Ollama Reasoning", center=True, symbol="=")
-                reasoning_message = await aget_ollama_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = await aget_ollama_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "ai_foundry":
                 from agno.reasoning.azure_ai_foundry import aget_ai_foundry_reasoning
 
                 log_debug("Starting Azure AI Foundry Reasoning", center=True, symbol="=")
-                reasoning_message = await aget_ai_foundry_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = await aget_ai_foundry_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "gemini":
                 from agno.reasoning.gemini import aget_gemini_reasoning
 
                 log_debug("Starting Gemini Reasoning", center=True, symbol="=")
-                reasoning_message = await aget_gemini_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = await aget_gemini_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
             elif model_type == "vertexai":
                 from agno.reasoning.vertexai import aget_vertexai_reasoning
 
                 log_debug("Starting VertexAI Reasoning", center=True, symbol="=")
-                reasoning_message = await aget_vertexai_reasoning(reasoning_agent, messages, run_metrics=run_metrics)
+                reasoning_message = await aget_vertexai_reasoning(
+                    reasoning_agent, messages, run_metrics=run_metrics, store_run=store_run
+                )
 
         except Exception as e:
             log_error(f"Reasoning error: {str(e)}")
@@ -393,6 +436,7 @@ class ReasoningManager:
             return
 
         reasoning_agent = self._get_reasoning_agent(model)
+        store_run = self._reasoning_store_run()
 
         # Currently only DeepSeek and Anthropic support streaming
         if model_type == "deepseek":
@@ -400,7 +444,9 @@ class ReasoningManager:
 
             log_debug("Starting DeepSeek Reasoning (streaming)", center=True, symbol="=")
             final_message: Optional[Message] = None
-            for reasoning_delta, message in get_deepseek_reasoning_stream(reasoning_agent, messages):
+            for reasoning_delta, message in get_deepseek_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -424,7 +470,9 @@ class ReasoningManager:
 
             log_debug("Starting Kimi Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            for reasoning_delta, message in get_moonshot_reasoning_stream(reasoning_agent, messages):
+            for reasoning_delta, message in get_moonshot_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -448,7 +496,9 @@ class ReasoningManager:
 
             log_debug("Starting Anthropic Claude Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            for reasoning_delta, message in get_anthropic_reasoning_stream(reasoning_agent, messages):
+            for reasoning_delta, message in get_anthropic_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -472,7 +522,7 @@ class ReasoningManager:
 
             log_debug("Starting Gemini Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            for reasoning_delta, message in get_gemini_reasoning_stream(reasoning_agent, messages):
+            for reasoning_delta, message in get_gemini_reasoning_stream(reasoning_agent, messages, store_run=store_run):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -496,7 +546,7 @@ class ReasoningManager:
 
             log_debug("Starting OpenAI Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            for reasoning_delta, message in get_openai_reasoning_stream(reasoning_agent, messages):
+            for reasoning_delta, message in get_openai_reasoning_stream(reasoning_agent, messages, store_run=store_run):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -520,7 +570,9 @@ class ReasoningManager:
 
             log_debug("Starting VertexAI Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            for reasoning_delta, message in get_vertexai_reasoning_stream(reasoning_agent, messages):
+            for reasoning_delta, message in get_vertexai_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -544,7 +596,9 @@ class ReasoningManager:
 
             log_debug("Starting Azure AI Foundry Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            for reasoning_delta, message in get_ai_foundry_reasoning_stream(reasoning_agent, messages):
+            for reasoning_delta, message in get_ai_foundry_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -568,7 +622,7 @@ class ReasoningManager:
 
             log_debug("Starting Groq Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            for reasoning_delta, message in get_groq_reasoning_stream(reasoning_agent, messages):
+            for reasoning_delta, message in get_groq_reasoning_stream(reasoning_agent, messages, store_run=store_run):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -592,7 +646,7 @@ class ReasoningManager:
 
             log_debug("Starting Ollama Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            for reasoning_delta, message in get_ollama_reasoning_stream(reasoning_agent, messages):
+            for reasoning_delta, message in get_ollama_reasoning_stream(reasoning_agent, messages, store_run=store_run):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -633,6 +687,7 @@ class ReasoningManager:
             return
 
         reasoning_agent = self._get_reasoning_agent(model)
+        store_run = self._reasoning_store_run()
 
         # Currently only DeepSeek and Anthropic support streaming
         if model_type == "deepseek":
@@ -640,7 +695,9 @@ class ReasoningManager:
 
             log_debug("Starting DeepSeek Reasoning (streaming)", center=True, symbol="=")
             final_message: Optional[Message] = None
-            async for reasoning_delta, message in aget_deepseek_reasoning_stream(reasoning_agent, messages):
+            async for reasoning_delta, message in aget_deepseek_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -664,7 +721,9 @@ class ReasoningManager:
 
             log_debug("Starting Kimi Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            async for reasoning_delta, message in aget_moonshot_reasoning_stream(reasoning_agent, messages):
+            async for reasoning_delta, message in aget_moonshot_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -688,7 +747,9 @@ class ReasoningManager:
 
             log_debug("Starting Anthropic Claude Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            async for reasoning_delta, message in aget_anthropic_reasoning_stream(reasoning_agent, messages):
+            async for reasoning_delta, message in aget_anthropic_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -712,7 +773,9 @@ class ReasoningManager:
 
             log_debug("Starting Gemini Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            async for reasoning_delta, message in aget_gemini_reasoning_stream(reasoning_agent, messages):
+            async for reasoning_delta, message in aget_gemini_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -736,7 +799,9 @@ class ReasoningManager:
 
             log_debug("Starting OpenAI Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            async for reasoning_delta, message in aget_openai_reasoning_stream(reasoning_agent, messages):
+            async for reasoning_delta, message in aget_openai_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -760,7 +825,9 @@ class ReasoningManager:
 
             log_debug("Starting VertexAI Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            async for reasoning_delta, message in aget_vertexai_reasoning_stream(reasoning_agent, messages):
+            async for reasoning_delta, message in aget_vertexai_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -784,7 +851,9 @@ class ReasoningManager:
 
             log_debug("Starting Azure AI Foundry Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            async for reasoning_delta, message in aget_ai_foundry_reasoning_stream(reasoning_agent, messages):
+            async for reasoning_delta, message in aget_ai_foundry_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -808,7 +877,9 @@ class ReasoningManager:
 
             log_debug("Starting Groq Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            async for reasoning_delta, message in aget_groq_reasoning_stream(reasoning_agent, messages):
+            async for reasoning_delta, message in aget_groq_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:
@@ -832,7 +903,9 @@ class ReasoningManager:
 
             log_debug("Starting Ollama Reasoning (streaming)", center=True, symbol="=")
             final_message = None
-            async for reasoning_delta, message in aget_ollama_reasoning_stream(reasoning_agent, messages):
+            async for reasoning_delta, message in aget_ollama_reasoning_stream(
+                reasoning_agent, messages, store_run=store_run
+            ):
                 if reasoning_delta is not None:
                     yield (reasoning_delta, None)
                 if message is not None:

@@ -86,6 +86,7 @@ from agno.os.utils import (
     find_factory_by_id,
     format_sse_event,
     get_request_kwargs,
+    temporary_run_or_400,
     get_team_by_id,
     is_form_field_omitted,
     is_served_from_code,
@@ -615,6 +616,13 @@ def get_team_router(
         background: bool = Form(
             False, description="Run in background and return immediately with run metadata (requires database)"
         ),
+        # A string, not ``bool = Form(True)``: recent FastAPI resolves an absent bool form field to
+        # False whatever its default, which would turn every run into a temporary one.
+        store_run: Optional[str] = Form(
+            None,
+            description="Set to false for a temporary run: the response is returned but neither the run nor "
+            "its session is saved to the database. Defaults to true. Cannot be combined with background=true",
+        ),
         factory_input: Optional[str] = Form(
             None,
             description="JSON object with factory-specific parameters for dynamic team construction",
@@ -625,6 +633,8 @@ def get_team_router(
             stream = True
         if await is_form_field_omitted(request, "monitor"):
             monitor = True
+        if temporary_run_or_400(store_run, allow_temporary_runs=os.allow_temporary_runs, background=background):
+            kwargs["store_run"] = False
 
         files_metadata_list = parse_files_metadata(files_metadata)
 
@@ -1397,8 +1407,15 @@ def get_team_router(
         user_id: Optional[str] = Form(None),
         stream: bool = Form(True),
         background: bool = Form(False),
+        store_run: Optional[str] = Form(
+            None,
+            description="Set to false to continue the run temporarily: the continuation is returned but not "
+            "saved to the database. Defaults to true. Cannot be combined with background=true",
+        ),
     ):
         kwargs = await get_request_kwargs(request, continue_team_run)
+        if temporary_run_or_400(store_run, allow_temporary_runs=os.allow_temporary_runs, background=background):
+            kwargs["store_run"] = False
         if await is_form_field_omitted(request, "stream"):
             stream = True
         if await is_form_field_omitted(request, "replace_original"):
