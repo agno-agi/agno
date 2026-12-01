@@ -108,6 +108,8 @@ _CLAUDE_LIMITS = {
     "seven_day_sonnet": "weekly Sonnet",
     "overage": "extra usage",
 }
+# claude_agent_sdk.types.EffortLevel; Claude Code ignores any other value with only a warning on stderr.
+_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # AssistantMessage.error values that fail the same way on every attempt.
 _PERMANENT_ASSISTANT_ERRORS = {"authentication_failed", "billing_error", "invalid_request"}
 
@@ -184,7 +186,7 @@ class ClaudeAgent(BaseExternalAgent):
         id: Unique identifier (auto-generated from name if not set).
         system_prompt: Optional system prompt for the agent.
         model: Model to use. Defaults to claude-sonnet-4-6 unless set in options.
-        effort: How much reasoning effort Claude should use.
+        effort: Reasoning effort: "low", "medium", "high", "xhigh" or "max". Unset uses Claude Code's default.
         tools: Built-in tool names or the Claude Code tool preset. An empty list disables built-in tools.
         allowed_tools: Tool calls to auto-approve; this does not limit the available tool set.
         disallowed_tools: List of tools to block.
@@ -323,6 +325,8 @@ class ClaudeAgent(BaseExternalAgent):
                 stacklevel=2,
             )
         self._validate_runtime_options(self._option_values())
+        if self.effort is not None and self.effort not in _EFFORT_LEVELS:
+            raise ValueError(f"effort must be one of {', '.join(_EFFORT_LEVELS)}, not {self.effort!r}.")
         if self._effective_model() is None:
             # Like a native model's default id: the default is what the SDK runs and the run records.
             self.model = "claude-sonnet-4-6"

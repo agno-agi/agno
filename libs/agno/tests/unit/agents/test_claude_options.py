@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Optional, get_args
 
 import pytest
 
@@ -117,6 +117,16 @@ def test_advanced_options_survive_and_each_run_gets_independent_containers():
     assert second.hooks == source.hooks == {"Stop": [callback]}
     assert second.mcp_servers["sdk"]["type"] == source.mcp_servers["sdk"]["type"] == "sdk"
     assert second.plugins == source.plugins == [{"type": "local", "path": "./plugin"}]
+
+
+def test_unknown_effort_is_refused_at_construction():
+    with pytest.raises(ValueError, match="effort must be one of low, medium, high, xhigh, max, not 'minimal'"):
+        ClaudeAgent(effort="minimal")
+
+
+def test_effort_levels_match_the_sdk():
+    sdk_types = pytest.importorskip("claude_agent_sdk.types")
+    assert claude_module._EFFORT_LEVELS == get_args(sdk_types.EffortLevel)
 
 
 def test_named_collections_are_not_mutated():
