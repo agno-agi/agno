@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.tasks import task_run_id
+from agno.db.schemas.tasks import task_run_id, task_worker
 from agno.exceptions import ComponentRehydrationError, InputCheckError
 from agno.registry._reserved import MINI_AGENT_ID, RESERVED_MANAGER_IDS
 from agno.run.authorization import RunAuthorization
@@ -23,6 +23,16 @@ _automatic_task: ContextVar[Optional[Dict[str, Any]]] = ContextVar("company_auto
 _task_transport: ContextVar[Optional[Tuple[str, str, Optional[str]]]] = ContextVar(
     "company_task_transport", default=None
 )
+
+
+# How many times the queue may execute one attempt of a Task whose worker was lost. With one, a run that
+# was executing when its server stopped or crashed is failed and never run again. With two, the queue
+# runs it once more after a crash or a shutdown. That execution starts from the Task's input in the
+# Task's session, so a tool call the lost execution made is made again. A run that failed by itself (an
+# error, a timeout), completed, was cancelled or paused is not executed again for this: the queue's own
+# setting still decides how often a failed run is retried. QueueConfig(max_attempts=...) above this
+# applies as it is, to both.
+TASK_RUN_MAX_ATTEMPTS = 2
 
 
 class _TaskRunConflict(ValueError):
@@ -126,6 +136,7 @@ async def _reserve_task(db: Any, job: Dict[str, Any]) -> Optional[Dict[str, Any]
             run_db_id=payload["company_run_db_id"],
             session_user_id=job.get("user_id"),
             **({"requested_from": payload["company_requested_from"]} if payload.get("company_requested_from") else {}),
+            **({"context_sent": payload["company_context_sent"]} if payload.get("company_context_sent") else {}),
         )
         task = reserved or await _call(db, "get_task", task["id"])
     if (
@@ -164,6 +175,19 @@ def _task_run_database(os: Any, task: Dict[str, Any]) -> Any:
             return stores[0]
         raise _TaskRunUnavailable("Task session database is unavailable or ambiguous")
     return getattr(_executor(os.registry, task["executor_type"], task["executor_id"]), "db", None)
+
+
+def _check_run_database(
+    task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str], component: Any
+) -> None:
+    """Check that a change of executor keeps the Task's runs in the database of its first run."""
+    if task_worker(task) in (None, (executor_type, executor_id)):
+        return
+    store_ids = [entry.get("run_db_id") for entry in task.get("transitions") or [] if entry.get("attempt")]
+    # The stored history names the database by id only.
+    run_db = getattr(component, "db", None)
+    if store_ids and store_ids[0] and (run_db is None or run_db.id != store_ids[0]):
+        raise ValueError("A Task's runs must stay in the database of its first run")
 
 
 def _reservation_owner(task: Dict[str, Any], run: Dict[str, Any]) -> Optional[str]:
@@ -363,21 +387,6 @@ async def _reconcile_task_run(
     invoked = _invoked_components(data)
     if invoked:
         result["invoked"] = invoked
-    checkout = None
-    if run["status"] == "COMPLETED":
-        from agno.company.sandbox import _is_sandboxed, _project_checkout
-
-        kind = run["run_type"]
-        component = (
-            await worker._aresolve_job_component({"component_type": kind, "component_id": run.get(kind + "_id")})
-            if worker is not None
-            else None
-        )
-        if not _is_sandboxed(component) and (
-            (data.get("metadata") or {}).get("sandbox") or (task.get("metadata") or {}).get("checkout")
-        ):
-            raise _TaskRunUnavailable("Sandboxed Task executor is unavailable while recovering its checkout")
-        checkout, result = await _project_checkout(db, task, component, data, result)
     updated = await _call(
         db,
         "complete_task_run",
@@ -385,17 +394,16 @@ async def _reconcile_task_run(
         run["run_id"],
         result,
         expected_transitions=task["transitions"],
-        **({"checkout": checkout} if checkout is not None else {}),
     )
     return updated is not None
 
 
 async def _another_executor_ran(run_db: Any, task: Dict[str, Any]) -> bool:
-    """Whether the Task's session holds an attempt by a component other than its current executor.
+    """Whether the Task's current session holds an attempt by a component other than its current executor.
 
-    Every attempt of a Task runs in the Task's one session, and an agent or team reads the session's
-    earlier runs as its own conversation. After a change of executor those runs are another
-    component's answers.
+    An agent or team reads the earlier runs of its session as its own conversation. A new executor
+    gets a session of its own on the Task. A session still holds another component's runs when the
+    Task changed executor while its attempts did not yet record who ran them.
     """
     kind, key = task["executor_type"], task["executor_type"] + "_id"
     page = 1
@@ -427,10 +435,14 @@ async def _enqueue_ticket(worker: Any, job: Dict[str, Any]) -> Dict[str, Any]:
         # The new executor starts from the brief. With no earlier messages it also has no stored
         # provider response of the other component to continue from.
         kwargs["add_history_to_context"] = False
+    allowed = job.get("max_attempts") or 1
     job = {
         **job,
+        "max_attempts": max(allowed, TASK_RUN_MAX_ATTEMPTS),
         "payload": {
             **job["payload"],
+            # The executions beyond the queue's own setting are only for a run whose worker was lost.
+            **({"max_failed_attempts": allowed} if allowed < TASK_RUN_MAX_ATTEMPTS else {}),
             **({"kwargs": kwargs} if kwargs else {}),
             "company_task_id": task["id"],
             "company_task_transitions": history,
@@ -438,6 +450,7 @@ async def _enqueue_ticket(worker: Any, job: Dict[str, Any]) -> Dict[str, Any]:
             "company_run_db_id": submission["run_db_id"],
             "company_started_by": submission.get("started_by"),
             **({"company_requested_from": submission["requested_from"]} if submission.get("requested_from") else {}),
+            **({"company_context_sent": submission["context_sent"]} if submission.get("context_sent") else {}),
         },
     }
     try:
@@ -501,7 +514,7 @@ async def _check_task(worker: Any, job: Dict[str, Any]) -> None:
         acceptances = [entry for entry in task["transitions"] if entry.get("target") == "ready"]
         # A person read the brief of a Task they accepted. Nobody read one a policy accepted.
         authority.run_components = [] if acceptances and acceptances[-1].get("auto_accept") else None
-        authority.product_id = task["product_id"]
+        authority.goal_id = task["goal_id"]
     if authority is not None:
         try:
             await authority.arequire(
@@ -519,7 +532,7 @@ async def _check_task(worker: Any, job: Dict[str, Any]) -> None:
         acceptance = acceptances[-1] if acceptances else {}
         snapshot = acceptance.get(AUTHORIZATION_KEY)
         if snapshot is not None:
-            authority.acceptance = restore_authorization(worker.authorization_app, snapshot)
+            authority.acceptance = restore_authorization(worker.authorization_app, snapshot, saved=True)
         elif AUTHORIZATION_KEY not in acceptance or authority.original is not None:
             # Legacy or unscoped acceptance is not a grant to an authenticated starter.
             authority.run_components = []
@@ -545,7 +558,6 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         "status": "CANCELLED" if status == "cancelled" else "ERROR",
         "content": error or ("Run cancelled" if status == "cancelled" else None),
     }
-    checkout = None
     if status != "completed":
         # A run that failed or was cancelled may already have started components.
         invoked = _invoked_components(await _unfinished_run(worker, job))
@@ -563,9 +575,6 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         invoked = _invoked_components(data)
         if invoked:
             result["invoked"] = invoked
-        from agno.company.sandbox import _project_checkout
-
-        checkout, result = await _project_checkout(db, task, component, data, result)
     await _call(
         db,
         "complete_task_run",
@@ -573,7 +582,6 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         job["id"],
         result,
         expected_transitions=task["transitions"],
-        **({"checkout": checkout} if checkout is not None else {}),
     )
 
 
@@ -631,23 +639,30 @@ async def _reservation_recorded(worker: Any, job: Dict[str, Any]) -> bool:
 
 
 async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution: bool = False) -> str:
-    from agno.company.files import _always_loaded
+    from agno.company.context import _task_context
 
-    # Company-wide read visibility. No Source credentials, Product metadata, other Tasks or
-    # caller-supplied runtime state are forwarded. Every other file is read on request.
-    pages = await _always_loaded(manager, task["product_id"])
-    payload = {"brief": task.get("brief"), "wiki": pages, "evidence": task.get("evidence") or []}
+    # Every executor starts with the brief and the evidence. No wiki page, Goal page, Source credential or
+    # other Task reaches it unless whoever coordinates the Task attached it to the Task's context.
+    payload: Dict[str, Any] = {"brief": task.get("brief")}
+    if task.get("goal_id") is not None and await _call(manager, "get", task["goal_id"]) is None:
+        raise LookupError("Goal not found")
+    context = await _task_context(manager, task)
+    if context is not None:
+        payload["context"] = context
+    payload["evidence"] = task.get("evidence") or []
     feedback = _review_feedback(task)
     if feedback:
         payload["review_feedback"] = feedback
         # The result the person answered. The session holds the earlier turns; the result is repeated
         # so executors without session history still see what the feedback is about.
+        # A queued attempt that was withdrawn left no result: the reply is then given without one.
         previous = task.get("result") or {}
-        content = previous.get("content")
-        payload["previous_result"] = {
-            "status": previous.get("status"),
-            "content": content[:4000] if isinstance(content, str) else content,
-        }
+        if previous:
+            content = previous.get("content")
+            payload["previous_result"] = {
+                "status": previous.get("status"),
+                "content": content[:4000] if isinstance(content, str) else content,
+            }
     # Only the authorized execution route supplies this flag; a Task dictionary
     # or its brief alone does not establish acceptance.
     if accepted_execution:
@@ -663,7 +678,8 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
                 "State what you checked and how. If a person must decide before you can continue, "
                 "end with your recommendation and the one question they need to answer."
                 + (
-                    " This continues the same Task: act on review_feedback, a person's reply to previous_result."
+                    " This continues the same Task: act on review_feedback, a person's reply to "
+                    + ("previous_result." if "previous_result" in payload else "its last attempt.")
                     if feedback
                     else ""
                 )
@@ -673,14 +689,30 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
 
 
 def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
-    """The reviewer's reason when the last review sent the Task back, until an attempt reaches review again."""
-    reviews = [
-        entry
-        for entry in task.get("transitions") or []
-        if entry.get("from") == "in_review" or entry.get("target") == "in_review"
-    ]
-    last = reviews[-1] if reviews else {}
-    return last.get("reason") if last.get("from") == "in_review" and last.get("target") == "ready" else None
+    """What people said when they returned the Task to Ready after an attempt, oldest first, until an
+    attempt reaches review again.
+
+    A return from review answers a result. A return from In progress is a reply only when it
+    answered a run that failed or was cancelled, which its entry records as ended_run: the same move
+    withdraws a queued attempt, and the reason of that is a note. A return to Backlog withdraws the
+    acceptance, and the work that is accepted next starts without the earlier replies. A run that failed
+    or was cancelled also moves the Task to review, with ended_run on that entry: it acted on no reply,
+    so the replies are kept for the next attempt.
+
+    A change of executor starts the work again from the brief. The replies before it answered
+    another executor's results, and the reason recorded with the change says why the work changed
+    hands: it is a note for people who read the Task's history, never an instruction to the new
+    executor.
+    """
+    replies: List[str] = []
+    for entry in task.get("transitions") or []:
+        origin, target = entry.get("from"), entry.get("target")
+        if target == "backlog" or entry.get("worker_changed") or (target == "in_review" and not entry.get("ended_run")):
+            replies = []
+        elif target == "ready" and (origin == "in_review" or (origin == "in_progress" and entry.get("ended_run"))):
+            if entry.get("reason"):
+                replies.append(entry["reason"])
+    return "\n\n".join(replies) or None
 
 
 _RUN_TOOLS = {"run_agent": "agent", "run_team": "team", "run_workflow": "workflow"}
@@ -754,8 +786,8 @@ class _ExecutorAuthorization(RunAuthorization):
     run_components bounds what the run tools may run in that Task: None leaves it to the saved permissions
     of the person who accepted and the starter's permissions, and a list admits only the (type, id) pairs in it.
     acceptance preserves the accepting person's component-run permissions through delegation and resume.
-    product_id is the Product of that Task. The queue sets it, and Product-scoped writes and Source reads
-    refuse another Product.
+    goal_id is the Goal of that Task. The queue sets it, and Goal-scoped writes and Source reads
+    refuse another Goal.
     """
 
     def __init__(self, original: Optional[RunAuthorization], task_id: Optional[str] = None):
@@ -768,12 +800,13 @@ class _ExecutorAuthorization(RunAuthorization):
         self.acceptance: Optional[RunAuthorization] = (
             original.acceptance if isinstance(original, _ExecutorAuthorization) else None
         )
-        self.product_id: Optional[str] = original.product_id if isinstance(original, _ExecutorAuthorization) else None
+        self.goal_id: Optional[str] = original.goal_id if isinstance(original, _ExecutorAuthorization) else None
         super().__init__(
             original.provider if original else _default_authorization_provider(),
             original.context if original else AuthorizationContext(),
             service_account=original.service_account if original else False,
             enforce_tools=True,
+            saved=original.saved if original else False,
         )
 
     def require(self, resource: str, action: str, resource_id: Optional[str] = None) -> None:
@@ -797,7 +830,7 @@ class _ExecutorAuthorization(RunAuthorization):
             **super().snapshot(),
             "company_executor": True,
             "company_task_id": self.task_id,
-            "company_product_id": self.product_id,
+            "company_goal_id": self.goal_id,
         }
         if self.acceptance is not None:
             snapshot["company_acceptance"] = self.acceptance.snapshot()

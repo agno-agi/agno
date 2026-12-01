@@ -930,17 +930,6 @@ def _run_stream(
                 if len(run_messages.messages) == 0:
                     log_error("No messages to be sent to the model.")
 
-                # Events raised while assembling messages (compaction). Assembly
-                # is not a generator, so they are collected there and emitted here.
-                if stream_events:
-                    for assembly_event in run_messages.events:
-                        yield handle_event(  # type: ignore
-                            assembly_event,
-                            run_response,
-                            events_to_skip=agent.events_to_skip,  # type: ignore
-                            store_events=agent.store_events,
-                        )
-
                 # 7. Start memory creation in background thread
                 from agno.agent import _managers
 
@@ -969,6 +958,17 @@ def _run_stream(
                         events_to_skip=agent.events_to_skip,  # type: ignore
                         store_events=agent.store_events,
                     )
+
+                # Events raised while assembling messages (compaction), sent after RunStarted. Assembly
+                # is not a generator, so they are collected there and emitted here.
+                if stream_events:
+                    for assembly_event in run_messages.events:
+                        yield handle_event(  # type: ignore
+                            assembly_event,
+                            run_response,
+                            events_to_skip=agent.events_to_skip,  # type: ignore
+                            store_events=agent.store_events,
+                        )
 
                 # 8. Reason about the task if reasoning is enabled
                 yield from handle_reasoning_stream(
@@ -3072,7 +3072,11 @@ def _apply_continue_modifiers(
     """
     if fork:
         idx = message_index if message_index is not None else len(run_response.messages or [])
-        return _fork_run(run_response, idx)
+        forked = _fork_run(run_response, idx)
+        forked.error_cause = None
+        return forked
+    # A run that is continued no longer ended the way its stored cause says.
+    run_response.error_cause = None
     if message_index is not None:
         _truncate_run_to_checkpoint(run_response, message_index)
     # A run copied into a forked session is counted in the session it was made in, so only the work continued
@@ -6279,15 +6283,24 @@ def _persist_cancelled_run_in_background(
         # splits the run row from the ticket. User cancels persist elsewhere.
         return
 
+    # A workflow marks its step's agent only while the step runs it, and this task outlives the step.
+    # It carries the mark with it, so the run is not saved as the agent's own in the workflow's session.
+    # The run's own context names the workflow too: a stream the step did not get to close reaches
+    # here after the step has taken the mark off.
+    workflow_id = agent.workflow_id or (run_context.workflow_id if run_context is not None else None)
+
     async def _persist() -> None:
+        from agno.workflow.step import running_as_workflow_step
+
         try:
-            await acleanup_and_store(
-                agent,
-                run_response=run_response,
-                session=session,
-                run_context=run_context,
-                user_id=user_id,
-            )
+            with running_as_workflow_step(agent, workflow_id):
+                await acleanup_and_store(
+                    agent,
+                    run_response=run_response,
+                    session=session,
+                    run_context=run_context,
+                    user_id=user_id,
+                )
             # The _arun finally also cleans up, but on a disconnect that await can be
             # re-cancelled; clean up here too so the run is never left tracked.
             if run_response.run_id:

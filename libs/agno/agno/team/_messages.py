@@ -1009,6 +1009,21 @@ def _attach_media_to_last_user_message(
     log_warning("Input messages contain no user message; media passed to the run was not sent to the model")
 
 
+def _context_input_index(messages: List[Message], input_start: int) -> Optional[int]:
+    """Where the Team's message context goes: right before the last user message of this run's input.
+
+    A provider that continues from its previous response is sent only what follows the last
+    assistant message, so the context is never placed before one. Input with no user message after
+    its last assistant message takes no context.
+    """
+    for index in range(len(messages) - 1, input_start - 1, -1):
+        if messages[index].role == "user":
+            return index
+        if messages[index].role == "assistant":
+            break
+    return None
+
+
 def _get_run_messages(
     team: "Team",
     *,
@@ -1088,17 +1103,9 @@ def _get_run_messages(
 
     # 3. Add history to run_messages
     if add_history_to_context:
-        # Only skip messages from history when system_message_role is NOT a standard conversation role.
-        # Standard conversation roles ("user", "assistant", "tool") should never be filtered
-        # to preserve conversation continuity.
-        skip_role = team.system_message_role if team.system_message_role not in ["user", "assistant", "tool"] else None
+        from agno.team import _compaction
 
-        history = session.get_messages(
-            last_n_runs=team.num_history_runs,
-            limit=team.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            team_id=team.id if team.parent_team_id is not None else None,
-        )
+        history, stored_record, replay_ids = _compaction.history_for_run(team, session, run_response)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]
@@ -1113,12 +1120,27 @@ def _get_run_messages(
             if team.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, team.max_tool_calls_from_history)
 
+            # Replace the older part of the leader's history with a summary once it has grown
+            # past the configured threshold. Without compaction the history comes back as it is.
+            history_copy = _compaction.apply_compaction(
+                team,
+                session,
+                history_copy,
+                stored_record,
+                run_response,
+                events=run_messages.events,
+                context_prefix=run_messages.messages,
+                tools=tools,
+                replay_ids=replay_ids,
+            )
+
             log_debug(f"Adding {len(history_copy)} messages from history")
 
             # Extend the messages with the history
             run_messages.messages += history_copy
 
     # 5. Add user message to run_messages (message second as per Dirk's requirement)
+    input_start = len(run_messages.messages)
     if _is_roleful_message_list(input_message):
         # 5.1 A list of Message/role dicts is provider input in its own right: keep
         # every message and its role, as the Agent builder does, instead of
@@ -1145,6 +1167,17 @@ def _get_run_messages(
         if user_message is not None:
             run_messages.user_message = user_message
             run_messages.messages.append(user_message)
+
+    if team._message_context is not None:
+        index = _context_input_index(run_messages.messages, input_start)
+        if index is not None:
+            text = team._message_context.read(run_context, session)
+            if text is not None:
+                # Sent as a user message of its own and not stored with the run. A provider that
+                # refuses two user messages in a row has to merge them in its own formatter.
+                # A fold after a refused request leaves it out: team/_compaction.py knows it by
+                # being a user message that is not stored and not from history.
+                run_messages.messages.insert(index, Message(role="user", content=text, add_to_agent_memory=False))
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
@@ -1231,16 +1264,9 @@ async def _aget_run_messages(
 
     # 3. Add history to run_messages
     if add_history_to_context:
-        # Only skip messages from history when system_message_role is NOT a standard conversation role.
-        # Standard conversation roles ("user", "assistant", "tool") should never be filtered
-        # to preserve conversation continuity.
-        skip_role = team.system_message_role if team.system_message_role not in ["user", "assistant", "tool"] else None
-        history = session.get_messages(
-            last_n_runs=team.num_history_runs,
-            limit=team.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            team_id=team.id if team.parent_team_id is not None else None,
-        )
+        from agno.team import _compaction
+
+        history, stored_record, replay_ids = _compaction.history_for_run(team, session, run_response)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]
@@ -1255,12 +1281,27 @@ async def _aget_run_messages(
             if team.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, team.max_tool_calls_from_history)
 
+            # Replace the older part of the leader's history with a summary once it has grown
+            # past the configured threshold. Without compaction the history comes back as it is.
+            history_copy = await _compaction.aapply_compaction(
+                team,
+                session,
+                history_copy,
+                stored_record,
+                run_response,
+                events=run_messages.events,
+                context_prefix=run_messages.messages,
+                tools=tools,
+                replay_ids=replay_ids,
+            )
+
             log_debug(f"Adding {len(history_copy)} messages from history")
 
             # Extend the messages with the history
             run_messages.messages += history_copy
 
     # 5. Add user message to run_messages (message second as per Dirk's requirement)
+    input_start = len(run_messages.messages)
     if _is_roleful_message_list(input_message):
         # 5.1 A list of Message/role dicts is provider input in its own right: keep
         # every message and its role, as the Agent builder does, instead of
@@ -1287,6 +1328,17 @@ async def _aget_run_messages(
         if user_message is not None:
             run_messages.user_message = user_message
             run_messages.messages.append(user_message)
+
+    if team._message_context is not None:
+        index = _context_input_index(run_messages.messages, input_start)
+        if index is not None:
+            text = await team._message_context.aread(run_context, session)
+            if text is not None:
+                # Sent as a user message of its own and not stored with the run. A provider that
+                # refuses two user messages in a row has to merge them in its own formatter.
+                # A fold after a refused request leaves it out: team/_compaction.py knows it by
+                # being a user message that is not stored and not from history.
+                run_messages.messages.insert(index, Message(role="user", content=text, add_to_agent_memory=False))
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages

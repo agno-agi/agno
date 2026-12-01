@@ -1,33 +1,18 @@
 """Super Agent in Slack: a mapped Slack user's Company authority, and Task results posted back to the thread."""
 
-import asyncio
-import time
 from typing import Any, Dict, List, Optional, Tuple
 from weakref import ReferenceType, ref
 
 from agno.db.schemas.tasks import TASK_STATUS_MEANING
 from agno.os.interfaces.slack.context import SlackContext
-from agno.os.interfaces.slack.helpers import slack_delivery_kwargs, slack_error_code
-from agno.os.interfaces.slack.security import resolve_principal_authorization
-from agno.utils.log import log_debug, log_error, log_warning
+from agno.os.interfaces.slack.delivery import Key, ThreadDelivery
+from agno.os.interfaces.slack.helpers import slack_delivery_kwargs
+from agno.os.interfaces.slack.security import resolve_principal_authorization, sender_roles
+from agno.utils.log import log_debug
 
 # Slack message metadata event type that marks a Task attempt's result as posted
 _RESULT_EVENT = "agno_task_result"
 _RESULT_STATUSES = ("in_review", "done", "cancelled")
-_SWEEP_SECONDS = 5.0
-_RETRY_MIN = 5.0
-_RETRY_MAX = 300.0
-# Failed posts retried per Task attempt before it is given up, so one Task never holds the mark for good
-_RETRY_LIMIT = 10
-# Slack error codes that fail the same way on every attempt: the thread is gone or closed to this app
-_PERMANENT_SLACK_ERRORS = frozenset({"channel_not_found", "is_archived", "not_in_channel", "thread_not_found"})
-# Slack error code for a rate limit, e.g. from the backfill after a restart, which clears by itself
-_RATE_LIMITED_ERROR = "ratelimited"
-# After a restart, results that finished this long ago are still delivered
-_BACKFILL_SECONDS = 24 * 60 * 60
-_PAGE_SIZE = 100
-# Seconds each sweep re-covers before the last one started, for rows committed late with an earlier updated_at
-_MARK_OVERLAP = 60
 _RESULT_CHARS = 1500
 
 
@@ -60,154 +45,77 @@ class CompanyBridge:
         return await resolve_principal_authorization(app, principal, "teams", entity_id, roles)
 
 
-class TaskDelivery:
+class TaskDelivery(ThreadDelivery):
     """Posts the result of each Task started from this Slack interface into its thread, once per attempt.
 
-    Every few seconds it reads Tasks updated since an in-memory high-water mark. A failed post or read
-    is retried with backoff up to a retry limit and holds the mark; a rate-limited post retries without
-    counting toward the limit, and permanent Slack errors (channel gone, bot removed) are given up at
-    once. After a restart the mark starts a day back, so held results and results refused for lack of
-    access are checked again. Delivery is at-least-once.
+    After a restart the sweep starts a day back, so held results and results refused for lack of access
+    are checked again.
     """
 
+    title = "Task delivery"
+    event_type = _RESULT_EVENT
+
     def __init__(self, ctx: SlackContext):
-        self.ctx = ctx
+        super().__init__(ctx)
         self.company: CompanyBridge = ctx.company
-        self._mark = int(time.time()) - _BACKFILL_SECONDS
-        self._done: Dict[Tuple[str, int], int] = {}
-        self._retry: Dict[Tuple[str, int], Tuple[float, float, int]] = {}
-        self._task: Optional["asyncio.Task[None]"] = None
 
-    async def start(self) -> None:
-        """Start the polling loop as a background task."""
-        # Only spawns: AgentOS startup awaits this, so every read and post happens inside the loop
-        if self._task is None:
-            self._task = asyncio.create_task(self._poll_loop())
-
-    async def stop(self) -> None:
-        """Stop the polling loop."""
-        task, self._task = self._task, None
-        if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    async def _poll_loop(self) -> None:
-        while True:
-            try:
-                await self.sweep()
-                self.ctx.failing.discard("task_delivery")
-            except asyncio.CancelledError:
-                break
-            except NotImplementedError as exc:
-                log_warning(f"Slack Task delivery stopped: {exc}")
-                break
-            except Exception as exc:
-                # Logged once until a sweep succeeds again, not every few seconds
-                if "task_delivery" not in self.ctx.failing:
-                    log_error(f"Slack Task delivery sweep failed: {exc}")
-                self.ctx.failing.add("task_delivery")
-            await asyncio.sleep(_SWEEP_SECONDS)
-
-    async def sweep(self) -> None:
-        """Deliver every Task result updated since the high-water mark."""
+    async def _rows(self, limit: int) -> Optional[List[Dict[str, Any]]]:
         from agno.company.execution import _call
 
-        app = self.company.app
-        if self.company.db is None or app is None:
-            return
-        started = int(time.time())
-        held: Optional[int] = None
-        page = 1
-        while True:
-            # Each read starts from the top, so a row a mid-sweep delete shifts onto an earlier page is not skipped
-            limit = _PAGE_SIZE * 2 ** (page - 1)
-            rows, _ = await _call(
-                self.company.db, "get_tasks", limit=limit, page=1, sort_by="updated_at", sort_order="desc"
-            )
-            below_mark = False
-            for row in rows:
-                updated = int(row.get("updated_at") or row.get("created_at") or 0)
-                if updated < self._mark:
-                    below_mark = True
-                    break
-                if not await self._deliver(app, row, updated):
-                    held = updated if held is None else min(held, updated)
-            if below_mark or len(rows) < limit:
-                break
-            page += 1
-        # Rows seen again are skipped by the in-memory record or the Slack marker
-        self._mark = (started if held is None else min(held, started)) - _MARK_OVERLAP
-        self._done = {key: updated for key, updated in self._done.items() if updated >= self._mark}
+        if self.company.db is None or self.company.app is None:
+            return None
+        rows, _ = await _call(
+            self.company.db, "get_tasks", limit=limit, page=1, sort_by="updated_at", sort_order="desc"
+        )
+        return rows
 
-    async def _deliver(self, app: Any, row: Dict[str, Any], updated: int) -> bool:
-        """Post one Task's latest attempt if it is due. False while it waits for a retry."""
+    def _key(self, row: Dict[str, Any]) -> Optional[Key]:
         attempts = [entry for entry in row.get("transitions") or [] if entry.get("attempt")]
         if not attempts or not _has_outcome(row):
-            return True
-        latest = attempts[-1]
-        key = (row["id"], latest["attempt"])
-        if key in self._done:
-            return True
-        retry = self._retry.get(key)
-        if retry is not None and retry[0] > time.monotonic():
-            return False
-        try:
-            accepted = await self._accept(latest)
-            if accepted is None:
-                self._finish(key, updated)
-                return True
-            channel, thread_ts, user_id, message_ts = accepted
-            client = self.ctx.web()
-            # The run's user must have written the message that started it, in this thread, read from Slack
-            if await self._message_author(client, channel, thread_ts, message_ts) != user_id:
-                log_debug(f"Task {key[0]} was not started by a Slack message from its run's user; not posted")
-                self._finish(key, updated)
-                return True
-            # Never post without a completed check: a failed read is retried, not skipped past
-            if await self._marked(client, channel, thread_ts, key, latest.get("created_at")):
-                self._finish(key, updated)
-                return True
-            # Access is checked again before a delayed post: a revoked person sees nothing more
-            try:
-                # A run user equal to a mapped principal counts as mapped; anyone else started with the default role
-                mapped = self.ctx.users is not None and user_id in self.ctx.users.values()
-                roles = [self.ctx.default_role] if self.ctx.default_role and not mapped else None
-                authority = await self.company.authorize(app, user_id, self.ctx.entity_id, roles)
-                if authority is not None:
-                    await authority.arequire("tasks", "read")
-            except PermissionError as exc:
-                log_debug(f"Task {key[0]} result not posted to Slack: {exc}")
-                self._finish(key, updated)
-                return True
-            await client.chat_postMessage(
-                channel=channel,
-                thread_ts=thread_ts,
-                text=await self._message(row, latest),
-                metadata={"event_type": _RESULT_EVENT, "event_payload": {"task_id": key[0], "attempt": key[1]}},
-                **slack_delivery_kwargs(self.ctx.unfurl_links, self.ctx.unfurl_media, self.ctx.markdown),
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            code = slack_error_code(exc)
-            failures = retry[2] if retry is not None else 0
-            # A rate limit clears by itself, so it backs off without counting toward the retry limit
-            if code != _RATE_LIMITED_ERROR:
-                failures += 1
-            if code in _PERMANENT_SLACK_ERRORS or failures > _RETRY_LIMIT:
-                log_warning(f"Could not post Task {key[0]} attempt {key[1]} to Slack, not retrying: {exc}")
-                self._finish(key, updated)
-                return True
-            delay = min(retry[1] * 2, _RETRY_MAX) if retry is not None else _RETRY_MIN
-            self._retry[key] = (time.monotonic() + delay, delay, failures)
-            log_warning(f"Could not post Task {key[0]} attempt {key[1]} to Slack, retrying in {delay:.0f}s: {exc}")
-            return False
-        self._finish(key, updated)
-        return True
+            return None
+        return row["id"], attempts[-1]["attempt"]
 
-    def _finish(self, key: Tuple[str, int], updated: int) -> None:
-        self._retry.pop(key, None)
-        self._done[key] = updated
+    def _label(self, key: Key) -> str:
+        return f"Task {key[0]} attempt {key[1]}"
+
+    async def _post(self, row: Dict[str, Any], key: Key, updated: int) -> bool:
+        app = self.company.app
+        latest = [entry for entry in row.get("transitions") or [] if entry.get("attempt")][-1]
+        accepted = await self._accept(latest)
+        if accepted is None:
+            return True
+        channel, thread_ts, user_id, message_ts = accepted
+        client = self.ctx.web()
+        # The run's user must have written the message that started it, in this thread, read from Slack
+        if await self._message_author(client, channel, thread_ts, message_ts) != user_id:
+            log_debug(f"Task {key[0]} was not started by a Slack message from its run's user; not posted")
+            return True
+        mark = {"task_id": key[0], "attempt": key[1]}
+        # Never post without a completed check: a failed read is retried, not skipped past
+        if await self._marked(client, channel, thread_ts, mark, latest.get("created_at")):
+            return True
+        # Access is checked again before a delayed post: a revoked person sees nothing more
+        try:
+            # A run user equal to a mapped principal counts as mapped; anyone else started with the default role
+            mapped = self.ctx.users is not None and user_id in self.ctx.users.values()
+            roles = [self.ctx.default_role] if self.ctx.default_role and not mapped else None
+            if self.ctx.authorize_senders and not mapped:
+                # The run's user is asked again as they are now, with the role they hold at this moment
+                roles = await sender_roles(app, self.ctx.default_role, user_id)
+            authority = await self.company.authorize(app, user_id, self.ctx.entity_id, roles)
+            if authority is not None:
+                await authority.arequire("tasks", "read")
+        except PermissionError as exc:
+            log_debug(f"Task {key[0]} result not posted to Slack: {exc}")
+            return True
+        await client.chat_postMessage(
+            channel=channel,
+            thread_ts=thread_ts,
+            text=await self._message(row, latest),
+            metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
+            **slack_delivery_kwargs(self.ctx.unfurl_links, self.ctx.unfurl_media, self.ctx.markdown),
+        )
+        return True
 
     async def _accept(self, attempt: Dict[str, Any]) -> Optional[Tuple[str, str, str, str]]:
         """The thread, principal and starting message of a Task attempt this Slack interface started, or None."""
@@ -245,8 +153,10 @@ class TaskDelivery:
             sender = (message.get("user") or "", message.get("bot_id") or "")
             self.ctx.lookup_cache.set(key, sender)
         user, bot_id = sender
-        # A member users= leaves out is derived as without users= when a default role is set
-        if self.ctx.users is not None and (self.ctx.default_role is None or (user or bot_id) in self.ctx.users):
+        # A member users= leaves out is derived as without users= when a default role is set, or when
+        # each sender runs as their own user
+        unmapped_run = self.ctx.default_role is not None or self.ctx.authorize_senders
+        if self.ctx.users is not None and ((user or bot_id) in self.ctx.users or not unmapped_run):
             return self.ctx.users.get(user or bot_id)
         if self.ctx.resolve_user_identity:
             sender_id = user or bot_id
@@ -260,30 +170,6 @@ class TaskDelivery:
                 raise RuntimeError(f"Could not resolve Slack sender {sender_id}")
             return resolved_id
         return user or bot_id or None
-
-    async def _marked(self, client: Any, channel: str, thread_ts: str, key: Tuple[str, int], since: Any) -> bool:
-        """Whether a message in the thread since the attempt started already carries this attempt's marker."""
-        cursor: Optional[str] = None
-        while True:
-            kwargs: Dict[str, Any] = {"channel": channel, "ts": thread_ts, "include_all_metadata": True}
-            # Only replies after the attempt started can hold its marker
-            if since:
-                kwargs["oldest"] = str(since)
-            if cursor:
-                kwargs["cursor"] = cursor
-            response = await client.conversations_replies(**kwargs)
-            for message in response.get("messages") or []:
-                metadata = message.get("metadata") or {}
-                payload = metadata.get("event_payload") or {}
-                if (
-                    metadata.get("event_type") == _RESULT_EVENT
-                    and payload.get("task_id") == key[0]
-                    and payload.get("attempt") == key[1]
-                ):
-                    return True
-            cursor = (response.get("response_metadata") or {}).get("next_cursor")
-            if not cursor:
-                return False
 
     async def _message(self, row: Dict[str, Any], attempt: Dict[str, Any]) -> str:
         from agno.os.routers.company.runs import _TaskStarter

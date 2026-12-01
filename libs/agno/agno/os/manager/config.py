@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:
+    from agno.compaction import Compaction
     from agno.offload import ResultStore
 
 from agno.registry._reserved import MANAGER_TEAM_ID
@@ -24,7 +25,7 @@ class OSManager:
     Super Agent keeps its own files in ``notes/``, stored in the AgentOS database. ``notes/`` is one
     folder shared by everyone who talks to Super Agent, including when user isolation is on, so
     anyone who can chat with Super Agent can read what it noted in another person's chat. With
-    Company on, the same tools read and write the company wiki, each Product's pages and each
+    Company on, the same tools read and write the company wiki, each Goal's pages and each
     Task's files, which are stored in the Company database.
 
     Args:
@@ -46,12 +47,23 @@ class OSManager:
         instructions: Extra instructions for the manager.
         required_env: Environment variables to check during diagnostics.
         num_history_runs: Number of past runs to include in the manager's context.
+        compaction: Keep a long conversation with the manager inside the context window:
+            its older messages are stored as they were and replaced in context by a
+            summary, and the manager can search what was stored. Off by default. True
+            compacts only when the model rejects a request as too long; a Compaction
+            sets the size to compact at, and then every turn since the last
+            compaction is sent, not only the last num_history_runs. Platform Builder
+            is not compacted. Needs SqliteDb or PostgresDb.
         tool_call_limit: Maximum ordinary tool executions per manager run,
-            including delegations. Defaults to 24; None disables the limit.
+            including delegations. Defaults to 96; None disables the limit. With
+            Company on, each Mini Agent run is under the same limit.
         member_tool_call_limit: Maximum ordinary tool executions per Platform Builder
-            invocation. Defaults to 24; None disables the limit. Each delegation has
+            invocation. Defaults to 96; None disables the limit. Each delegation has
             its own budget, not a shared run-wide budget. Offloaded-result read-back
             tools retain their existing exemption from both limits.
+        report_finished_work: Tell a conversation when a Task or background run it started has
+            finished, without waiting for the person's next message. Each report is a
+            model run. Enabled by default; pass False to disable.
     """
 
     name: str = MANAGER_TEAM_NAME
@@ -65,8 +77,10 @@ class OSManager:
     instructions: Optional[str] = None
     required_env: Tuple[str, ...] = ()
     num_history_runs: int = 5
-    tool_call_limit: Optional[int] = 24
-    member_tool_call_limit: Optional[int] = 24
+    compaction: Optional[Union[bool, "Compaction"]] = None
+    tool_call_limit: Optional[int] = 96
+    member_tool_call_limit: Optional[int] = 96
+    report_finished_work: bool = True
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():

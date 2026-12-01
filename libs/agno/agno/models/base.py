@@ -603,7 +603,7 @@ class Model(ABC):
         _tool_dicts = []
         for tool in tools or []:
             if isinstance(tool, Function):
-                _tool_dicts.append({"type": "function", "function": tool.to_dict()})
+                _tool_dicts.append({"type": "function", "function": self._format_function(tool)})
             else:
                 # If a dict is passed, it is a builtin tool
                 _tool_dicts.append(tool)
@@ -612,6 +612,10 @@ class Model(ABC):
         # caching all require stable request prefixes.
         _tool_dicts.sort(key=self._tool_name)
         return _tool_dicts
+
+    def _format_function(self, function: Function) -> Dict[str, Any]:
+        """The function definition sent in a request."""
+        return function.to_dict()
 
     def _ensure_message_metrics_initialized(self, assistant_message: Message) -> None:
         """
@@ -715,16 +719,22 @@ class Model(ABC):
             assistant_message = Message(role=self.assistant_message_role)
             # Initialize message metrics and start timer before model call
             self._ensure_message_metrics_initialized(assistant_message)
-            self._process_model_response(
-                messages=messages,
-                assistant_message=assistant_message,
-                model_response=model_response,
-                response_format=response_format,
-                tools=_tool_dicts,
-                tool_choice=tool_choice or self._tool_choice,
-                run_response=run_response,
-                compress_tool_results=_compress_tool_results,
-            )
+            try:
+                self._process_model_response(
+                    messages=messages,
+                    assistant_message=assistant_message,
+                    model_response=model_response,
+                    response_format=response_format,
+                    tools=_tool_dicts,
+                    tool_choice=tool_choice or self._tool_choice,
+                    run_response=run_response,
+                    compress_tool_results=_compress_tool_results,
+                )
+            except ModelProviderError as e:
+                # What the tool loop gathered before this call failed. A caller that shrinks the
+                # request and calls again starts a new response, and needs it carried over.
+                e.partial_response = model_response
+                raise
 
             # Accumulate metrics for non-stream responses
             if run_response is not None and model_response.response_usage is not None:
@@ -939,16 +949,22 @@ class Model(ABC):
             assistant_message = Message(role=self.assistant_message_role)
             # Initialize message metrics and start timer before model call
             self._ensure_message_metrics_initialized(assistant_message)
-            await self._aprocess_model_response(
-                messages=messages,
-                assistant_message=assistant_message,
-                model_response=model_response,
-                response_format=response_format,
-                tools=_tool_dicts,
-                tool_choice=tool_choice or self._tool_choice,
-                run_response=run_response,
-                compress_tool_results=_compress_tool_results,
-            )
+            try:
+                await self._aprocess_model_response(
+                    messages=messages,
+                    assistant_message=assistant_message,
+                    model_response=model_response,
+                    response_format=response_format,
+                    tools=_tool_dicts,
+                    tool_choice=tool_choice or self._tool_choice,
+                    run_response=run_response,
+                    compress_tool_results=_compress_tool_results,
+                )
+            except ModelProviderError as e:
+                # What the tool loop gathered before this call failed. A caller that shrinks the
+                # request and calls again starts a new response, and needs it carried over.
+                e.partial_response = model_response
+                raise
 
             # Accumulate metrics for non-stream responses
             if run_response is not None and model_response.response_usage is not None:
@@ -1574,7 +1590,7 @@ class Model(ABC):
                         log_error(f"after_tool_results callback failed: {e}")
 
                 # If we have any tool calls that require confirmation, break the loop
-                if any(fc.function.requires_confirmation for fc in function_calls_to_run):
+                if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
                     break
 
                 # If we have any tool calls that require external execution, break the loop
@@ -1855,7 +1871,7 @@ class Model(ABC):
                         log_error(f"after_tool_results callback failed: {e}")
 
                 # If we have any tool calls that require confirmation, break the loop
-                if any(fc.function.requires_confirmation for fc in function_calls_to_run):
+                if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
                     break
 
                 # If we have any tool calls that require external execution, break the loop
@@ -2415,6 +2431,31 @@ class Model(ABC):
         # Add function call to function call results
         function_call_results.append(function_call_result)
 
+    async def _prepare_confirmation(self, fc: FunctionCall) -> Optional[Message]:
+        """Bind this call to the arguments the person will see and the resumed run will execute."""
+        prepare = fc.function.prepare_confirmation
+        if prepare is None:
+            return None
+        try:
+            result = await prepare(fc.arguments or {}, fc.function._run_context)
+        except RunCancelledException:
+            raise
+        except Exception as exc:
+            log_error(f"Could not prepare confirmation for {fc.function.name}: {exc}")
+            result = "Could not prepare this action for confirmation. Please try again."
+        if isinstance(result, dict):
+            fc.arguments = result
+            return None
+        fc.error = result
+        return Message(
+            role=self.tool_message_role,
+            tool_call_id=fc.call_id,
+            tool_name=fc.function.name,
+            tool_args=fc.arguments,
+            tool_call_error=True,
+            content=result,
+        )
+
     def run_function_calls(
         self,
         function_calls: List[FunctionCall],
@@ -2450,6 +2491,13 @@ class Model(ABC):
 
             # The function requires user confirmation (HITL)
             if fc.function.requires_confirmation:
+                if fc.function.prepare_confirmation is not None:
+                    from agno.agents.base import run_coroutine_sync
+
+                    refusal = run_coroutine_sync(self._prepare_confirmation(fc))
+                    if refusal is not None:
+                        function_call_results.append(refusal)
+                        continue
                 paused_tool_executions.append(
                     ToolExecution(
                         tool_call_id=fc.call_id,
@@ -2667,6 +2715,11 @@ class Model(ABC):
             paused_tool_executions = []
             # The function cannot be executed without user confirmation
             if fc.function.requires_confirmation and not skip_pause_check:
+                if fc.function.prepare_confirmation is not None:
+                    refusal = await self._prepare_confirmation(fc)
+                    if refusal is not None:
+                        function_call_results.append(refusal)
+                        continue
                 paused_tool_executions.append(
                     ToolExecution(
                         tool_call_id=fc.call_id,
