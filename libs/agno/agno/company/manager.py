@@ -674,7 +674,9 @@ class CompanyManager:
         if status != "backlog":
             from agno.db.schemas.tasks import task_transition_fields
 
-            accepting = {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            accepting: Dict[str, Any] = (
+                {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            )
             if accepting:
                 self._accept_task(task, executor_type, executor_id)
             task.update(task_transition_fields(task, status, "Created in " + status, accepted_by, **accepting))
@@ -830,9 +832,10 @@ class CompanyManager:
 
     def _accept_task(self, task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str]) -> None:
         """Check that the executor can accept this Task before it enters Ready."""
-        from agno.company.execution import _executor
+        from agno.company.execution import _check_run_database, _executor
 
-        _executor(self.registry, executor_type, executor_id, accepting=True)
+        component = _executor(self.registry, executor_type, executor_id, accepting=True)
+        _check_run_database(task, executor_type, executor_id, component)
 
     def transition_task(
         self,
@@ -848,6 +851,7 @@ class CompanyManager:
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -874,6 +878,7 @@ class CompanyManager:
             auto_accept=auto_accept,
             expected_status=expected_status,
             expected_job_id=expected_job_id,
+            start_on_request=start_on_request,
         )
 
     def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -1790,7 +1795,9 @@ class AsyncCompanyManager:
         if status != "backlog":
             from agno.db.schemas.tasks import task_transition_fields
 
-            accepting = {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            accepting: Dict[str, Any] = (
+                {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            )
             if accepting:
                 await self._accept_task(task, executor_type, executor_id)
             task.update(task_transition_fields(task, status, "Created in " + status, accepted_by, **accepting))
@@ -1950,9 +1957,10 @@ class AsyncCompanyManager:
         self, task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str]
     ) -> None:
         """Check that the executor can accept this Task before it enters Ready."""
-        from agno.company.execution import _executor
+        from agno.company.execution import _check_run_database, _executor
 
-        _executor(self.registry, executor_type, executor_id, accepting=True)
+        component = _executor(self.registry, executor_type, executor_id, accepting=True)
+        _check_run_database(task, executor_type, executor_id, component)
 
     async def transition_task(
         self,
@@ -1968,6 +1976,7 @@ class AsyncCompanyManager:
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -1994,6 +2003,7 @@ class AsyncCompanyManager:
             auto_accept=auto_accept,
             expected_status=expected_status,
             expected_job_id=expected_job_id,
+            start_on_request=start_on_request,
         )
 
     async def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:

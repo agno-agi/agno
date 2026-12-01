@@ -844,6 +844,13 @@ with no confirmation. It takes a Task in review and a Task whose last run failed
 or was cancelled, and it refuses a Task that is still running. Completing a Task
 stays with `review_company_task` and its confirmation.
 
+A person can also ask Super Agent to give a Task to another executor
+(`reassign_company_task`), cancel it (`cancel_company_task`) or bring a cancelled
+one back (`restore_company_task`). A run that is going is told to stop and ends at
+its next step. An executor that works in a sandbox, and a Task a Routine's policy
+accepted, pause for confirmation in `confirm_reassign_company_task`.
+`stop_background_run` stops a background run the conversation started.
+
 Review confirmations include `reviewed_run_id` from `get_company_task_status`.
 If another attempt runs while a confirmation is pending, that confirmation is
 refused. Read the new result and request a new confirmation before deciding it.
