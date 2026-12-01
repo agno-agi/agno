@@ -392,6 +392,19 @@ class TeamSummaryResponse(BaseModel):
         )
 
 
+def stored_component_fields(entity: Any, is_component: Optional[bool] = None) -> Dict[str, Any]:
+    """The is_component, current_version and stage fields of an agent, team or workflow response."""
+    version = getattr(entity, "_version", None)
+    # Not told: an entity loaded from the db carries its stored version, one defined in code does not.
+    if is_component is None:
+        is_component = version is not None
+    return {
+        "is_component": is_component,
+        "current_version": version if is_component else None,
+        "stage": getattr(entity, "_stage", None) if is_component else None,
+    }
+
+
 class WorkflowSummaryResponse(BaseModel):
     id: Optional[str] = Field(None, description="Unique identifier for the workflow")
     name: Optional[str] = Field(None, description="Name of the workflow")
@@ -431,9 +444,7 @@ class WorkflowSummaryResponse(BaseModel):
             name=workflow.name,
             description=workflow.description,
             db_id=db_id,
-            is_component=is_component,
-            current_version=getattr(workflow, "_version", None),
-            stage=getattr(workflow, "_stage", None),
+            **stored_component_fields(workflow, is_component),
         )
 
 
