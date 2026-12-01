@@ -2637,7 +2637,7 @@ async def test_same_second_timestamp_keeps_status_guard(system, monkeypatch, aut
     accepted = await _call(db, "transition_task", task["id"], "ready", "Accept", **options)
     assert accepted["title"] == "Edited in the same second"
     assert accepted["updated_at"] == observed["updated_at"]
-    with pytest.raises(ValueError, match="Invalid task transition"):
+    with pytest.raises(ValueError, match="already Ready for that executor"):
         await _call(db, "transition_task", task["id"], "ready", "Duplicate", **options)
     assert (
         len([entry for entry in (await _call(db, "get_task", task["id"]))["transitions"] if entry["target"] == "ready"])
