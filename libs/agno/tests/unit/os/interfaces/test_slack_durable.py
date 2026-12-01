@@ -440,6 +440,26 @@ class TestStop:
             await asyncio.gather(turn, return_exceptions=True)
 
     @pytest.mark.asyncio
+    async def test_thread_stop_says_stopped_when_the_turn_ends_before_the_stop_does(self, durable):
+        harness = durable()
+        event_context = harness.event_context()
+        # No worker is running here: the ticket waits
+        turn = asyncio.create_task(run_event(event_context, harness.client, harness.ctx))
+        await harness.wait_for_ticket(event_context.run_id, "queued")
+        await harness.wait_for_stored(event_context)
+        cancel = executor.cancel_component_run
+
+        async def cancel_then_linger(*args: Any, **kwargs: Any) -> None:
+            # Cancelling the ticket ends the turn's events, so the turn finishes while the Stop is still at work
+            await cancel(*args, **kwargs)
+            await asyncio.wait_for(turn, 5)
+
+        with patch.object(executor, "cancel_component_run", cancel_then_linger):
+            await stop_runs(harness.ctx, harness.client, "U123", "C123", "100.1", [])
+        assert (await harness.ticket(event_context.run_id))["status"] == "cancelled"
+        assert STOPPED_TEXT in stream_text(harness.client)
+
+    @pytest.mark.asyncio
     async def test_thread_stop_says_a_waiting_turn_stopped(self, durable):
         thinking = asyncio.Event()
         harness = durable(model=FakeModel(on_call=thinking.wait))

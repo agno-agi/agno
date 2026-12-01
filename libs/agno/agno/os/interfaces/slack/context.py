@@ -167,6 +167,8 @@ class EventContext:
     authority: Any = None
     streaming_message_ts: List[str] = field(default_factory=list)
     stopped: bool = False
+    # What ends the reply of a stopped run; None when Slack draws its own notice on the message that was stopped
+    stop_notice: Optional[str] = None
     # The run is a durable queue ticket: a worker runs it, and this process only follows its events
     queued: bool = False
 
