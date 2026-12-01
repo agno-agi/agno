@@ -17,13 +17,17 @@ SCHEDULE_OWNER_HEADER: str = "X-Schedule-Owner"
 # (see ``is_reserved_principal``) and it may not own a schedule.
 INTERNAL_SCHEDULER_USER_ID: str = "__scheduler__"
 
-# Reserved runtime schedule: public management must not stop Company pickup.
+# The built-in hourly schedule of Company. An administrator pauses and resumes it through the
+# Scheduler API. Nothing else changes it.
 COMPANY_AUTOMATION_SCHEDULE_ID = "agno-company-automation"
 
 
 def _require_mutable_schedule(schedule_id: str) -> None:
     if schedule_id == COMPANY_AUTOMATION_SCHEDULE_ID:
-        raise ValueError("Company automation is a runtime-managed schedule and cannot be modified")
+        raise ValueError(
+            "Company automation is the built-in hourly schedule of Company. It cannot be changed here. "
+            "An administrator can pause and resume it."
+        )
 
 
 # Matches a run endpoint and captures resource type + ID. ``\Z`` rather than ``$`` so a trailing
@@ -101,6 +105,11 @@ REQUESTED_FROM_METADATA_KEY = "agno_requested_from"
 # ended: its kind, id and status. Runtime-owned: a request cannot set it, and a continued run keeps it.
 FINISHED_WORK_REPORT_METADATA_KEY = "agno_finished_work_report"
 
+# The Company Task whose attempt a run is, written when the Task's run is queued. A run is looked up
+# by its session, and a Task that changed executor has left the sessions of its earlier attempts.
+# Runtime-owned: a request cannot name a Task for its run.
+COMPANY_TASK_METADATA_KEY = "agno_company_task"
+
 # Every run-metadata key the runtime owns. Component metadata is merged OVER
 # call-site metadata, so a stored config carrying one of these would overwrite
 # the value the runtime just wrote: a forged version stamp would continue a
@@ -113,6 +122,7 @@ RESERVED_RUN_METADATA_KEYS = frozenset(
         DISPATCH_DEPTH_METADATA_KEY,
         REQUESTED_FROM_METADATA_KEY,
         FINISHED_WORK_REPORT_METADATA_KEY,
+        COMPANY_TASK_METADATA_KEY,
     }
 )
 

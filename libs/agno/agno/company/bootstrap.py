@@ -46,6 +46,10 @@ async def _create_declared_routine(schedule_db: Any, fields: Any, owner: Optiona
     return Schedule.from_dict(await _call(schedule_db, "create_schedule", row.to_dict()))
 
 
+def _declared_goal_id(goal: Goal) -> str:
+    return goal.id or str(uuid5(NAMESPACE_URL, "agno:company:product:" + goal.name))
+
+
 async def arehydrate_goal(
     db: Any,
     goal: Goal,
@@ -63,7 +67,7 @@ async def arehydrate_goal(
     """
     import time
 
-    goal_id = goal.id or str(uuid5(NAMESPACE_URL, "agno:company:product:" + goal.name))
+    goal_id = _declared_goal_id(goal)
     routine_fields = []
     for routine in goal.routines:
         try:

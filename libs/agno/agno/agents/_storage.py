@@ -212,6 +212,10 @@ def to_dict(agent: "BaseExternalAgent") -> Dict[str, Any]:
             if value is not None:
                 config["repository"] = {"url": value.url, "branch": value.branch}
             continue
+        if name == "repositories":
+            if value:
+                config["repositories"] = [{"url": item.url, "branch": item.branch} for item in value]
+            continue
         if name == "output_schema":
             if isinstance(value, dict):
                 config["output_schema"] = _jsonable(agent, name, value)
@@ -279,7 +283,6 @@ def from_dict(
                 # backends the caller's own db is the fallback, in both modes.
                 log_warning(f"{label} has a serialized db config that could not be resolved.")
 
-    sandbox_dropped = False
     if "sandbox" in config:
         reference = config.pop("sandbox")
         if reference is not None:
@@ -295,13 +298,10 @@ def from_dict(
                 )
             else:
                 log_warning(f"Sandbox {sandbox_id!r} not found in registry, loading {label} without it.")
-                sandbox_dropped = True
 
     if "repository" in config:
         repository = config.pop("repository")
-        if repository is not None and sandbox_dropped:
-            log_warning(f"{label} repository needs its sandbox, loading without it.")
-        elif repository is not None:
+        if repository is not None:
             from agno.sandbox.repository import Repository
 
             if not isinstance(repository, dict):
@@ -310,6 +310,15 @@ def from_dict(
                 config["repository"] = Repository(**repository)
             except (TypeError, ValueError) as error:
                 raise ComponentRehydrationError(f"{label} repository is invalid: {error}") from error
+    if "repositories" in config:
+        listed = config.pop("repositories")
+        if listed:
+            from agno.sandbox.repository import Repository
+
+            try:
+                config["repositories"] = [Repository(**item) for item in listed]
+            except (TypeError, ValueError) as error:
+                raise ComponentRehydrationError(f"{label} repositories are invalid: {error}") from error
 
     if isinstance(config.get("output_schema"), str):
         schema_name = config["output_schema"]

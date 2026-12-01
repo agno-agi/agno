@@ -674,7 +674,9 @@ class CompanyManager:
         if status != "backlog":
             from agno.db.schemas.tasks import task_transition_fields
 
-            accepting = {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            accepting: Dict[str, Any] = (
+                {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            )
             if accepting:
                 self._accept_task(task, executor_type, executor_id)
             task.update(task_transition_fields(task, status, "Created in " + status, accepted_by, **accepting))
@@ -830,63 +832,10 @@ class CompanyManager:
 
     def _accept_task(self, task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str]) -> None:
         """Check that the executor can accept this Task before it enters Ready."""
-        from agno.company.execution import _executor
+        from agno.company.execution import _check_run_database, _executor
 
         component = _executor(self.registry, executor_type, executor_id, accepting=True)
-        from agno.company.sandbox import _accept_checkout, _accept_sandbox, _is_sandboxed
-
-        if _is_sandboxed(component):
-            sources = []
-            page = 1
-            # A Task with no Goal has no Sources: an unfiltered read would return every Goal's.
-            while task["goal_id"] is not None:
-                rows, total = self.db.get_sources(goal_id=task["goal_id"], limit=100, page=page)
-                sources.extend(rows)
-                if page * 100 >= total:
-                    break
-                page += 1
-            _accept_sandbox(component, sources)
-        _accept_checkout(component, task)
-
-    def sandbox_goals(self, executor_type: Optional[str], executor_id: Optional[str]) -> Optional[List[Dict[str, Any]]]:
-        """The Goals that have a sandboxed executor's repository as a git Source, or None for an
-        executor with no sandbox.
-
-        Each Goal carries sandbox_refusal: None when the acceptance check takes one of its Sources, so
-        a Task under it can be accepted, and otherwise the reason the check gives. Goals are
-        company-wide, so every Goal is read whoever created it.
-        """
-        from agno.company.execution import _executor
-        from agno.company.sandbox import _accept_sandbox, _is_sandboxed, _repository_sources
-
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
-        if not _is_sandboxed(component):
-            return None
-        if component.repository is None:
-            raise ValueError("Sandboxed executor requires repository=Repository(url, branch)")
-        sources: Dict[str, List[Dict[str, Any]]] = {}
-        page = 1
-        while True:
-            rows, total = self.db.get_sources(limit=100, page=page)
-            for row in rows:
-                sources.setdefault(row["goal_id"], []).append(row)
-            if page * 100 >= total:
-                break
-            page += 1
-        goals = []
-        for goal_id in sorted(sources):
-            if not _repository_sources(component, sources[goal_id]):
-                continue
-            goal = self.db.get_goal(goal_id)
-            if goal is None:
-                continue
-            refusal = None
-            try:
-                _accept_sandbox(component, sources[goal_id])
-            except ValueError as exc:
-                refusal = str(exc)
-            goals.append({**goal, "sandbox_refusal": refusal})
-        return goals
+        _check_run_database(task, executor_type, executor_id, component)
 
     def transition_task(
         self,
@@ -902,6 +851,7 @@ class CompanyManager:
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -928,6 +878,7 @@ class CompanyManager:
             auto_accept=auto_accept,
             expected_status=expected_status,
             expected_job_id=expected_job_id,
+            start_on_request=start_on_request,
         )
 
     def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -1844,7 +1795,9 @@ class AsyncCompanyManager:
         if status != "backlog":
             from agno.db.schemas.tasks import task_transition_fields
 
-            accepting = {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            accepting: Dict[str, Any] = (
+                {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            )
             if accepting:
                 await self._accept_task(task, executor_type, executor_id)
             task.update(task_transition_fields(task, status, "Created in " + status, accepted_by, **accepting))
@@ -2004,65 +1957,10 @@ class AsyncCompanyManager:
         self, task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str]
     ) -> None:
         """Check that the executor can accept this Task before it enters Ready."""
-        from agno.company.execution import _executor
+        from agno.company.execution import _check_run_database, _executor
 
         component = _executor(self.registry, executor_type, executor_id, accepting=True)
-        from agno.company.sandbox import _accept_checkout, _accept_sandbox, _is_sandboxed
-
-        if _is_sandboxed(component):
-            sources = []
-            page = 1
-            # A Task with no Goal has no Sources: an unfiltered read would return every Goal's.
-            while task["goal_id"] is not None:
-                rows, total = await self.db.get_sources(goal_id=task["goal_id"], limit=100, page=page)
-                sources.extend(rows)
-                if page * 100 >= total:
-                    break
-                page += 1
-            _accept_sandbox(component, sources)
-        _accept_checkout(component, task)
-
-    async def sandbox_goals(
-        self, executor_type: Optional[str], executor_id: Optional[str]
-    ) -> Optional[List[Dict[str, Any]]]:
-        """The Goals that have a sandboxed executor's repository as a git Source, or None for an
-        executor with no sandbox.
-
-        Each Goal carries sandbox_refusal: None when the acceptance check takes one of its Sources, so
-        a Task under it can be accepted, and otherwise the reason the check gives. Goals are
-        company-wide, so every Goal is read whoever created it.
-        """
-        from agno.company.execution import _executor
-        from agno.company.sandbox import _accept_sandbox, _is_sandboxed, _repository_sources
-
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
-        if not _is_sandboxed(component):
-            return None
-        if component.repository is None:
-            raise ValueError("Sandboxed executor requires repository=Repository(url, branch)")
-        sources: Dict[str, List[Dict[str, Any]]] = {}
-        page = 1
-        while True:
-            rows, total = await self.db.get_sources(limit=100, page=page)
-            for row in rows:
-                sources.setdefault(row["goal_id"], []).append(row)
-            if page * 100 >= total:
-                break
-            page += 1
-        goals = []
-        for goal_id in sorted(sources):
-            if not _repository_sources(component, sources[goal_id]):
-                continue
-            goal = await self.db.get_goal(goal_id)
-            if goal is None:
-                continue
-            refusal = None
-            try:
-                _accept_sandbox(component, sources[goal_id])
-            except ValueError as exc:
-                refusal = str(exc)
-            goals.append({**goal, "sandbox_refusal": refusal})
-        return goals
+        _check_run_database(task, executor_type, executor_id, component)
 
     async def transition_task(
         self,
@@ -2078,6 +1976,7 @@ class AsyncCompanyManager:
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -2104,6 +2003,7 @@ class AsyncCompanyManager:
             auto_accept=auto_accept,
             expected_status=expected_status,
             expected_job_id=expected_job_id,
+            start_on_request=start_on_request,
         )
 
     async def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:

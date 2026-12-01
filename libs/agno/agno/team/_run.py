@@ -95,7 +95,8 @@ from agno.run.team import (
     TeamRunOutputEvent,
 )
 from agno.session import TeamSession
-from agno.session._utils import continue_history_session, resolve_run_index
+from agno.session._utils import resolve_run_index
+from agno.team import _compaction
 from agno.team._members import member_storage
 from agno.tools.function import Function
 from agno.utils.agent import (
@@ -714,6 +715,17 @@ def _run_tasks_stream(
                 store_events=team.store_events,
             )
 
+        # Events raised while assembling messages (compaction), sent after RunStarted. Assembly
+        # is not a generator, so they are collected there and emitted here.
+        if stream_events:
+            for assembly_event in run_messages.events:
+                yield handle_event(  # type: ignore
+                    assembly_event,
+                    run_response,
+                    events_to_skip=team.events_to_skip,
+                    store_events=team.store_events,
+                )
+
         raise_if_cancelled(run_response.run_id)  # type: ignore
 
         # 5. Reason about the task if reasoning is enabled
@@ -1257,6 +1269,9 @@ def _run(
                 model_response: ModelResponse = call_model_with_fallback(
                     team.model,
                     team.fallback_config,
+                    recover_from_overflow=lambda: _compaction.recompact_after_overflow(
+                        team, session, run_messages, run_response, _tools
+                    ),
                     messages=run_messages.messages,
                     response_format=response_format,
                     tools=_tools,
@@ -1615,6 +1630,17 @@ def _run_stream(
                         events_to_skip=team.events_to_skip,
                         store_events=team.store_events,
                     )
+
+                # Events raised while assembling messages (compaction), sent after RunStarted. Assembly
+                # is not a generator, so they are collected there and emitted here.
+                if stream_events:
+                    for assembly_event in run_messages.events:
+                        yield handle_event(  # type: ignore
+                            assembly_event,
+                            run_response,
+                            events_to_skip=team.events_to_skip,
+                            store_events=team.store_events,
+                        )
 
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
@@ -2644,6 +2670,17 @@ async def _arun_tasks_stream(
                 store_events=team.store_events,
             )
 
+        # Events raised while assembling messages (compaction), sent after RunStarted. Assembly
+        # is not a generator, so they are collected there and emitted here.
+        if stream_events:
+            for assembly_event in run_messages.events:
+                yield handle_event(  # type: ignore
+                    assembly_event,
+                    run_response,
+                    events_to_skip=team.events_to_skip,
+                    store_events=team.store_events,
+                )
+
         await araise_if_cancelled(run_response.run_id)  # type: ignore
 
         # 5. Reason about the task if reasoning is enabled
@@ -3244,6 +3281,9 @@ async def _arun(
                 model_response = await acall_model_with_fallback(
                     team.model,
                     team.fallback_config,
+                    recover_from_overflow=lambda: _compaction.arecompact_after_overflow(
+                        team, team_session, run_messages, run_response, _tools
+                    ),
                     messages=run_messages.messages,
                     tools=_tools,
                     tool_choice=team.tool_choice,
@@ -3812,6 +3852,17 @@ async def _arun_stream(
                         events_to_skip=team.events_to_skip,
                         store_events=team.store_events,
                     )
+
+                # Events raised while assembling messages (compaction), sent after RunStarted. Assembly
+                # is not a generator, so they are collected there and emitted here.
+                if stream_events:
+                    for assembly_event in run_messages.events:
+                        yield handle_event(  # type: ignore
+                            assembly_event,
+                            run_response,
+                            events_to_skip=team.events_to_skip,
+                            store_events=team.store_events,
+                        )
 
                 # 5. Reason about the task if reasoning is enabled
                 async for item in ahandle_reasoning_stream(
@@ -5357,19 +5408,14 @@ def _build_continue_run_messages(
     if add_history_to_context and session is not None and not input_has_history:
         from agno.utils.message import copy_history_message, filter_tool_calls
 
-        skip_role = team.system_message_role if team.system_message_role not in ["user", "assistant", "tool"] else None
-
-        history: List[Message] = continue_history_session(session, run_response).get_messages(
-            last_n_runs=team.num_history_runs,
-            limit=team.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            team_id=team.id if team.parent_team_id is not None else None,
-        )
+        history, stored_record, replay_ids = _compaction.history_for_run(team, session, run_response)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]
             if team.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, team.max_tool_calls_from_history)
+            # Replay the stored fold, as a fresh run does. No new fold is planned here.
+            history_copy = _compaction.replayed_history(team, history_copy, stored_record, replay_ids, input)
             log_debug(f"Adding {len(history_copy)} messages from history")
             run_messages.messages += history_copy
 
@@ -6941,6 +6987,9 @@ async def _ahandle_model_response_for_continue(
     model_response: ModelResponse = await acall_model_with_fallback(
         team.model,
         team.fallback_config,
+        recover_from_overflow=lambda: _compaction.arecompact_after_overflow(
+            team, team_session, run_messages, run_response, tools
+        ),
         messages=run_messages.messages,
         response_format=response_format,
         tools=tools,
@@ -7114,7 +7163,11 @@ def _apply_continue_modifiers_team(
     """
     if fork:
         idx = message_index if message_index is not None else len(run_response.messages or [])
-        return _fork_team_run(run_response, idx)
+        forked = _fork_team_run(run_response, idx)
+        forked.error_cause = None
+        return forked
+    # A run that is continued no longer ended the way its stored cause says.
+    run_response.error_cause = None
     if message_index is not None:
         _truncate_team_run_to_checkpoint(run_response, message_index)
     # A run copied into a forked session is counted in the session it was made in, so only the work continued
@@ -7313,6 +7366,8 @@ def _build_forked_team_session(source_session: TeamSession, new_user_id: Optiona
 
     new_session_data = copy.deepcopy(source_session.session_data) or {}
     new_session_data["forked_from_session_id"] = source_session.session_id
+    # A compaction's usage stays counted in the session it was made in, like the runs this session copied
+    new_session_data.pop("compaction_metrics", None)
 
     return TeamSession(
         session_id=new_session_id,
@@ -8327,6 +8382,9 @@ def _continue_run(
                 model_response: ModelResponse = call_model_with_fallback(
                     team.model,
                     team.fallback_config,
+                    recover_from_overflow=lambda: _compaction.recompact_after_overflow(
+                        team, session, run_messages, run_response, tools
+                    ),
                     messages=run_messages.messages,
                     response_format=response_format,
                     tools=tools,

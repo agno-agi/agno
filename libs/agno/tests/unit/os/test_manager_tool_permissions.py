@@ -83,8 +83,9 @@ CONFIRMED_TOOL = "confirm_company_details"
 # test_company_file_tree.py checks the confirmed page save, and notes/, which asks for no Company permission.
 FILE_TREE_TOOLS = {"save_company_page", "delete_company_file"}
 # Async only. test_company_task_tools.py checks the two run tools with the Task start route's grants,
-# test_company_decision_tools.py checks the three decision tools, and test_company_chat_acceptance.py
-# checks adding work a person asked for.
+# test_company_decision_tools.py checks the three decision tools, test_company_chat_acceptance.py
+# checks adding work a person asked for, and test_company_task_reassign_cancel.py checks giving a Task
+# to another executor, cancelling it and bringing it back.
 TASK_RUN_TOOLS = {
     "add_company_task",
     "move_company_task",
@@ -94,9 +95,17 @@ TASK_RUN_TOOLS = {
     "approve_company_project",
     "accept_company_task",
     "review_company_task",
+    "reassign_company_task",
+    "confirm_reassign_company_task",
+    "cancel_company_task",
+    "restore_company_task",
     "turn_on_routine_auto_accept",
     "turn_off_routine_auto_accept",
 }
+
+
+# Async only. test_super_agent_schedule_control.py checks each with the permissions of the API route it uses.
+SCHEDULE_TOOLS = {"pause_schedule", "resume_schedule", "delete_schedule"}
 
 
 class OneToolModel(Model):
@@ -204,7 +213,7 @@ def company_records(os):
 
 def test_matrix_covers_every_tool_super_agent_holds(platform):
     os, _ = platform
-    assert held_tools(os) == set(MOVED_TOOLS) | {CONFIRMED_TOOL} | TASK_RUN_TOOLS | FILE_TREE_TOOLS
+    assert held_tools(os) == set(MOVED_TOOLS) | {CONFIRMED_TOOL} | TASK_RUN_TOOLS | FILE_TREE_TOOLS | SCHEDULE_TOOLS
     assert [member.id for member in os.manager.members] == [BUILDER_ID]
     # The platform read tools left off Super Agent stay in the toolkit.
     left_off = set(AgentOSTools(db=os.db).functions) - held_tools(os)

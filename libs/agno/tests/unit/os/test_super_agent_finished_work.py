@@ -749,6 +749,7 @@ REFUSED = {
     "run_team",
     "run_workflow",
     "start_background_run",
+    "stop_background_run",
     # Platform checks that reach outside the stored records
     "run_diagnostics",
     # Company writes
@@ -769,11 +770,19 @@ REFUSED = {
     "move_company_task",
     "start_company_task",
     "message_company_task",
+    "reassign_company_task",
+    "confirm_reassign_company_task",
+    "cancel_company_task",
+    "restore_company_task",
     "approve_company_project",
     "accept_company_task",
     "review_company_task",
     "turn_on_routine_auto_accept",
     "turn_off_routine_auto_accept",
+    # Schedules a person stops, restarts or removes
+    "pause_schedule",
+    "resume_schedule",
+    "delete_schedule",
     # File writes
     "write_company_file",
     "save_company_page",
