@@ -11167,7 +11167,6 @@ class PostgresDb(BaseDb):
         job_id: str,
         result: Dict[str, Any],
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
-        checkout: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         from sqlalchemy import JSON, or_
 
@@ -11194,8 +11193,6 @@ class PostgresDb(BaseDb):
             if expected_transitions is not None and existing["transitions"] != expected_transitions:
                 return None
             fields: Dict[str, Any] = task_run_end_fields(existing, result)
-            if checkout is not None:
-                fields["metadata"] = {**(existing.get("metadata") or {}), "checkout": checkout}
             stmt = (
                 table.update()
                 .where(
@@ -11247,6 +11244,7 @@ class PostgresDb(BaseDb):
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
@@ -11307,7 +11305,9 @@ class PostgresDb(BaseDb):
                 return None
             if expected_job_id is not None and existing["job_id"] != expected_job_id:
                 return None
-            fields = task_transition_fields(existing, target, reason, accepted_by, executor_type, executor_id)
+            fields = task_transition_fields(
+                existing, target, reason, accepted_by, executor_type, executor_id, start_on_request=start_on_request
+            )
             if auto_accept is not None:
                 fields["transitions"][-1]["auto_accept"] = auto_accept
             require_project(

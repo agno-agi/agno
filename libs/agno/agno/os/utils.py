@@ -1650,6 +1650,11 @@ def find_factory_by_id(
     return None
 
 
+def is_served_from_code(component_id: str, components: Optional[Sequence[Any]]) -> bool:
+    """Whether the id names an agent, team or workflow this OS was given, not one it loads from the db."""
+    return any(getattr(component, "id", None) == component_id for component in components or [])
+
+
 def factory_row_handle(factory: Union[AgentFactory, TeamFactory, WorkflowFactory]) -> Union[Agent, Team, Workflow]:
     """A component bound to the factory's id and db, for reading and writing its
     run rows without invoking the factory (no request context, no input)."""

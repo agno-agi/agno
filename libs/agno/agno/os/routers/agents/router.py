@@ -80,6 +80,7 @@ from agno.os.schema import (
     NotFoundResponse,
     UnauthenticatedResponse,
     ValidationErrorResponse,
+    stored_component_fields,
 )
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import (
@@ -94,6 +95,7 @@ from agno.os.utils import (
     get_agent_by_id,
     get_request_kwargs,
     is_form_field_omitted,
+    is_served_from_code,
     refuse_temporary_run_for_harness_agent,
     temporary_run_or_400,
     parse_files_metadata,
@@ -627,8 +629,8 @@ async def _resume_stream_generator(
         yield frame
 
 
-def _external_agent_response(agent: Any, is_component: bool = False) -> AgentResponse:
-    """The listing entry for an external framework adapter, code-registered or stored."""
+def _external_agent_response(agent: Any, is_component: Optional[bool] = None) -> AgentResponse:
+    """The list and detail response for an external framework adapter, code-registered or stored."""
     agent_db = getattr(agent, "db", None)
     session_table = agent_db.session_table_name if agent_db and hasattr(agent_db, "session_table_name") else None
     sessions = {"session_table": session_table} if session_table else None
@@ -641,9 +643,7 @@ def _external_agent_response(agent: Any, is_component: bool = False) -> AgentRes
         sessions=sessions,
         metadata=summary.metadata or {"sdk": "external"},
         sandboxed=summary.sandboxed,
-        is_component=is_component,
-        current_version=getattr(agent, "_version", None) if is_component else None,
-        stage=getattr(agent, "_stage", None) if is_component else None,
+        **stored_component_fields(agent, is_component),
     )
 
 
@@ -2199,7 +2199,7 @@ def get_agent_router(
                     agents.append(await agent.get_agent_config())
                 else:
                     # External framework adapter: build a minimal response
-                    agents.append(_external_agent_response(agent))
+                    agents.append(_external_agent_response(agent, is_component=False))
 
         if os.db and isinstance(os.db, BaseDb):
             from agno.agent.agent import get_agents
@@ -2293,19 +2293,15 @@ def get_agent_router(
         if agent is None:
             raise HTTPException(status_code=404, detail="Agent not found")
 
+        # As in the listing: one this OS was given is not a component, even when it was loaded from the db.
+        is_component = not is_served_from_code(agent_id, os.agents)
         if isinstance(agent, RemoteAgent):
             return await agent.get_agent_config()
         elif isinstance(agent, Agent):
-            return await AgentResponse.from_agent(agent=agent)
+            return await AgentResponse.from_agent(agent=agent, is_component=is_component)
         else:
             # External framework agent -- return minimal response
-            return AgentResponse(
-                id=agent.id,
-                name=agent.name,
-                description=getattr(agent, "description", None),
-                metadata=AgentSummaryResponse.from_agent(agent).metadata or {"sdk": "external"},
-                sandboxed=AgentSummaryResponse.from_agent(agent).sandboxed,
-            )
+            return _external_agent_response(agent, is_component=is_component)
 
     @router.get(
         "/agents/{agent_id}/runs/{run_id}",

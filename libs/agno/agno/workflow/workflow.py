@@ -789,7 +789,8 @@ class Workflow:
         self.add_dependencies_to_context = add_dependencies_to_context
         self.add_session_state_to_context = add_session_state_to_context
 
-        # Component metadata (set by get_workflows during DB loading)
+        # Component metadata: the stored version and stage, set when loaded from the db.
+        # None on a workflow defined in code.
         self._version: Optional[int] = None
         self._stage: Optional[str] = None
 
@@ -12174,6 +12175,8 @@ def get_workflow_by_id(
 
         # Ensure workflow.id is set to the component_id
         workflow.id = id
+        workflow._version = resolved_version
+        workflow._stage = row.get("stage")
         # Only fall back to the caller-provided db if the config didn't
         # reconstruct one, matching Workflow.load.
         if workflow.db is None:
