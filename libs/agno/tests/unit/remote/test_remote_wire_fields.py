@@ -17,6 +17,7 @@ from agno.run.agent import RunOutput
 from agno.run.base import RunContext
 from agno.run.team import TeamRunOutput
 from agno.team.remote import RemoteTeam
+from agno.workflow.remote import RemoteWorkflow
 
 
 class Answer(BaseModel):
@@ -207,3 +208,17 @@ async def test_temporary_run_over_a2a_is_refused(kwargs):
 
     with pytest.raises(ValueError, match="not supported over A2A"):
         await remote.arun("hi", stream=False, **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("continuation", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_temporary_workflow_run_or_continuation_over_a2a_is_refused(continuation, stream):
+    remote = RemoteWorkflow(base_url="http://remote:7777", workflow_id="w1")
+    remote.a2a_client = object()  # type: ignore[assignment]
+
+    with pytest.raises(ValueError, match="not supported over A2A"):
+        if continuation:
+            await remote.acontinue_run(run_id="r1", session_id="s1", stream=stream, store_run=False)
+        else:
+            await remote.arun("hi", stream=stream, store_run=False)

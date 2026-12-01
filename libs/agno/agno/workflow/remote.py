@@ -387,6 +387,7 @@ class RemoteWorkflow(BaseRemote):
 
         # A2A protocol path
         if self.a2a_client:
+            check_temporary_run_over_a2a(kwargs)
             from agno.client.a2a.utils import (
                 map_stream_events_to_workflow_run_events,
                 map_task_result_to_workflow_run_output,
