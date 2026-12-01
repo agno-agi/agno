@@ -2145,7 +2145,7 @@ def test_read_only_registers_no_tool_that_writes(mock_github):
 
     reading = [name for name, access in GithubTools.tool_access.items() if access == "read"]
     writing = set(GithubTools.tool_access) - set(reading)
-    assert list(github_tools.functions) == reading
+    assert set(github_tools.functions) <= set(reading)
     assert not writing & set(github_tools.functions)
     assert not writing & set(github_tools.async_functions)
     assert not writing & {github_tools._get_tool_name(tool) for tool in github_tools.tools}
@@ -2153,19 +2153,68 @@ def test_read_only_registers_no_tool_that_writes(mock_github):
         assert name in writing
 
 
+def test_read_only_registers_the_core_reading_tools(mock_github):
+    github_tools = GithubTools(read_only=True)
+
+    # A repository, its pull requests with their changes, checks and comments, its issues, a file, a
+    # directory and code search. Each tool definition is sent to the model on every request, so the
+    # reading tools that repeat these are left to include_tools.
+    assert list(github_tools.functions) == [
+        "get_repository",
+        "get_pull_request",
+        "get_pull_request_changes",
+        "get_pull_request_checks",
+        "get_pull_requests",
+        "get_pull_request_comments",
+        "list_issues",
+        "get_issue",
+        "get_file_content",
+        "get_directory_content",
+        "search_code",
+    ]
+    assert sorted(github_tools.functions) == sorted(GithubTools.read_only_tools)
+    assert all(GithubTools.tool_access[name] == "read" for name in GithubTools.read_only_tools)
+    # Every tool the read-only instructions name is in the set.
+    for name in ("get_pull_request", "get_pull_request_changes", "get_pull_request_checks", "get_file_content"):
+        assert name in github_tools.functions and name in github_tools.instructions
+    assert "search_code" in github_tools.instructions
+
+
+def test_read_only_include_tools_picks_from_every_reading_tool(mock_github):
+    # A reading tool outside the core set is still there for the asking.
+    one = GithubTools(read_only=True, include_tools=["list_branches", "search_issues_and_prs"])
+    assert list(one.functions) == ["list_branches", "search_issues_and_prs"]
+
+    # The core set and one more.
+    more = GithubTools(read_only=True, include_tools=[*GithubTools.read_only_tools, "list_branches"])
+    assert sorted(more.functions) == sorted([*GithubTools.read_only_tools, "list_branches"])
+
+    # Every reading tool, as read_only registered before the core set.
+    reading = [name for name, access in GithubTools.tool_access.items() if access == "read"]
+    assert list(GithubTools(read_only=True, include_tools=reading).functions) == reading
+    assert len(reading) == 22
+
+
 def test_read_only_narrows_with_include_and_exclude_and_refuses_a_tool_that_writes(mock_github):
     included = GithubTools(read_only=True, include_tools=["get_pull_request", "search_code"])
     assert list(included.functions) == ["get_pull_request", "search_code"]
 
+    # list_repositories is a reading tool outside the core set: naming it changes nothing.
     excluded = GithubTools(read_only=True, exclude_tools=["search_code", "list_repositories"])
     assert "search_code" not in excluded.functions and "get_pull_request" in excluded.functions
     assert all(GithubTools.tool_access[name] == "read" for name in excluded.functions)
+    assert len(excluded.functions) == len(GithubTools.read_only_tools) - 1
 
     # A list that excluded writing tools before read_only was added still works: they are already out.
-    kept_list = GithubTools(read_only=True, exclude_tools=["delete_repository", "create_issue", "list_branches"])
-    assert "list_branches" not in kept_list.functions and "get_pull_request" in kept_list.functions
-    assert len(kept_list.functions) == 21
-    assert len(GithubTools(read_only=True, exclude_tools=["delete_file"]).functions) == 22
+    kept_list = GithubTools(read_only=True, exclude_tools=["delete_repository", "create_issue", "get_issue"])
+    assert "get_issue" not in kept_list.functions and "get_pull_request" in kept_list.functions
+    assert len(kept_list.functions) == len(GithubTools.read_only_tools) - 1
+    assert len(GithubTools(read_only=True, exclude_tools=["delete_file"]).functions) == len(GithubTools.read_only_tools)
+    # With include_tools, exclude_tools takes out of the tools that were picked from.
+    both = GithubTools(
+        read_only=True, include_tools=["list_branches", "get_issue"], exclude_tools=["delete_file", "search_code"]
+    )
+    assert list(both.functions) == ["list_branches", "get_issue"]
     # A name that is no tool at all is still refused.
     with pytest.raises(ValueError, match="Excluded tool\\(s\\) not present in the toolkit: no_such_tool"):
         GithubTools(read_only=True, exclude_tools=["create_issue", "no_such_tool"])
