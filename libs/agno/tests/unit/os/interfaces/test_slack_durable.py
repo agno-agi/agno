@@ -454,8 +454,10 @@ class TestStop:
         await harness.wait_for_ticket(waiting.run_id, "queued")
         try:
             await stop_runs(harness.ctx, harness.client, "U123", "C123", "100.1", [])
-            assert (await harness.ticket(waiting.run_id))["status"] == "cancelled"
             assert STOPPED_TEXT in stream_text(waiting_client)
+            thinking.set()
+            # Cancelled while it waited, or at its first step if a worker claimed it as the first turn stopped
+            await harness.wait_for_ticket(waiting.run_id, "cancelled")
         finally:
             thinking.set()
             for turn in (first_turn, waiting_turn):
