@@ -82,7 +82,13 @@ from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
 from agno.run.status_persist import apersist_run_transition
 from agno.session import AgentSession
-from agno.session._utils import is_transient, paused_run_session_state, resolve_run_index
+from agno.session._utils import (
+    install_session_state,
+    is_transient,
+    paused_run_session_state,
+    resolve_run_index,
+    resumes_paused_snapshot,
+)
 from agno.tools.function import Function
 from agno.utils.agent import (
     abuild_full_run_storage_copy,
@@ -3446,9 +3452,11 @@ def continue_run_dispatch(
         user_id = _resolve_continue_owner(run_response, run_id=run_id, session=agent_session)
 
     # Initialize session state. Get it from DB if relevant.
-    session_state = load_session_state(
-        agent, session=agent_session, session_state=paused_run_session_state(run_response, effective_store_run)
-    )
+    # A temporary continuation resumes the snapshot its paused run carried, deletions included.
+    carried_state = paused_run_session_state(run_response, effective_store_run)
+    if carried_state is not None:
+        install_session_state(agent_session, carried_state)
+    session_state = load_session_state(agent, session=agent_session, session_state={})
 
     # A resumed run keeps its runtime-owned metadata: the dispatch lineage,
     # hop count and version stamp live on the paused run row, and rebuilding
@@ -4360,7 +4368,8 @@ def acontinue_run_dispatch(  # type: ignore
     effective_store_run = (
         store_run if store_run is not None else (getattr(run_context, "store_run", True) if run_context else True)
     )
-    _session_state: Dict[str, Any] = paused_run_session_state(run_response, effective_store_run)
+    _carried_state = paused_run_session_state(run_response, effective_store_run)
+    _session_state: Dict[str, Any] = {} if _carried_state is None else _carried_state
     _pre_session: Optional[AgentSession] = None
     _session_metadata: Optional[Dict[str, Any]] = None
     if not has_async_db(agent):
@@ -4375,6 +4384,8 @@ def acontinue_run_dispatch(  # type: ignore
         # so the session layer keeps the session's own values (agent < session < call-site).
         _session_metadata = deepcopy(_pre_session.metadata)
         update_metadata(agent, session=_pre_session)
+        if _carried_state is not None:
+            install_session_state(_pre_session, _carried_state)
         _session_state = load_session_state(agent, session=_pre_session, session_state=_session_state)
 
     # Fall back to the owner the run paused with, so the resume retrieves under the same scope.
@@ -4865,6 +4876,8 @@ async def _acontinue_run(
                 update_metadata(agent, session=agent_session)
 
                 # Initialize session state. Get it from DB if relevant.
+                if resumes_paused_snapshot(run_context, run_response):
+                    install_session_state(agent_session, run_context.session_state or {})
                 run_context.session_state = load_session_state(
                     agent,
                     session=agent_session,
@@ -5391,6 +5404,8 @@ async def _acontinue_run_stream(
                 update_metadata(agent, session=agent_session)
 
                 # Initialize session state. Get it from DB if relevant.
+                if resumes_paused_snapshot(run_context, run_response):
+                    install_session_state(agent_session, run_context.session_state or {})
                 run_context.session_state = load_session_state(
                     agent,
                     session=agent_session,

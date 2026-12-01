@@ -82,11 +82,26 @@ def continue_history_session(
     return history_session
 
 
-def paused_run_session_state(run_response: Any, store_run: bool) -> Dict[str, Any]:
-    """The session state a continuation starts from.
+def paused_run_session_state(run_response: Any, store_run: bool) -> Optional[Dict[str, Any]]:
+    """The session-state snapshot a temporary continuation resumes from, or None to load the stored state.
 
-    A stored pause left its state on the session row, so the continuation starts empty and loads it.
-    A temporary pause stored nothing: the state the paused run carried is the latest, so it is restored.
+    A stored pause left its state on the session row, so the continuation loads it. A temporary pause
+    stored nothing: the state the paused run carried is the whole latest state, deletions included, so
+    it is installed as is rather than merged over the stale stored one.
     """
-    carried = getattr(run_response, "session_state", None) if not store_run else None
-    return deepcopy(carried) if carried else {}
+    if store_run:
+        return None
+    carried = getattr(run_response, "session_state", None)
+    return None if carried is None else deepcopy(carried)
+
+
+def resumes_paused_snapshot(run_context: Any, run_response: Any) -> bool:
+    """Whether a continuation's run context holds a temporary pause's snapshot, to install whole, not merge."""
+    return getattr(run_context, "store_run", True) is False and getattr(run_response, "session_state", None) is not None
+
+
+def install_session_state(session: Any, session_state: Dict[str, Any]) -> None:
+    """Make ``session_state`` the session's whole stored state, so the state load merges nothing stale under it."""
+    if session.session_data is None:
+        session.session_data = {}
+    session.session_data["session_state"] = session_state

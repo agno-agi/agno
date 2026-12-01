@@ -164,6 +164,13 @@ def set_flag(run_context: RunContext) -> str:
     return "flag set"
 
 
+@tool()
+def delete_flag(run_context: RunContext) -> str:
+    """Forget the flag in the session state."""
+    run_context.session_state.pop("flag", None)
+    return "flag deleted"
+
+
 @tool(requires_confirmation=True)
 def read_flag(run_context: RunContext) -> str:
     """Read the flag back once the caller has confirmed the call."""
@@ -171,17 +178,17 @@ def read_flag(run_context: RunContext) -> str:
 
 
 class TwoToolModel(ToolCallingModel):
-    """A model that calls set_flag and read_flag together, then answers once both have results."""
+    """A model that calls a state tool and read_flag together, then answers once both have results."""
 
-    def __init__(self):
-        super().__init__("set_flag")
+    def __init__(self, first_tool: str = "set_flag"):
+        super().__init__(first_tool)
 
     def _resp(self, **kwargs) -> ModelResponse:
         self._calls += 1
         messages = list(kwargs.get("messages") or [])
         if not any(getattr(m, "role", None) == "tool" for m in messages):
             calls = [
-                {"id": "call-set", "type": "function", "function": {"name": "set_flag", "arguments": "{}"}},
+                {"id": "call-first", "type": "function", "function": {"name": self._called_tool, "arguments": "{}"}},
                 {"id": "call-read", "type": "function", "function": {"name": "read_flag", "arguments": "{}"}},
             ]
             return ModelResponse(role="assistant", tool_calls=calls, response_usage=MessageMetrics())
@@ -498,6 +505,38 @@ class TestAgent:
         assert done.status == RunStatus.completed
         assert _approval_run_statuses(db) == [RunStatus.paused.value]
 
+    def test_temporary_continuation_keeps_a_key_the_paused_run_deleted_out(self, db: SqliteDb):
+        Agent(id="a", name="A", model=RecordingModel(), db=db, session_state={"flag": "old"}).run(
+            "seed", session_id="s1"
+        )
+        agent = Agent(id="a", name="A", model=TwoToolModel("delete_flag"), tools=[delete_flag, read_flag], db=db)
+        paused = agent.run("hi", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = agent.continue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert _tool_result(done, "read_flag") == "lost"
+        stored = db.get_session(session_id="s1", session_type=SessionType.AGENT)
+        assert stored.session_data["session_state"] == {"flag": "old"}
+
+    @pytest.mark.asyncio
+    async def test_temporary_continuation_keeps_a_key_the_paused_run_deleted_out_async(self, db: SqliteDb):
+        seed = Agent(id="a", name="A", model=RecordingModel(), db=db, session_state={"flag": "old"})
+        await seed.arun("seed", session_id="s1")
+        agent = Agent(id="a", name="A", model=TwoToolModel("delete_flag"), tools=[delete_flag, read_flag], db=db)
+        paused = await agent.arun("hi", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = await agent.acontinue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert _tool_result(done, "read_flag") == "lost"
+        stored = db.get_session(session_id="s1", session_type=SessionType.AGENT)
+        assert stored.session_data["session_state"] == {"flag": "old"}
+
 
 class TestTeam:
     def test_temporary_run_writes_neither_team_nor_member_rows(self, db: SqliteDb):
@@ -773,6 +812,45 @@ class TestTeam:
 
         assert done.status == RunStatus.completed
         assert _approval_run_statuses(db) == [RunStatus.paused.value]
+
+    def _deleting_team(self, db: SqliteDb, seeded: bool) -> Team:
+        member = Agent(id="m", name="M", model=RecordingModel())
+        if seeded:
+            return Team(
+                id="t", name="T", members=[member], model=RecordingModel(), db=db, session_state={"flag": "old"}
+            )
+        return Team(
+            id="t", name="T", members=[member], model=TwoToolModel("delete_flag"), tools=[delete_flag, read_flag], db=db
+        )
+
+    def test_temporary_continuation_keeps_a_key_the_paused_run_deleted_out(self, db: SqliteDb):
+        self._deleting_team(db, seeded=True).run("seed", session_id="s1")
+        team = self._deleting_team(db, seeded=False)
+        paused = team.run("hi", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = team.continue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert _tool_result(done, "read_flag") == "lost"
+        stored = db.get_session(session_id="s1", session_type=SessionType.TEAM)
+        assert stored.session_data["session_state"] == {"flag": "old"}
+
+    @pytest.mark.asyncio
+    async def test_temporary_continuation_keeps_a_key_the_paused_run_deleted_out_async(self, db: SqliteDb):
+        await self._deleting_team(db, seeded=True).arun("seed", session_id="s1")
+        team = self._deleting_team(db, seeded=False)
+        paused = await team.arun("hi", session_id="s1", store_run=False)
+        assert paused.is_paused
+        for requirement in paused.requirements or []:
+            requirement.confirm()
+
+        done = await team.acontinue_run(run_response=paused, requirements=paused.requirements, store_run=False)
+
+        assert _tool_result(done, "read_flag") == "lost"
+        stored = db.get_session(session_id="s1", session_type=SessionType.TEAM)
+        assert stored.session_data["session_state"] == {"flag": "old"}
 
 
 class TestWorkflow:

@@ -95,7 +95,14 @@ from agno.run.team import (
     TeamRunOutputEvent,
 )
 from agno.session import TeamSession
-from agno.session._utils import continue_history_session, is_transient, paused_run_session_state, resolve_run_index
+from agno.session._utils import (
+    continue_history_session,
+    install_session_state,
+    is_transient,
+    paused_run_session_state,
+    resolve_run_index,
+    resumes_paused_snapshot,
+)
 from agno.team import _compaction
 from agno.team._members import member_storage
 from agno.tools.function import Function
@@ -193,6 +200,7 @@ async def _asetup_session(
     session_id: str,
     user_id: Optional[str],
     run_id: Optional[str],
+    replace_session_state: bool = False,
 ) -> TeamSession:
     """Read/create session, load state from DB, and resolve callable dependencies.
 
@@ -229,6 +237,9 @@ async def _asetup_session(
         run_id=run_id,
     )
     if run_context.session_state is not None:
+        # A temporary continuation resumes its paused run's snapshot, deletions included.
+        if replace_session_state:
+            install_session_state(team_session, run_context.session_state)
         run_context.session_state = _load_session_state(
             team, session=team_session, session_state=run_context.session_state
         )
@@ -7681,9 +7692,11 @@ def continue_run_dispatch(
         user_id = _resolve_continue_owner_team(run_response, run_id=run_id_resolved, session=team_session)
 
     # Load session state
-    session_state = _load_session_state(
-        team, session=team_session, session_state=paused_run_session_state(run_response, effective_store_run)
-    )
+    # A temporary continuation resumes the snapshot its paused run carried, deletions included.
+    carried_state = paused_run_session_state(run_response, effective_store_run)
+    if carried_state is not None:
+        install_session_state(team_session, carried_state)
+    session_state = _load_session_state(team, session=team_session, session_state={})
 
     # A resumed run keeps its runtime-owned metadata: the dispatch lineage,
     # hop count and version stamp live on the paused run row, and rebuilding
@@ -9473,7 +9486,7 @@ def acontinue_run_dispatch(  # type: ignore
         run_id=run_id_resolved,
         session_id=session_id_resolved,
         user_id=user_id,
-        session_state=paused_run_session_state(run_response, effective_store_run),
+        session_state=paused_run_session_state(run_response, effective_store_run) or {},
         dependencies=opts.dependencies,
         knowledge_filters=opts.knowledge_filters,
         metadata=opts.metadata,
@@ -9632,6 +9645,7 @@ async def _acontinue_run(
                     session_id=session_id,
                     user_id=user_id,
                     run_id=run_id,
+                    replace_session_state=resumes_paused_snapshot(run_context, run_response),
                 )
 
                 # Fall back to the owner the run paused with, so the resume retrieves under
@@ -10119,6 +10133,7 @@ async def _acontinue_run_stream(
                     session_id=session_id,
                     user_id=user_id,
                     run_id=run_id,
+                    replace_session_state=resumes_paused_snapshot(run_context, run_response),
                 )
 
                 # Fall back to the owner the run paused with, so the resume retrieves under
