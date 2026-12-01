@@ -5,8 +5,8 @@ told here, in the unstored message sent right before the person's input, so the 
 and the instructions and tool definitions the provider caches stay the same on every turn.
 
 The counts are the ones the Company pages show: proposed Tasks, Tasks in review and failed work, read
-company-wide as the Task list reads them, plus proposed Projects. The first few of each are named so
-the person can be told what they are without a lookup.
+company-wide as the Task list reads them, plus proposed Projects. The first few of each are named by
+title so the person can be told what they are without a lookup.
 """
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -37,12 +37,27 @@ def _part(listing: _Listing, one: str, many: str, title: str = "title") -> str:
     words = f"{total} {one if total == 1 else many}"
     if not total or not rows:
         return words
-    named = "; ".join(f'"{_one_line(row.get(title))}", id {row.get("id")}' for row in rows[:_NAMED])
-    more = f"; and {total - _NAMED} more" if total > _NAMED else ""
+    # Named by title alone: an ID in the line was read back to the person, and accepting or approving
+    # a record takes its version too, which only a lookup gives.
+    named = ", ".join(f'"{_one_line(row.get(title))}"' for row in rows[:_NAMED])
+    more = f" and {total - _NAMED} more" if total > _NAMED else ""
     return f"{words} ({named}{more})"
 
 
-def _note(proposals: _Listing, reviews: _Listing, failed: int, projects: Optional[_Listing]) -> str:
+def _failed_part(failed: int, tasks: _Listing) -> str:
+    """The failed count is Tasks whose run failed, Routines whose last run failed and Company automation
+    that keeps failing on a Task. The Tasks are named; the Task list has no filter that finds them."""
+    rows, total = tasks
+    if not failed or not rows:
+        return f"{failed} failed"
+    named = ", ".join(f'Task "{_one_line(row.get("title"))}"' for row in rows[:_NAMED])
+    more = f" and {failed - min(total, _NAMED)} more" if failed > min(total, _NAMED) else ""
+    return f"{failed} failed ({named}{more})"
+
+
+def _note(
+    proposals: _Listing, reviews: _Listing, failed: int, projects: Optional[_Listing], failed_tasks: _Listing
+) -> str:
     """projects is None when the caller may not read Projects: they are then left out, not counted as none."""
     if not (proposals[1] or reviews[1] or failed or (projects is not None and projects[1])):
         return f"{_HEADER} {_FROM}: nothing."
@@ -50,7 +65,7 @@ def _note(proposals: _Listing, reviews: _Listing, failed: int, projects: Optiona
     if projects is not None:
         parts.append(_part(projects, "proposed Project", "proposed Projects", title="name"))
     parts.append(_part(reviews, "Task in review", "Tasks in review"))
-    parts.append(f"{failed} failed")
+    parts.append(_failed_part(failed, failed_tasks))
     return f"{_HEADER} {_FROM}: {', '.join(parts)}."
 
 
@@ -96,6 +111,9 @@ class Waiting:
             reviews: _Listing = ([], counts["in_review"])
             if counts["in_review"]:
                 reviews = manager.list_tasks(status="in_review", limit=_NAMED)
+            failed_tasks: _Listing = ([], 0)
+            if counts["failed"]:
+                failed_tasks = manager.list_tasks(failed=True, limit=_NAMED)
             projects: Optional[_Listing] = None
             try:
                 if authority is not None:
@@ -103,7 +121,7 @@ class Waiting:
                 projects = manager.list_projects(status="proposed", limit=_NAMED)
             except PermissionError:
                 pass
-            return _note(proposals, reviews, counts["failed"], projects)
+            return _note(proposals, reviews, counts["failed"], projects, failed_tasks)
         except (PermissionError, NotImplementedError, MigrationRequiredError):
             return None
         except Exception as exc:
@@ -126,6 +144,9 @@ class Waiting:
             reviews: _Listing = ([], counts["in_review"])
             if counts["in_review"]:
                 reviews = await manager.list_tasks(status="in_review", limit=_NAMED)
+            failed_tasks: _Listing = ([], 0)
+            if counts["failed"]:
+                failed_tasks = await manager.list_tasks(failed=True, limit=_NAMED)
             projects: Optional[_Listing] = None
             try:
                 if authority is not None:
@@ -133,7 +154,7 @@ class Waiting:
                 projects = await manager.list_projects(status="proposed", limit=_NAMED)
             except PermissionError:
                 pass
-            return _note(proposals, reviews, counts["failed"], projects)
+            return _note(proposals, reviews, counts["failed"], projects, failed_tasks)
         except (PermissionError, NotImplementedError, MigrationRequiredError):
             return None
         except Exception as exc:
