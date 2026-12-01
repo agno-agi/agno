@@ -100,7 +100,7 @@ from agno.os.utils import (
 )
 from agno.registry import Registry
 from agno.run.agent import RunOutput
-from agno.run.background import turn_from_run_route
+from agno.run.background import RUN_ROUTE_PAYLOAD_KEY, turn_from_run_route
 from agno.run.base import RunStatus
 from agno.run.team import RunErrorEvent as TeamRunErrorEvent
 from agno.run.team import TeamRunOutput
@@ -803,6 +803,7 @@ def get_team_router(
                     "input": message,
                     "kwargs": kwargs,
                     "stream": True,
+                    RUN_ROUTE_PAYLOAD_KEY: True,
                 }
                 stream_queueable = (
                     queue_worker is not None
@@ -915,6 +916,7 @@ def get_team_router(
             queued_payload = {
                 "input": message,
                 "kwargs": kwargs,
+                RUN_ROUTE_PAYLOAD_KEY: True,
             }
             if (
                 queue_worker is not None
@@ -1402,6 +1404,8 @@ def get_team_router(
             if "metadata" in kwargs:
                 log_warning("Metadata parameter passed in both request state and kwargs, using request state")
             kwargs["metadata"] = metadata
+        # A continued turn is a turn of the run route as well
+        turn_from_run_route.set(True)
 
         # Parse the JSON string manually
         try:
@@ -1553,6 +1557,7 @@ def get_team_router(
                 "input": input,
                 "continue_from": continue_from_value,
                 "kwargs": kwargs,
+                RUN_ROUTE_PAYLOAD_KEY: True,
             }
             team_is_queueable = component_is_queueable(team, team_id, os.teams, os.db)
             if (
