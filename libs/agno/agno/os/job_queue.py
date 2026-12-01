@@ -3594,6 +3594,7 @@ async def aaccept_queued_run(
     payload: Dict[str, Any],
     max_attempts: Optional[int] = None,
     idempotency_key: Optional[str] = None,
+    media: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Accept a run on the durable queue: its ticket, then its PENDING run row, then the worker's wake.
 
@@ -3601,8 +3602,8 @@ async def aaccept_queued_run(
     accepted ticket gets a run row and a wake: a full queue or a duplicate key leaves nothing
     behind, and the caller answers from ``reason`` and ``job``. A streaming payload is registered
     in the event stream before the prepare, so a tail attached at once finds the run.
-    ``max_attempts`` overrides the queue's own for this ticket. The prepare failing raises as
-    aprepare_accepted_or_abort does, with the ticket cancelled.
+    ``max_attempts`` overrides the queue's own for this ticket. ``media`` is stored on the PENDING
+    run row. The prepare failing raises as aprepare_accepted_or_abort does, with the ticket cancelled.
     """
     from agno.db.schemas.jobs import QueuedJob
 
@@ -3628,7 +3629,7 @@ async def aaccept_queued_run(
         with contextlib.suppress(Exception):
             await get_event_stream().register_run(run_id, RunStatus.pending)
     await aprepare_accepted_or_abort(
-        queue_worker, component, component_type, run_id, session_id, user_id, payload.get("input")
+        queue_worker, component, component_type, run_id, session_id, user_id, payload.get("input"), media=media
     )
     wake_queue_worker(queue_worker)
     return result
