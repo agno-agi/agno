@@ -2686,7 +2686,7 @@ class QueueWorker:
                     f"Job queue: attempt stamp failed for job {job_id} (worker={self.worker_id}, "
                     f"attempt={attempt}): {e}"
                 )
-        resumed = False
+        resumed = bool((payload.get("continue") or {}).get("after_failure"))
         if attempt > 1 and job_type == "run" and component_for_stamp is not None and not payload.get("continue"):
             # Read after the attempt stamp: from here a write of the earlier attempt is refused.
             earlier_run = await self._aread_earlier_attempt_run(component_for_stamp, job)
@@ -2746,9 +2746,10 @@ class QueueWorker:
             # failure), and agent/team continues dispatch on the persisted
             # status (PAUSED + tools = apply HITL results). Each leg persists
             # its own status once it actually starts executing.
-            # A resume from a checkpoint is stamped like a fresh execution: its
-            # row is RUNNING or ERROR, never PAUSED, and a row that turned
-            # COMPLETED or CANCELLED since must still be honored below.
+            # A resume from a checkpoint, and a continue of a run whose ticket
+            # failed, are stamped like a fresh execution: the row is RUNNING or
+            # ERROR, never PAUSED, and a row that turned COMPLETED or CANCELLED
+            # since must still be honored below.
             if component is not None and (resumed or not payload.get("continue")):
                 from agno.run.base import RunStatus as _RS
                 from agno.run.status_persist import RunPersistOutcome as _RPO
@@ -3107,7 +3108,21 @@ async def araise_if_ticket_owns_continue(
             "find the run, its row is missing while the ticket survives: cancel the run and "
             "requeue the ticket from the /queue operations surface.",
         )
-    if status in ("queued", "running"):
+    if status == "running":
+        # A worker holds the run, or held it and was lost. Nothing can tell the two apart until
+        # its lease expires, so the caller is told when that is.
+        grace = getattr(getattr(queue_worker, "config", None), "lock_grace_seconds", None)
+        grace = grace if isinstance(grace, int) else 60
+        locked_at = job.get("locked_at")
+        left = int(locked_at + grace - time.time()) + 1 if isinstance(locked_at, (int, float)) else grace
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {run_id} is executing on a queue worker; poll the run. If that worker was lost, "
+            f"the run is retried or marked failed within {grace} seconds of its last sign of life, "
+            "and can be continued then.",
+            headers={"Retry-After": str(min(max(left, 1), grace))},
+        )
+    if status == "queued":
         raise HTTPException(
             status_code=409,
             detail=f"A continuation of run {run_id} is already queued or executing; "
@@ -3122,9 +3137,15 @@ async def acontinue_via_queue(
     stream_requested: bool = False,
     component_type: Optional[str] = None,
     component_id: Optional[str] = None,
+    after_failure: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Durable path for a continue of a PAUSED run: CAS the existing ticket
     paused -> queued (never a new row - id == run_id is load-bearing).
+
+    With after_failure the run is not paused: it stopped mid-flight and its
+    ticket is failed. That ticket is flipped failed -> queued instead, and
+    None is returned for a paused or running ticket. See
+    acontinue_after_failure, which checks the run row first.
 
     Preconditions checked by the CALLER: the run row is PAUSED, the component
     passed the queueability guard (plain registry instance, not remote,
@@ -3203,6 +3224,9 @@ async def acontinue_via_queue(
             last_index = await get_event_stream().get_last_index(run_id)
             tail_from = last_index if last_index >= 0 else None
     if status == "running":
+        if after_failure:
+            # The run is executing, or its worker's lease has not expired yet: the inline gate says so.
+            return None
         return {"outcome": "settling", "job": job, "tail_from": tail_from}
     if status == "queued":
         existing_continue = (job.get("payload") or {}).get("continue")
@@ -3218,7 +3242,7 @@ async def acontinue_via_queue(
         # path reports properly (the run row cannot be PAUSED and the ticket
         # pre-execution at once except transiently)
         return None
-    if status != "paused":
+    if status != ("failed" if after_failure else "paused"):
         # Terminal ticket under a paused run row (e.g. the leg was swept or
         # timed out after the pause write): the detached path can still
         # continue the run; the caller logs the bypass
@@ -3252,7 +3276,16 @@ async def acontinue_via_queue(
     # requeue with clear_cancellation=true - an explicit human override,
     # not silent automation. Attempt-scoped intent (roadmap, with the
     # queue/steering ownership convergence) dissolves this entirely.
-    result = await queue_worker.store.continue_job(run_id, continue_payload)
+    if after_failure:
+        # The worker reads this: the leg starts from a row that is not PAUSED.
+        continue_payload["after_failure"] = True
+        try:
+            result = await queue_worker.store.continue_job(run_id, continue_payload, from_failed=True)
+        except TypeError:
+            # A store written before from_failed existed: the caller continues as it did before.
+            return None
+    else:
+        result = await queue_worker.store.continue_job(run_id, continue_payload)
     if result.get("outcome") == "queued":
         wake_queue_worker(queue_worker)
     if result.get("outcome") == "attach":
@@ -3275,8 +3308,97 @@ async def acontinue_via_queue(
         with contextlib.suppress(Exception):
             from agno.os.event_streams import get_event_stream
 
-            await get_event_stream().reopen_run(run_id)
+            # A failed run's stream ended with an error: that end is lifted too, now that this continue owns the ticket.
+            await get_event_stream().reopen_run(run_id, include_error=after_failure)
     return result
+
+
+async def acontinue_after_failure(
+    queue_worker: Any,
+    component: Any,
+    component_type: str,
+    component_id: Optional[str],
+    run_id: str,
+    session_id: Optional[str],
+    user_id: Optional[str],
+    continue_payload: Dict[str, Any],
+    stream_requested: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Put the continue of a run whose queue ticket failed back on that ticket.
+
+    A run that rode the queue and stopped mid-flight (run row RUNNING or ERROR, ticket failed) is
+    continued by a worker, whatever the caller asked for. Executed in the accepting process it has
+    no ticket behind it, so nothing notices when that process dies, and its writes are not fenced.
+
+    Returns the acontinue_via_queue result when the continue was accepted ("queued") or joins one
+    already accepted ("attach"). Returns None when this does not apply and the caller continues as
+    it did before: no failed ticket for this component, a run that is paused or finished, a
+    streaming caller on a ticket submitted without streaming, or a store that cannot flip a
+    failed ticket.
+    """
+    reader = getattr(component, "aget_run_output", None)
+    if queue_worker is None or not callable(reader):
+        return None
+    from agno.run.base import RunStatus
+
+    # The ticket first: most continues are of runs with no failed ticket, and need no row read here.
+    current: Optional[Dict[str, Any]] = None
+    with contextlib.suppress(Exception):
+        current = await queue_worker.store.get_job(run_id)
+    if current is None or current.get("status") not in ("failed", "queued"):
+        return None
+    run = await reader(run_id, session_id=session_id, user_id=user_id)
+    raw = getattr(run, "status", None)
+    if str(getattr(raw, "value", raw) or "").upper() not in (RunStatus.running.value, RunStatus.error.value):
+        return None
+    accepted = await acontinue_via_queue(
+        queue_worker,
+        run_id,
+        continue_payload,
+        stream_requested=stream_requested,
+        component_type=component_type,
+        component_id=component_id,
+        after_failure=True,
+    )
+    if accepted is None or accepted.get("outcome") not in ("queued", "attach"):
+        return None
+    ticket = accepted.get("job") or {}
+    if accepted["outcome"] == "queued" and ticket.get("session_id"):
+        # A poll reads the run row, which says ERROR until a worker claims the ticket. Fenced on
+        # the failed attempt, so it cannot land over a leg that has already started.
+        from agno.run.status_persist import apersist_run_status
+
+        try:
+            await apersist_run_status(
+                component,
+                component_type,
+                session_id=ticket["session_id"],
+                run_id=run_id,
+                fields={"status": RunStatus.running.value},
+                user_id=ticket.get("user_id"),
+                expected_attempt=ticket.get("attempt"),
+            )
+        except Exception as e:
+            log_warning(f"Job queue: RUNNING stamp failed for the queued continue of run {run_id}: {e}")
+    return accepted
+
+
+async def await_continued_run(
+    queue_worker: Any, component: Any, run_id: str, session_id: Optional[str], user_id: Optional[str]
+) -> Any:
+    """Wait for a queued continue to leave the queue, then return the stored run.
+
+    For a caller that asked for the finished run in its response. The leg runs on a worker: when
+    this wait is cancelled, because the caller went away, the leg still finishes.
+    """
+    interval = 0.1
+    while True:
+        ticket = await queue_worker.store.get_job(run_id)
+        if ticket is None or ticket.get("status") not in ("queued", "running"):
+            break
+        await asyncio.sleep(interval)
+        interval = min(interval * 2, 1.0)
+    return await component.aget_run_output(run_id, session_id=session_id, user_id=user_id)
 
 
 def validate_seam_input(component: Any, input: Any) -> None:
