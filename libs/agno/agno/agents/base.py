@@ -301,7 +301,7 @@ class BaseExternalAgent:
     # Shown to a team leader next to the name and description when this agent is a team member.
     role: Optional[str] = None
 
-    # Set by the db listing (get_agents) from the component row, as on Agent.
+    # The stored version and stage, set when loaded from the db, as on Agent.
     _version: Optional[int] = field(default=None, init=False, repr=False)
     _stage: Optional[str] = field(default=None, init=False, repr=False)
 
