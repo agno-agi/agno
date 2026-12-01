@@ -2057,6 +2057,78 @@ class QueueWorker:
         await self._terminate_stream_view(job, "error")
         return True
 
+    async def _aread_earlier_attempt_run(self, component: Any, job: Dict[str, Any]) -> Any:
+        """The run row an earlier attempt of this job left behind, or None when there is none to read."""
+        reader = getattr(component, "aget_run_output", None)
+        if not callable(reader) or getattr(component, "db", None) is None:
+            return None
+        try:
+            return await reader(job["id"], job["session_id"], user_id=job.get("user_id"))
+        except Exception as e:
+            log_warning(
+                f"Job queue: could not read the run row of job {job['id']} (attempt {job['attempt']}) to look for "
+                f"a pause or a checkpoint ({e}); running it from its input"
+            )
+            return None
+
+    async def _apark_paused_run(self, run: Any, job: Dict[str, Any]) -> bool:
+        """Park a reclaimed ticket whose earlier attempt paused for a person and was lost before it
+        parked the ticket itself. True when the job must not execute: executing it would run the
+        whole run again from its input instead of waiting for the answer."""
+        from agno.run.base import RunStatus
+
+        raw = getattr(run, "status", None)
+        if str(getattr(raw, "value", raw) or "").upper() != RunStatus.paused.value:
+            return False
+        if (getattr(run, "metadata", None) or {}).get("native_hitl"):
+            return False
+        if (job.get("payload") or {}).get("stream"):
+            # The lost attempt may not have closed the stream at the pause.
+            with contextlib.suppress(Exception):
+                from agno.os.event_streams import get_event_stream
+
+                await asyncio.shield(
+                    get_event_stream().complete_run(job["id"], RunStatus.paused, generation=job.get("attempt"))
+                )
+        await self._asettle_ticket(job["id"], job["attempt"], "paused")
+        log_warning(
+            f"Job queue: reclaimed job {job['id']} (attempt {job['attempt']}) has a run that already paused; "
+            "parked the ticket as paused without executing"
+        )
+        return True
+
+    def _resume_block(self, component: Any, job: Dict[str, Any], run: Any) -> Optional[Dict[str, Any]]:
+        """The continue block that resumes a claimed job's run from its last checkpoint, or None
+        when the run has to be executed from its input.
+
+        Built at every claim from the run row and never written to the ticket: the row is what
+        says how far the run got."""
+        from agno.os.checkpoints import resumable_checkpoint_index
+
+        payload = job.get("payload") or {}
+        if (
+            not self.config.resume_from_checkpoint
+            or job.get("component_type") not in ("agent", "team")
+            or getattr(component, "checkpoint", None) != "tool-batch"
+            or getattr(component, "_uses_native_hitl", False)
+            or payload.get("company_task_id")
+        ):
+            return None
+        index = resumable_checkpoint_index(run)
+        if index is None:
+            return None
+        # arun ignores these two names; a continue acts on them.
+        kwargs = {
+            name: value
+            for name, value in self._payload_call_kwargs(payload).items()
+            if name not in ("replace_original", "additional_instructions")
+        }
+        log_info(
+            f"Job queue: job {job['id']} (attempt {job['attempt']}) resumes its run from the checkpoint "
+            f"at message {index}"
+        )
+        return {"continue_from": index, "kwargs": kwargs}
+
     @staticmethod
     def _failure_attempts(job: Dict[str, Any]) -> int:
         """How many executions a ticket allows a run that fails by itself: an error, an exception, a timeout.
@@ -2614,6 +2686,18 @@ class QueueWorker:
                     f"Job queue: attempt stamp failed for job {job_id} (worker={self.worker_id}, "
                     f"attempt={attempt}): {e}"
                 )
+        resumed = False
+        if attempt > 1 and job_type == "run" and component_for_stamp is not None and not payload.get("continue"):
+            # Read after the attempt stamp: from here a write of the earlier attempt is refused.
+            earlier_run = await self._aread_earlier_attempt_run(component_for_stamp, job)
+            if await self._apark_paused_run(earlier_run, job):
+                return
+            resume = self._resume_block(component_for_stamp, job, earlier_run)
+            if resume is not None:
+                # A copy for this execution only. The authority was restored from the ticket before this.
+                job = {**job, "payload": {**payload, "continue": resume}}
+                payload = job["payload"]
+                resumed = True
         if job_type != "run":
             # Forward-compat: a newer producer enqueued a job type this worker
             # has no executor for. Fail it visibly rather than guessing.
@@ -2662,7 +2746,10 @@ class QueueWorker:
             # failure), and agent/team continues dispatch on the persisted
             # status (PAUSED + tools = apply HITL results). Each leg persists
             # its own status once it actually starts executing.
-            if component is not None and not payload.get("continue"):
+            # A resume from a checkpoint is stamped like a fresh execution: its
+            # row is RUNNING or ERROR, never PAUSED, and a row that turned
+            # COMPLETED or CANCELLED since must still be honored below.
+            if component is not None and (resumed or not payload.get("continue")):
                 from agno.run.base import RunStatus as _RS
                 from agno.run.status_persist import RunPersistOutcome as _RPO
                 from agno.run.status_persist import apersist_run_status as _aps
@@ -2831,7 +2918,10 @@ class QueueWorker:
             # rather than overwriting the component's
             stage = None
             if not slot_acquired:
-                stage = CancellationStage.paused if payload.get("continue") else CancellationStage.pending
+                if resumed:
+                    stage = CancellationStage.executing
+                else:
+                    stage = CancellationStage.paused if payload.get("continue") else CancellationStage.pending
             if not await self._persist_run_error(
                 job,
                 "cancelled while queued for a slot",
