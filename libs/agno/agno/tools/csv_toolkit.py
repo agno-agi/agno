@@ -1,5 +1,6 @@
 import csv
 import json
+import sys
 from io import StringIO
 from itertools import islice
 from pathlib import Path
@@ -92,7 +93,7 @@ class CsvTools(Toolkit):
             with open(str(file_path), encoding="utf-8-sig", newline="") as csvfile:
                 reader = csv.DictReader(csvfile)
                 if _row_limit is not None and _row_limit >= 0:
-                    csv_data = list(islice(reader, _row_limit))
+                    csv_data = list(islice(reader, min(_row_limit, sys.maxsize)))
                 elif _row_limit is not None:
                     csv_data = [row for row in reader][:_row_limit]
                 else:
