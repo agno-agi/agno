@@ -46,7 +46,7 @@ from agno.metrics import RunMetrics, merge_background_metrics
 from agno.models.base import Model
 from agno.models.fallback import acall_model_with_fallback, call_model_with_fallback
 from agno.models.message import Message
-from agno.models.response import ModelResponse
+from agno.models.response import ModelResponse, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
 from agno.run.agent import (
     RunCancelledEvent,
@@ -3072,7 +3072,11 @@ def _apply_continue_modifiers(
     """
     if fork:
         idx = message_index if message_index is not None else len(run_response.messages or [])
-        return _fork_run(run_response, idx)
+        forked = _fork_run(run_response, idx)
+        forked.error_cause = None
+        return forked
+    # A run that is continued no longer ended the way its stored cause says.
+    run_response.error_cause = None
     if message_index is not None:
         _truncate_run_to_checkpoint(run_response, message_index)
     # A run copied into a forked session is counted in the session it was made in, so only the work continued
@@ -3721,7 +3725,9 @@ def _continue_run(
         for attempt in range(num_attempts):
             try:
                 # 1. Handle the updated tools
+                messages_before = len(run_messages.messages)
                 handle_tool_call_updates(agent, run_response=run_response, run_messages=run_messages, tools=tools)
+                checkpoint_resolved_tools(agent, run_response, session, run_messages, messages_before, run_context)
 
                 # Check for cancellation before model call
                 raise_if_cancelled(run_response.run_id)  # type: ignore
@@ -3965,6 +3971,7 @@ def _continue_run_stream(
                     )
 
                 # 2. Handle the updated tools
+                messages_before = len(run_messages.messages)
                 for event in handle_tool_call_updates_stream(
                     agent,
                     run_response=run_response,
@@ -3975,6 +3982,7 @@ def _continue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
+                checkpoint_resolved_tools(agent, run_response, session, run_messages, messages_before, run_context)
 
                 # 3. Process model response
                 for event in handle_model_response_stream(
@@ -4976,8 +4984,12 @@ async def _acontinue_run(
                 await aregister_run(run_response.run_id)  # type: ignore
 
                 # 7. Handle the updated tools
+                messages_before = len(run_messages.messages)
                 await ahandle_tool_call_updates(
                     agent, run_response=run_response, run_messages=run_messages, tools=_tools
+                )
+                await acheckpoint_resolved_tools(
+                    agent, run_response, agent_session, run_messages, messages_before, run_context
                 )
 
                 # 8. Get model response
@@ -5508,6 +5520,7 @@ async def _acontinue_run_stream(
                     )
 
                 # 7. Handle the updated tools
+                messages_before = len(run_messages.messages)
                 async for event in ahandle_tool_call_updates_stream(
                     agent,
                     run_response=run_response,
@@ -5518,6 +5531,9 @@ async def _acontinue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
+                await acheckpoint_resolved_tools(
+                    agent, run_response, agent_session, run_messages, messages_before, run_context
+                )
 
                 # 8. Process model response
                 if agent.output_model is None:
@@ -6327,7 +6343,7 @@ def _sync_run_response_with_model_response(
     intermediate snapshot.
     """
     if model_response.tool_executions is not None:
-        run_response.tools = list(model_response.tool_executions)
+        run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
     run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
 
 
@@ -6438,6 +6454,47 @@ async def acheckpoint_run(
     run_response.last_checkpoint_at_message_index = len(run_response.messages or [])
     _mark_checkpoint_message(run_response)
     await apersist_run_in_session(agent, run_response, session, run_context)
+
+
+def _resolved_tools_to_checkpoint(
+    agent: Agent, run_response: RunOutput, run_messages: RunMessages, before: int
+) -> bool:
+    """Whether a continue just ran or rejected the tools it was waiting on, with none left pending.
+
+    ``before`` is the message count before the tool updates were handled.
+    """
+    if agent.checkpoint != "tool-batch" or len(run_messages.messages) == before:
+        return False
+    if any(tool.is_paused for tool in run_response.tools or []):
+        return False
+    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+    return True
+
+
+def checkpoint_resolved_tools(
+    agent: Agent,
+    run_response: RunOutput,
+    session: AgentSession,
+    run_messages: RunMessages,
+    before: int,
+    run_context: Optional[RunContext] = None,
+) -> None:
+    """Checkpoint the tools a continue resolved, so a run cut short after them does not ask for them again."""
+    if _resolved_tools_to_checkpoint(agent, run_response, run_messages, before):
+        checkpoint_run(agent, run_response, session, run_context)
+
+
+async def acheckpoint_resolved_tools(
+    agent: Agent,
+    run_response: RunOutput,
+    session: AgentSession,
+    run_messages: RunMessages,
+    before: int,
+    run_context: Optional[RunContext] = None,
+) -> None:
+    """Async variant of :func:`checkpoint_resolved_tools`."""
+    if _resolved_tools_to_checkpoint(agent, run_response, run_messages, before):
+        await acheckpoint_run(agent, run_response, session, run_context)
 
 
 def build_after_tool_results_callback(

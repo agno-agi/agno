@@ -529,7 +529,9 @@ async def send_slack_message_async(
     unfurl_links: bool = True,
     unfurl_media: bool = True,
     mrkdwn: bool = True,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> None:
+    """Post a message to a thread, in batches when it is too long for one; ``metadata`` goes on the last."""
     if not message or not message.strip():
         return
 
@@ -539,18 +541,25 @@ async def send_slack_message_async(
         return text
 
     delivery = slack_delivery_kwargs(unfurl_links, unfurl_media, mrkdwn)
+    last: Dict[str, Any] = {"metadata": metadata} if metadata else {}
 
     # Under Slack's 40K char limit with margin for batch prefix overhead
     max_len = 39900
     if len(message) <= max_len:
-        await async_client.chat_postMessage(channel=channel, text=_format(message), thread_ts=thread_ts, **delivery)
+        await async_client.chat_postMessage(
+            channel=channel, text=_format(message), thread_ts=thread_ts, **delivery, **last
+        )
         return
 
     message_batches = [message[i : i + max_len] for i in range(0, len(message), max_len)]
     for i, batch in enumerate(message_batches, 1):
         batch_message = f"[{i}/{len(message_batches)}] {batch}"
         await async_client.chat_postMessage(
-            channel=channel, text=_format(batch_message), thread_ts=thread_ts, **delivery
+            channel=channel,
+            text=_format(batch_message),
+            thread_ts=thread_ts,
+            **delivery,
+            **(last if i == len(message_batches) else {}),
         )
 
 

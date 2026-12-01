@@ -209,6 +209,8 @@ class SandboxCoordinator:
         status: str,
         reason: str,
         cancellation_stage: Optional[str] = None,
+        error_cause: Optional[str] = None,
+        content: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
     ) -> Any:
         """Fence a queue terminal path and retire the run's compute before its ticket settles."""
@@ -223,6 +225,8 @@ class SandboxCoordinator:
             status=status,
             reason=reason,
             cancellation_stage=cancellation_stage,
+            error_cause=error_cause,
+            content=content,
         )
         if not hasattr(state, "lease"):
             return state

@@ -18,7 +18,6 @@ from fastapi import (
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from agno.db.base import BaseDb, SessionType
-from agno.db.schemas.jobs import QueuedJob
 from agno.exceptions import (
     ComponentRehydrationError,
     InputCheckError,
@@ -39,11 +38,10 @@ from agno.os.checkpoints import build_run_checkpoint_snapshot, list_run_checkpoi
 from agno.os.event_streams import get_event_stream
 from agno.os.job_queue import (
     _new_queued_run_id,
+    aaccept_queued_run,
     aattach_waiting_on,
     acontinue_after_failure,
     acontinue_via_queue,
-    aenqueue_ticket,
-    aprepare_accepted_or_abort,
     araise_if_ticket_owns_continue,
     aticket_poll_fallback,
     await_continued_run,
@@ -54,7 +52,6 @@ from agno.os.job_queue import (
     resolve_queue_scope,
     ticket_status_to_api,
     validate_seam_input,
-    wake_queue_worker,
 )
 from agno.os.middleware.user_scope import (
     SESSION_ID_REQUIRED,
@@ -90,6 +87,7 @@ from agno.os.utils import (
     get_request_kwargs,
     get_team_by_id,
     is_form_field_omitted,
+    is_served_from_code,
     parse_files_metadata,
     process_audio,
     process_document,
@@ -832,18 +830,18 @@ def get_team_router(
                         session_id=queued_session_id,
                         factory_input=factory_input,
                     )
-                    job = QueuedJob(
-                        id=queued_run_id,
-                        component_type="team",
-                        component_id=getattr(team, "id", None) or team_id,
+                    queued_component_id = getattr(team, "id", None) or team_id
+                    enqueue_result = await aaccept_queued_run(
+                        queue_worker,
+                        team,
+                        "team",
+                        queued_component_id,
+                        run_id=queued_run_id,
                         session_id=queued_session_id,
                         user_id=user_id,
                         payload=queued_stream_payload,
-                        max_attempts=queue_worker.config.max_attempts,
-                        deployment_id=queue_worker.config.deployment_id,
                         idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                    ).to_dict()
-                    enqueue_result = await aenqueue_ticket(queue_worker, job, team)
+                    )
                     if enqueue_result["reason"] == "queue_full":
                         raise HTTPException(status_code=429, detail="Job queue is full")
                     if enqueue_result["reason"] == "duplicate":
@@ -853,7 +851,7 @@ def get_team_router(
                                 status_code=409,
                                 detail="Idempotency-Key was already used but the original run could not be retrieved",
                             )
-                        ensure_duplicate_matches_component(existing, "team", job["component_id"], version=version)
+                        ensure_duplicate_matches_component(existing, "team", queued_component_id, version=version)
                         if not (existing.get("payload") or {}).get("stream"):
                             # The key was used by a NON-stream submission: its
                             # run never registers in the event stream, so a
@@ -877,14 +875,6 @@ def get_team_router(
                             _resume_stream_generator(team, existing["id"], None, existing.get("session_id"), user_id),
                             media_type="text/event-stream",
                         )
-                    with contextlib.suppress(Exception):
-                        # Fail-open: the queue row is already committed - a Redis blip
-                        # must not 500 an accepted submission (tails degrade gracefully)
-                        await get_event_stream().register_run(queued_run_id, RunStatus.pending)
-                    await aprepare_accepted_or_abort(
-                        queue_worker, team, "team", queued_run_id, queued_session_id, user_id, message
-                    )
-                    wake_queue_worker(queue_worker)
                     return StreamingResponse(queued_run_tail_streamer(queued_run_id), media_type="text/event-stream")
                 if queue_worker is not None:
                     log_warning(
@@ -951,27 +941,28 @@ def get_team_router(
                     session_id=queued_session_id,
                     factory_input=factory_input,
                 )
-                job = QueuedJob(
-                    id=queued_run_id,
-                    component_type="team",
-                    component_id=getattr(team, "id", None) or team_id,
+                queued_component_id = getattr(team, "id", None) or team_id
+                # Enqueue FIRST: the committed queue row is the acceptance.
+                # Rejected or duplicate submissions must leave no phantom
+                # PENDING run behind in the session. An accepted one gets its
+                # PENDING run row so pollers find it; a worker that already
+                # claimed the job wins.
+                enqueue_result = await aaccept_queued_run(
+                    queue_worker,
+                    team,
+                    "team",
+                    queued_component_id,
+                    run_id=queued_run_id,
                     session_id=queued_session_id,
                     user_id=user_id,
                     payload=queued_payload,
-                    max_attempts=queue_worker.config.max_attempts,
-                    deployment_id=queue_worker.config.deployment_id,
                     idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                ).to_dict()
-
-                # Enqueue FIRST: the committed queue row is the acceptance.
-                # Rejected or duplicate submissions must leave no phantom
-                # PENDING run behind in the session.
-                enqueue_result = await aenqueue_ticket(queue_worker, job, team)
+                )
                 if enqueue_result["reason"] == "queue_full":
                     raise HTTPException(status_code=429, detail="Job queue is full")
                 if enqueue_result["reason"] == "duplicate" and enqueue_result["job"] is not None:
                     existing = enqueue_result["job"]
-                    ensure_duplicate_matches_component(existing, "team", job["component_id"], version=version)
+                    ensure_duplicate_matches_component(existing, "team", queued_component_id, version=version)
                     return JSONResponse(
                         status_code=202,
                         content={
@@ -991,12 +982,6 @@ def get_team_router(
                         status_code=409,
                         detail="Idempotency-Key was already used but the original run could not be retrieved",
                     )
-                # Accepted: persist the PENDING run row so pollers find it.
-                # Idempotent - a worker that already claimed the job wins.
-                await aprepare_accepted_or_abort(
-                    queue_worker, team, "team", queued_run_id, queued_session_id, user_id, message
-                )
-                wake_queue_worker(queue_worker)
                 return JSONResponse(
                     status_code=202,
                     content={"run_id": queued_run_id, "session_id": queued_session_id, "status": "PENDING"},
@@ -2226,7 +2211,8 @@ def get_team_router(
         if isinstance(team, RemoteTeam):
             return await team.get_team_config()
         else:
-            return await TeamResponse.from_team(team=team)
+            # As in the listing: one this OS was given is not a component, even when it was loaded from the db.
+            return await TeamResponse.from_team(team=team, is_component=not is_served_from_code(team_id, os.teams))
 
     @router.get(
         "/teams/{team_id}/runs/{run_id}",
