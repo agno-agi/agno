@@ -1,6 +1,5 @@
 import os
 import tempfile
-import uuid
 from pathlib import Path
 
 import pytest
@@ -99,9 +98,9 @@ async def knowledge_base(setup_csv_files):
 
 
 @pytest.fixture
-async def tagged_knowledge_base(setup_csv_files):
+async def tagged_knowledge_base(setup_csv_files, tmp_path):
     """Each CSV under its own region, so a filter has something to exclude."""
-    knowledge = Knowledge(vector_db=LanceDb(table_name=f"test_vectors_{uuid.uuid4().hex[:8]}", uri="tmp/lancedb"))
+    knowledge = Knowledge(vector_db=LanceDb(table_name="test_vectors", uri=str(tmp_path / "lancedb")))
     csv_dir = Path(setup_csv_files) / "csvs"
     reader = CSVReader(chunk=False)
     await knowledge.ainsert(
