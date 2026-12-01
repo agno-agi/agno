@@ -16,6 +16,7 @@ from agno.models.openai.types import ReasoningEffort, ServiceTier, Verbosity
 from agno.models.response import ModelResponse
 from agno.run.agent import RunOutput
 from agno.run.team import TeamRunOutput
+from agno.tools.function import Function
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.openai import _format_file_for_message, audio_to_message, images_to_message
 from agno.utils.reasoning import extract_thinking_content
@@ -184,6 +185,10 @@ class OpenAIChat(Model):
         # Create and cache the client
         self.async_client = AsyncOpenAIClient(**client_params)
         return self.async_client
+
+    def _format_function(self, function: Function) -> Dict[str, Any]:
+        # Strict mode requires every parameter; without a null option the model must invent a value for an optional one.
+        return {**super()._format_function(function), "parameters": function.parameters_with_nullable_optionals()}
 
     def get_request_params(
         self,

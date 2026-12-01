@@ -527,7 +527,14 @@ async def acancel_unowned_row(agent: "BaseExternalAgent", run_id: str) -> None:
 
 
 async def apersist_queue_terminal(
-    agent: "BaseExternalAgent", job: Dict[str, Any], error: str, status: str, cancellation_stage: Any
+    agent: "BaseExternalAgent",
+    job: Dict[str, Any],
+    error: str,
+    status: str,
+    cancellation_stage: Any,
+    *,
+    error_cause: Optional[str] = None,
+    content: Optional[str] = None,
 ) -> Any:
     runner = coordinator(agent)
     try:
@@ -542,6 +549,8 @@ async def apersist_queue_terminal(
         stage = getattr(cancellation_stage, "value", cancellation_stage)
         if fields["status"] == "CANCELLED" and stage is not None:
             fields["cancellation_stage"] = stage
+        if fields["status"] == "ERROR" and error_cause is not None:
+            fields["error_cause"] = error_cause
         return await apersist_run_status(
             agent,
             "agent",
@@ -550,7 +559,7 @@ async def apersist_queue_terminal(
             fields=fields,
             user_id=job.get("user_id"),
             expected_attempt=job.get("attempt"),
-            content_if_absent=error[:8192],
+            content_if_absent=(content or error)[:8192],
         )
     return await runner._aterminate(
         job["session_id"],
@@ -561,6 +570,8 @@ async def apersist_queue_terminal(
         status="CANCELLED" if status == "cancelled" else "ERROR",
         reason=error[:8192],
         cancellation_stage=getattr(cancellation_stage, "value", cancellation_stage),
+        error_cause=error_cause,
+        content=content,
         env=env(agent),
     )
 
