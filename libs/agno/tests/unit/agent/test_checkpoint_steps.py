@@ -206,6 +206,34 @@ class TestSyncRunResponseWithModelResponse:
         assert [t.tool_call_id for t in run_response.tools] == ["before-pause", "new-1", "new-2"]
         assert run_response.tools[1].result == "done"
 
+    def test_keeps_executions_that_share_a_tool_call_id(self):
+        """Some providers send no id and a fallback like call_{i} repeats in every batch."""
+        run_response = _make_run_response()
+        run_response.tools = [ToolExecution(tool_call_id="call_0", tool_name="before_pause", tool_args={}, result="ok")]
+        run_messages = _make_run_messages()
+        model_response = ModelResponse()
+        model_response.tool_executions = []
+
+        for name in ("create_record", "finish"):
+            model_response.tool_executions.append(
+                ToolExecution(tool_call_id="call_0", tool_name=name, tool_args={}, result="ok")
+            )
+            _sync_run_response_with_model_response(run_response, run_messages, model_response)
+
+        assert [t.tool_name for t in run_response.tools] == ["before_pause", "create_record", "finish"]
+
+    def test_does_not_double_count_executions_without_a_tool_call_id(self):
+        run_response = _make_run_response()
+        run_messages = _make_run_messages()
+        model_response = ModelResponse()
+        model_response.tool_executions = []
+
+        for name in ("create_record", "finish"):
+            model_response.tool_executions.append(ToolExecution(tool_name=name, tool_args={}, result="ok"))
+            _sync_run_response_with_model_response(run_response, run_messages, model_response)
+
+        assert [t.tool_name for t in run_response.tools] == ["create_record", "finish"]
+
 
 class TestCheckpointRun:
     """Coverage for checkpoint_run / acheckpoint_run."""
