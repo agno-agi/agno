@@ -367,7 +367,7 @@ class GeminiInteractions(Model):
         steps: List[Dict[str, Any]] = []
 
         for message in messages:
-            if message.role == "system":
+            if message.role in ["system", "developer"]:
                 # System messages are passed via system_instruction param, skip here
                 continue
 
@@ -469,12 +469,11 @@ class GeminiInteractions(Model):
         else:
             kwargs["model"] = self.id
 
-        # System instruction from the last system message (consistent with gemini.py)
-        system_message = None
-        for msg in messages:
-            if msg.role == "system":
-                if isinstance(msg.content, str):
-                    system_message = msg.content
+        # The API takes one system instruction, so every system message is joined into it in order
+        system_messages = [
+            msg.get_content_string() for msg in messages if msg.role in ["system", "developer"] and msg.content
+        ]
+        system_message = "\n\n".join(system_messages) if system_messages else None
 
         if system_message and not use_agent_path:
             # Agent path (Deep Research, etc.) rejects `system_instruction` and
