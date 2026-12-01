@@ -805,7 +805,7 @@ class Gemini(Model):
         messages = normalize_tool_messages(messages)
 
         formatted_messages: List = []
-        system_message = None
+        system_messages: List[str] = []
 
         for message in messages:
             is_tool_result = (
@@ -813,7 +813,8 @@ class Gemini(Model):
             )
             role = message.role
             if role in ["system", "developer"]:
-                system_message = message.content
+                if message.content:
+                    system_messages.append(message.get_content_string())
                 continue
 
             # Set the role for the message according to Gemini's requirements
@@ -950,6 +951,9 @@ class Gemini(Model):
                 merged[-1].parts.extend(msg.parts)
             else:
                 merged.append(msg)
+
+        # Gemini takes one system instruction, so every system message is joined into it in order
+        system_message = "\n\n".join(system_messages) if system_messages else None
 
         return merged, system_message
 
