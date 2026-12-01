@@ -7,9 +7,9 @@ import pytest
 from agno.company.manager import CompanyManager
 from agno.db.schemas.scheduler import FINISHED_WORK_REPORT_METADATA_KEY, SCHEDULED_RUN_METADATA_KEY
 from agno.db.sqlite import SqliteDb
+from agno.os.manager.attention import Attention
 from agno.os.manager.person import Person, TurnContext
 from agno.os.manager.rules_pages import RulesPages
-from agno.os.manager.attention import Attention
 from agno.run import RunContext
 from agno.run.authorization import RunAuthorization
 from agno.tools.company import CompanyTools
