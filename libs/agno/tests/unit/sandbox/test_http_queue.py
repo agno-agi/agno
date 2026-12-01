@@ -175,6 +175,57 @@ async def test_registered_agent_submits_without_a_scope_and_only_as_its_instance
 
 
 @pytest.mark.asyncio
+async def test_accepted_ticket_wakes_the_worker_after_its_run_row_is_prepared(
+    accepted, db, registry_sandbox, monkeypatch
+):
+    events: List[str] = []
+
+    async def recording_prepare(*args, **kwargs):
+        events.append("prepare")
+
+    monkeypatch.setattr(sandbox, "aprepare_accepted_or_abort", recording_prepare)
+    agent = ClaudeAgent(id="coder", db=db, sandbox=registry_sandbox)
+    worker = FakeWorker(None, None, [agent])
+    worker.wake = lambda: events.append("wake")
+
+    await sandbox.enqueue_sandbox_run(agent, worker, input="hello", session_id="s1", user_id=None, kwargs={})
+
+    # A worker woken before the prepare could claim the ticket, and a failed prepare could no longer cancel it
+    assert events == ["prepare", "wake"]
+
+
+@pytest.mark.asyncio
+async def test_ticket_that_is_not_accepted_wakes_no_worker(accepted, db, registry_sandbox, monkeypatch):
+    agent = ClaudeAgent(id="coder", db=db, sandbox=registry_sandbox)
+    worker = FakeWorker(None, None, [agent])
+    wakes: List[int] = []
+    worker.wake = lambda: wakes.append(1)
+    submit = dict(input="hello", session_id="s1", user_id=None, kwargs={})
+
+    async def aborted(*args, **kwargs):
+        raise HTTPException(status_code=500, detail="Run acceptance aborted")
+
+    monkeypatch.setattr(sandbox, "aprepare_accepted_or_abort", aborted)
+    with pytest.raises(HTTPException, match="Run acceptance aborted"):
+        await sandbox.enqueue_sandbox_run(agent, worker, **submit)
+
+    async def full(worker, job, component=None):
+        return {"accepted": False, "reason": "queue_full", "job": None}
+
+    monkeypatch.setattr(sandbox, "aenqueue_ticket", full)
+    with pytest.raises(HTTPException, match="Job queue is full"):
+        await sandbox.enqueue_sandbox_run(agent, worker, **submit)
+
+    async def duplicate(worker, job, component=None):
+        return {"accepted": False, "reason": "duplicate", "job": {**job, "id": "run-1"}}
+
+    monkeypatch.setattr(sandbox, "aenqueue_ticket", duplicate)
+    existing = await sandbox.enqueue_sandbox_run(agent, worker, idempotency_key="key", **submit)
+    assert existing["id"] == "run-1"
+    assert wakes == []
+
+
+@pytest.mark.asyncio
 async def test_stored_agent_submits_with_a_db_scope_the_worker_rebuilds_from(accepted, db, registry, registry_sandbox):
     StoredComponent(db, ClaudeAgent(id="coder", db=db, sandbox=registry_sandbox, max_turns=3).to_dict())
     agent = await stored_agent(db, registry, user_id="owner")

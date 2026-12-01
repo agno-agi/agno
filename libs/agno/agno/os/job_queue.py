@@ -3002,7 +3002,8 @@ def wake_queue_worker(queue_worker: Any) -> None:
     must never be able to fail the request that triggered it - a worker
     double without wake(), or no worker at all, is simply a no-op. The
     sibling set that calls this: the seven router enqueue seams (agents x2,
-    teams x2, workflows x3), acontinue_via_queue, and the requeue endpoint.
+    teams x2, workflows x3), the sandbox submission, acontinue_via_queue, and
+    the requeue endpoint.
     The router seams call it only after aprepare_accepted_or_abort: a worker
     woken earlier can claim the ticket before the run row exists, so a failed
     prepare could no longer cancel it."""
