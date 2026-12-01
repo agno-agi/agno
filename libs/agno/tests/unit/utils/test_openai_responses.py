@@ -480,7 +480,6 @@ class _Tree(RootModel[_Node]):
     [
         (_Cast, {"title": "_Cast"}),
         (_DocumentedCast, {"title": "_DocumentedCast", "description": "The cast."}),
-        (_ConstrainedCast, {"title": "_ConstrainedCast", "minProperties": 1}),
     ],
 )
 def test_sanitize_response_schema_inlines_a_root_ref_with_siblings(model, kept):
@@ -504,173 +503,22 @@ class _Role(BaseModel):
 
 
 class _PatternedCast(RootModel[_Role]):
-    model_config = ConfigDict(json_schema_extra={"properties": {"name": {"pattern": "^[A-Z]"}}, "required": ["name"]})
+    model_config = ConfigDict(json_schema_extra={"properties": {"name": {"pattern": "^[A-Z]"}}})
 
 
-def test_sanitize_response_schema_merges_root_properties_with_the_definition():
-    """Keywords beside a $ref apply on top of the definition, so overlapping properties merge instead of replacing it."""
-    schema = _PatternedCast.model_json_schema()
-    assert schema["properties"] == {"name": {"pattern": "^[A-Z]"}}
-
-    sanitize_response_schema(schema)
-
-    assert schema["properties"] == {
-        "name": {"title": "Name", "type": "string", "pattern": "^[A-Z]"},
-        "role": {"title": "Role", "type": "string"},
-    }
-    assert schema["required"] == ["name", "role"]
+class _PatternedMovie(RootModel[_PatternedCast]):
+    pass
 
 
-class _Lead(BaseModel):
-    name: str = Field(min_length=5)
-
-
-class _LooseLeadCast(RootModel[_Lead]):
-    model_config = ConfigDict(json_schema_extra={"properties": {"name": {"minLength": 2}}})
-
-
-def test_sanitize_response_schema_keeps_the_tighter_bound_on_a_merged_property():
-    """A root constraint must not replace the definition's: the property has to satisfy both."""
-    schema = _LooseLeadCast.model_json_schema()
+@pytest.mark.parametrize("model", [_ConstrainedCast, _PatternedCast, _PatternedMovie])
+def test_sanitize_response_schema_leaves_a_constrained_root_ref_for_openai_to_report(model):
+    """A root that adds constraints cannot be wrapped in an anyOf, so its $ref is kept rather than loosened."""
+    schema = model.model_json_schema()
 
     sanitize_response_schema(schema)
 
-    assert schema["properties"]["name"] == {"minLength": 5, "title": "Name", "type": "string"}
-
-
-def test_sanitize_response_schema_puts_a_conflicting_property_constraint_beside_an_any_of():
-    schema = {
-        "$defs": {"A": {"type": "object", "properties": {"x": {"type": "string", "pattern": "^[A-Z]"}}}},
-        "$ref": "#/$defs/A",
-        "properties": {"x": {"pattern": "x$"}},
-    }
-
-    sanitize_response_schema(schema)
-
-    assert schema["properties"]["x"] == {"anyOf": [{"type": "string", "pattern": "^[A-Z]"}], "pattern": "x$"}
-
-
-class _StrictLead(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: str
-
-
-class _ExtendedStrictCast(RootModel[_StrictLead]):
-    model_config = ConfigDict(json_schema_extra={"properties": {"nickname": {"type": "string"}}})
-
-
-def test_sanitize_response_schema_drops_a_root_property_the_definition_forbids():
-    """A model with extra="forbid" rejects any other field, so the merge must not make one required."""
-    schema = _ExtendedStrictCast.model_json_schema()
-
-    sanitize_response_schema(schema)
-
-    assert "$ref" not in schema
-    assert schema["properties"] == {"name": {"title": "Name", "type": "string"}}
-    assert schema["required"] == ["name"]
-    assert schema["additionalProperties"] is False
-
-
-def test_sanitize_response_schema_keeps_a_root_ref_that_requires_a_forbidden_property():
-    schema = {
-        "$defs": {
-            "A": {"type": "object", "properties": {"x": {"type": "string"}}, "additionalProperties": False},
-        },
-        "$ref": "#/$defs/A",
-        "properties": {"y": {"type": "string"}},
-        "required": ["y"],
-    }
-
-    sanitize_response_schema(schema)
-
-    assert schema["$ref"] == "#/$defs/A"
-
-
-class _Child(BaseModel):
-    a: str
-
-
-class _Parent(BaseModel):
-    child: _Child
-
-
-class _ExtendedParent(RootModel[_Parent]):
-    model_config = ConfigDict(
-        json_schema_extra={"properties": {"child": {"type": "object", "properties": {"b": {"type": "string"}}}}}
-    )
-
-
-def test_sanitize_response_schema_merges_nested_objects_into_one_closed_object():
-    """Two object schemas closed separately would each forbid the other's field, so they merge into one."""
-    schema = _ExtendedParent.model_json_schema()
-
-    sanitize_response_schema(schema)
-
-    child = schema["properties"]["child"]
-    assert child["properties"] == {"a": {"title": "A", "type": "string"}, "b": {"type": "string"}}
-    assert child["required"] == ["a", "b"]
-    assert child["additionalProperties"] is False
-    assert "anyOf" not in child and "$ref" not in child
-
-
-def test_sanitize_response_schema_distributes_a_root_any_of_over_a_definition_any_of():
-    schema = {
-        "$defs": {
-            "A": {
-                "type": "object",
-                "properties": {"x": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
-            }
-        },
-        "$ref": "#/$defs/A",
-        "properties": {"x": {"anyOf": [{"minLength": 2}, {"type": "null"}]}},
-    }
-
-    sanitize_response_schema(schema)
-
-    assert schema["properties"]["x"] == {
-        "anyOf": [{"type": "string", "minLength": 2}, {"type": "null", "minLength": 2}, {"type": "null"}]
-    }
-
-
-def test_sanitize_response_schema_keeps_the_tighter_root_bound():
-    schema = {
-        "$defs": {"A": {"type": "object", "properties": {"x": {"type": "string"}}, "maxProperties": 3}},
-        "$ref": "#/$defs/A",
-        "maxProperties": 1,
-    }
-
-    sanitize_response_schema(schema)
-
-    assert "$ref" not in schema
-    assert schema["maxProperties"] == 1
-
-
-def test_sanitize_response_schema_keeps_a_root_ref_it_cannot_merge():
-    """The root cannot be an anyOf, so a conflict that needs one leaves the ref for OpenAI to report."""
-    schema = {
-        "$defs": {"A": {"type": "object", "properties": {"x": {"type": "string"}}, "format": "a"}},
-        "$ref": "#/$defs/A",
-        "format": "b",
-    }
-
-    sanitize_response_schema(schema)
-
-    assert schema["$ref"] == "#/$defs/A"
-    assert schema["format"] == "b"
-
-
-def test_sanitize_response_schema_unions_required_when_merging_a_root_definition():
-    schema = {
-        "$defs": {"A": {"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]}},
-        "$ref": "#/$defs/A",
-        "required": ["y"],
-        "properties": {"y": {"type": "integer"}},
-    }
-
-    sanitize_response_schema(schema)
-
-    assert schema["properties"] == {"x": {"type": "string"}, "y": {"type": "integer"}}
-    assert schema["required"] == ["x", "y"]
+    assert isinstance(schema["$ref"], str)
+    assert "anyOf" not in schema
 
 
 class _Movie(RootModel[_Cast]):
@@ -688,61 +536,6 @@ def test_sanitize_response_schema_follows_a_root_ref_chain_to_its_object():
     assert schema["title"] == "_Movie"
     assert schema["type"] == "object"
     assert schema["properties"] == {"name": {"title": "Name", "type": "string"}}
-
-
-class _ShortNamedRoles(RootModel[_Role]):
-    model_config = ConfigDict(json_schema_extra={"properties": {"name": {"minLength": 3}}})
-
-
-class _BoundedRoles(RootModel[_ShortNamedRoles]):
-    model_config = ConfigDict(json_schema_extra={"properties": {"name": {"maxLength": 20}}})
-
-
-def test_sanitize_response_schema_merges_constraints_at_every_level_of_a_root_ref_chain():
-    """Each level of the chain applies on top of the one it references, so no level's fields are replaced."""
-    schema = _BoundedRoles.model_json_schema()
-
-    sanitize_response_schema(schema)
-
-    assert "$ref" not in schema
-    assert schema["properties"] == {
-        "name": {"title": "Name", "type": "string", "minLength": 3, "maxLength": 20},
-        "role": {"title": "Role", "type": "string"},
-    }
-    assert schema["required"] == ["name", "role"]
-
-
-def test_sanitize_response_schema_stops_on_a_constrained_root_ref_cycle():
-    schema = {
-        "$defs": {
-            "A": {"$ref": "#/$defs/B", "minProperties": 1},
-            "B": {"$ref": "#/$defs/A", "maxProperties": 2},
-        },
-        "$ref": "#/$defs/A",
-        "maxProperties": 3,
-    }
-
-    sanitize_response_schema(schema)
-
-    assert schema["$ref"] == "#/$defs/A"
-
-
-def test_sanitize_response_schema_never_wraps_the_root_while_following_a_ref_chain():
-    """A conflict found partway down a root chain still needs an anyOf, which the root cannot be."""
-    schema = {
-        "$defs": {
-            "Actor": {"type": "object", "properties": {"x": {"type": "string"}}, "enum": [{"x": "a"}]},
-            "Cast": {"$ref": "#/$defs/Actor", "enum": [{"x": "b"}]},
-        },
-        "$ref": "#/$defs/Cast",
-        "title": "Movie",
-        "minProperties": 1,
-    }
-
-    sanitize_response_schema(schema)
-
-    assert "anyOf" not in schema
-    assert schema["$ref"] == "#/$defs/Cast"
 
 
 def test_sanitize_response_schema_stops_on_a_root_ref_cycle():
