@@ -7163,7 +7163,11 @@ def _apply_continue_modifiers_team(
     """
     if fork:
         idx = message_index if message_index is not None else len(run_response.messages or [])
-        return _fork_team_run(run_response, idx)
+        forked = _fork_team_run(run_response, idx)
+        forked.error_cause = None
+        return forked
+    # A run that is continued no longer ended the way its stored cause says.
+    run_response.error_cause = None
     if message_index is not None:
         _truncate_team_run_to_checkpoint(run_response, message_index)
     # A run copied into a forked session is counted in the session it was made in, so only the work continued

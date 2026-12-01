@@ -218,6 +218,27 @@ def test_a_lost_task_run_is_stamped_with_the_cause_and_keeps_the_text_its_task_r
     assert result.endswith("Start the Task's next attempt to retry.")
 
 
+def test_a_task_run_cut_by_a_graceful_stop_is_stamped_and_keeps_the_text_its_task_result_is_built_from(
+    system, monkeypatch
+):
+    from agno.run.base import RunErrorCause, RunStatus
+    from tests.unit.os.test_queue_worker_lost_cause import stopped
+
+    async def never_answers(*args, **kwargs):
+        system.model.stalled = True
+        await asyncio.sleep(3600)
+
+    task, run_id = system.started()
+    system.model.stalled = False
+    monkeypatch.setattr(system.model, "ainvoke", never_answers)
+    system.queue.store._jobs[run_id]["max_attempts"] = 1
+    assert stopped(system, system.model) == run_id
+    run = system.db.get_run(run_id)
+    assert (run.status, run.error_cause) == (RunStatus.error, RunErrorCause.worker_shutdown)
+    assert run.content == system.ticket(run_id)["error"] == "interrupted by worker shutdown"
+    assert system.task(task["id"])["result"]["content"] == "interrupted by worker shutdown"
+
+
 def test_a_lost_run_that_is_not_a_task_still_names_the_queue_setting_and_the_requeue(system):
     plain = system.client.post(
         "/agents/writer/runs", data={"message": "Hello", "background": "true", "stream": "false"}

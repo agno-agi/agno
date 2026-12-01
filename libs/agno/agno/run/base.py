@@ -441,13 +441,17 @@ class RunErrorCause(str, Enum):
     """Why an ERROR run failed, when AgentOS failed it instead of the run failing by itself.
 
     ``worker_lost``: the durable queue failed the run because the worker executing it stopped
-    renewing its lease (a crash, a kill, a restart) and no attempt was left to run it again.
+    renewing its lease (a crash, a kill) and no attempt was left to run it again.
+
+    ``worker_shutdown``: the worker executing the run was shut down, the run did not finish in
+    the time a shutdown waits, and no attempt was left to run it again.
 
     Absent (``None``) means the run failed on its own or the cause was not recorded.
     Values are a wire contract: extend, never rename.
     """
 
     worker_lost = "worker_lost"
+    worker_shutdown = "worker_shutdown"
 
     @classmethod
     def coerce(cls, value: Any) -> Any:

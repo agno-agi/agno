@@ -25,6 +25,7 @@ from tests.unit.os.test_company_decision_tools import (
     person,
 )
 from tests.unit.os.test_mini_agent_tasks import SCOPES, headers
+from tests.unit.os.test_queue_worker_lost_cause import stopped
 from tests.unit.os.test_super_agent_linked_work import ADD, Scripted
 
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
@@ -54,6 +55,19 @@ class KilledAfter(Scripted):
         if sum(1 for message in messages if message.role == "tool" and not message.from_history) >= len(self.script):
             raise Killed()
         return super().invoke(messages, tools, **kwargs)
+
+
+class Stalled(Scripted):
+    """Calls the scripted tools, then never answers: the turn is still running when its server is stopped."""
+
+    stalled = False
+
+    async def ainvoke(self, *args, **kwargs):
+        messages = kwargs.get("messages") or args[0]
+        if sum(1 for message in messages if message.role == "tool" and not message.from_history) >= len(self.script):
+            self.stalled = True
+            await asyncio.sleep(3600)
+        return await super().ainvoke(*args, **kwargs)
 
 
 class Down(Scripted):
@@ -92,6 +106,13 @@ def sweep(chat, run_id):  # noqa: F811
     """The lost worker's lease goes stale and the sweep of a live worker finds it."""
     chat.queue.store._jobs[run_id]["locked_at"] -= 1000
     asyncio.run(chat.queue._sweep_exhausted())
+
+
+def stop_server(chat, calls=()):  # noqa: F811
+    """A worker is running the next queued turn when its server is stopped: the drain cancels the turn."""
+    model = Stalled(calls)
+    chat.os.manager.model = model
+    return stopped(chat, model)
 
 
 def cut(chat, message, calls=(), session="chat"):  # noqa: F811
@@ -231,6 +252,22 @@ def test_work_started_in_the_tool_batch_the_worker_died_in_is_not_on_record(chat
     # The record does not hold the Task, and the note says work may exist that it does not list.
     assert NOTHING_RECORDED in note and UNLISTED in note
     assert "Work started from this conversation" not in note
+
+
+def test_a_turn_cut_by_a_graceful_stop_is_failed_with_its_cause_and_named_to_the_next_turn(chat):  # noqa: F811
+    run_id = submit(chat, "Add the task for the docs")
+    assert stop_server(chat, [("add_company_task", {**ADD, "start": False})]) == run_id
+    run = chat.db.get_run(run_id)
+    assert (run.status, run.error_cause, run.content) == (
+        RunStatus.error,
+        RunErrorCause.worker_shutdown,
+        WORKER_LOST_REPLY,
+    )
+    ticket = asyncio.run(chat.queue.store.get_job(run_id))
+    assert (ticket["status"], ticket["error"]) == ("failed", "interrupted by worker shutdown")
+    task = run.session_state[LINKED_WORK_KEY][0]["id"]
+    note = say(chat, "Did that go through?")
+    assert CUT in note and '"Add the task for the docs"' in note and f"Task {task}" in note
 
 
 def test_once_a_later_turn_ends_the_cut_turn_is_not_named_again(chat):  # noqa: F811

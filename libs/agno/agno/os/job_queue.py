@@ -1312,28 +1312,14 @@ class QueueWorker:
         # A run that failed on its own keeps its error on the Task result. Read before the
         # write below, which turns an unsettled row ERROR and keeps any partial draft in it.
         task_error = error
-        is_task = bool((job.get("payload") or {}).get("company_task_id"))
-        failed_by_itself = False
-        component: Any = None
-        with contextlib.suppress(Exception):
-            component = await self._aresolve_job_component(job)
-            if component is not None:
-                run_output = await component.aget_run_output(job["id"], job["session_id"], user_id=job.get("user_id"))
-                if str(getattr(run_output.status, "value", run_output.status)) == "ERROR":
-                    failed_by_itself = True
-                    if is_task and self._company_db is not None and run_output.content:
-                        task_error = run_output.content
         from agno.run.base import RunErrorCause
 
-        outcome = await self._persist_run_error_outcome(
-            job,
-            error,
-            # A row that is already ERROR failed before its worker was lost: that is not the cause.
-            error_cause=None if failed_by_itself else RunErrorCause.worker_lost,
-            # A Task's result is rebuilt from its run's content, so a Task run keeps the operator text.
-            content=None if is_task or failed_by_itself else WORKER_LOST_REPLY,
-            component=component,
-        )
+        component, run_output = await self._aread_job_run(job)
+        stopped = self._stopped_run_fields(job, run_output, RunErrorCause.worker_lost)
+        if stopped["error_cause"] is None and run_output is not None and run_output.content:
+            if (job.get("payload") or {}).get("company_task_id") and self._company_db is not None:
+                task_error = run_output.content
+        outcome = await self._persist_run_error_outcome(job, error, component=component, **stopped)
         if outcome is None:
             # The run row could not be terminalized (component missing
             # after a deploy, session store fault). Failing the ticket now
@@ -1827,12 +1813,44 @@ class QueueWorker:
         with contextlib.suppress(Exception):
             await asyncio.shield(get_event_stream().complete_run(job["id"], terminal, generation=job.get("attempt")))
 
+    async def _aread_job_run(self, job: Dict[str, Any]) -> Tuple[Any, Any]:
+        """The job's component and its stored run, None for each one that cannot be read."""
+        component: Any = None
+        run_output: Any = None
+        with contextlib.suppress(Exception):
+            component = await self._aresolve_job_component(job)
+            if component is not None:
+                run_output = await component.aget_run_output(job["id"], job["session_id"], user_id=job.get("user_id"))
+        return component, run_output
+
+    @staticmethod
+    def _stopped_run_fields(job: Dict[str, Any], run_output: Any, cause: "RunErrorCause") -> Dict[str, Any]:
+        """The cause and the reply for a run AgentOS fails because its worker stopped."""
+        status = getattr(run_output, "status", None)
+        # A row that is already ERROR failed before its worker stopped: that is not the cause.
+        if str(getattr(status, "value", status)) == "ERROR":
+            return {"error_cause": None, "content": None}
+        # A Task's result is rebuilt from its run's content, so a Task run keeps the operator text.
+        is_task = bool((job.get("payload") or {}).get("company_task_id"))
+        return {"error_cause": cause, "content": None if is_task else WORKER_LOST_REPLY}
+
+    async def _persist_shutdown_error(self, job: Dict[str, Any]) -> bool:
+        """Fail the run a shutdown interrupted with no attempt left. False when nothing could be written."""
+        from agno.run.base import RunErrorCause
+
+        component, run_output = await self._aread_job_run(job)
+        stopped = self._stopped_run_fields(job, run_output, RunErrorCause.worker_shutdown)
+        return await self._persist_run_error(job, "interrupted by worker shutdown", component=component, **stopped)
+
     async def _persist_run_error(
         self,
         job: Dict[str, Any],
         error: str,
         status: str = "error",
         cancellation_stage: Optional["CancellationStage"] = None,
+        error_cause: Optional["RunErrorCause"] = None,
+        content: Optional[str] = None,
+        component: Any = None,
     ) -> bool:
         """Persist a terminal status on the run row so pollers see it, never a
         stuck RUNNING/PENDING. Atomic-first with attempt fencing: a later
@@ -1850,7 +1868,10 @@ class QueueWorker:
         RUNNING/PENDING forever with nothing left to revisit it. The sweeper
         uses _persist_run_error_outcome instead: it needs the typed outcome
         (TERMINAL_REFUSED = the leg settled, reconcile rather than fail)."""
-        return await self._persist_run_error_outcome(job, error, status, cancellation_stage) is not None
+        outcome = await self._persist_run_error_outcome(
+            job, error, status, cancellation_stage, error_cause, content, component
+        )
+        return outcome is not None
 
     async def _persist_run_error_outcome(
         self,
@@ -2861,7 +2882,7 @@ class QueueWorker:
             if will_fail:
                 persisted = False
                 with contextlib.suppress(Exception, asyncio.CancelledError):
-                    persisted = await asyncio.shield(self._persist_run_error(job, "interrupted by worker shutdown"))
+                    persisted = await asyncio.shield(self._persist_shutdown_error(job))
                 if not persisted:
                     log_error(
                         f"Job queue: could not persist run-row error for drained job {job_id}; "

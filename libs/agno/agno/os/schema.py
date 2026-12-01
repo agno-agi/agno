@@ -964,7 +964,8 @@ CANCELLATION_STAGE_DESCRIPTION = (
 )
 ERROR_CAUSE_DESCRIPTION = (
     "For ERROR runs that AgentOS failed, why. worker_lost: the run was a durable queue job whose worker "
-    "stopped renewing its lease and no attempt was left to run it again. Absent means no cause was recorded."
+    "stopped renewing its lease and no attempt was left to run it again. worker_shutdown: its worker was "
+    "shut down before the run finished and no attempt was left. Absent means no cause was recorded."
 )
 
 

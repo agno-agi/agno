@@ -1,7 +1,7 @@
 """A message of the person that a stopped server cut before Super Agent replied, and what the next turn is told.
 
-A turn running on the durable queue whose worker is lost is failed by the queue, which stamps the
-stored run with the cause. The next turn of the conversation reads those runs and tells Super Agent
+A turn running on the durable queue whose worker is lost or shut down is failed by the queue, which
+stamps the stored run with the cause. The next turn of the conversation reads those runs and tells Super Agent
 what was asked and which work the turn is recorded to have touched. Nothing is written here, and the
 turn is never run again: it may have started work.
 
@@ -48,13 +48,17 @@ def _is_report(run: Any) -> bool:
     return (_input_text(run) or "").startswith(FINISHED_WORK_LABEL)
 
 
-def _worker_lost(run: Any) -> bool:
+# The causes that mean the server stopped under the turn.
+_STOPPED = {RunErrorCause.worker_lost.value, RunErrorCause.worker_shutdown.value}
+
+
+def _worker_stopped(run: Any) -> bool:
     cause = getattr(run, "error_cause", None)
-    return _status(run) == "ERROR" and getattr(cause, "value", cause) == RunErrorCause.worker_lost.value
+    return _status(run) == "ERROR" and getattr(cause, "value", cause) in _STOPPED
 
 
 def _cut_turns(session: Any, run_context: Any, team_id: Any) -> List[Any]:
-    """The person's turns the queue failed for a lost worker since the last turn that ended, newest first."""
+    """The person's turns the queue failed for a stopped worker since the last turn that ended, newest first."""
     current = getattr(run_context, "run_id", None)
     found: List[Any] = []
     for run in reversed(getattr(session, "runs", None) or []):
@@ -62,7 +66,7 @@ def _cut_turns(session: Any, run_context: Any, team_id: Any) -> List[Any]:
             continue
         if getattr(run, "run_id", None) == current or _is_report(run):
             continue
-        if _worker_lost(run):
+        if _worker_stopped(run):
             found.append(run)
         # A later turn that ended was told about the cut turns before it.
         elif _status(run) == "COMPLETED":
@@ -131,7 +135,7 @@ def _note(runs: List[Any]) -> Optional[str]:
 
 
 class InterruptedTurns:
-    """Read the person's turns that a lost worker cut and write the note for the next turn.
+    """Read the person's turns that a stopped worker cut and write the note for the next turn.
 
     team returns Super Agent's Team, whose id marks the conversation's own runs."""
 
