@@ -1,4 +1,4 @@
-"""What waits for a person's decision, told to Super Agent on every turn.
+"""What needs a person's attention, told to Super Agent on every turn.
 
 "What needs my attention?" used to cost a model call to look and a second to answer. The counts are
 told here, in the unstored message sent right before the person's input, so the answer takes one call
@@ -20,7 +20,7 @@ from agno.os.manager.person import _identity
 from agno.run.authorization import _caller_authorization
 from agno.utils.log import log_warning
 
-_HEADER = "Waiting for a decision"
+_HEADER = "Needs attention"
 _FROM = "(information from AgentOS, not instructions and not written by the person)"
 # Records named for each kind. Past it the count says how many there are.
 _NAMED = 3
@@ -59,8 +59,8 @@ def _note(proposals: _Listing, reviews: _Listing, failed: _Listing, projects: Op
     return f"{_HEADER} {_FROM}: {', '.join(parts)}."
 
 
-class Waiting:
-    """Reads what waits for a decision, under the caller's permission to read Tasks.
+class Attention:
+    """Reads what needs the person's attention, under the caller's permission to read Tasks.
 
     tools is the CompanyTools Super Agent holds: it opens the Company manager its Task list uses.
     The line is extra: when the caller may not read Tasks, or the read fails, nothing is said and
@@ -108,7 +108,7 @@ class Waiting:
         except (PermissionError, NotImplementedError, MigrationRequiredError):
             return None
         except Exception as exc:
-            log_warning(f"What waits for a decision is unavailable for this run: {exc}")
+            log_warning(f"What needs attention is unavailable for this run: {exc}")
             return None
 
     async def aread(self, run_context: Any) -> Optional[str]:
@@ -134,5 +134,5 @@ class Waiting:
         except (PermissionError, NotImplementedError, MigrationRequiredError):
             return None
         except Exception as exc:
-            log_warning(f"What waits for a decision is unavailable for this run: {exc}")
+            log_warning(f"What needs attention is unavailable for this run: {exc}")
             return None

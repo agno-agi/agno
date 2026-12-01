@@ -31,7 +31,7 @@ from agno.os.manager.prompts import (
     RULES_PAGES_INSTRUCTIONS,
     SANDBOX_CHANGES_INSTRUCTIONS,
     SOURCE_INSTRUCTIONS,
-    WAITING_INSTRUCTIONS,
+    ATTENTION_INSTRUCTIONS,
 )
 from agno.registry._reserved import BUILDER_ID, RESERVED_MANAGER_IDS, RESERVED_MEMBER_IDS, _listed
 from agno.run.authorization import _caller_authorization, requires_permission
@@ -83,7 +83,7 @@ _SAID_WITH_THE_BLOCK = (
     BACKGROUND_RUNS_SHOWN_INSTRUCTIONS,
     PERSON_INSTRUCTIONS,
     RULES_PAGES_INSTRUCTIONS,
-    WAITING_INSTRUCTIONS,
+    ATTENTION_INSTRUCTIONS,
 )
 _SAID_WITHOUT_THE_BLOCK = (BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,)
 
@@ -571,8 +571,8 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         tools.append(CompanyFileTools(company_db, notes_db=notes_db, user_isolation=_user_isolation(agent_os)))
         instructions.append(COMPANY_FILES_INSTRUCTIONS if company_db is not None else NOTES_INSTRUCTIONS)
         if company_db is not None:
-            # Said only to a model that is sent the notes that name the pages and what waits.
-            instructions.extend([RULES_PAGES_INSTRUCTIONS, WAITING_INSTRUCTIONS])
+            # Said only to a model that is sent the notes that name the pages and what needs attention.
+            instructions.extend([RULES_PAGES_INSTRUCTIONS, ATTENTION_INSTRUCTIONS])
         if notes_db is not None:
             instructions.append(
                 PRIVATE_MEMORY_INSTRUCTIONS if _remembers_people(config.learning) else NO_PRIVATE_PLACE_INSTRUCTIONS
@@ -619,9 +619,9 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     from agno.os.manager.interrupted_turn import InterruptedTurns
     from agno.os.manager.person import Person, TurnContext
     from agno.os.manager.rules_pages import RulesPages
-    from agno.os.manager.waiting import Waiting
+    from agno.os.manager.attention import Attention
 
-    # Who the person is, which wiki pages exist, what waits for a decision, a message of theirs that
+    # Who the person is, which wiki pages exist, what needs attention, a message of theirs that
     # a restart cut, then that work, in one message right before theirs. The role store is the
     # Authorization object when it manages roles; agent_os.authorization itself is only a switch.
     team._message_context = TurnContext(
@@ -634,7 +634,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         clock=lambda: (team.timezone_identifier, team.datetime_format),
         interrupted=InterruptedTurns(lambda: team),
         pages=RulesPages(company_db) if company_db is not None else None,
-        waiting=Waiting(company_tools, user_isolation) if company_tools is not None else None,
+        attention=Attention(company_tools, user_isolation) if company_tools is not None else None,
     )
     # That message is where Super Agent reads the time, so the time is left out of its system message:
     # a timestamp there differs on every request, which stops the provider caching the prompt, and it
