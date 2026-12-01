@@ -3284,10 +3284,10 @@ def _sync_requirements_with_tools(run_response: RunOutput, updated_tools: List[A
 def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -> None:
     """Set the continue requirements on the run and merge their tool executions into run_response.tools.
 
-    A call that already ran keeps the run's own copy. A requirement can carry an
-    out-of-date copy of that call (confirmed, no result), for example after an
-    earlier pause was resolved from the approvals table; swapping it in would
-    execute the call a second time.
+    A call that already ran, was rejected or was answered keeps the run's own copy. A
+    requirement can carry an out-of-date copy of that call (confirmed, no result), for
+    example after an earlier pause was resolved from the approvals table; swapping it in
+    would execute or answer the call a second time.
     """
     run_response.requirements = requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
@@ -3298,10 +3298,10 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
         updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
         # The toolkit is the run's record of which toolkit owns the call, not a client decision
         for tool in run_response.tools:
-            if tool.result is None and tool.tool_call_id in updated_tools_map:
+            if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
                 updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
         run_response.tools = [
-            updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None else tool
+            updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None and tool.is_paused else tool
             for tool in run_response.tools
         ]
     else:
