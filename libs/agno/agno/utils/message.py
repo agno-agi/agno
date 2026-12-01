@@ -48,25 +48,20 @@ def safe_truncation_index(messages: Sequence[Message], requested_index: int) -> 
     if requested_index <= 0 or requested_index >= len(messages):
         return requested_index
 
-    # Map each tool_call_id to the index of the tool-role message that answers it.
-    result_at: Dict[str, int] = {}
-    for idx, message in enumerate(messages):
-        tool_call_id = getattr(message, "tool_call_id", None)
-        if tool_call_id:
-            result_at[tool_call_id] = idx
+    # Drop the first incomplete exchange and everything after it.
+    unanswered = first_unanswered_tool_call_index(messages[:requested_index])
+    return requested_index if unanswered is None else unanswered
 
-    # Find the earliest assistant within messages[:requested_index] whose
-    # tool_calls are not all answered within messages[:requested_index].
-    for idx in range(requested_index):
-        for tool_call in getattr(messages[idx], "tool_calls", None) or []:
+
+def first_unanswered_tool_call_index(messages: Sequence[Message]) -> Optional[int]:
+    """Index of the first message with a tool call that no message in the list answers, or None."""
+    answered = {getattr(message, "tool_call_id", None) for message in messages}
+    for idx, message in enumerate(messages):
+        for tool_call in getattr(message, "tool_calls", None) or []:
             call_id = tool_call.get("id") if isinstance(tool_call, dict) else getattr(tool_call, "id", None)
-            if not call_id:
-                continue
-            result_index = result_at.get(call_id)
-            if result_index is None or result_index >= requested_index:
-                # Drop this incomplete exchange (and everything after it).
+            if call_id and call_id not in answered:
                 return idx
-    return requested_index
+    return None
 
 
 def normalize_tool_messages(messages: List[Message]) -> List[Message]:
