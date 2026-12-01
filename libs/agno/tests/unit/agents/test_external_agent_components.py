@@ -144,6 +144,7 @@ class TestClaudeSerialization:
             role="Implements the change a leader delegates",
             db=db,
             model="claude-opus-4-6",
+            effort="medium",
             system_prompt={"type": "preset", "preset": "claude_code", "append": "Be brief."},
             cwd=Path("/tmp/work"),
             keep_uploads=True,
@@ -172,6 +173,7 @@ class TestClaudeSerialization:
         config = agent.to_dict()
 
         assert config["sdk"] == "claude-agent-sdk"
+        assert config["effort"] == "medium"
         assert config["cwd"] == "/tmp/work"
         assert config["role"] == "Implements the change a leader delegates"
         assert config["output_schema"] == "Answer"
@@ -273,6 +275,12 @@ class TestClaudeSerialization:
     def test_unknown_sdk_is_refused(self, registry):
         with pytest.raises(ComponentRehydrationError, match="No external agent adapter stores configs with sdk 'nope'"):
             BaseExternalAgent.from_dict({"sdk": "nope", "id": "x"}, registry=registry)
+
+    def test_unknown_effort_is_refused(self, registry):
+        config = {"sdk": "claude-agent-sdk", "id": "coder", "effort": "minimal"}
+
+        with pytest.raises(ComponentRehydrationError, match="effort must be one of"):
+            ClaudeAgent.from_dict(config, registry=registry, strict=True)
 
     def test_unknown_settings_strict_and_lenient(self, registry, agno_logs):
         config = {"sdk": "claude-agent-sdk", "id": "coder", "permision_mode": "plan"}
