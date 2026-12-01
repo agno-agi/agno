@@ -7,7 +7,6 @@ on:
     branches:
       - "*release*" # Run on release-* format
       - "release/*" # Run on release/1.2.3 branch format
-      - "fix/release-3.3-failing-tests"
   workflow_dispatch: # Allows manual triggering
     inputs:
       branch:
