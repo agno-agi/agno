@@ -1245,6 +1245,55 @@ def test_a_turn_posted_to_the_run_route_is_promised_a_report(tmp_path):
     value.db.close()
 
 
+@pytest.mark.parametrize("through_route", [True, False])
+def test_a_queued_turn_keeps_what_the_route_that_accepted_it_said(tmp_path, through_route):
+    from fastapi.testclient import TestClient
+
+    from agno.run.background import RUN_ROUTE_PAYLOAD_KEY
+
+    value = System(tmp_path, authorization=False)
+    manager = value.os.manager
+    # A durable queue whose worker can run Super Agent, as an AgentOS with QueueConfig(durable=True) has
+    queue = QueueWorker(
+        InMemoryQueueStore(),
+        lambda kind, component_id, *a, **k: manager,
+        QueueConfig(durable=True),
+        authorization_app=value.app,
+    )
+    value.app.state.queue_worker = queue
+
+    async def steps():
+        with TestClient(value.app) as client:
+            response = client.post(
+                f"/teams/{manager.id}/runs",
+                data={
+                    "message": "Hello",
+                    "stream": "false",
+                    "background": "true",
+                    "session_id": "chat-queued",
+                    "user_id": "alice",
+                },
+            )
+            assert response.status_code == 202, response.text
+        # The turn is on the queue: a worker runs it, outside the request that accepted it
+        job = await queue.store.claim_job(queue.worker_id, queue.config.lock_grace_seconds)
+        assert job is not None and job["id"] == response.json()["run_id"]
+        assert job["payload"][RUN_ROUTE_PAYLOAD_KEY] is True
+        if not through_route:
+            # As a chat interface queues it: nothing says the run route accepted it
+            del job["payload"][RUN_ROUTE_PAYLOAD_KEY]
+        await queue._execute_claimed(job)
+        return manager.get_run_output(run_id=job["id"], session_id="chat-queued")
+
+    run = scenario(steps)
+    system_message = next(str(message.content) for message in run.messages if message.role == "system")
+    if through_route:
+        assert REPORTS in system_message and ON_ASKING not in system_message
+    else:
+        assert ON_ASKING in system_message and REPORTS not in system_message
+    value.db.close()
+
+
 def test_a_report_is_promised_only_on_a_turn_that_comes_through_the_run_route(plain):
     from agno.run.background import turn_from_run_route
 
