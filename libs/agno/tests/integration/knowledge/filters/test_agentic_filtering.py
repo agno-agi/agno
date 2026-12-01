@@ -108,8 +108,8 @@ async def test_agentic_filtering_openai(knowledge_base):
     for tool in response.tools:
         # Tool name may be search_knowledge_base or search_knowledge_base_with_filters
         if "search_knowledge_base" in tool.tool_name:
-            # Filters may be passed as "filters" key or model may pass them differently
-            if "filters" in tool.tool_args:
+            # A strict tool may send filters as null, which means no filters
+            if tool.tool_args.get("filters"):
                 filters = tool.tool_args["filters"]
                 # Extract filter values for validation
                 filter_dict = {}
@@ -149,8 +149,8 @@ async def test_agentic_filtering_openai_with_output_schema(knowledge_base):
     for tool in response.tools:
         # Tool name may be search_knowledge_base or search_knowledge_base_with_filters
         if "search_knowledge_base" in tool.tool_name:
-            # Filters may be passed as "filters" key or model may pass them differently
-            if "filters" in tool.tool_args:
+            # A strict tool may send filters as null, which means no filters
+            if tool.tool_args.get("filters"):
                 filters = tool.tool_args["filters"]
                 # Extract filter values for validation
                 filter_dict = {}
@@ -185,8 +185,8 @@ async def test_agentic_filtering_gemini(knowledge_base):
     for tool in response.tools:
         # Tool name may be search_knowledge_base or search_knowledge_base_with_filters
         if "search_knowledge_base" in tool.tool_name:
-            # Filters may be passed as "filters" key or model may pass them differently
-            if "filters" in tool.tool_args:
+            # A strict tool may send filters as null, which means no filters
+            if tool.tool_args.get("filters"):
                 filters = tool.tool_args["filters"]
                 # Extract filter values for validation
                 filter_dict = {}
@@ -204,7 +204,7 @@ async def test_agentic_filtering_gemini(knowledge_base):
 
 @pytest.mark.skipif(not os.environ.get("ANTHROPIC_API_KEY"), reason="ANTHROPIC_API_KEY not set")
 async def test_agentic_filtering_claude(knowledge_base):
-    agent = Agent(model=Claude("claude-sonnet-4-5"), knowledge=knowledge_base, enable_agentic_knowledge_filters=True)
+    agent = Agent(model=Claude("claude-sonnet-5-5"), knowledge=knowledge_base, enable_agentic_knowledge_filters=True)
     response = await agent.arun(
         "Tell me about revenue performance and top selling products in the region north_america and data_type sales",
         markdown=True,
@@ -214,8 +214,8 @@ async def test_agentic_filtering_claude(knowledge_base):
     for tool in response.tools:
         # Tool name may be search_knowledge_base or search_knowledge_base_with_filters
         if "search_knowledge_base" in tool.tool_name:
-            # Filters may be passed as "filters" key or model may pass them differently
-            if "filters" in tool.tool_args:
+            # A strict tool may send filters as null, which means no filters
+            if tool.tool_args.get("filters"):
                 filters = tool.tool_args["filters"]
                 # Extract filter values for validation
                 filter_dict = {}
