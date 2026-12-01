@@ -651,10 +651,12 @@ async def post_response(
     ctx: "SlackContext",
     response: Any,
     metadata: Optional[Dict[str, Any]] = None,
+    strict: bool = False,
 ) -> bool:
     """Post a run's outcome as plain messages; returns True when the run paused on a card.
 
-    ``metadata`` is a queued turn's reply mark, set on the message that ends the reply.
+    ``metadata`` is a queued turn's reply mark, set on the message that ends the reply. ``strict`` raises
+    when a pause could post neither its card nor the notice that stands in for it.
     """
     status = response.status
     if status == RunStatus.error:
@@ -692,6 +694,7 @@ async def post_response(
             unfurl_media=ctx.unfurl_media,
             mrkdwn=ctx.markdown,
             metadata=metadata,
+            strict=strict,
         )
         ctx.runs.park_paused(event_context, card_ts=card_ts, awaiting_ts=awaiting_ts)
         if card_ts:

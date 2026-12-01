@@ -83,7 +83,12 @@ async def post_pause_card(
     unfurl_media: bool = True,
     mrkdwn: bool = True,
     metadata: Optional[Dict[str, Any]] = None,
+    strict: bool = False,
 ) -> Optional[str]:
+    """Post the approval card of a paused run; returns its ts, or None when only a notice could be posted.
+
+    ``strict`` raises when neither the card nor the notice was posted, for a caller that tries again.
+    """
     run_id = getattr(paused_event, "run_id", None)
     requirements = list(getattr(paused_event, "active_requirements", None) or [])
     if not run_id or not requirements:
@@ -118,4 +123,6 @@ async def post_pause_card(
         )
     except Exception as exc:
         log_error(f"[HITL] pause card fallback failed: run_id={run_id} | {exc}")
+        if strict:
+            raise RuntimeError(f"The approval card of run {run_id} could not be posted") from exc
     return None

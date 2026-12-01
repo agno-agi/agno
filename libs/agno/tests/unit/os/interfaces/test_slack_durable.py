@@ -32,6 +32,7 @@ from agno.os.interfaces.slack.delivery import ReplyDelivery
 from agno.os.interfaces.slack.durable import reply_mark
 from agno.os.interfaces.slack.events import STOPPED_TEXT
 from agno.os.interfaces.slack.executor import continue_run, run_event, stop_runs
+from agno.os.interfaces.slack.pause import _CARD_FAILED_MESSAGE
 from agno.os.interfaces.slack.runs import SlackRuns
 from agno.os.job_queue import QueueWorker, aenqueue_ticket, aprepare_queued_run, set_active_queue_worker
 from agno.os.managers import EventsBuffer, SSESubscriberManager
@@ -40,7 +41,7 @@ from agno.run.base import RunStatus
 from agno.team import Team
 from agno.tools import tool
 
-from .conftest import SIGNING_SECRET, TOKEN, make_client, make_ctx, make_message_event_context
+from .conftest import SIGNING_SECRET, TOKEN, make_client, make_ctx, make_message_event_context, slack_error
 from .test_slack_executor import _DANGER_CALL, FakeModel, stream_text
 
 MANAGER_ID = "superagent"
@@ -800,6 +801,33 @@ class TestReplyDelivery:
         assert _marks(harness.client)[-1] == reply_mark(event_context.run_id, 2)
         await _sweeper(harness, harness.client).sweep()
         assert len(_cards(harness.client)) == 1 and "final answer" not in _posted(harness.client)
+
+    @pytest.mark.asyncio
+    async def test_approval_card_slack_refused_is_posted_by_a_later_sweep(self, durable, no_grace, monkeypatch):
+        monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
+        ran: list = []
+        harness = durable(tools=[_danger(ran)], tool_call=_DANGER_CALL)
+        event_context = await _abandoned_turn(harness)
+        await harness.worker.start()
+        await harness.wait_for_ticket(event_context.run_id, "paused")
+        delivery = _sweeper(harness, harness.client)
+        key = (event_context.run_id, 1)
+
+        async def refuse_cards(**kwargs: Any) -> dict:
+            # Slack takes the text before the pause, then refuses the card and the notice that stands in for it
+            if kwargs.get("blocks") or kwargs.get("text") == _CARD_FAILED_MESSAGE:
+                raise slack_error("ratelimited")
+            return {"ts": "1.1"}
+
+        harness.client.chat_postMessage = AsyncMock(side_effect=refuse_cards)
+        await delivery.sweep()
+        # Nothing tells the user about the approval yet, so the outcome is not delivered
+        assert key not in delivery._done and key in delivery._retry
+
+        harness.client.chat_postMessage = AsyncMock(return_value={"ts": "2.2"})
+        await delivery.sweep()
+        assert len(_cards(harness.client)) == 1
+        assert key in delivery._done and delivery._retry == {}
 
     @pytest.mark.asyncio
     async def test_turn_that_failed_with_nobody_following_is_answered_with_the_error(self, durable, no_grace):

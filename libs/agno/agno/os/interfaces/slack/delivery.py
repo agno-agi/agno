@@ -258,7 +258,8 @@ class ReplyDelivery(ThreadDelivery):
             queued=True,
         )
         try:
-            await post_response(event_context, client, self.ctx, run, metadata=mark)
+            # An approval nobody was told about is tried again, so its ticket does not hold the session unseen
+            await post_response(event_context, client, self.ctx, run, metadata=mark, strict=True)
         finally:
             # A card posted here is found again from the card itself, as after a restart
             self.ctx.runs.unregister(run_id)
