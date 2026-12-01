@@ -317,7 +317,7 @@ async def test_resumed_attempt_is_marked_running_under_its_own_attempt(monkeypat
 
     assert writes[:2] == [
         {"fields": {"queue_attempt": 2}, "expected_attempt": 2},
-        {"fields": {"status": "RUNNING"}, "expected_attempt": 2},
+        {"fields": {"status": "RUNNING", "error_cause": None}, "expected_attempt": 2},
     ]
 
 
