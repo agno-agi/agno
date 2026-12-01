@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agno.os.job_queue import (
     aaccept_queued_run,
     component_is_queueable,
+    get_active_queue_worker,
     payload_is_queueable,
     resolve_queue_scope,
 )
+from agno.run.cancel import get_cancellation_manager
+from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
 from agno.utils.log import log_warning
 
 if TYPE_CHECKING:
@@ -20,6 +24,13 @@ if TYPE_CHECKING:
 _MEDIA_ARGUMENTS = ("files", "images", "videos", "audio")
 # Run arguments the ticket names itself, or the worker sets for every run it executes
 _TICKET_ARGUMENTS = ("run_id", "session_id", "user_id", "stream", "stream_events", "background")
+# Ticket payload key for the Slack message a turn answers, which a reply posted after a restart is addressed from
+SLACK_KEY = "slack"
+# Slack message metadata event type that marks the outcome of one attempt of a turn's ticket as posted
+REPLY_EVENT = "agno_slack_reply"
+# How long a Stop waits for a worker to park the ticket of a run that just paused
+_PARK_SECONDS = 5.0
+_ENDED_TICKETS = frozenset({"completed", "failed", "cancelled"})
 
 
 def queue_worker_for(ctx: "SlackContext") -> Optional[Any]:
@@ -56,6 +67,13 @@ def turn_payload(
                 if name not in _TICKET_ARGUMENTS and name not in _MEDIA_ARGUMENTS and value is not None
             },
             "stream": True,
+            SLACK_KEY: {
+                "team_id": event_context.team_id or "",
+                "channel": event_context.channel,
+                "thread_ts": event_context.thread_ts,
+                "message_ts": event_context.message_ts,
+                "owner": event_context.owner,
+            },
         }
         if payload_is_queueable(payload):
             payload["scope"] = resolve_queue_scope(
@@ -102,3 +120,54 @@ def continue_payload(ctx: "SlackContext", requirements: List["RunRequirement"]) 
         return None
     payload = {"requirements": [requirement.to_dict() for requirement in requirements]}
     return payload if payload_is_queueable(payload) else None
+
+
+async def cancel_paused_ticket(run_id: str) -> bool:
+    """Cancel the durable ticket of a paused run; False when no ticket owns the run, so this process may end it.
+
+    A ticket still running is a worker between its run pausing and parking the ticket, or one on a leg the
+    cancel already registered stops: either way it is waited on, for a bounded time, never continued here.
+    """
+    worker = get_active_queue_worker()
+    if worker is None:
+        return False
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _PARK_SECONDS
+    while True:
+        if await worker.acancel_queued(run_id):
+            return True
+        ticket = await worker.store.get_job(run_id)
+        if ticket is None or ticket.get("job_type", "run") != "run":
+            return False
+        if ticket.get("status") in _ENDED_TICKETS or loop.time() >= deadline:
+            return True
+        await asyncio.sleep(0.05)
+
+
+async def cancel_reaches(run_id: str) -> bool:
+    """Whether a cancel made in this process reaches the run; False for a ticket only another replica can stop."""
+    worker = get_active_queue_worker()
+    # The in-memory cancellation manager is seen only by runs of this process
+    if worker is None or not isinstance(get_cancellation_manager(), InMemoryRunCancellationManager):
+        return True
+    ticket = await worker.store.get_job(run_id)
+    # A waiting ticket is cancelled in the queue's store, which every replica shares
+    return ticket is None or ticket.get("status") != "running" or ticket.get("locked_by") == worker.worker_id
+
+
+def reply_mark(run_id: str, attempt: int) -> Dict[str, Any]:
+    """Slack message metadata for the message that ends the reply to one attempt of a turn's ticket."""
+    return {"event_type": REPLY_EVENT, "event_payload": {"run_id": run_id, "attempt": attempt}}
+
+
+async def live_reply_mark(event_context: "EventContext") -> Optional[Dict[str, Any]]:
+    """The mark for the outcome this process is about to post; None for a run that is not a queue ticket."""
+    worker = get_active_queue_worker()
+    if not event_context.queued or worker is None:
+        return None
+    try:
+        ticket = await worker.store.get_job(event_context.run_id)
+    except Exception:
+        # Unmarked, the outcome may be posted a second time by a sweep, which beats not posting it
+        return None
+    return reply_mark(event_context.run_id, int(ticket.get("attempt") or 0)) if ticket else None

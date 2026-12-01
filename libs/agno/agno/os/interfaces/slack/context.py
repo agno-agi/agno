@@ -167,6 +167,8 @@ class EventContext:
     authority: Any = None
     streaming_message_ts: List[str] = field(default_factory=list)
     stopped: bool = False
+    # The run is a durable queue ticket: a worker runs it, and this process only follows its events
+    queued: bool = False
 
 
 def new_event_context(body: Dict[str, Any], ctx: SlackContext) -> EventContext:

@@ -3649,6 +3649,8 @@ def warn_unfenced_session_stores(agent_os: Any) -> None:
 async def queue_lifespan(app: Any, agent_os: Any):
     """Start and stop the durable job queue worker (one per replica)."""
     from agno.os.event_streams import InMemoryEventStream, get_event_stream
+    from agno.run.cancel import get_cancellation_manager
+    from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
 
     config: QueueConfig = agent_os.queue
     store = resolve_queue_store(config, agent_os.db)
@@ -3656,6 +3658,8 @@ async def queue_lifespan(app: Any, agent_os: Any):
 
     if isinstance(get_event_stream(), InMemoryEventStream):
         log_info("Queued-run streams are replica-local; configure queue.redis for cross-replica streaming.")
+    if isinstance(get_cancellation_manager(), InMemoryRunCancellationManager):
+        log_info("Run cancels are replica-local; configure queue.redis for a cancel to reach a run on another replica.")
 
     async def resolve_component(
         component_type: str, component_id: str, scope: Optional[Dict[str, Any]] = None

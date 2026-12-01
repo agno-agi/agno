@@ -750,7 +750,7 @@ class TestPause:
         # A non-streamed pause: its content, its awaiting labels and its card
         response = Mock(status=RunStatus.paused, content="pausing", active_requirements=[requirement], run_id="run-1")
         ctx = make_ctx(streaming=False, unfurl_links=False, unfurl_media=False, markdown=False)
-        await executor._post_response(make_message_event_context(ctx), client, ctx, response)
+        await executor.post_response(make_message_event_context(ctx), client, ctx, response)
         assert client.chat_postMessage.call_count == 5
         for call in client.chat_postMessage.call_args_list:
             assert (call.kwargs["unfurl_links"], call.kwargs["unfurl_media"], call.kwargs["mrkdwn"]) == (

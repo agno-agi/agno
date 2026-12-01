@@ -22,11 +22,17 @@ from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.job_queue.config import QueueConfig
 from agno.job_queue.store import InMemoryQueueStore
 from agno.media import File
+from agno.models.response import ModelResponse
 from agno.os import AgentOS, OSManager, event_streams
 from agno.os.authz.provider import AuthorizationContext
 from agno.os.event_streams import InMemoryEventStream
 from agno.os.interfaces.slack import Slack, executor
+from agno.os.interfaces.slack import delivery as delivery_module
+from agno.os.interfaces.slack.delivery import ReplyDelivery
+from agno.os.interfaces.slack.durable import reply_mark
+from agno.os.interfaces.slack.events import STOPPED_TEXT
 from agno.os.interfaces.slack.executor import continue_run, run_event, stop_runs
+from agno.os.interfaces.slack.runs import SlackRuns
 from agno.os.job_queue import QueueWorker, aenqueue_ticket, aprepare_queued_run, set_active_queue_worker
 from agno.os.managers import EventsBuffer, SSESubscriberManager
 from agno.run.authorization import AUTHORIZATION_KEY, RunAuthorization
@@ -48,8 +54,14 @@ def _fresh_stream() -> InMemoryEventStream:
 class Harness:
     """A Slack interface serving the manager team of an AgentOS that runs a durable queue."""
 
-    def __init__(self, tmp_path: Any, tools: Optional[List[Any]] = None, tool_call: Optional[dict] = None):
-        self.model = FakeModel(tool_call)
+    def __init__(
+        self,
+        tmp_path: Any,
+        tools: Optional[List[Any]] = None,
+        tool_call: Optional[dict] = None,
+        model: Optional[FakeModel] = None,
+    ):
+        self.model = model or FakeModel(tool_call)
         self.team = Team(
             id=MANAGER_ID,
             name="Super Agent",
@@ -285,6 +297,172 @@ class TestQueuedTurn:
         assert "final answer" in stream_text(second_client)
 
 
+class ChunkedModel(FakeModel):
+    """Streams its answer in several chunks."""
+
+    def __init__(self, chunks: List[str]):
+        super().__init__()
+        self.chunks = chunks
+
+    async def ainvoke_stream(self, *args: Any, **kwargs: Any):
+        self.calls += 1
+        for chunk in self.chunks:
+            yield ModelResponse(role="assistant", content=chunk)
+
+
+@contextmanager
+def _lost_content(lost: List[str]) -> Iterator[None]:
+    """A queue stream that fails to take the given content chunks, as while its backend is down."""
+    stream = event_streams._event_stream
+    add_event = stream.add_event
+
+    async def add_or_lose(run_id: str, event: Any, **kwargs: Any) -> int:
+        if getattr(event, "event", None) == "TeamRunContent" and event.content in lost:
+            raise ConnectionError("stream backend is down")
+        return await add_event(run_id, event, **kwargs)
+
+    with patch.object(stream, "add_event", add_or_lose):
+        yield
+
+
+class TestLostEvents:
+    LINES = [f"line {number} of the answer\n" for number in range(1, 7)]
+
+    @pytest.mark.asyncio
+    async def test_reply_cut_short_by_lost_events_is_completed_from_the_stored_run(self, durable):
+        harness = durable(model=ChunkedModel(self.LINES))
+        await harness.worker.start()
+        event_context = harness.event_context()
+        with _lost_content(self.LINES[4:]):
+            await asyncio.wait_for(run_event(event_context, harness.client, harness.ctx), 10)
+        assert (await harness.stored(event_context)).content == "".join(self.LINES)
+        # Every line once: the lost end is added, and nothing already shown is repeated
+        assert stream_text(harness.client) == "".join(self.LINES)
+
+    @pytest.mark.asyncio
+    async def test_reply_with_events_lost_in_the_middle_ends_with_the_whole_answer(self, durable):
+        harness = durable(model=ChunkedModel(self.LINES))
+        await harness.worker.start()
+        event_context = harness.event_context()
+        with _lost_content(self.LINES[2:4]):
+            await asyncio.wait_for(run_event(event_context, harness.client, harness.ctx), 10)
+        assert stream_text(harness.client).endswith("".join(self.LINES))
+
+    @pytest.mark.asyncio
+    async def test_complete_reply_is_not_repeated(self, durable):
+        harness = durable(model=ChunkedModel(self.LINES))
+        await harness.worker.start()
+        event_context = harness.event_context()
+        await asyncio.wait_for(run_event(event_context, harness.client, harness.ctx), 10)
+        assert stream_text(harness.client) == "".join(self.LINES)
+
+
+def _other_replica(harness: Harness) -> QueueWorker:
+    """The queue worker of another replica on the same queue store."""
+    return QueueWorker(
+        store=harness.store, resolve_component=harness._resolve, config=harness.worker.config, worker_id="other-replica"
+    )
+
+
+class TestShutdown:
+    @pytest.mark.asyncio
+    async def test_shutdown_does_not_say_a_waiting_turn_stopped(self, durable):
+        harness = durable()
+        event_context = harness.event_context()
+        # No worker is running here: the ticket waits, as behind a busy queue
+        harness.ctx.runs.spawn(run_event(event_context, harness.client, harness.ctx))
+        await harness.wait_for_ticket(event_context.run_id, "queued")
+        await harness.ctx.runs.aclose(timeout=0.05)
+        # The ticket runs after the restart, so nothing in the thread may say it stopped
+        assert (await harness.ticket(event_context.run_id))["status"] == "queued"
+        assert STOPPED_TEXT not in stream_text(harness.client)
+
+    @pytest.mark.asyncio
+    async def test_shutdown_does_not_say_a_turn_another_replica_runs_stopped(self, durable):
+        harness = durable()
+        event_context = harness.event_context()
+        harness.ctx.runs.spawn(run_event(event_context, harness.client, harness.ctx))
+        await harness.wait_for_ticket(event_context.run_id, "queued")
+        await harness.store.claim_job(_other_replica(harness).worker_id)
+        await harness.ctx.runs.aclose(timeout=0.05)
+        assert (await harness.ticket(event_context.run_id))["status"] == "running"
+        assert STOPPED_TEXT not in stream_text(harness.client)
+
+    @pytest.mark.asyncio
+    async def test_shutdown_still_says_a_turn_run_in_this_process_stopped(self, durable):
+        thinking = asyncio.Event()
+        harness = durable(model=FakeModel(on_call=thinking.wait))
+        # Not the manager's interface, so the turn runs in this process and ends with it
+        harness.ctx.company = None
+        event_context = harness.event_context()
+        harness.ctx.runs.spawn(run_event(event_context, harness.client, harness.ctx))
+        while harness.ctx.runs.stream_for(event_context.run_id) is None:
+            await asyncio.sleep(0.01)
+        await harness.ctx.runs.aclose(timeout=0.05)
+        assert STOPPED_TEXT in stream_text(harness.client)
+
+
+class TestStop:
+    @pytest.mark.asyncio
+    async def test_stop_says_so_when_it_cannot_reach_a_turn_another_replica_runs(self, durable):
+        harness = durable()
+        event_context = harness.event_context()
+        turn = asyncio.create_task(run_event(event_context, harness.client, harness.ctx))
+        try:
+            await harness.wait_for_ticket(event_context.run_id, "queued")
+            await harness.store.claim_job(_other_replica(harness).worker_id)
+            # The cancellation manager is the in-memory one, so a cancel here never reaches the other replica
+            await stop_runs(harness.ctx, harness.client, "U123", "C123", "100.1", [])
+            assert STOPPED_TEXT not in stream_text(harness.client)
+            assert event_context.stopped is False
+            notices = [call.kwargs["text"] for call in harness.client.chat_postEphemeral.call_args_list]
+            assert len(notices) == 1 and "another server" in notices[0]
+        finally:
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_stop_reaches_a_turn_another_replica_runs_when_cancels_are_shared(self, durable):
+        harness = durable()
+        event_context = harness.event_context()
+        turn = asyncio.create_task(run_event(event_context, harness.client, harness.ctx))
+        try:
+            await harness.wait_for_ticket(event_context.run_id, "queued")
+            await harness.store.claim_job(_other_replica(harness).worker_id)
+            # Any manager but the in-memory one is shared between replicas, as the Redis one is
+            with patch("agno.os.interfaces.slack.durable.get_cancellation_manager", return_value=object()):
+                await stop_runs(harness.ctx, harness.client, "U123", "C123", "100.1", [])
+            assert event_context.stopped is True
+            assert STOPPED_TEXT in stream_text(harness.client)
+            harness.client.chat_postEphemeral.assert_not_called()
+        finally:
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_thread_stop_says_a_waiting_turn_stopped(self, durable):
+        thinking = asyncio.Event()
+        harness = durable(model=FakeModel(on_call=thinking.wait))
+        await harness.worker.start()
+        first = harness.event_context(ts="100.1")
+        first_turn = asyncio.create_task(run_event(first, harness.client, harness.ctx))
+        await harness.wait_for_ticket(first.run_id, "running")
+        # A second message in the thread waits behind the first, which holds the session
+        waiting = harness.event_context(ts="100.2", thread_ts="100.1")
+        waiting_client = make_client()
+        waiting_turn = asyncio.create_task(run_event(waiting, waiting_client, harness.ctx))
+        await harness.wait_for_ticket(waiting.run_id, "queued")
+        try:
+            await stop_runs(harness.ctx, harness.client, "U123", "C123", "100.1", [])
+            assert (await harness.ticket(waiting.run_id))["status"] == "cancelled"
+            assert STOPPED_TEXT in stream_text(waiting_client)
+        finally:
+            thinking.set()
+            for turn in (first_turn, waiting_turn):
+                turn.cancel()
+            await asyncio.gather(first_turn, waiting_turn, return_exceptions=True)
+
+
 class TestFallback:
     @pytest.mark.asyncio
     async def test_file_attachment_runs_in_process_and_says_so(self, durable):
@@ -393,6 +571,50 @@ class TestApprovals:
         assert (await harness.wait_for_ticket(event_context.run_id, "completed"))["attempt"] == 2
 
     @pytest.mark.asyncio
+    async def test_approval_continued_by_another_replica_waits_for_its_outcome(self, durable):
+        ran: list = []
+        harness = durable(tools=[_danger(ran)], tool_call=_DANGER_CALL)
+        other = _other_replica(harness)
+        other_stream = _fresh_stream()
+        local_stream = event_streams._event_stream
+
+        async def run_elsewhere() -> None:
+            # This replica's in-memory stream never sees the events of a ticket the other replica runs
+            claimed = await harness.store.claim_job(other.worker_id)
+            await asyncio.sleep(0.3)
+            event_streams._event_stream = other_stream
+            try:
+                await other._execute_claimed(claimed)
+            finally:
+                event_streams._event_stream = local_stream
+
+        with patch("agno.os.utils._TAIL_CLAIM_RECHECK_SECONDS", 0.05):
+            event_context = harness.event_context()
+            turn = asyncio.create_task(run_event(event_context, harness.client, harness.ctx))
+            await harness.wait_for_ticket(event_context.run_id, "queued")
+            await run_elsewhere()
+            await asyncio.wait_for(turn, 15)
+            cards = [c for c in harness.client.chat_postMessage.call_args_list if c.kwargs.get("blocks")]
+            assert len(cards) == 1
+
+            paused = await harness.stored(event_context)
+            requirements = list(paused.active_requirements)
+            for requirement in requirements:
+                requirement.confirm()
+            resume = asyncio.create_task(
+                continue_run(event_context, harness.client, harness.ctx, requirements, clicker="U123")
+            )
+            await harness.wait_for_ticket(event_context.run_id, "queued")
+            # The stored run still says paused, from the leg before, until the other replica finishes this one
+            await run_elsewhere()
+            assert await asyncio.wait_for(resume, 15) is True
+        assert ran == ["boom"]
+        assert "final answer" in stream_text(harness.client)
+        # The approval already decided is not asked for again
+        cards = [c for c in harness.client.chat_postMessage.call_args_list if c.kwargs.get("blocks")]
+        assert len(cards) == 1
+
+    @pytest.mark.asyncio
     async def test_stop_on_a_paused_queued_turn_cancels_its_ticket(self, durable):
         ran: list = []
         harness = durable(tools=[_danger(ran)], tool_call=_DANGER_CALL)
@@ -411,6 +633,199 @@ class TestApprovals:
         # A paused ticket holds its session, so the Stop must end the ticket with the run
         assert (await harness.ticket(event_context.run_id))["status"] == "cancelled"
         assert (await harness.stored(event_context)).status == RunStatus.cancelled
+
+    @pytest.mark.asyncio
+    async def test_stop_before_the_worker_parks_the_ticket_still_ends_the_ticket(self, durable):
+        ran: list = []
+        harness = durable(tools=[_danger(ran)], tool_call=_DANGER_CALL)
+        parking = asyncio.Event()
+        settle = harness.worker._asettle_ticket
+
+        async def settle_late(job_id: str, attempt: int, status: str, *args: Any, **kwargs: Any) -> bool:
+            # The run row already says paused; the ticket says so only once this returns
+            if status == "paused":
+                await parking.wait()
+            return await settle(job_id, attempt, status, *args, **kwargs)
+
+        with patch.object(harness.worker, "_asettle_ticket", settle_late):
+            await harness.worker.start()
+            event_context = harness.event_context()
+            await asyncio.wait_for(run_event(event_context, harness.client, harness.ctx), 10)
+            assert (await harness.stored(event_context)).status == RunStatus.paused
+            assert (await harness.ticket(event_context.run_id))["status"] == "running"
+            with patch.object(harness.team, "acontinue_run", wraps=harness.team.acontinue_run) as in_process:
+                stop = asyncio.create_task(
+                    stop_runs(
+                        harness.ctx, harness.client, "U123", "C123", "100.1", list(event_context.streaming_message_ts)
+                    )
+                )
+                await asyncio.sleep(0.2)
+                parking.set()
+                await asyncio.wait_for(stop, 10)
+        in_process.assert_not_called()
+        assert ran == []
+        # Left paused, the ticket would hold its session and the thread's next message would never run
+        assert (await harness.ticket(event_context.run_id))["status"] == "cancelled"
+        assert (await harness.stored(event_context)).status == RunStatus.cancelled
+
+
+def _marks(client: Any) -> List[dict]:
+    """The Slack message metadata of everything the client posted, as conversations.replies returns it."""
+    posted = client.chat_postMessage.call_args_list + client.chat_stopStream.call_args_list
+    return [call.kwargs["metadata"] for call in posted if call.kwargs.get("metadata")]
+
+
+def _posted(client: Any) -> List[str]:
+    return [call.kwargs.get("text") for call in client.chat_postMessage.call_args_list]
+
+
+def _cards(client: Any) -> list:
+    return [call for call in client.chat_postMessage.call_args_list if call.kwargs.get("blocks")]
+
+
+def _sweeper(harness: Harness, client: Any) -> ReplyDelivery:
+    """The reply delivery of a process started now: it remembers nothing, and reads the thread from Slack."""
+    client.conversations_replies = AsyncMock(
+        side_effect=lambda **_: {"messages": [{"metadata": mark} for mark in _marks(client)]}
+    )
+    harness.ctx.web = lambda: client
+    harness.ctx.runs = SlackRuns()
+    return ReplyDelivery(harness.ctx)
+
+
+async def _abandoned_turn(harness: Harness, **event_fields: Any) -> Any:
+    """A turn accepted by a process that shut down before its ticket ran."""
+    event_context = harness.event_context(**event_fields)
+    harness.ctx.runs.spawn(run_event(event_context, harness.client, harness.ctx))
+    await harness.wait_for_ticket(event_context.run_id, "queued")
+    await harness.ctx.runs.aclose(timeout=0.05)
+    return event_context
+
+
+@pytest.fixture
+def no_grace(monkeypatch):
+    monkeypatch.setattr(delivery_module, "_REPLY_GRACE_SECONDS", 0)
+
+
+class TestReplyDelivery:
+    @pytest.mark.asyncio
+    async def test_turn_whose_process_shut_down_is_answered_once_its_ticket_ends(self, durable, no_grace):
+        harness = durable()
+        event_context = await _abandoned_turn(harness)
+        assert _posted(harness.client) == []
+        # After the restart the ticket runs, and nothing follows it
+        await harness.worker.start()
+        await harness.wait_for_ticket(event_context.run_id, "completed")
+        await _sweeper(harness, harness.client).sweep()
+        assert _posted(harness.client) == ["final answer"]
+        reply = harness.client.chat_postMessage.call_args
+        assert (reply.kwargs["channel"], reply.kwargs["thread_ts"]) == ("C123", "100.1")
+        assert _marks(harness.client) == [reply_mark(event_context.run_id, 1)]
+        # Another restart reads the mark from the thread and posts nothing more
+        await _sweeper(harness, harness.client).sweep()
+        assert _posted(harness.client) == ["final answer"]
+
+    @pytest.mark.asyncio
+    async def test_reply_posted_by_the_process_following_the_turn_is_not_posted_again(self, durable, no_grace):
+        harness = durable()
+        await harness.worker.start()
+        event_context = harness.event_context()
+        await asyncio.wait_for(run_event(event_context, harness.client, harness.ctx), 10)
+        await harness.wait_for_ticket(event_context.run_id, "completed")
+        assert _marks(harness.client) == [reply_mark(event_context.run_id, 1)]
+        # The same process knows without asking Slack
+        harness.client.conversations_replies = AsyncMock()
+        harness.ctx.web = lambda: harness.client
+        await ReplyDelivery(harness.ctx).sweep()
+        harness.client.conversations_replies.assert_not_called()
+        # Any other process reads the mark the stream's last message carries
+        await _sweeper(harness, harness.client).sweep()
+        assert _posted(harness.client) == []
+
+    @pytest.mark.asyncio
+    async def test_outcome_is_left_to_the_process_following_the_turn_for_a_while(self, durable):
+        harness = durable()
+        event_context = await _abandoned_turn(harness)
+        await harness.worker.start()
+        await harness.wait_for_ticket(event_context.run_id, "completed")
+        delivery = _sweeper(harness, harness.client)
+        await delivery.sweep()
+        # Within the grace another replica may still be posting it, so it is held, not skipped
+        assert _posted(harness.client) == [] and delivery._done == {}
+
+    @pytest.mark.asyncio
+    async def test_pause_nobody_followed_gets_its_approval_card_and_continues_from_it(self, durable, no_grace):
+        ran: list = []
+        harness = durable(tools=[_danger(ran)], tool_call=_DANGER_CALL)
+        event_context = await _abandoned_turn(harness)
+        await harness.worker.start()
+        await harness.wait_for_ticket(event_context.run_id, "paused")
+        await _sweeper(harness, harness.client).sweep()
+        assert len(_cards(harness.client)) == 1
+        assert _marks(harness.client) == [reply_mark(event_context.run_id, 1)]
+
+        paused = await harness.stored(event_context)
+        requirements = list(paused.active_requirements)
+        for requirement in requirements:
+            requirement.confirm()
+        clicked = make_message_event_context(harness.ctx)
+        resumed = await asyncio.wait_for(
+            continue_run(clicked, harness.client, harness.ctx, requirements, clicker="U123"), 10
+        )
+        assert resumed is True and ran == ["boom"]
+        await harness.wait_for_ticket(event_context.run_id, "completed")
+        # The continuation is another attempt, answered by the process that took the click
+        assert _marks(harness.client)[-1] == reply_mark(event_context.run_id, 2)
+        await _sweeper(harness, harness.client).sweep()
+        assert len(_cards(harness.client)) == 1 and "final answer" not in _posted(harness.client)
+
+    @pytest.mark.asyncio
+    async def test_turn_that_failed_with_nobody_following_is_answered_with_the_error(self, durable, no_grace):
+        async def fail() -> None:
+            raise RuntimeError("model is down")
+
+        harness = durable(model=FakeModel(on_call=fail))
+        event_context = await _abandoned_turn(harness)
+        await harness.worker.start()
+        # The outcome is the stored run's, whichever way the queue settled the ticket of a failed run
+        while (await harness.ticket(event_context.run_id))["status"] in ("queued", "running"):
+            await asyncio.sleep(0.01)
+        assert (await harness.stored(event_context)).status == RunStatus.error
+        await _sweeper(harness, harness.client).sweep()
+        assert len(_posted(harness.client)) == 1 and "error" in _posted(harness.client)[0]
+        assert _marks(harness.client) == [reply_mark(event_context.run_id, 1)]
+
+    @pytest.mark.asyncio
+    async def test_stopped_turn_is_not_answered(self, durable, no_grace):
+        harness = durable()
+        event_context = await _abandoned_turn(harness)
+        assert await harness.worker.acancel_queued(event_context.run_id) is True
+        await _sweeper(harness, harness.client).sweep()
+        assert _posted(harness.client) == []
+
+    @pytest.mark.asyncio
+    async def test_ticket_of_another_door_cannot_name_a_thread_to_post_in(self, durable, no_grace):
+        harness = durable()
+        # A run queued through the API, whose payload claims a Slack thread
+        job = QueuedJob(
+            id="run-from-the-api",
+            component_type="team",
+            component_id=MANAGER_ID,
+            session_id="api-session",
+            user_id="mallory",
+            payload={
+                "input": "say something",
+                "kwargs": {},
+                "stream": True,
+                "slack": {"team_id": "T123", "channel": "C999", "thread_ts": "5.5", "message_ts": "5.5", "owner": "U9"},
+            },
+        ).to_dict()
+        await aenqueue_ticket(harness.worker, job, harness.team)
+        await aprepare_queued_run(harness.team, "team", job["id"], "api-session", "mallory", "say something")
+        await harness.worker.start()
+        await harness.wait_for_ticket(job["id"], "completed")
+        await _sweeper(harness, harness.client).sweep()
+        assert _posted(harness.client) == []
 
 
 class TestAgentOS:
@@ -436,6 +851,8 @@ class TestAgentOS:
             client = make_client()
             await asyncio.wait_for(run_event(event_context, client, ctx), 20)
             ticket = await store.get_job(event_context.run_id)
+            # A turn that outlives the process following it is answered by the interface's reply delivery
+            assert slack._reply_delivery is not None and slack._reply_delivery._task is not None
         assert "final answer" in stream_text(client)
         assert ticket is not None and ticket["component_id"] == agent_os.manager.id
         assert (ticket["attempt"], ticket["max_attempts"]) == (1, 1)
