@@ -3002,7 +3002,8 @@ def wake_queue_worker(queue_worker: Any) -> None:
     must never be able to fail the request that triggered it - a worker
     double without wake(), or no worker at all, is simply a no-op. The
     sibling set that calls this: the seven router enqueue seams (agents x2,
-    teams x2, workflows x3), acontinue_via_queue, and the requeue endpoint.
+    teams x2, workflows x3), the sandbox submission, acontinue_via_queue, and
+    the requeue endpoint.
     The router seams call it only after aprepare_accepted_or_abort: a worker
     woken earlier can claim the ticket before the run row exists, so a failed
     prepare could no longer cancel it."""
@@ -3594,7 +3595,6 @@ async def aaccept_queued_run(
     max_attempts: Optional[int] = None,
     idempotency_key: Optional[str] = None,
     media: Optional[List[Dict[str, Any]]] = None,
-    wake: bool = True,
 ) -> Dict[str, Any]:
     """Accept a run on the durable queue: its ticket, then its PENDING run row, then the worker's wake.
 
@@ -3603,8 +3603,7 @@ async def aaccept_queued_run(
     behind, and the caller answers from ``reason`` and ``job``. A streaming payload is registered
     in the event stream before the prepare, so a tail attached at once finds the run.
     ``max_attempts`` overrides the queue's own for this ticket. ``media`` is stored on the PENDING
-    run row. ``wake=False`` leaves the ticket to the worker's next poll. The prepare failing raises
-    as aprepare_accepted_or_abort does, with the ticket cancelled.
+    run row. The prepare failing raises as aprepare_accepted_or_abort does, with the ticket cancelled.
     """
     from agno.db.schemas.jobs import QueuedJob
 
@@ -3632,8 +3631,7 @@ async def aaccept_queued_run(
     await aprepare_accepted_or_abort(
         queue_worker, component, component_type, run_id, session_id, user_id, payload.get("input"), media=media
     )
-    if wake:
-        wake_queue_worker(queue_worker)
+    wake_queue_worker(queue_worker)
     return result
 
 

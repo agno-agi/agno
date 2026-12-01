@@ -75,8 +75,6 @@ async def enqueue_sandbox_run(
         payload=payload,
         idempotency_key=normalize_idempotency_key(idempotency_key),
         media=options.get("media"),
-        # No wake: the ticket starts on the worker's next poll
-        wake=False,
     )
     if result["reason"] == "queue_full":
         raise HTTPException(status_code=429, detail="Job queue is full")
