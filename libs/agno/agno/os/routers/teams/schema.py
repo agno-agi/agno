@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 from agno.agent import Agent
 from agno.os.routers.agents.schema import AgentResponse
-from agno.os.schema import ModelResponse
+from agno.os.schema import ModelResponse, stored_component_fields
 from agno.os.utils import (
     format_team_tools,
 )
@@ -73,7 +73,7 @@ class TeamResponse(BaseModel):
     async def from_team(
         cls,
         team: Team,
-        is_component: bool = False,
+        is_component: Optional[bool] = None,
     ) -> "TeamResponse":
         def filter_meaningful_config(d: Dict[str, Any], defaults: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             """Filter out fields that match their default values, keeping only meaningful user configurations"""
@@ -324,7 +324,5 @@ class TeamResponse(BaseModel):
             members=members if members else None,
             metadata=team.metadata,
             input_schema=input_schema_dict,
-            is_component=is_component,
-            current_version=getattr(team, "_version", None),
-            stage=getattr(team, "_stage", None),
+            **stored_component_fields(team, is_component),
         )
