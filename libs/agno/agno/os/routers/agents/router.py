@@ -23,7 +23,6 @@ from agno.agent.protocol import AgentProtocol
 from agno.agent.remote import RemoteAgent
 from agno.compaction.types import CompactionResult, CompactionStatus
 from agno.db.base import BaseDb, SessionType
-from agno.db.schemas.jobs import QueuedJob
 from agno.exceptions import (
     ComponentRehydrationError,
     InputCheckError,
@@ -44,12 +43,13 @@ from agno.os.checkpoints import build_run_checkpoint_snapshot, list_run_checkpoi
 from agno.os.event_streams import get_event_stream
 from agno.os.job_queue import (
     _new_queued_run_id,
+    aaccept_queued_run,
     aattach_waiting_on,
+    acontinue_after_failure,
     acontinue_via_queue,
-    aenqueue_ticket,
-    aprepare_accepted_or_abort,
     araise_if_ticket_owns_continue,
     aticket_poll_fallback,
+    await_continued_run,
     component_is_queueable,
     ensure_duplicate_matches_component,
     normalize_idempotency_key,
@@ -57,7 +57,6 @@ from agno.os.job_queue import (
     resolve_queue_scope,
     ticket_status_to_api,
     validate_seam_input,
-    wake_queue_worker,
 )
 from agno.os.middleware.user_scope import (
     SESSION_ID_REQUIRED,
@@ -80,6 +79,7 @@ from agno.os.schema import (
     NotFoundResponse,
     UnauthenticatedResponse,
     ValidationErrorResponse,
+    stored_component_fields,
 )
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import (
@@ -94,6 +94,7 @@ from agno.os.utils import (
     get_agent_by_id,
     get_request_kwargs,
     is_form_field_omitted,
+    is_served_from_code,
     parse_files_metadata,
     process_audio,
     process_document,
@@ -625,8 +626,8 @@ async def _resume_stream_generator(
         yield frame
 
 
-def _external_agent_response(agent: Any, is_component: bool = False) -> AgentResponse:
-    """The listing entry for an external framework adapter, code-registered or stored."""
+def _external_agent_response(agent: Any, is_component: Optional[bool] = None) -> AgentResponse:
+    """The list and detail response for an external framework adapter, code-registered or stored."""
     agent_db = getattr(agent, "db", None)
     session_table = agent_db.session_table_name if agent_db and hasattr(agent_db, "session_table_name") else None
     sessions = {"session_table": session_table} if session_table else None
@@ -639,9 +640,7 @@ def _external_agent_response(agent: Any, is_component: bool = False) -> AgentRes
         sessions=sessions,
         metadata=summary.metadata or {"sdk": "external"},
         sandboxed=summary.sandboxed,
-        is_component=is_component,
-        current_version=getattr(agent, "_version", None) if is_component else None,
-        stage=getattr(agent, "_stage", None) if is_component else None,
+        **stored_component_fields(agent, is_component),
     )
 
 
@@ -934,9 +933,6 @@ def get_agent_router(
                     # 202/stream-accept must honor input_schema like the inline path (400)
                     validate_seam_input(agent, message)
                     assert queue_worker is not None  # narrowed by stream_queueable
-                    from agno.os.event_streams import get_event_stream as _ges
-                    from agno.run.base import RunStatus as _RS
-
                     queued_run_id = _new_queued_run_id()
                     queued_session_id = session_id  # non-empty: defaulted at the top of the endpoint
                     queued_stream_payload["scope"] = resolve_queue_scope(
@@ -950,18 +946,18 @@ def get_agent_router(
                         session_id=queued_session_id,
                         factory_input=factory_input,
                     )
-                    job = QueuedJob(
-                        id=queued_run_id,
-                        component_type="agent",
-                        component_id=getattr(agent, "id", None) or agent_id,
+                    queued_component_id = getattr(agent, "id", None) or agent_id
+                    enqueue_result = await aaccept_queued_run(
+                        queue_worker,
+                        agent,
+                        "agent",
+                        queued_component_id,
+                        run_id=queued_run_id,
                         session_id=queued_session_id,
                         user_id=user_id,
                         payload=queued_stream_payload,
-                        max_attempts=queue_worker.config.max_attempts,
-                        deployment_id=queue_worker.config.deployment_id,
                         idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                    ).to_dict()
-                    enqueue_result = await aenqueue_ticket(queue_worker, job, agent)
+                    )
                     if enqueue_result["reason"] == "queue_full":
                         raise HTTPException(status_code=429, detail="Job queue is full")
                     if enqueue_result["reason"] == "duplicate":
@@ -971,7 +967,7 @@ def get_agent_router(
                                 status_code=409,
                                 detail="Idempotency-Key was already used but the original run could not be retrieved",
                             )
-                        ensure_duplicate_matches_component(existing, "agent", job["component_id"], version=version)
+                        ensure_duplicate_matches_component(existing, "agent", queued_component_id, version=version)
                         if not (existing.get("payload") or {}).get("stream"):
                             # The key was used by a NON-stream submission: its
                             # run never registers in the event stream, so a
@@ -1001,14 +997,6 @@ def get_agent_router(
                             ),
                             media_type="text/event-stream",
                         )
-                    with contextlib.suppress(Exception):
-                        # Fail-open: the queue row is already committed - a Redis blip
-                        # must not 500 an accepted submission (tails degrade gracefully)
-                        await _ges().register_run(queued_run_id, _RS.pending)
-                    await aprepare_accepted_or_abort(
-                        queue_worker, agent, "agent", queued_run_id, queued_session_id, user_id, message
-                    )
-                    wake_queue_worker(queue_worker)
                     return StreamingResponse(queued_run_tail_streamer(queued_run_id), media_type="text/event-stream")
                 if queue_worker is not None:
                     log_warning(
@@ -1073,27 +1061,28 @@ def get_agent_router(
                     session_id=queued_session_id,
                     factory_input=factory_input,
                 )
-                job = QueuedJob(
-                    id=queued_run_id,
-                    component_type="agent",
-                    component_id=getattr(agent, "id", None) or agent_id,
+                queued_component_id = getattr(agent, "id", None) or agent_id
+                # Enqueue FIRST: the committed queue row is the acceptance.
+                # Rejected or duplicate submissions must leave no phantom
+                # PENDING run behind in the session. An accepted one gets its
+                # PENDING run row so pollers find it; a worker that already
+                # claimed the job wins.
+                enqueue_result = await aaccept_queued_run(
+                    queue_worker,
+                    agent,
+                    "agent",
+                    queued_component_id,
+                    run_id=queued_run_id,
                     session_id=queued_session_id,
                     user_id=user_id,
                     payload=queued_payload,
-                    max_attempts=queue_worker.config.max_attempts,
-                    deployment_id=queue_worker.config.deployment_id,
                     idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                ).to_dict()
-
-                # Enqueue FIRST: the committed queue row is the acceptance.
-                # Rejected or duplicate submissions must leave no phantom
-                # PENDING run behind in the session.
-                enqueue_result = await aenqueue_ticket(queue_worker, job, agent)
+                )
                 if enqueue_result["reason"] == "queue_full":
                     raise HTTPException(status_code=429, detail="Job queue is full")
                 if enqueue_result["reason"] == "duplicate" and enqueue_result["job"] is not None:
                     existing = enqueue_result["job"]
-                    ensure_duplicate_matches_component(existing, "agent", job["component_id"], version=version)
+                    ensure_duplicate_matches_component(existing, "agent", queued_component_id, version=version)
                     return JSONResponse(
                         status_code=202,
                         content={
@@ -1113,12 +1102,6 @@ def get_agent_router(
                         status_code=409,
                         detail="Idempotency-Key was already used but the original run could not be retrieved",
                     )
-                # Accepted: persist the PENDING run row so pollers find it.
-                # Idempotent - a worker that already claimed the job wins.
-                await aprepare_accepted_or_abort(
-                    queue_worker, agent, "agent", queued_run_id, queued_session_id, user_id, message
-                )
-                wake_queue_worker(queue_worker)
                 return JSONResponse(
                     status_code=202,
                     content={"run_id": queued_run_id, "session_id": queued_session_id, "status": "PENDING"},
@@ -1368,7 +1351,8 @@ def get_agent_router(
             "- PAUSED + tools provided → apply HITL tool results, resume\n"
             "- PAUSED + resolved admin approval (empty tools) → apply resolution, resume\n"
             "- RUNNING / ERROR (no unresolved HITL requirements) → resume from "
-            "last persisted state\n"
+            "last persisted state. A run that rode the durable queue and stopped mid-flight "
+            "is resumed by a queue worker, with or without `background`\n"
             "- COMPLETED + new tools → continue with appended messages\n\n"
             "**Tools Parameter:**\n"
             "JSON string containing array of tool execution objects with results. Optional — "
@@ -1685,6 +1669,51 @@ def get_agent_router(
                 detail="Invalid continue_from. Use 'end', 'last_user', or a numeric message index.",
             )
 
+        queue_worker = getattr(request.app.state, "queue_worker", None)
+        continue_payload = {
+            "updated_tools": tools_data,
+            "input": input,
+            "continue_from": continue_from_value,
+            "kwargs": kwargs,
+        }
+        continues_on_queue = (
+            queue_worker is not None
+            and not isinstance(agent, RemoteAgent)
+            and not fork
+            and not regenerate
+            and component_is_queueable(agent, agent_id, os.agents, os.db)
+            and payload_is_queueable(continue_payload)
+        )
+        if continues_on_queue:
+            # A run that rode the queue and stopped mid-flight goes back on its ticket, whatever
+            # background says: background only decides what this response carries.
+            after_failure = await acontinue_after_failure(
+                queue_worker,
+                agent,
+                "agent",
+                getattr(agent, "id", None) or agent_id,
+                run_id,
+                session_id,
+                user_id,
+                continue_payload,
+                stream_requested=stream,
+            )
+            if after_failure is not None:
+                if stream:
+                    return StreamingResponse(
+                        queued_run_tail_streamer(run_id, from_index=after_failure.get("tail_from")),
+                        media_type="text/event-stream",
+                    )
+                if background:
+                    return JSONResponse(
+                        status_code=202,
+                        content={"run_id": run_id, "session_id": session_id, "status": "RUNNING"},
+                    )
+                continued = await await_continued_run(queue_worker, agent, run_id, session_id, user_id)
+                if continued is None:
+                    raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+                return continued.to_dict()
+
         if background:
             # Durable continue: CAS the run's EXISTING paused ticket back to
             # queued (same row, same run_id) so the continuation leg survives
@@ -1693,22 +1722,7 @@ def get_agent_router(
             # inside acontinue_run (unknowable at 202 time) and runs that
             # never rode the queue have no ticket to transition; both keep
             # the detached path below.
-            queue_worker = getattr(request.app.state, "queue_worker", None)
-            continue_payload = {
-                "updated_tools": tools_data,
-                "input": input,
-                "continue_from": continue_from_value,
-                "kwargs": kwargs,
-            }
-            agent_is_queueable = component_is_queueable(agent, agent_id, os.agents, os.db)
-            if (
-                queue_worker is not None
-                and not isinstance(agent, RemoteAgent)
-                and agent_is_queueable
-                and not fork
-                and not regenerate
-                and payload_is_queueable(continue_payload)
-            ):
+            if continues_on_queue:
                 run_row = await agent.aget_run_output(run_id, session_id=session_id, user_id=user_id)  # type: ignore[union-attr]
                 if run_row is not None and getattr(run_row, "status", None) == RunStatus.paused:
                     continue_outcome = await acontinue_via_queue(
@@ -2178,7 +2192,7 @@ def get_agent_router(
                     agents.append(await agent.get_agent_config())
                 else:
                     # External framework adapter: build a minimal response
-                    agents.append(_external_agent_response(agent))
+                    agents.append(_external_agent_response(agent, is_component=False))
 
         if os.db and isinstance(os.db, BaseDb):
             from agno.agent.agent import get_agents
@@ -2272,19 +2286,15 @@ def get_agent_router(
         if agent is None:
             raise HTTPException(status_code=404, detail="Agent not found")
 
+        # As in the listing: one this OS was given is not a component, even when it was loaded from the db.
+        is_component = not is_served_from_code(agent_id, os.agents)
         if isinstance(agent, RemoteAgent):
             return await agent.get_agent_config()
         elif isinstance(agent, Agent):
-            return await AgentResponse.from_agent(agent=agent)
+            return await AgentResponse.from_agent(agent=agent, is_component=is_component)
         else:
             # External framework agent -- return minimal response
-            return AgentResponse(
-                id=agent.id,
-                name=agent.name,
-                description=getattr(agent, "description", None),
-                metadata=AgentSummaryResponse.from_agent(agent).metadata or {"sdk": "external"},
-                sandboxed=AgentSummaryResponse.from_agent(agent).sandboxed,
-            )
+            return _external_agent_response(agent, is_component=is_component)
 
     @router.get(
         "/agents/{agent_id}/runs/{run_id}",

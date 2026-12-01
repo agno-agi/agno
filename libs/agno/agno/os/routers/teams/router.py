@@ -18,7 +18,6 @@ from fastapi import (
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from agno.db.base import BaseDb, SessionType
-from agno.db.schemas.jobs import QueuedJob
 from agno.exceptions import (
     ComponentRehydrationError,
     InputCheckError,
@@ -39,12 +38,13 @@ from agno.os.checkpoints import build_run_checkpoint_snapshot, list_run_checkpoi
 from agno.os.event_streams import get_event_stream
 from agno.os.job_queue import (
     _new_queued_run_id,
+    aaccept_queued_run,
     aattach_waiting_on,
+    acontinue_after_failure,
     acontinue_via_queue,
-    aenqueue_ticket,
-    aprepare_accepted_or_abort,
     araise_if_ticket_owns_continue,
     aticket_poll_fallback,
+    await_continued_run,
     component_is_queueable,
     ensure_duplicate_matches_component,
     normalize_idempotency_key,
@@ -52,7 +52,6 @@ from agno.os.job_queue import (
     resolve_queue_scope,
     ticket_status_to_api,
     validate_seam_input,
-    wake_queue_worker,
 )
 from agno.os.middleware.user_scope import (
     SESSION_ID_REQUIRED,
@@ -88,6 +87,7 @@ from agno.os.utils import (
     get_request_kwargs,
     get_team_by_id,
     is_form_field_omitted,
+    is_served_from_code,
     parse_files_metadata,
     process_audio,
     process_document,
@@ -102,7 +102,7 @@ from agno.os.utils import (
 )
 from agno.registry import Registry
 from agno.run.agent import RunOutput
-from agno.run.background import turn_from_run_route
+from agno.run.background import RUN_ROUTE_PAYLOAD_KEY, turn_from_run_route
 from agno.run.base import RunStatus
 from agno.run.team import RunErrorEvent as TeamRunErrorEvent
 from agno.run.team import TeamRunOutput
@@ -805,6 +805,7 @@ def get_team_router(
                     "input": message,
                     "kwargs": kwargs,
                     "stream": True,
+                    RUN_ROUTE_PAYLOAD_KEY: True,
                 }
                 stream_queueable = (
                     queue_worker is not None
@@ -830,18 +831,18 @@ def get_team_router(
                         session_id=queued_session_id,
                         factory_input=factory_input,
                     )
-                    job = QueuedJob(
-                        id=queued_run_id,
-                        component_type="team",
-                        component_id=getattr(team, "id", None) or team_id,
+                    queued_component_id = getattr(team, "id", None) or team_id
+                    enqueue_result = await aaccept_queued_run(
+                        queue_worker,
+                        team,
+                        "team",
+                        queued_component_id,
+                        run_id=queued_run_id,
                         session_id=queued_session_id,
                         user_id=user_id,
                         payload=queued_stream_payload,
-                        max_attempts=queue_worker.config.max_attempts,
-                        deployment_id=queue_worker.config.deployment_id,
                         idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                    ).to_dict()
-                    enqueue_result = await aenqueue_ticket(queue_worker, job, team)
+                    )
                     if enqueue_result["reason"] == "queue_full":
                         raise HTTPException(status_code=429, detail="Job queue is full")
                     if enqueue_result["reason"] == "duplicate":
@@ -851,7 +852,7 @@ def get_team_router(
                                 status_code=409,
                                 detail="Idempotency-Key was already used but the original run could not be retrieved",
                             )
-                        ensure_duplicate_matches_component(existing, "team", job["component_id"], version=version)
+                        ensure_duplicate_matches_component(existing, "team", queued_component_id, version=version)
                         if not (existing.get("payload") or {}).get("stream"):
                             # The key was used by a NON-stream submission: its
                             # run never registers in the event stream, so a
@@ -875,14 +876,6 @@ def get_team_router(
                             _resume_stream_generator(team, existing["id"], None, existing.get("session_id"), user_id),
                             media_type="text/event-stream",
                         )
-                    with contextlib.suppress(Exception):
-                        # Fail-open: the queue row is already committed - a Redis blip
-                        # must not 500 an accepted submission (tails degrade gracefully)
-                        await get_event_stream().register_run(queued_run_id, RunStatus.pending)
-                    await aprepare_accepted_or_abort(
-                        queue_worker, team, "team", queued_run_id, queued_session_id, user_id, message
-                    )
-                    wake_queue_worker(queue_worker)
                     return StreamingResponse(queued_run_tail_streamer(queued_run_id), media_type="text/event-stream")
                 if queue_worker is not None:
                     log_warning(
@@ -925,6 +918,7 @@ def get_team_router(
             queued_payload = {
                 "input": message,
                 "kwargs": kwargs,
+                RUN_ROUTE_PAYLOAD_KEY: True,
             }
             if (
                 queue_worker is not None
@@ -949,27 +943,28 @@ def get_team_router(
                     session_id=queued_session_id,
                     factory_input=factory_input,
                 )
-                job = QueuedJob(
-                    id=queued_run_id,
-                    component_type="team",
-                    component_id=getattr(team, "id", None) or team_id,
+                queued_component_id = getattr(team, "id", None) or team_id
+                # Enqueue FIRST: the committed queue row is the acceptance.
+                # Rejected or duplicate submissions must leave no phantom
+                # PENDING run behind in the session. An accepted one gets its
+                # PENDING run row so pollers find it; a worker that already
+                # claimed the job wins.
+                enqueue_result = await aaccept_queued_run(
+                    queue_worker,
+                    team,
+                    "team",
+                    queued_component_id,
+                    run_id=queued_run_id,
                     session_id=queued_session_id,
                     user_id=user_id,
                     payload=queued_payload,
-                    max_attempts=queue_worker.config.max_attempts,
-                    deployment_id=queue_worker.config.deployment_id,
                     idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                ).to_dict()
-
-                # Enqueue FIRST: the committed queue row is the acceptance.
-                # Rejected or duplicate submissions must leave no phantom
-                # PENDING run behind in the session.
-                enqueue_result = await aenqueue_ticket(queue_worker, job, team)
+                )
                 if enqueue_result["reason"] == "queue_full":
                     raise HTTPException(status_code=429, detail="Job queue is full")
                 if enqueue_result["reason"] == "duplicate" and enqueue_result["job"] is not None:
                     existing = enqueue_result["job"]
-                    ensure_duplicate_matches_component(existing, "team", job["component_id"], version=version)
+                    ensure_duplicate_matches_component(existing, "team", queued_component_id, version=version)
                     return JSONResponse(
                         status_code=202,
                         content={
@@ -989,12 +984,6 @@ def get_team_router(
                         status_code=409,
                         detail="Idempotency-Key was already used but the original run could not be retrieved",
                     )
-                # Accepted: persist the PENDING run row so pollers find it.
-                # Idempotent - a worker that already claimed the job wins.
-                await aprepare_accepted_or_abort(
-                    queue_worker, team, "team", queued_run_id, queued_session_id, user_id, message
-                )
-                wake_queue_worker(queue_worker)
                 return JSONResponse(
                     status_code=202,
                     content={"run_id": queued_run_id, "session_id": queued_session_id, "status": "PENDING"},
@@ -1343,7 +1332,9 @@ def get_team_router(
             "**Use Cases:**\n"
             "- Resume execution after tool approval/rejection\n"
             "- Provide manual tool execution results\n"
-            "- Resume after admin approval (requirements can be empty; resolution fetched from DB)\n\n"
+            "- Resume after admin approval (requirements can be empty; resolution fetched from DB)\n"
+            "- Resume a run that stopped mid-flight. A run that rode the durable queue is resumed "
+            "by a queue worker, with or without `background`\n\n"
             "**Requirements Parameter:**\n"
             "JSON string containing array of requirement objects with tool execution results.\n"
             "Can be empty when an admin-required approval has been resolved."
@@ -1417,6 +1408,8 @@ def get_team_router(
             if "metadata" in kwargs:
                 log_warning("Metadata parameter passed in both request state and kwargs, using request state")
             kwargs["metadata"] = metadata
+        # A continued turn is a turn of the run route as well
+        turn_from_run_route.set(True)
 
         # Parse the JSON string manually
         try:
@@ -1554,6 +1547,56 @@ def get_team_router(
                 detail="Invalid continue_from. Use 'end', 'last_user', or a numeric message index.",
             )
 
+        queue_worker = getattr(request.app.state, "queue_worker", None)
+        continue_payload = {
+            "requirements": requirements_data,
+            "input": input,
+            "continue_from": continue_from_value,
+            "kwargs": kwargs,
+            RUN_ROUTE_PAYLOAD_KEY: True,
+        }
+        continues_on_queue = (
+            queue_worker is not None
+            # LIVE, unlike the submit gates' dead twin: the teams continue
+            # endpoint has no up-front remote rejection, so this is what
+            # routes remote teams past the durable branch (and narrows
+            # the union for the row read below)
+            and not isinstance(team, RemoteTeam)
+            and not fork
+            and not regenerate
+            and component_is_queueable(team, team_id, os.teams, os.db)
+            and payload_is_queueable(continue_payload)
+        )
+        if continues_on_queue and not isinstance(team, RemoteTeam):
+            # A run that rode the queue and stopped mid-flight goes back on its ticket, whatever
+            # background says: background only decides what this response carries.
+            after_failure = await acontinue_after_failure(
+                queue_worker,
+                team,
+                "team",
+                getattr(team, "id", None) or team_id,
+                run_id,
+                session_id,
+                user_id,
+                continue_payload,
+                stream_requested=stream,
+            )
+            if after_failure is not None:
+                if stream:
+                    return StreamingResponse(
+                        queued_run_tail_streamer(run_id, from_index=after_failure.get("tail_from")),
+                        media_type="text/event-stream",
+                    )
+                if background:
+                    return JSONResponse(
+                        status_code=202,
+                        content={"run_id": run_id, "session_id": session_id, "status": "RUNNING"},
+                    )
+                continued = await await_continued_run(queue_worker, team, run_id, session_id, user_id)
+                if continued is None:
+                    raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+                return continued.to_dict()
+
         if background:
             # Durable continue: CAS the run's EXISTING paused ticket back to
             # queued (same row, same run_id) so the continuation leg survives
@@ -1562,26 +1605,7 @@ def get_team_router(
             # inside acontinue_run (unknowable at 202 time) and runs that
             # never rode the queue have no ticket to transition; both keep
             # the detached path below.
-            queue_worker = getattr(request.app.state, "queue_worker", None)
-            continue_payload = {
-                "requirements": requirements_data,
-                "input": input,
-                "continue_from": continue_from_value,
-                "kwargs": kwargs,
-            }
-            team_is_queueable = component_is_queueable(team, team_id, os.teams, os.db)
-            if (
-                queue_worker is not None
-                # LIVE, unlike the submit gates' dead twin: the teams continue
-                # endpoint has no up-front remote rejection, so this is what
-                # routes remote teams past the durable branch (and narrows
-                # the union for the row read below)
-                and not isinstance(team, RemoteTeam)
-                and team_is_queueable
-                and not fork
-                and not regenerate
-                and payload_is_queueable(continue_payload)
-            ):
+            if continues_on_queue and not isinstance(team, RemoteTeam):
                 run_row = await team.aget_run_output(run_id, session_id=session_id, user_id=user_id)
                 if run_row is not None and getattr(run_row, "status", None) == RunStatus.paused:
                     continue_outcome = await acontinue_via_queue(
@@ -2192,7 +2216,8 @@ def get_team_router(
         if isinstance(team, RemoteTeam):
             return await team.get_team_config()
         else:
-            return await TeamResponse.from_team(team=team)
+            # As in the listing: one this OS was given is not a component, even when it was loaded from the db.
+            return await TeamResponse.from_team(team=team, is_component=not is_served_from_code(team_id, os.teams))
 
     @router.get(
         "/teams/{team_id}/runs/{run_id}",

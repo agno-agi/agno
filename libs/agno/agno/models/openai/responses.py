@@ -607,6 +607,10 @@ class OpenAIResponses(Model):
             time.sleep(1)
         return vector_store.id
 
+    def _format_function(self, function: Function) -> Dict[str, Any]:
+        # Strict mode requires every parameter; without a null option the model must invent a value for an optional one.
+        return {**super()._format_function(function), "parameters": function.parameters_with_nullable_optionals()}
+
     def _format_tool_params(
         self, messages: List[Message], tools: Optional[List[Union[Function, Dict[str, Any]]]] = None
     ) -> List[Dict[str, Any]]:
@@ -615,7 +619,7 @@ class OpenAIResponses(Model):
         if tools:
             for _tool in tools:
                 if isinstance(_tool, Function):
-                    _tool_dict = _tool.to_dict()
+                    _tool_dict = self._format_function(_tool)
                     _tool_dict["type"] = "function"
                     # The Responses API treats a function sent without "strict" as strict: every
                     # optional parameter becomes required, so the model has to write a value for

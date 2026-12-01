@@ -251,3 +251,22 @@ def test_run_schemas_expose_the_cancellation_stage(schema_name, id_field):
     assert with_stage.cancellation_stage == "PENDING"
     without = schema_cls.from_dict({"run_id": "r2", id_field: "x", "status": "CANCELLED"})
     assert without.cancellation_stage is None
+
+
+@pytest.mark.parametrize(
+    "schema_name, id_field",
+    [("RunSchema", "agent_id"), ("TeamRunSchema", "team_id"), ("WorkflowRunSchema", "workflow_id")],
+)
+def test_run_schemas_expose_the_error_cause(schema_name, id_field):
+    """A client tells a run failed for a lost worker from one failed by itself by this field,
+    whatever its content holds; it defaults to None when no cause was recorded."""
+    import agno.os.schema as schema_module
+
+    schema_cls = getattr(schema_module, schema_name)
+    lost = schema_cls.from_dict(
+        {"run_id": "r1", id_field: "x", "status": "ERROR", "error_cause": "worker_lost", "content": "Half an answer"}
+    )
+    assert lost.error_cause == "worker_lost"
+    assert schema_cls.from_dict({"run_id": "r2", id_field: "x", "status": "ERROR"}).error_cause is None
+    described = schema_cls.model_json_schema()["properties"]["error_cause"]["description"]
+    assert "worker_lost" in described and "lease" in described

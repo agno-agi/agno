@@ -144,6 +144,7 @@ class TestClaudeSerialization:
             role="Implements the change a leader delegates",
             db=db,
             model="claude-opus-4-6",
+            effort="medium",
             system_prompt={"type": "preset", "preset": "claude_code", "append": "Be brief."},
             cwd=Path("/tmp/work"),
             keep_uploads=True,
@@ -172,6 +173,7 @@ class TestClaudeSerialization:
         config = agent.to_dict()
 
         assert config["sdk"] == "claude-agent-sdk"
+        assert config["effort"] == "medium"
         assert config["cwd"] == "/tmp/work"
         assert config["role"] == "Implements the change a leader delegates"
         assert config["output_schema"] == "Answer"
@@ -273,6 +275,12 @@ class TestClaudeSerialization:
     def test_unknown_sdk_is_refused(self, registry):
         with pytest.raises(ComponentRehydrationError, match="No external agent adapter stores configs with sdk 'nope'"):
             BaseExternalAgent.from_dict({"sdk": "nope", "id": "x"}, registry=registry)
+
+    def test_unknown_effort_is_refused(self, registry):
+        config = {"sdk": "claude-agent-sdk", "id": "coder", "effort": "minimal"}
+
+        with pytest.raises(ComponentRehydrationError, match="effort must be one of"):
+            ClaudeAgent.from_dict(config, registry=registry, strict=True)
 
     def test_unknown_settings_strict_and_lenient(self, registry, agno_logs):
         config = {"sdk": "claude-agent-sdk", "id": "coder", "permision_mode": "plan"}
@@ -465,6 +473,9 @@ class TestPersistence:
         assert loaded.id == "cx"
         assert loaded.sandbox_mode == "read-only"
         assert loaded.db is db
+        # The stored version and stage, so a response can tell it from an agent written in code.
+        assert loaded._version == 1
+        assert loaded._stage == "published"
 
     def test_get_agents_lists_adapters_with_native_agents(self, db, registry):
         Agent(id="native", name="Native", db=db).save()
@@ -1207,6 +1218,60 @@ class TestAgentOS:
         assert response.status_code == 200, response.text
         assert response.json()["name"] == "Coder"
         assert response.json()["metadata"]["sdk"] == "claude-agent-sdk"
+        assert response.json()["is_component"] is True
+        assert response.json()["current_version"] == 1
+        assert response.json()["stage"] == "published"
+
+    def test_a_workflow_marks_which_step_agents_are_stored(self, client):
+        """A stored step agent is a component; one written in code is not."""
+        created = client.post(
+            "/components",
+            json={
+                "name": "wf",
+                "component_id": "wf",
+                "component_type": "workflow",
+                "stage": "published",
+                "config": {
+                    "id": "wf",
+                    "name": "wf",
+                    "steps": [
+                        {"type": "Step", "name": "stored", "step_id": "stored", "agent_id": "echo-stored"},
+                        {"type": "Step", "name": "code", "step_id": "code", "agent_id": "echo-code"},
+                    ],
+                },
+            },
+        )
+        assert created.status_code == 201, created.text
+
+        response = client.get("/workflows/wf")
+
+        assert response.status_code == 200, response.text
+        stored, code = [step["agent"] for step in response.json()["steps"]]
+        assert stored["id"] == "echo-stored"
+        assert stored["is_component"] is True
+        assert stored["current_version"] == 1
+        assert stored["stage"] == "published"
+        assert code["id"] == "echo-code"
+        assert not code.get("is_component")
+
+    def test_a_stored_external_agent_served_from_code_is_not_a_component(self, db, registry, echo_storable):
+        """The detail route agrees with the listing: an external agent is not copied, so its stamp survives."""
+        EchoAgent(id="echo-stored", name="Echo").save(db=db)
+        loaded = get_agent_by_id(db=db, id="echo-stored", registry=registry)
+        assert loaded is not None and loaded._version == 1
+        app = AgentOS(id="test-os", db=db, registry=registry, agents=[loaded]).get_app()
+        client = TestClient(app, raise_server_exceptions=False)
+
+        listed = client.get("/agents")
+        detail = client.get("/agents/echo-stored")
+
+        assert listed.status_code == 200, listed.text
+        assert detail.status_code == 200, detail.text
+        for response in (listed.json()[0], detail.json()):
+            assert response["id"] == "echo-stored"
+            assert not response.get("is_component")
+            assert response.get("current_version") is None
+            assert response.get("stage") is None
 
     def test_run_executes_a_stored_external_agent(self, client, db):
         response = client.post(

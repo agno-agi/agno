@@ -750,9 +750,7 @@ class CompanyManager:
         """
         from agno.db.schemas.tasks import MOVABLE_TASK_STATUSES, TASK_MOVE_REFUSAL, validate_task_fields
 
-        validate_task_fields(fields)
-        if goal_id is not None and "project_id" not in fields:
-            raise ValueError("A Task is filed under a Goal together with its Project")
+        validate_task_fields(fields, goal_id=goal_id)
         existing = self.db.get_task(task_id, user_id=user_id)
         if existing is None:
             return None
@@ -1871,9 +1869,7 @@ class AsyncCompanyManager:
         """
         from agno.db.schemas.tasks import MOVABLE_TASK_STATUSES, TASK_MOVE_REFUSAL, validate_task_fields
 
-        validate_task_fields(fields)
-        if goal_id is not None and "project_id" not in fields:
-            raise ValueError("A Task is filed under a Goal together with its Project")
+        validate_task_fields(fields, goal_id=goal_id)
         existing = await self.db.get_task(task_id, user_id=user_id)
         if existing is None:
             return None
