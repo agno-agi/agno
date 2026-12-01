@@ -1014,7 +1014,7 @@ class TestSweepOwnership:
 
         persists = {"fail": True, "calls": 0}
 
-        async def flaky_persist(job, error, status="error"):
+        async def flaky_persist(job, error, status="error", **kwargs):
             from agno.run.status_persist import RunPersistOutcome
 
             persists["calls"] += 1
@@ -2353,7 +2353,7 @@ class TestDrainLifecycle:
 
         persist_done: list = []
 
-        async def slow_persist(self_worker, job, error, status="error"):
+        async def slow_persist(self_worker, job, error, status="error", **kwargs):
             await asyncio.sleep(0.3)  # the second cancel used to land in here
             persist_done.append(job["id"])
             return True
