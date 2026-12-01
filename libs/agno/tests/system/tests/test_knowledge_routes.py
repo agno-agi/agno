@@ -45,11 +45,16 @@ def clear_all_knowledge_content(client: httpx.Client, db_id: str) -> None:
     # It's okay if this fails - we'll continue with tests
 
 
-def wait_for_content(client: httpx.Client, content_id: str, db_id: str, timeout: float = 15.0) -> None:
-    """Wait until an upload's background task has written its content row."""
+def wait_for_content(client: httpx.Client, content_id: str, db_id: str, timeout: float = 30.0) -> None:
+    """Wait until an upload's background task has finished ingesting its content."""
     deadline = time.monotonic() + timeout
-    while client.get(f"/knowledge/content/{content_id}?db_id={db_id}").status_code != 200:
-        assert time.monotonic() < deadline, f"Content {content_id} was not written within {timeout}s"
+    while True:
+        response = client.get(f"/knowledge/content/{content_id}/status?db_id={db_id}")
+        status = response.json().get("status") if response.status_code == 200 else None
+        assert status != "failed", f"Content {content_id} failed to ingest: {response.json()}"
+        if status == "completed":
+            return
+        assert time.monotonic() < deadline, f"Content {content_id} was not ingested within {timeout}s, last: {status}"
         time.sleep(0.25)
 
 
