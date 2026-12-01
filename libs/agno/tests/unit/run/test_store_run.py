@@ -19,9 +19,11 @@ from agno.db.sqlite import SqliteDb
 from agno.media import Image
 from agno.media.storage.local import LocalMediaStorage
 from agno.models.base import Model
+from agno.models.message import Message
 from agno.models.message import MessageMetrics
 from agno.models.response import ModelResponse
 from agno.offload import ResultStore
+from agno.reasoning.manager import ReasoningConfig, ReasoningManager
 from agno.run.agent import RunContentEvent, RunOutputEvent
 from agno.run.base import RunContext, RunStatus
 from agno.run.workflow import WorkflowRunOutput
@@ -1288,3 +1290,56 @@ class TestCompaction:
 
         assert output.compaction is not None
         assert len(_compaction_rows(db, "s1")) >= 1
+
+
+def _agent_sessions(db: SqliteDb) -> int:
+    sessions = db.get_sessions(session_type=SessionType.AGENT)
+    rows = sessions[0] if isinstance(sessions, tuple) else sessions
+    return len(rows)
+
+
+class TestReasoningAgent:
+    """A configured reasoning agent with its own database runs temporarily when the run it reasons for does."""
+
+    def _manager(self, db: SqliteDb, monkeypatch, store_run: bool) -> ReasoningManager:
+        reasoner = Agent(id="reasoner", name="Reasoner", model=RecordingModel("thinking"), db=db)
+        run_context = RunContext(run_id="r1", session_id="s1", store_run=store_run)
+        manager = ReasoningManager(ReasoningConfig(reasoning_agent=reasoner, run_context=run_context, telemetry=False))
+        monkeypatch.setattr(manager, "_detect_model_type", lambda model: "openai")
+
+        async def adetect(model):
+            return "openai"
+
+        monkeypatch.setattr(manager, "_adetect_model_type", adetect)
+        return manager
+
+    @pytest.mark.parametrize("store_run, sessions", [(False, 0), (True, 1)])
+    def test_native_reasoning_follows_the_option(self, db: SqliteDb, monkeypatch, store_run: bool, sessions: int):
+        manager = self._manager(db, monkeypatch, store_run)
+
+        result = manager.get_native_reasoning(RecordingModel(), [Message(role="user", content="private input")])
+
+        assert result.message is not None
+        assert _agent_sessions(db) == sessions
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("store_run, sessions", [(False, 0), (True, 1)])
+    async def test_native_reasoning_follows_the_option_async(
+        self, db: SqliteDb, monkeypatch, store_run: bool, sessions: int
+    ):
+        manager = self._manager(db, monkeypatch, store_run)
+
+        result = await manager.aget_native_reasoning(RecordingModel(), [Message(role="user", content="private input")])
+
+        assert result.message is not None
+        assert _agent_sessions(db) == sessions
+
+    def test_streamed_native_reasoning_follows_the_option(self, db: SqliteDb, monkeypatch):
+        manager = self._manager(db, monkeypatch, store_run=False)
+
+        events = list(
+            manager.stream_native_reasoning(RecordingModel(), [Message(role="user", content="private input")])
+        )
+
+        assert events
+        assert _agent_sessions(db) == 0

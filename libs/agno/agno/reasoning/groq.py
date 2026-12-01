@@ -22,6 +22,7 @@ def get_groq_reasoning(
     reasoning_agent: "Agent",  # type: ignore[name-defined]  # noqa: F821
     messages: List[Message],
     run_metrics: Optional["RunMetrics"] = None,
+    store_run: Optional[bool] = None,
 ) -> Optional[Message]:
     # Update system message role to "system"
     for message in messages:
@@ -29,7 +30,7 @@ def get_groq_reasoning(
             message.role = "system"
 
     try:
-        reasoning_agent_response = reasoning_agent.run(input=messages)
+        reasoning_agent_response = reasoning_agent.run(input=messages, store_run=store_run)
     except Exception as e:
         log_warning(f"Reasoning error: {str(e)}")
         return None
@@ -60,6 +61,7 @@ async def aget_groq_reasoning(
     reasoning_agent: "Agent",  # type: ignore[name-defined]  # noqa: F821
     messages: List[Message],
     run_metrics: Optional["RunMetrics"] = None,
+    store_run: Optional[bool] = None,
 ) -> Optional[Message]:
     # Update system message role to "system"
     for message in messages:
@@ -67,7 +69,7 @@ async def aget_groq_reasoning(
             message.role = "system"
 
     try:
-        reasoning_agent_response = await reasoning_agent.arun(input=messages)
+        reasoning_agent_response = await reasoning_agent.arun(input=messages, store_run=store_run)
     except Exception as e:
         log_warning(f"Reasoning error: {str(e)}")
         return None
@@ -97,6 +99,7 @@ async def aget_groq_reasoning(
 def get_groq_reasoning_stream(
     reasoning_agent: "Agent",  # type: ignore  # noqa: F821
     messages: List[Message],
+    store_run: Optional[bool] = None,
 ) -> Iterator[Tuple[Optional[str], Optional[Message]]]:
     """
     Stream reasoning content from Groq model.
@@ -118,7 +121,7 @@ def get_groq_reasoning_stream(
     reasoning_content: str = ""
 
     try:
-        for event in reasoning_agent.run(input=messages, stream=True, stream_events=True):
+        for event in reasoning_agent.run(input=messages, stream=True, stream_events=True, store_run=store_run):
             if hasattr(event, "event"):
                 if event.event == RunEvent.run_content:
                     # Check for reasoning_content attribute first (native reasoning)
@@ -148,6 +151,7 @@ def get_groq_reasoning_stream(
 async def aget_groq_reasoning_stream(
     reasoning_agent: "Agent",  # type: ignore  # noqa: F821
     messages: List[Message],
+    store_run: Optional[bool] = None,
 ) -> AsyncIterator[Tuple[Optional[str], Optional[Message]]]:
     """
     Stream reasoning content from Groq model asynchronously.
@@ -169,7 +173,7 @@ async def aget_groq_reasoning_stream(
     reasoning_content: str = ""
 
     try:
-        async for event in reasoning_agent.arun(input=messages, stream=True, stream_events=True):
+        async for event in reasoning_agent.arun(input=messages, stream=True, stream_events=True, store_run=store_run):
             if hasattr(event, "event"):
                 if event.event == RunEvent.run_content:
                     # Check for reasoning_content attribute first (native reasoning)

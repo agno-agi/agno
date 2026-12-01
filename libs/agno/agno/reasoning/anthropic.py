@@ -71,10 +71,11 @@ def get_anthropic_reasoning(
     reasoning_agent: "Agent",  # type: ignore[name-defined]  # noqa: F821
     messages: List[Message],
     run_metrics: Optional["RunMetrics"] = None,
+    store_run: Optional[bool] = None,
 ) -> Optional[Message]:
     """Get reasoning from an Anthropic Claude model."""
     try:
-        reasoning_agent_response = reasoning_agent.run(input=messages)
+        reasoning_agent_response = reasoning_agent.run(input=messages, store_run=store_run)
     except Exception as e:
         log_warning(f"Reasoning error: {str(e)}")
         return None
@@ -107,6 +108,7 @@ def get_anthropic_reasoning(
 def get_anthropic_reasoning_stream(
     reasoning_agent: "Agent",  # type: ignore  # noqa: F821
     messages: List[Message],
+    store_run: Optional[bool] = None,
 ) -> Iterator[Tuple[Optional[str], Optional[Message]]]:
     """
     Stream reasoning content from Anthropic Claude model.
@@ -122,7 +124,7 @@ def get_anthropic_reasoning_stream(
     redacted_reasoning_content: Optional[str] = None
 
     try:
-        for event in reasoning_agent.run(input=messages, stream=True, stream_events=True):
+        for event in reasoning_agent.run(input=messages, stream=True, stream_events=True, store_run=store_run):
             if hasattr(event, "event"):
                 if event.event == RunEvent.run_content:
                     # Stream reasoning content as it arrives
@@ -150,10 +152,11 @@ async def aget_anthropic_reasoning(
     reasoning_agent: "Agent",  # type: ignore[name-defined]  # noqa: F821
     messages: List[Message],
     run_metrics: Optional["RunMetrics"] = None,
+    store_run: Optional[bool] = None,
 ) -> Optional[Message]:
     """Get reasoning from an Anthropic Claude model asynchronously."""
     try:
-        reasoning_agent_response = await reasoning_agent.arun(input=messages)
+        reasoning_agent_response = await reasoning_agent.arun(input=messages, store_run=store_run)
     except Exception as e:
         log_warning(f"Reasoning error: {str(e)}")
         return None
@@ -186,6 +189,7 @@ async def aget_anthropic_reasoning(
 async def aget_anthropic_reasoning_stream(
     reasoning_agent: "Agent",  # type: ignore  # noqa: F821
     messages: List[Message],
+    store_run: Optional[bool] = None,
 ) -> AsyncIterator[Tuple[Optional[str], Optional[Message]]]:
     """
     Stream reasoning content from Anthropic Claude model asynchronously.
@@ -201,7 +205,7 @@ async def aget_anthropic_reasoning_stream(
     redacted_reasoning_content: Optional[str] = None
 
     try:
-        async for event in reasoning_agent.arun(input=messages, stream=True, stream_events=True):
+        async for event in reasoning_agent.arun(input=messages, stream=True, stream_events=True, store_run=store_run):
             if hasattr(event, "event"):
                 if event.event == RunEvent.run_content:
                     # Stream reasoning content as it arrives
