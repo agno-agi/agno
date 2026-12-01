@@ -9,7 +9,13 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from agno.db.schemas.jobs import QueuedJob
-from agno.os.job_queue import _new_queued_run_id, aenqueue_ticket, aprepare_accepted_or_abort, normalize_idempotency_key
+from agno.os.job_queue import (
+    _new_queued_run_id,
+    aenqueue_ticket,
+    aprepare_accepted_or_abort,
+    normalize_idempotency_key,
+    wake_queue_worker,
+)
 from agno.sandbox.base import SandboxError
 
 
@@ -105,6 +111,8 @@ async def enqueue_sandbox_run(
     await aprepare_accepted_or_abort(
         worker, agent, "agent", job["id"], session_id, user_id, input, **({"media": media} if media else {})
     )
+    # After the prepare: a worker woken earlier could claim the ticket before a failed prepare cancels it
+    wake_queue_worker(worker)
     return job
 
 

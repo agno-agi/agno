@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from agno.media import Audio, File, Image, Video
 from agno.run.agent import RunEvent, RunOutput, run_output_event_from_dict
-from agno.run.base import BaseRunOutputEvent, CancellationStage, RunStatus
+from agno.run.base import BaseRunOutputEvent, CancellationStage, RunErrorCause, RunStatus
 from agno.run.team import TeamRunEvent, TeamRunOutput, team_run_output_event_from_dict
 from agno.utils.log import log_warning
 from agno.utils.media import (
@@ -803,6 +803,8 @@ class WorkflowRunOutput:
     # None on runs written before the field existed and on shutdown
     # interrupts: consumers treat None as unknown.
     cancellation_stage: Optional[CancellationStage] = None
+    # For an ERROR run that AgentOS failed, why (see RunErrorCause). None when the run failed by itself.
+    error_cause: Optional[RunErrorCause] = None
 
     # Unified HITL requirements to continue a paused workflow
     # Handles all HITL types: confirmation, user input, and route selection
@@ -916,6 +918,9 @@ class WorkflowRunOutput:
 
         if self.cancellation_stage is not None:
             _dict["cancellation_stage"] = getattr(self.cancellation_stage, "value", self.cancellation_stage)
+
+        if self.error_cause is not None:
+            _dict["error_cause"] = getattr(self.error_cause, "value", self.error_cause)
 
         if self.pause_kind is not None:
             # Local import to avoid circular import at module load
@@ -1112,6 +1117,8 @@ class WorkflowRunOutput:
 
         if "cancellation_stage" in data:
             data["cancellation_stage"] = CancellationStage.coerce(data["cancellation_stage"])
+        if "error_cause" in data:
+            data["error_cause"] = RunErrorCause.coerce(data["error_cause"])
         # Stored runs carry the status as its string value; readers expect the enum, so a value
         # that is not one of ours is left as is rather than rejected.
         if isinstance(data.get("status"), str):
