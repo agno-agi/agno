@@ -368,6 +368,42 @@ async def test_queue_terminal_bypasses_an_unusable_bindings_table(sandbox, monke
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("usable", [True, False])
+async def test_queue_terminal_passes_on_the_cause_and_the_reply_of_a_lost_worker(sandbox, monkeypatch, usable):
+    from unittest.mock import AsyncMock
+
+    from agno.db.postgres import PostgresDb
+    from agno.run.status_persist import RunPersistOutcome
+    from agno.sandbox.base import SandboxError
+
+    db = MagicMock(spec=PostgresDb)
+    db.update_run_in_session.return_value = RunPersistOutcome.UPDATED
+    agent = ClaudeAgent(id="coder", db=db, sandbox=sandbox)
+    fake = MagicMock()
+    fake.store._ensure_tables = AsyncMock(side_effect=None if usable else SandboxError("unusable bindings table"))
+    fake._aterminate = AsyncMock(return_value=RunPersistOutcome.UPDATED)
+    monkeypatch.setattr(_harness, "coordinator", lambda agent: fake)
+    job = {"id": "run-1", "session_id": "s", "user_id": "u", "attempt": 2}
+    outcome = await _harness.apersist_queue_terminal(
+        agent, job, "operator detail", "error", None, error_cause="worker_lost", content="plain reply"
+    )
+    assert outcome is RunPersistOutcome.UPDATED
+    if usable:
+        sent = fake._aterminate.await_args.kwargs
+        assert (sent["reason"], sent["error_cause"], sent["content"]) == (
+            "operator detail",
+            "worker_lost",
+            "plain reply",
+        )
+        db.update_run_in_session.assert_not_called()
+    else:
+        fake._aterminate.assert_not_awaited()
+        sent = db.update_run_in_session.call_args.kwargs
+        assert sent["fields"] == {"status": "ERROR", "error_cause": "worker_lost"}
+        assert sent["content_if_absent"] == "plain reply"
+
+
 def test_coordinator_is_built_once_per_sandbox_and_database(tmp_path, monkeypatch):
     from agno.db.postgres import PostgresDb
     from agno.db.utils import resolve_db_from_config
