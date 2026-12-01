@@ -65,7 +65,7 @@ def test_a_proposal_is_counted_and_named_by_its_title(db, mode):
     task = CompanyManager(db).create_task(title="Upgrade to Agno 3.4")
     note = read(Waiting(CompanyTools(db)), mode)
     assert note == (
-        HEADER + '1 proposed Task ("Upgrade to Agno 3.4"), 0 proposed Projects, 0 Tasks in review, 0 failed.'
+        HEADER + '1 proposed Task ("Upgrade to Agno 3.4"), 0 proposed Projects, 0 Tasks in review, 0 failed Tasks.'
     )
     # No ID: one in the line was read back to the person, and accepting takes a lookup for the version.
     assert task["id"] not in note
@@ -77,7 +77,8 @@ def test_proposed_projects_and_tasks_in_review_are_counted_and_named(db, mode):
     project = company.create_project(name="Ship 3.4")
     stored(company, "Fix the login page", "in_review")
     assert read(Waiting(CompanyTools(db)), mode) == (
-        HEADER + '0 proposed Tasks, 1 proposed Project ("Ship 3.4"), 1 Task in review ("Fix the login page"), 0 failed.'
+        HEADER
+        + '0 proposed Tasks, 1 proposed Project ("Ship 3.4"), 1 Task in review ("Fix the login page"), 0 failed Tasks.'
     )
     # An approved Project no longer waits.
     company.transition_project(project_id=project["id"], target="active", reason="test", accepted_by="jonah")
@@ -104,27 +105,47 @@ def test_a_title_stays_on_one_line_and_cannot_close_its_quotes(db, mode):
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
-def test_failed_work_is_counted_as_the_company_pages_count_it_and_failed_tasks_are_named(db, mode, monkeypatch):
+def test_a_task_whose_run_failed_is_counted_and_named(db, mode):
     company = CompanyManager(db)
     task = stored(company, "Fix the login page", "in_review")
     table = db._get_table(table_type="tasks")
     with db.Session() as session, session.begin():
         session.execute(table.update().where(table.c.id == task["id"]).values(result={"status": "ERROR"}))
-    assert company.attention()["failed"] == 1
-    # A Task whose run failed is named: the Task list has no filter that finds it.
+    # Named: the Task list has no filter that finds a Task whose run failed.
     assert read(Waiting(CompanyTools(db)), mode) == (
         HEADER + '0 proposed Tasks, 0 proposed Projects, 1 Task in review ("Fix the login page"), '
-        '1 failed (Task "Fix the login page").'
+        '1 failed Task ("Fix the login page").'
     )
 
-    # The count also holds Routines whose last run failed and automation that keeps failing.
-    counted = CompanyManager.attention
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_each_turn_costs_four_small_reads_and_never_the_goals_or_the_automation_history(db, mode, monkeypatch):
+    from sqlalchemy import event
+
+    company = CompanyManager(db)
+    company.create_task(title="Upgrade to Agno 3.4")
+    company.create_project(name="Ship 3.4")
 
     def attention(self, goal_id=None):
-        return {**counted(self, goal_id), "failed": 3}
+        raise AssertionError("the Company pages' count reads every Goal and the automation history")
 
     monkeypatch.setattr(CompanyManager, "attention", attention)
-    assert read(Waiting(CompanyTools(db)), mode).endswith('3 failed (Task "Fix the login page" and 2 more).')
+    waiting = Waiting(CompanyTools(db))
+    assert read(waiting, mode).startswith(HEADER + "1 proposed Task")
+    statements = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        statements.append(" ".join(statement.split()))
+
+    event.listen(db.db_engine, "before_cursor_execute", record)
+    try:
+        assert read(waiting, mode).startswith(HEADER + "1 proposed Task")
+    finally:
+        event.remove(db.db_engine, "before_cursor_execute", record)
+    # Four listings, each a count and a page of at most three rows. No Goal, schedule or run is read.
+    assert len(statements) <= 10, len(statements)
+    assert all(statement.startswith("SELECT") for statement in statements)
+    assert not any(" FROM agno_company_goals" in s.split("WHERE")[0] or "schedule" in s for s in statements)
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
@@ -138,7 +159,7 @@ def test_a_caller_is_told_only_what_they_may_read(db, mode):
     assert read(waiting, mode, caller(["projects:read"])) is None
     # Tasks and not Projects: the Projects are left out, not counted as none.
     assert read(waiting, mode, caller(["tasks:read"])) == (
-        HEADER + '1 proposed Task ("Upgrade to Agno 3.4"), 0 Tasks in review, 0 failed.'
+        HEADER + '1 proposed Task ("Upgrade to Agno 3.4"), 0 Tasks in review, 0 failed Tasks.'
     )
     assert "1 proposed Project (" in read(waiting, mode, caller(["tasks:read", "projects:read"]))
 
@@ -164,10 +185,10 @@ def test_a_schedule_and_a_finished_work_report_are_told_nothing(db, mode, key):
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
 def test_a_read_that_fails_says_nothing_and_does_not_stop_the_turn(db, mode, monkeypatch):
-    def broken(self, goal_id=None):
+    def broken(self, *args, **kwargs):
         raise RuntimeError("store is down")
 
-    monkeypatch.setattr(CompanyManager, "attention", broken)
+    monkeypatch.setattr(CompanyManager, "list_tasks", broken)
     waiting = Waiting(CompanyTools(db))
     assert read(waiting, mode) is None
     turn = TurnContext(Person(), None, waiting=waiting)
