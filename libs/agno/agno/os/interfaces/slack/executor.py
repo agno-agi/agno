@@ -415,7 +415,7 @@ async def _finish(
     if event_context.stopped:
         # A Stop handled here already ended the stream and the status
         handled = stream.closed
-        # Slack takes no appends after a Stop; open cards close as complete, not failed
+        # Slack takes no appends after a Stop and renders its own notice; open cards close as complete, not failed
         await stream.stop(
             markdown_text=event_context.stop_notice,
             chunks=state.resolve_all_pending("complete", suffix="stopped") or None,
@@ -1076,17 +1076,15 @@ async def stop_runs(
                 finally:
                     ctx.runs.release_run(event_context.run_id)
                 continue
-        # Slack shows no notice of its own on the message whose Stop was pressed
+        # Slack draws its own notice on the message whose Stop was pressed; any other reply says it stopped
         own_message = bool(set(streaming_message_ts).intersection(event_context.streaming_message_ts))
         await _stop_live(event_context, client, ctx, own_message)
 
 
 async def _stop_live(event_context: "EventContext", client: Any, ctx: "SlackContext", own_message: bool) -> None:
-    # A second Stop on a stopping run must not say it stopped again; the render loop also sets stopped
-    stopped_before = event_context.stop_notice is not None
     event_context.stopped = True
     # The cancel can end the run, and with it the reply, before this Stop writes its notice: whichever ends it does
-    event_context.stop_notice = f"\n{STOPPED_TEXT}"
+    event_context.stop_notice = None if own_message else f"\n{STOPPED_TEXT}"
     # Only a run that started is cancelled: a cancel for an id that never ran would block its later rerun
     if ctx.runs.is_started(event_context.run_id) or ctx.runs.is_parked(event_context.run_id):
         await _cancel_run(ctx, event_context.run_id)
@@ -1100,6 +1098,3 @@ async def _stop_live(event_context: "EventContext", client: Any, ctx: "SlackCont
             log_error(f"Failed to stop Slack stream for run {event_context.run_id}: {str(e)}")
         if not stream.ended:
             await clear_status(client, event_context.channel, event_context.thread_ts)
-            # Slack ended the message whose Stop was pressed before it took the notice, so the thread says it
-            if own_message and not stopped_before:
-                await _reply(client, ctx, event_context, STOPPED_TEXT)

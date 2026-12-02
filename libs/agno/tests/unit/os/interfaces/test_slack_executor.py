@@ -843,38 +843,6 @@ class TestStop:
         assert stream_text(client).endswith(f"working \n{STOPPED_TEXT}")
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("render_saw_stop", [False, True])
-    async def test_stop_on_a_message_slack_already_ended_says_stopped_in_the_thread(self, render_saw_stop):
-        gate = asyncio.Event()
-        streaming = asyncio.Event()
-
-        async def slow(*args, **kwargs):
-            yield content("working " * 30)
-            streaming.set()
-            await gate.wait()
-
-        entity = make_streaming_entity()
-        entity.arun = Mock(side_effect=slow)
-        ctx = make_ctx(agent=entity, streaming=True)
-        client = make_client()
-        event_context = make_message_event_context(ctx)
-        ctx.runs.register(event_context)
-        task = asyncio.ensure_future(run_event(event_context, client, ctx))
-        await asyncio.wait_for(streaming.wait(), timeout=5)
-        # Slack ended the message whose Stop was pressed, so the message takes no notice
-        client.fake.msgs[event_context.streaming_message_ts[0]]["stopped"] = True
-        # The render loop can see the ended message first and mark the run stopped before the Stop arrives
-        event_context.stopped = render_saw_stop
-        with patch.object(executor, "cancel_component_run", AsyncMock()):
-            await stop_runs(ctx, client, "U123", "C123", "100.1", list(event_context.streaming_message_ts))
-            # A second Stop while the run winds down says nothing more
-            await stop_runs(ctx, client, "U123", "C123", "100.1", list(event_context.streaming_message_ts))
-            gate.set()
-            await task
-        assert STOPPED_TEXT not in client.fake.joined()
-        assert posted(client).count(STOPPED_TEXT) == 1
-
-    @pytest.mark.asyncio
     async def test_stop_after_the_run_returned_cancels_nothing(self):
         gate = asyncio.Event()
         uploading = asyncio.Event()

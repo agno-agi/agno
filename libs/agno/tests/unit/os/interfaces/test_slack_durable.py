@@ -486,7 +486,7 @@ class TestStop:
             await asyncio.gather(first_turn, waiting_turn, return_exceptions=True)
 
     @pytest.mark.asyncio
-    async def test_stop_on_its_message_says_stopped_and_a_turn_sent_after_is_told_it_waits(self, durable):
+    async def test_a_turn_sent_after_a_stop_is_told_it_waits(self, durable):
         release = asyncio.Event()
 
         async def lookup() -> str:
@@ -509,7 +509,6 @@ class TestStop:
         try:
             await asyncio.wait_for(until(lambda: first.streaming_message_ts), 5)
             await stop_runs(harness.ctx, harness.client, "U123", "C123", "100.1", list(first.streaming_message_ts))
-            assert STOPPED_TEXT in stream_text(harness.client)
             # The tool runs on until its step ends, and the turn holds the session until then
             assert (await harness.ticket(first.run_id))["status"] == "running"
 
