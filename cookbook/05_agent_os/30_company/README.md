@@ -627,6 +627,7 @@ cancelled run moves the Task to In review, where starting it again runs its next
 revision feedback field is accepted by this request. Each Task retains one session. GET on the same route returns ordinary session runs
 with `limit` and `page`. GET `/company/runs/{id}` reads an individual run and
 POST `/company/runs/{id}/cancel` uses the executor's existing cancellation route.
+It returns 409 when the run has already ended.
 
 Each Task response carries `last_run` (status, attempt, run id and times of its latest
 run) and `allowed_transitions` (each target, whether the move is allowed now, and why

@@ -375,6 +375,22 @@ def test_a_task_whose_run_was_cancelled_waits_in_review(system):
     assert system.start_from_chat(task["id"]).startswith("Queued 'Draft'")
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_task_run_that_has_ended_is_not_cancelled(system, fails):
+    task, run_id = failed(system) if fails else system.started()
+    if not fails:
+        assert system.execute()["status"] == "completed"
+    before = system.task(task["id"])
+    for kept in (True, False):
+        if not kept:
+            # Once its queue ticket is gone, its stored run says it has ended.
+            del system.queue.store._jobs[run_id]
+        cancelled = system.client.post(f"/company/runs/{run_id}/cancel")
+        assert cancelled.status_code == 409, cancelled.text
+        assert cancelled.json()["detail"] == "Company run has already ended"
+        assert system.task(task["id"]) == before
+
+
 def test_a_failed_task_stored_in_progress_is_still_listed_and_retried(system):
     task, run_id = failed(system)
     # A Task whose run failed before a run's end moved it to review: In progress, with the error as its result.

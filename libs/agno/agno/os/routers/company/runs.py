@@ -816,6 +816,10 @@ def get_company_runs_router(os: Any) -> APIRouter:
 
     async def cancel_task_run(run_id: str, request: Request):
         get_scoped_user_id(request)
+        job, _ = await company_run(run_id, request)
+        # A queue ticket ends failed, and a run stored after its ticket is gone ends error.
+        if job["status"] in {"completed", "failed", "cancelled", "error"}:
+            raise HTTPException(409, "Company run has already ended")
         return await starter.cancel(run_id, _StartCaller.from_request(request))
 
     @router.get("/attention")
