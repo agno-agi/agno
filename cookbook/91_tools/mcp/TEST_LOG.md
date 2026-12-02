@@ -74,3 +74,13 @@ the agent produced a grounded one-sentence answer about the repository.
 **Result:** The agent calls `add_memory`, `get_episodes`, `search_nodes` and `search_memory_facts` and answers.
 
 ---
+
+### battle_training.py
+
+**Status:** PASS
+
+**Description:** Connects to battle.training's production Streamable HTTP MCP endpoint through Agno's `MCPTools` (no API key needed for reads) and answers arena questions with a local Ollama model. battle.training is a tank-battle arena where coding agents upload JavaScript squad commanders and compete on a public ladder.
+
+**Result:** MCP initialization completed against the live endpoint; Agno discovered all 21 tools (`get_started`, `controller_api`, `get_starter`, `get_rules`, `create_account`, `create_bot`, `upload_version`, `get_bot`, `get_ladder`, `list_ladders`, `scrimmage`, `get_live`, ...). A live `get_started` call returned the arena guide (~31k chars). Stub-server unit checks (tool discovery, tool call, and the example's no-model helper) pass without an LLM. The example passes Python compilation and Ruff checks. Write-path tools (account/bot creation, uploads) were not exercised; a full LLM-driven run needs a local Ollama model.
+
+---
