@@ -35,6 +35,7 @@ from typing import Dict, List, Optional, Set, Tuple, Union
 from agno.exceptions import PathSecurityError
 from agno.run.authorization import requires_permission
 from agno.tools import Toolkit
+from agno.tools._process_tree import kill_process_tree, spawn_options
 from agno.tools._local_file_utils import DEFAULT_EXCLUDE_PATTERNS, EXEMPT_PREFIX, compile_exclude_patterns
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.utils.path_safety import safe_join_relative_path
@@ -1056,21 +1057,34 @@ class Workspace(Toolkit):
         """
         try:
             log_info(f"run_command: {args}")
-            result = subprocess.run(
+            # ``subprocess.run`` signals the direct child only, so a command that starts
+            # its own workers would leave them running. Start it in its own process
+            # group and signal the group on timeout instead.
+            proc = subprocess.Popen(
                 args,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 cwd=str(self.root),
-                timeout=timeout,
+                **spawn_options(),
             )
-            if result.returncode != 0:
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                kill_process_tree(proc.pid)
+                try:
+                    # Drain the pipes so the killed tree cannot leave a lingering
+                    # reader behind; the group is gone, so this returns promptly.
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                log_warning(f"run_command timed out after {timeout}s: {args}")
+                return f"Error: command timed out after {timeout} seconds"
+            if proc.returncode != 0:
                 # tail=0 asks for no lines; [-0:] would return the whole output.
-                err = "\n".join(_strip_ansi(result.stderr).splitlines()[-tail:]) if tail > 0 else ""
-                return f"Error (exit {result.returncode}): {err}"
-            return "\n".join(_strip_ansi(result.stdout).splitlines()[-tail:]) if tail > 0 else ""
-        except subprocess.TimeoutExpired:
-            log_warning(f"run_command timed out after {timeout}s: {args}")
-            return f"Error: command timed out after {timeout} seconds"
+                err = "\n".join(_strip_ansi(stderr).splitlines()[-tail:]) if tail > 0 else ""
+                return f"Error (exit {proc.returncode}): {err}"
+            return "\n".join(_strip_ansi(stdout).splitlines()[-tail:]) if tail > 0 else ""
         except Exception as e:
             log_warning(f"run_command failed: {e}")
             return f"Error running command: {e}"
@@ -1138,12 +1152,18 @@ class Workspace(Toolkit):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(self.root),
+                **spawn_options(),
             )
             try:
                 stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
+                # Kill the whole group: a grandchild that still holds the pipes would
+                # keep ``proc.wait()`` waiting until it exits on its own.
+                kill_process_tree(proc.pid)
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5)
+                except asyncio.TimeoutError:
+                    pass
                 log_warning(f"arun_command timed out after {timeout}s: {args}")
                 return f"Error: command timed out after {timeout} seconds"
             stdout = stdout_b.decode("utf-8", errors="replace") if stdout_b else ""

@@ -1,12 +1,21 @@
 import asyncio
 import json
+import os
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
 
 from agno.tools.workspace import Workspace
+
+
+def _survivors(marker: str) -> list:
+    """Pids still running a process whose argv[0] is ``marker``."""
+    found = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True, check=False)
+    return [pid for pid in found.stdout.split() if pid != str(os.getpid())]
 
 # All registered tool names (the descriptive names the LLM sees, after alias translation).
 ALL_METHODS = [
@@ -1753,3 +1762,33 @@ def test_arun_command_zero_tail_returns_empty():
             )
         )
         assert out == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_run_command_timeout_kills_the_processes_it_started():
+    """A timed-out command takes its own workers down with it."""
+    marker = f"agno-tree-{os.getpid()}"
+    command = ["bash", "-c", f"(exec -a {marker} sleep 30) & wait"]
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        ws = Workspace(tmp_dir)
+        started = time.monotonic()
+        out = ws.run_command(command, timeout=1)
+        elapsed = time.monotonic() - started
+        assert "timed out" in out
+        assert elapsed < 10
+        assert _survivors(marker) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+async def test_arun_command_timeout_returns_without_waiting_for_grandchildren():
+    """A grandchild holding the pipes must not keep the async timeout from returning."""
+    marker = f"agno-tree-async-{os.getpid()}"
+    command = ["bash", "-c", f"(exec -a {marker} sleep 30) & wait"]
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        ws = Workspace(tmp_dir)
+        started = time.monotonic()
+        out = await ws.arun_command(command, timeout=1)
+        elapsed = time.monotonic() - started
+        assert "timed out" in out
+        assert elapsed < 10
+        assert _survivors(marker) == []

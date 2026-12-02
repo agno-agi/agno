@@ -8,6 +8,7 @@ from typing import Any, List, Optional, Union
 
 from agno.exceptions import PathSecurityError
 from agno.tools import Toolkit
+from agno.tools._process_tree import kill_process_tree, spawn_options
 from agno.utils.log import log_error, log_info, logger
 from agno.utils.path_safety import safe_join_relative_path
 
@@ -625,21 +626,34 @@ class CodingTools(Toolkit):
                 args = command
                 use_shell = True
 
-            result = subprocess.run(
+            # ``subprocess.run`` signals the direct child only, so a command that
+            # starts its own workers would leave them running. Start it in its own
+            # process group and signal the group on timeout instead.
+            proc = subprocess.Popen(
                 args,
                 shell=use_shell,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=effective_timeout,
                 cwd=str(self.base_dir),
+                **spawn_options(),
             )
+            try:
+                stdout, stderr = proc.communicate(timeout=effective_timeout)
+            except subprocess.TimeoutExpired:
+                kill_process_tree(proc.pid)
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                return f"Error: Command timed out after {effective_timeout} seconds"
 
             # Combine stdout and stderr
-            output = result.stdout
-            if result.stderr:
-                output += result.stderr
+            output = stdout
+            if stderr:
+                output += stderr
 
-            header = f"Exit code: {result.returncode}\n"
+            header = f"Exit code: {proc.returncode}\n"
 
             # Apply truncation
             truncated_output, was_truncated, total_lines = self._truncate_output(output)
@@ -659,9 +673,6 @@ class CodingTools(Toolkit):
 
             return header + truncated_output
 
-        except subprocess.TimeoutExpired:
-            effective_timeout = timeout if timeout is not None else self.shell_timeout
-            return f"Error: Command timed out after {effective_timeout} seconds"
         except FileNotFoundError:
             # Raised in restricted mode (shell=False) when the executable is missing.
             return f"Error: Command not found: {command}"
