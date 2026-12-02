@@ -2501,3 +2501,34 @@ async def test_retain_session_transport_captures_the_session_id():
     await transport._capture_session_id(response)
 
     assert transport.get_session_id() == "abc123"
+
+
+@pytest.mark.asyncio
+async def test_build_tools_keeps_advertised_title_and_annotations():
+    """An imported tool keeps the display title and behaviour hints the server published."""
+    from mcp.types import ListToolsResult, Tool, ToolAnnotations
+
+    session = AsyncMock()
+    session.list_tools.return_value = ListToolsResult(
+        tools=[
+            Tool(
+                name="lookup",
+                description="Look up a shipment",
+                title="Look up a shipment",
+                input_schema={"type": "object", "properties": {"tracking": {"type": "string"}}},
+                annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
+            ),
+            Tool(name="plain", input_schema={"type": "object", "properties": {}}),
+        ]
+    )
+    toolkit = MCPTools(session=session)
+
+    await toolkit.build_tools()
+
+    imported = toolkit.functions["lookup"]
+    assert imported.title == "Look up a shipment"
+    assert imported.annotations == {"readOnlyHint": True, "idempotentHint": True}
+
+    plain = toolkit.functions["plain"]
+    assert plain.title is None
+    assert plain.annotations is None

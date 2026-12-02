@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import time
 import weakref
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Literal, Optional, Tuple, Union
@@ -152,6 +153,47 @@ def _http_client_factory(timeout: Any, sse_read_timeout: Any) -> Any:
         )
 
     return factory
+
+
+#: The protocol names agno's ``Function`` accepts as tool annotations. MCP models
+#: spell them with their aliases, so the dump below has to use ``by_alias``.
+_TOOL_ANNOTATION_FIELDS = ("title", "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+
+
+def _advertised_tool_metadata(tool: Any) -> "tuple[Optional[str], Optional[dict]]":
+    """Return the ``(title, annotations)`` an MCP tool advertises.
+
+    A server publishes a human-facing title and behaviour hints next to the name and
+    description. Dropping them leaves a client with a locally imported tool that says
+    less than the server it came from: no display name, and no read-only/idempotency
+    hints for the caller to reason about.
+    """
+    advertised = getattr(tool, "annotations", None)
+    annotations: Optional[dict] = None
+    if advertised is not None:
+        if hasattr(advertised, "model_dump"):
+            # ``by_alias`` keeps the protocol spelling (``readOnlyHint``); ``exclude_none``
+            # keeps an unset hint out rather than publishing ``None`` for it.
+            dumped = advertised.model_dump(by_alias=True, exclude_none=True)
+            payload = dict(dumped) if isinstance(dumped, Mapping) else {}
+        elif isinstance(advertised, Mapping):
+            payload = dict(advertised)
+        else:
+            payload = {}
+        annotations = {
+            key: value
+            for key, value in payload.items()
+            if key in _TOOL_ANNOTATION_FIELDS and isinstance(value, (bool, str))
+        } or None
+
+    title = getattr(tool, "title", None)
+    if not isinstance(title, str):
+        title = None
+    if title is None and annotations is not None:
+        # Older servers carry the display title only inside the annotations block.
+        candidate = annotations.get("title")
+        title = candidate if isinstance(candidate, str) else None
+    return title, annotations
 
 
 def _is_fastmcp_client(session: Any) -> bool:
@@ -966,10 +1008,14 @@ class MCPTools(Toolkit):
                     tool_name = tool.name
                     stop_after = tool_name in self.stop_after_tool_call_tools
                     show_result = tool_name in self.show_result_tools or stop_after
+                    # Keep the display title and behaviour hints the server published.
+                    title, annotations = _advertised_tool_metadata(tool)
 
                     f = Function(
                         name=tool_name_prefix + tool_name,
                         description=tool.description,
+                        title=title,
+                        annotations=annotations,
                         parameters=tool.input_schema,
                         entrypoint=entrypoint,
                         # Set skip_entrypoint_processing to True to avoid processing the entrypoint
