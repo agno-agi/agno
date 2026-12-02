@@ -448,17 +448,17 @@ class TestStripBotMention:
         result = strip_bot_mention("hey <@U0APCSS3MDH> what's up", "U0APCSS3MDH")
         assert result == "hey what's up"
 
-    def test_replaces_with_bot_name(self):
-        result = strip_bot_mention("<@U0APCSS3MDH> hello world", "U0APCSS3MDH", "Scout")
-        assert result == "Scout hello world"
+    def test_strips_opening_mention_with_bot_name(self):
+        result = strip_bot_mention("<@U0APCSS3MDH> create a project", "U0APCSS3MDH", "Scout")
+        assert result == "create a project"
 
     def test_replaces_mention_in_middle_with_bot_name(self):
         result = strip_bot_mention("hey <@U0APCSS3MDH> what's up", "U0APCSS3MDH", "Scout")
         assert result == "hey Scout what's up"
 
     def test_preserves_other_mentions_when_replacing_with_name(self):
-        result = strip_bot_mention("<@U0APCSS3MDH> hey <@U999OTHER>", "U0APCSS3MDH", "Scout")
-        assert result == "Scout hey <@U999OTHER>"
+        result = strip_bot_mention("hey <@U0APCSS3MDH> ask <@U999OTHER>", "U0APCSS3MDH", "Scout")
+        assert result == "hey Scout ask <@U999OTHER>"
 
     def test_mention_only_with_bot_name(self):
         result = strip_bot_mention("<@U0APCSS3MDH>", "U0APCSS3MDH", "Scout")

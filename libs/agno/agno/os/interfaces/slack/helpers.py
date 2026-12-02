@@ -139,14 +139,21 @@ def strip_bot_mention(text: str, bot_user_id: Optional[str], bot_name: Optional[
     If bot_name is provided, the mention is replaced with that name so the
     agent sees "hi Scout" instead of "hi " when the user types "hi @Scout".
 
+    The mention that opens a message only addresses the bot, so it is removed:
+    as a name it reads as part of the request ("Scout create a project" names
+    the project Scout). A message that is only the mention keeps the name.
+
     Only processes the *bot's* mention; other users' mentions are preserved.
     """
     if not bot_user_id or not text:
         return text
     import re
 
+    mention = rf"\s*<@{re.escape(bot_user_id)}>\s*"
+    if bot_name:
+        text = re.sub(rf"^{mention}", "", text) or text
     replacement = f" {bot_name} " if bot_name else " "
-    return re.sub(rf"\s*<@{re.escape(bot_user_id)}>\s*", replacement, text).strip()
+    return re.sub(mention, replacement, text).strip()
 
 
 def confirmed_email(member: Dict[str, Any]) -> Optional[str]:
