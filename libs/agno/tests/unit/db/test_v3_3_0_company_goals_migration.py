@@ -1357,6 +1357,8 @@ async def test_a_routine_names_the_tools_as_they_are_now(database):
     await MigrationManager(db).up()
 
     message = (await _call(db.get_schedule, ROUTINE))["payload"]["message"]
+    # The line before the instructions names the Goal the Routine operates on.
+    assert message.startswith(f'Operate only on Goal "{GOAL}".\n\n')
     assert message.endswith(
         "Call refresh_company_goal for that Product. Inspect Sources with read_goal_source, then "
         "use intake_goal_source for Task proposals and update_goal_status for the report."

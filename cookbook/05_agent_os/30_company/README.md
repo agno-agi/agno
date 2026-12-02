@@ -67,7 +67,8 @@ first: see the names that changed with no alias, below.
 
 A Routine keeps the instructions saved in it. Where they name a Company tool by
 its 3.2.0 name, for example `read_product_source`, the migration writes the
-current name in its place.
+current name in its place. The Goal-context line saved before them,
+`Operate only on Product "<id>".`, becomes `Operate only on Goal "<id>".`
 
 If a 3.2 process starts after the migration, it creates its old tables again
 (`agno_company_products` and `agno_company_products_details`). The new version
