@@ -406,6 +406,11 @@ class FinishedWorkReports:
             return
         if requested_from.get("team_id") != manager.config.id:
             return
+        # A chat interface shows only its own replies, so the next turn is shown the work instead.
+        # Work started before the conversation recorded this is reported as before.
+        if requested_from.get("reports_shown") is False:
+            log_debug(f"No finished-work report for conversation {session_id}: its client does not show one")
+            return
         from agno.os.manager import linked_work
 
         # A finished-work report depends on the linked-work block to say what changed and to mark it reported.

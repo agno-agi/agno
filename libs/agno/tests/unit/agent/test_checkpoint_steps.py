@@ -184,22 +184,55 @@ class TestSyncRunResponseWithModelResponse:
         assert len(run_response.messages) == 1
         assert run_response.messages[0].content == "keep me"
 
-    def test_replaces_tools_does_not_extend(self):
-        """The model_response.tool_executions list is cumulative; the sync should
-        replace run_response.tools to avoid double-counting."""
+    def test_merges_tools_without_double_counting(self):
+        """The model_response.tool_executions list is cumulative, so an execution already on the
+        run is replaced, not added again. One the model response does not carry (from before a
+        pause, or streamed) stays."""
         run_response = _make_run_response()
-        run_response.tools = [ToolExecution(tool_call_id="old", tool_name="t", tool_args={})]
+        run_response.tools = [
+            ToolExecution(tool_call_id="before-pause", tool_name="t", tool_args={}),
+            ToolExecution(tool_call_id="new-1", tool_name="t", tool_args={}),
+        ]
         run_messages = _make_run_messages()
         model_response = ModelResponse()
         model_response.tool_executions = [
-            ToolExecution(tool_call_id="new-1", tool_name="t", tool_args={}),
+            ToolExecution(tool_call_id="new-1", tool_name="t", tool_args={}, result="done"),
             ToolExecution(tool_call_id="new-2", tool_name="t", tool_args={}),
         ]
 
         _sync_run_response_with_model_response(run_response, run_messages, model_response)
 
         assert run_response.tools is not None
-        assert [t.tool_call_id for t in run_response.tools] == ["new-1", "new-2"]
+        assert [t.tool_call_id for t in run_response.tools] == ["before-pause", "new-1", "new-2"]
+        assert run_response.tools[1].result == "done"
+
+    def test_keeps_executions_that_share_a_tool_call_id(self):
+        """Some providers send no id and a fallback like call_{i} repeats in every batch."""
+        run_response = _make_run_response()
+        run_response.tools = [ToolExecution(tool_call_id="call_0", tool_name="before_pause", tool_args={}, result="ok")]
+        run_messages = _make_run_messages()
+        model_response = ModelResponse()
+        model_response.tool_executions = []
+
+        for name in ("create_record", "finish"):
+            model_response.tool_executions.append(
+                ToolExecution(tool_call_id="call_0", tool_name=name, tool_args={}, result="ok")
+            )
+            _sync_run_response_with_model_response(run_response, run_messages, model_response)
+
+        assert [t.tool_name for t in run_response.tools] == ["before_pause", "create_record", "finish"]
+
+    def test_does_not_double_count_executions_without_a_tool_call_id(self):
+        run_response = _make_run_response()
+        run_messages = _make_run_messages()
+        model_response = ModelResponse()
+        model_response.tool_executions = []
+
+        for name in ("create_record", "finish"):
+            model_response.tool_executions.append(ToolExecution(tool_name=name, tool_args={}, result="ok"))
+            _sync_run_response_with_model_response(run_response, run_messages, model_response)
+
+        assert [t.tool_name for t in run_response.tools] == ["create_record", "finish"]
 
 
 class TestCheckpointRun:

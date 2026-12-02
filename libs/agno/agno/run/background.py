@@ -54,6 +54,9 @@ TERMINAL_RUN_EVENT_TYPES = (
 # interface (Slack, Telegram, WhatsApp, AG-UI, A2A, MCP) calls the component itself and shows only
 # its own replies.
 turn_from_run_route: ContextVar[bool] = ContextVar("agno_turn_from_run_route", default=False)
+# The same fact on a queued job's payload. A queue worker runs the turn outside the request that
+# accepted it, so the run route writes it here and the worker sets the marker from it.
+RUN_ROUTE_PAYLOAD_KEY = "from_run_route"
 
 # What AgentOS calls when work a conversation asked for ends. Each takes the conversation that asked,
 # what ended and the saved authority of whoever started it.

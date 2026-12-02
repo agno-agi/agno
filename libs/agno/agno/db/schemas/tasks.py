@@ -42,8 +42,10 @@ TASK_TRANSITIONS = {
 }
 
 
-def validate_task_fields(fields: Dict[str, Any]) -> None:
+def validate_task_fields(fields: Dict[str, Any], goal_id: Optional[str] = None) -> None:
     """Identity, acceptance and lifecycle are never descriptive edits."""
+    if goal_id is not None and "project_id" not in fields:
+        raise ValueError("A Task is filed under a Goal together with its Project")
     unknown = set(fields) - {"title", "brief", "project_id", "evidence", "executor_type", "executor_id"}
     if unknown:
         raise ValueError(f"Unsupported task fields: {sorted(unknown)}")
