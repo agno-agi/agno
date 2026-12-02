@@ -579,6 +579,7 @@ def scrub_tool_results_from_run_output(run_response: Union[RunOutput, TeamRunOut
     """
     if not run_response.messages:
         return
+    original = run_response.messages
 
     # Step 1: Collect all tool_call_ids from tool result messages
     tool_call_ids_to_remove = set()
@@ -604,6 +605,7 @@ def scrub_tool_results_from_run_output(run_response: Union[RunOutput, TeamRunOut
             filtered_messages.append(message)
 
     run_response.messages = filtered_messages
+    rebase_checkpoint_index(run_response, original)
 
 
 def scrub_history_messages_from_run_output(run_response: Union[RunOutput, TeamRunOutput]) -> None:
@@ -613,7 +615,18 @@ def scrub_history_messages_from_run_output(run_response: Union[RunOutput, TeamRu
     """
     # Remove messages with from_history=True
     if run_response.messages:
-        run_response.messages = [msg for msg in run_response.messages if not msg.from_history]
+        original = run_response.messages
+        run_response.messages = [msg for msg in original if not msg.from_history]
+        rebase_checkpoint_index(run_response, original)
+
+
+def rebase_checkpoint_index(run_response: Union[RunOutput, TeamRunOutput], original: List[Message]) -> None:
+    """Point last_checkpoint_at_message_index at the same message after some of ``original`` were dropped."""
+    index = getattr(run_response, "last_checkpoint_at_message_index", None)
+    if not isinstance(index, int) or isinstance(index, bool):
+        return
+    kept = {id(message) for message in run_response.messages or []}
+    run_response.last_checkpoint_at_message_index = sum(1 for message in original[:index] if id(message) in kept)
 
 
 def isolate_media_scrub_targets(run_response: Union[RunOutput, TeamRunOutput]) -> None:

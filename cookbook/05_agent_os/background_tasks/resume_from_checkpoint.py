@@ -26,12 +26,15 @@ Try it:
    in its messages.
 
 What still repeats: the step that was running when the server died. Here that
-is send_invoice, which started twice. Give a tool like that its own check, or
-keep max_attempts=1 for runs that must never repeat a step.
+is send_invoice, which started twice. The queue fences the run row and the
+event stream, not what a tool did outside them. A tool that sends email or
+takes a payment should pass an idempotency key that stays the same across
+attempts (the run_id works), or check whether its earlier call went through.
 
-An operator requeue (POST /queue/jobs/{id}/requeue) of a run that failed after
-its only attempt resumes the same way. QueueConfig(resume_from_checkpoint=False)
-turns this off: every retry then starts over from the original message.
+max_attempts=1 turns off automatic retries only. An operator requeue
+(POST /queue/jobs/{id}/requeue) of a run that failed after its only attempt
+resumes the same way, so reconcile what the cut-off step did before you
+requeue it.
 
 Requirements:
 - PostgreSQL running (./cookbook/scripts/run_pgvector.sh)

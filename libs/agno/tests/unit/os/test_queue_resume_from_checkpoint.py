@@ -46,7 +46,7 @@ class _TranscriptModel(Model):
         if self.calls == self._fail_on_call:
             raise RuntimeError("model unavailable")
         messages = kwargs.get("messages") or (args[0] if args else [])
-        done = [m.tool_name for m in messages if m.role == "tool"]
+        done = [m.tool_name for m in messages if m.role == "tool" and not m.from_history]
         response = ModelResponse(role="assistant")
         for batch in self._plan:
             if any(name not in done for name, _ in batch):
@@ -97,9 +97,11 @@ class _Harness:
         checkpoint: Optional[str] = "tool-batch",
         plan: Optional[List[List[tuple]]] = None,
         fail_on_call: Optional[int] = None,
+        history: bool = False,
         **config: Any,
     ):
         self.component_type = component_type
+        self.history = history
         self.tool_calls: List[str] = []
         self.dependencies_seen: List[Any] = []
         self.second_batch_started = asyncio.Event()
@@ -151,6 +153,7 @@ class _Harness:
                 tools=self._tools(),
                 db=InMemoryDb(),
                 checkpoint=checkpoint,  # type: ignore[arg-type]
+                add_history_to_context=self.history,
                 telemetry=False,
             )
         return Agent(
@@ -159,8 +162,15 @@ class _Harness:
             tools=self._tools(),
             db=InMemoryDb(),
             checkpoint=checkpoint,  # type: ignore[arg-type]
+            add_history_to_context=self.history,
             telemetry=False,
         )
+
+    async def run_earlier_turn(self) -> None:
+        """A finished turn in the same session, with no tool calls."""
+        plan, self.model._plan = self.model._plan, []
+        await self.component.arun("hello", session_id=SESSION_ID, run_id="r0")
+        self.model._plan = plan
 
     def _worker(self, worker_id: str, config: QueueConfig) -> QueueWorker:
         return QueueWorker(
@@ -253,15 +263,17 @@ async def test_run_without_checkpointing_starts_over():
     assert ticket["status"] == "completed"
 
 
+@pytest.mark.parametrize("component_type", ["agent", "team"])
 @pytest.mark.asyncio
-async def test_resume_can_be_turned_off():
-    harness = _Harness(resume_from_checkpoint=False)
+async def test_run_with_history_in_its_context_resumes(component_type: str):
+    harness = _Harness(component_type, history=True)
+    await harness.run_earlier_turn()
     await harness.enqueue()
     await harness.lose_first_worker_mid_run()
 
     ticket = await harness.run_second_attempt()
 
-    assert harness.tool_calls == ["create_record", "slow_step", "create_record", "slow_step", "finish"]
+    assert harness.tool_calls == ["create_record", "slow_step", "slow_step", "finish"]
     assert ticket["status"] == "completed"
 
 

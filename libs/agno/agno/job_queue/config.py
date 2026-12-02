@@ -110,7 +110,7 @@ class QueueConfig:
     # run row (worker-owned saves route through the attempt-fenced primitive),
     # and the event stream (per-run writer generations). A retry or reclaim
     # of an Agent or Team run with checkpoint="tool-batch" resumes from its
-    # last checkpoint under the same run_id (see resume_from_checkpoint): the
+    # last checkpoint under the same run_id: the
     # finished tool batches are kept, and the batch that was running when the
     # attempt stopped runs again. Any other run is re-executed from its
     # original input, so every side effect of the earlier attempt runs again.
@@ -172,10 +172,6 @@ class QueueConfig:
     # external agents) are serialized regardless. Custom stores enforce it by
     # setting serializes_sessions. (Appended last, see above.)
     queue_per_session: bool = True
-    # A retry, a reclaim or an operator requeue of an Agent or Team run with
-    # checkpoint="tool-batch" continues from its last checkpoint. False
-    # re-executes every such run from its original input. (Appended last.)
-    resume_from_checkpoint: bool = True
 
     def __post_init__(self) -> None:
         if self.db is not None and not self.durable:
