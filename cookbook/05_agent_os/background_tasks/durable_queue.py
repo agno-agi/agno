@@ -26,8 +26,9 @@ Try it:
    - max_attempts=2 or higher (at-least-once): the restarted worker (or any
      other replica) reclaims the stale job and re-executes it automatically -
      kill the server mid-run and watch the run complete anyway. Retries are
-     safe: a still-alive "dead" worker is fenced from corrupting the retry's
-     run row or event stream. An agent with checkpoint="tool-batch" is not
+     fenced for run state and events, not for external side effects: a
+     still-alive "dead" worker cannot corrupt the retry's run row or event
+     stream, but a tool it was running may run again. An agent with checkpoint="tool-batch" is not
      re-executed from the start: it continues from its last checkpoint (see
      resume_from_checkpoint.py).
    Either way the run is never lost and never stuck at RUNNING forever.

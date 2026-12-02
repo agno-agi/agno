@@ -2170,8 +2170,7 @@ class QueueWorker:
 
         payload = job.get("payload") or {}
         if (
-            not self.config.resume_from_checkpoint
-            or job.get("component_type") not in ("agent", "team")
+            job.get("component_type") not in ("agent", "team")
             or getattr(component, "checkpoint", None) != "tool-batch"
             or getattr(component, "_uses_native_hitl", False)
             or payload.get("company_task_id")
