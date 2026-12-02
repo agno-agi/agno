@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from agno.agents.claude import ClaudeAgent
 from agno.agents.codex import CodexAgent
 from agno.db.postgres import PostgresDb
+from agno.os import job_queue
 from agno.os.job_queue import resolve_queue_scope
 from agno.os.routers.agents import sandbox
 from agno.os.utils import get_agent_by_id_async
@@ -106,7 +107,7 @@ def accepted(monkeypatch):
 
     async def enqueue(worker, job, component=None):
         jobs.append(job)
-        return {"reason": "enqueued", "job": job}
+        return {"accepted": True, "reason": None, "job": job}
 
     async def prepared(*args, **kwargs):
         return None
@@ -117,8 +118,8 @@ def accepted(monkeypatch):
     async def tables_ok(agent, create=True):
         return None
 
-    monkeypatch.setattr(sandbox, "aenqueue_ticket", enqueue)
-    monkeypatch.setattr(sandbox, "aprepare_accepted_or_abort", prepared)
+    monkeypatch.setattr(job_queue, "aenqueue_ticket", enqueue)
+    monkeypatch.setattr(job_queue, "aprepare_accepted_or_abort", prepared)
     monkeypatch.setattr(sandbox, "_session_owner", unowned)
     monkeypatch.setattr(_harness, "acheck_tables", tables_ok)
     monkeypatch.setattr(_harness, "_coordinators", weakref.WeakKeyDictionary())
@@ -175,6 +176,32 @@ async def test_registered_agent_submits_without_a_scope_and_only_as_its_instance
 
 
 @pytest.mark.asyncio
+async def test_accepted_ticket_prepares_its_run_row_with_the_media(accepted, db, registry_sandbox, monkeypatch):
+    from agno.media import File
+
+    prepared: List[Dict[str, Any]] = []
+
+    async def recording_prepare(*args, **kwargs):
+        prepared.append(kwargs)
+
+    monkeypatch.setattr(job_queue, "aprepare_accepted_or_abort", recording_prepare)
+    agent = ClaudeAgent(id="coder", db=db, sandbox=registry_sandbox)
+    worker = FakeWorker(None, None, [agent])
+
+    job = await sandbox.enqueue_sandbox_run(
+        agent,
+        worker,
+        input="hello",
+        session_id="s1",
+        user_id=None,
+        kwargs={"media": {"images": [], "files": [File(content=b"notes", filename="notes.txt")]}},
+    )
+
+    wire = job["payload"]["kwargs"]["media"]
+    assert wire and prepared == [{"media": wire}]
+
+
+@pytest.mark.asyncio
 async def test_accepted_ticket_wakes_the_worker_after_its_run_row_is_prepared(
     accepted, db, registry_sandbox, monkeypatch
 ):
@@ -183,7 +210,7 @@ async def test_accepted_ticket_wakes_the_worker_after_its_run_row_is_prepared(
     async def recording_prepare(*args, **kwargs):
         events.append("prepare")
 
-    monkeypatch.setattr(sandbox, "aprepare_accepted_or_abort", recording_prepare)
+    monkeypatch.setattr(job_queue, "aprepare_accepted_or_abort", recording_prepare)
     agent = ClaudeAgent(id="coder", db=db, sandbox=registry_sandbox)
     worker = FakeWorker(None, None, [agent])
     worker.wake = lambda: events.append("wake")
@@ -205,21 +232,21 @@ async def test_ticket_that_is_not_accepted_wakes_no_worker(accepted, db, registr
     async def aborted(*args, **kwargs):
         raise HTTPException(status_code=500, detail="Run acceptance aborted")
 
-    monkeypatch.setattr(sandbox, "aprepare_accepted_or_abort", aborted)
+    monkeypatch.setattr(job_queue, "aprepare_accepted_or_abort", aborted)
     with pytest.raises(HTTPException, match="Run acceptance aborted"):
         await sandbox.enqueue_sandbox_run(agent, worker, **submit)
 
     async def full(worker, job, component=None):
         return {"accepted": False, "reason": "queue_full", "job": None}
 
-    monkeypatch.setattr(sandbox, "aenqueue_ticket", full)
+    monkeypatch.setattr(job_queue, "aenqueue_ticket", full)
     with pytest.raises(HTTPException, match="Job queue is full"):
         await sandbox.enqueue_sandbox_run(agent, worker, **submit)
 
     async def duplicate(worker, job, component=None):
         return {"accepted": False, "reason": "duplicate", "job": {**job, "id": "run-1"}}
 
-    monkeypatch.setattr(sandbox, "aenqueue_ticket", duplicate)
+    monkeypatch.setattr(job_queue, "aenqueue_ticket", duplicate)
     existing = await sandbox.enqueue_sandbox_run(agent, worker, idempotency_key="key", **submit)
     assert existing["id"] == "run-1"
     assert wakes == []
@@ -404,7 +431,7 @@ async def test_idempotent_retry_after_a_publish_reads_the_result_through_the_tic
     }
 
     async def duplicate(worker, job, component=None):
-        return {"reason": "duplicate", "job": original}
+        return {"accepted": False, "reason": "duplicate", "job": original}
 
     read_through = []
 
@@ -415,7 +442,7 @@ async def test_idempotent_retry_after_a_publish_reads_the_result_through_the_tic
     async def completed(run_id):
         return original
 
-    monkeypatch.setattr(sandbox, "aenqueue_ticket", duplicate)
+    monkeypatch.setattr(job_queue, "aenqueue_ticket", duplicate)
     monkeypatch.setattr(BaseExternalAgent, "aget_run_output", stored_output)
     worker = FakeWorker(db, registry, [])
     worker.store.get_job = completed
@@ -503,9 +530,9 @@ async def test_idempotent_retry_survives_a_publish_that_changes_the_default_outp
     }
 
     async def duplicate(worker, job, component=None):
-        return {"reason": "duplicate", "job": original}
+        return {"accepted": False, "reason": "duplicate", "job": original}
 
-    monkeypatch.setattr(sandbox, "aenqueue_ticket", duplicate)
+    monkeypatch.setattr(job_queue, "aenqueue_ticket", duplicate)
     submit = dict(input="hello", session_id="s1", user_id=None, kwargs={}, idempotency_key="key")
     # Version 1 had no schema and version 2 does: the unpinned retry is still the same submission.
     assert await sandbox.enqueue_sandbox_run(agent, FakeWorker(db, registry, []), scope=scope, **submit) is original
@@ -540,9 +567,9 @@ async def test_idempotent_retry_of_a_stored_agent_compares_the_pin_not_the_publi
     }
 
     async def duplicate(worker, job, component=None):
-        return {"reason": "duplicate", "job": original}
+        return {"accepted": False, "reason": "duplicate", "job": original}
 
-    monkeypatch.setattr(sandbox, "aenqueue_ticket", duplicate)
+    monkeypatch.setattr(job_queue, "aenqueue_ticket", duplicate)
     # The original ran version 1 and version 2 was published since: the unpinned retry is the same submission.
     assert await sandbox.enqueue_sandbox_run(agent, FakeWorker(db, registry, []), scope=scope, **submit) is original
     with pytest.raises(HTTPException, match="different input or options"):

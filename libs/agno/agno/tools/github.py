@@ -3,7 +3,7 @@ import time
 from datetime import datetime, timezone
 from functools import wraps
 from os import getenv
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from agno.tools import Toolkit
@@ -78,6 +78,25 @@ class GithubTools(Toolkit):
         "create_review_request": "write",
     }
 
+    # The reading tools read_only=True registers when include_tools names none: a repository, its pull
+    # requests with their changes, checks and comments, its issues, a file, a directory and code search.
+    # The other reading tools repeat these or answer a narrower question, and each tool definition is
+    # sent to the model on every request. To add one, name the whole set:
+    # include_tools=[*GithubTools.read_only_tools, "list_branches"].
+    read_only_tools: Tuple[str, ...] = (
+        "get_repository",
+        "get_pull_requests",
+        "get_pull_request",
+        "get_pull_request_changes",
+        "get_pull_request_checks",
+        "get_pull_request_comments",
+        "list_issues",
+        "get_issue",
+        "get_file_content",
+        "get_directory_content",
+        "search_code",
+    )
+
     def __init__(
         self,
         access_token: Optional[str] = None,
@@ -89,11 +108,13 @@ class GithubTools(Toolkit):
         Args:
             access_token: The GitHub token. Read from GITHUB_ACCESS_TOKEN when omitted.
             base_url: The API address of a GitHub Enterprise server.
-            read_only: Register only the tools that read, and tell the model how to read a pull
+            read_only: Register only tools that read, and tell the model how to read a pull
                 request well. No tool that creates, changes or deletes anything on GitHub is
-                registered, whatever the token allows. include_tools and exclude_tools narrow
-                the reading tools further. Naming a writing tool in include_tools is refused;
-                naming one in exclude_tools changes nothing, since it is already left out.
+                registered, whatever the token allows. On its own it registers the core reading
+                tools in GithubTools.read_only_tools. include_tools picks from every reading tool
+                instead, and exclude_tools takes tools out of the core set. Naming a writing tool
+                in include_tools is refused; naming a tool in exclude_tools that is already left
+                out changes nothing.
         """
         self.access_token = access_token or getenv("GITHUB_ACCESS_TOKEN")
         self.base_url = base_url
@@ -103,6 +124,8 @@ class GithubTools(Toolkit):
 
         names = [name for name, access in self.tool_access.items() if access == "read" or not read_only]
         if read_only:
+            if not kwargs.get("include_tools"):
+                names = [name for name in names if name in self.read_only_tools]
             writing = [name for name in kwargs.get("include_tools") or [] if self.tool_access.get(name) == "write"]
             if writing:
                 raise ValueError(
@@ -110,11 +133,12 @@ class GithubTools(Toolkit):
                     f"{'it writes' if len(writing) == 1 else 'they write'} to GitHub. "
                     "Remove the name from include_tools, or pass read_only=False."
                 )
-            # A writing tool is already left out, so a list that excluded one before read_only was
-            # added still works. A name that is no tool at all is still refused by the Toolkit.
+            # A tool that is already left out, because it writes or is not in the core set, can still
+            # be named, so a list that excluded one before read_only was added still works. A name
+            # that is no tool at all is still refused by the Toolkit.
             if kwargs.get("exclude_tools"):
                 kwargs["exclude_tools"] = [
-                    name for name in kwargs["exclude_tools"] if self.tool_access.get(name) != "write"
+                    name for name in kwargs["exclude_tools"] if name in names or name not in self.tool_access
                 ]
             kwargs.setdefault("add_instructions", True)
 
