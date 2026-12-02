@@ -19,7 +19,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.scheduler import FINISHED_WORK_REPORT_METADATA_KEY
 from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING
 from agno.run.authorization import _caller_authorization
 from agno.utils.log import log_warning
@@ -132,51 +131,6 @@ def _delivers(model: Any) -> bool:
     if name not in _DELIVERED_TO:
         return False
     return _default_endpoint(model) if name in _SENT_AS_TWO_MESSAGES else True
-
-
-# How much of a name is matched against a reply. A reply that repeats a long title holds its start.
-_NAME_MATCHED = 80
-_NAME_KEPT = 300
-
-# The word stems a reply uses to say work reached a state. Naming the work is not enough: "I started
-# Investigator" names it and says nothing of its end.
-_STATE_WORDS = {
-    "COMPLETED": ("finish", "complet", "done", "review", "ended"),
-    "IN_REVIEW": ("finish", "complet", "done", "review", "ended"),
-    "DONE": ("finish", "complet", "done"),
-    "ERROR": ("fail", "error", "ended"),
-    "LOST": ("fail", "lost", "ended"),
-    "CANCELLED": ("cancel", "stop", "ended"),
-    "PAUSED": ("paus", "wait", "approv", "confirm"),
-}
-
-
-def match_name(text: Any) -> str:
-    """A name as it is kept to be matched against a reply: one line, its own characters, not cut short for display."""
-    return " ".join(str(text or "").split())[:_NAME_KEPT]
-
-
-def reply_says(entry: Dict[str, Any], reply: Any) -> bool:
-    """Whether a reply told the person the state an entry was last shown in.
-
-    It must name the work, by its title, its id or its component as the block shows it, and use a
-    word for that state. A reply that only names the work, or that says nothing of it, did not. When
-    the state has no words here, naming the work is all that can be asked.
-    """
-    if not isinstance(reply, str):
-        return False
-    text = " ".join(reply.lower().split())
-    names = [entry.get("id"), entry.get("title"), entry.get("name"), entry.get("component_id")]
-    if not any(
-        isinstance(name, str) and len(name) > 3 and match_name(name)[:_NAME_MATCHED].strip().lower() in text
-        for name in names
-    ):
-        return False
-    shown = str(entry.get("shown") or "")
-    # A Task's shown state ends with how its latest run ended; before any run it is the Task's own status.
-    state = shown.rsplit(":", 1)[-1] or shown.split(":", 1)[0]
-    words = _STATE_WORDS.get(state.upper())
-    return words is None or any(word in text for word in words)
 
 
 def _result_status(value: Dict[str, Any]) -> Optional[str]:
@@ -607,21 +561,6 @@ class LinkedWork:
                 return completed and (tool_receipt or not getattr(run, "requirements", None))
         return False
 
-    @staticmethod
-    def _left_unsaid(session: Any, entry: Dict[str, Any]) -> bool:
-        """Whether the state an entry shows was first shown in a turn of the person whose reply did not say it."""
-        shown_in = entry.get("changed_in")
-        for run in getattr(session, "runs", None) or []:
-            if getattr(run, "run_id", None) != shown_in:
-                continue
-            metadata = getattr(run, "metadata", None)
-            if getattr(run, "parent_run_id", None) is not None or (
-                isinstance(metadata, dict) and metadata.get(FINISHED_WORK_REPORT_METADATA_KEY)
-            ):
-                return False
-            return not reply_says(entry, getattr(run, "content", None))
-        return False
-
     def _block(
         self, run_context: Any, read: List[Tuple[Dict[str, Any], Any]], session: Any, pauses: Dict[str, Optional[bool]]
     ) -> Optional[str]:
@@ -637,10 +576,6 @@ class LinkedWork:
         """
         run_id = getattr(run_context, "run_id", None)
         entries = _entries(run_context)
-        # The work a finished-work report was started for. It is marked as changed in that report even
-        # when a turn of the person was shown the same state before: that turn did not say it.
-        metadata = getattr(run_context, "metadata", None)
-        reported = metadata.get(FINISHED_WORK_REPORT_METADATA_KEY) if isinstance(metadata, dict) else None
         tasks: List[str] = []
         runs: List[str] = []
         for entry, value in read:
@@ -668,8 +603,6 @@ class LinkedWork:
                     # An unavailable ticket cannot establish a change. Keep the entry for the next turn.
                     continue
                 status, phase = str(value.get("status")), _task_phase(value, paused)
-                # The reply of a turn is matched against this name to tell whether it said the change.
-                entry["title"] = match_name(value.get("title"))
             receipt_in = entry.get("receipt_in")
             shown_in = receipt_in or entry.get("changed_in")
             unheard = (
@@ -677,18 +610,7 @@ class LinkedWork:
                 and shown_in != run_id
                 and not self._replied(session, shown_in, tool_receipt=receipt_in is not None)
             )
-            # In a finished-work report, every end a turn of the person was shown and did not say is
-            # reported, not only the one the report was started for: an end left unmarked here would
-            # be taken as heard and retired without the person being told.
-            unsaid = (
-                isinstance(reported, dict)
-                and entry.get("changed_in") not in (None, run_id)
-                and (
-                    (reported.get("kind") == entry.get("kind") and reported.get("id") == entry["id"])
-                    or self._left_unsaid(session, entry)
-                )
-            )
-            if entry.get("shown") != phase or unheard or unsaid:
+            if entry.get("shown") != phase or unheard:
                 entry["shown"] = phase
                 entry["changed_in"] = run_id
                 entry.pop("receipt_in", None)

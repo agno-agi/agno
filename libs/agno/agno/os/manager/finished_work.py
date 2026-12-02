@@ -30,7 +30,7 @@ from weakref import ReferenceType, WeakValueDictionary, ref
 from agno.db.base import AsyncBaseDb, SessionType
 from agno.db.schemas.scheduler import FINISHED_WORK_REPORT_METADATA_KEY
 from agno.guardrails.base import BaseGuardrail
-from agno.os.manager.linked_work import LINKED_WORK_KEY, RUN_STATUS_MEANING, reply_says
+from agno.os.manager.linked_work import LINKED_WORK_KEY, RUN_STATUS_MEANING
 from agno.run.authorization import FINISHED_WORK_REPORT_REFUSAL, in_finished_work_report
 from agno.utils.log import log_debug, log_warning
 
@@ -430,8 +430,8 @@ class FinishedWorkReports:
         deadline = time.monotonic() + _TURN_WAIT_SECONDS
         while True:
             # A turn of the person going in the conversation is never interrupted, and the work is not
-            # dropped either: the finished-work report follows the turn. Whether that turn already told
-            # the person is decided from what it stored, once it has ended.
+            # dropped either: the finished-work report follows the turn. A turn that was shown the end
+            # in its linked-work block is taken to have told the person, and no report follows that one.
             while await self._run_going(manager.team, session_id) == "turn":
                 if time.monotonic() >= deadline:
                     log_debug(f"No finished-work report for conversation {session_id}: a turn is still going in it")
@@ -493,29 +493,7 @@ class FinishedWorkReports:
         return (session if isinstance(session, dict) else None), rows
 
     @staticmethod
-    def _unsaid(entry: Dict[str, Any], rows: List[Dict[str, Any]]) -> bool:
-        """Whether the end was shown to the model in a turn of the person whose reply did not say it.
-
-        Being shown an end is not telling the person. A turn that acted on the work with a tool holds a
-        receipt and no such mark. For a turn that was only shown the end in its linked-work block, the
-        stored reply decides: one that names the work and says it ended told the person, any other
-        left it unsaid. A turn too old to be among the runs read is taken to have told them.
-        """
-        shown_in = entry.get("changed_in")
-        if not isinstance(shown_in, str) or entry.get("receipt_in"):
-            return False
-        for row in rows:
-            if row.get("run_id") != shown_in:
-                continue
-            if row.get("parent_run_id") is not None or _is_report(row):
-                return False
-            return not reply_says(entry, (row.get("run_data") or {}).get("content"))
-        return False
-
-    @classmethod
-    def _listed(
-        cls, session: Dict[str, Any], work: Dict[str, Any], rows: Optional[List[Dict[str, Any]]] = None
-    ) -> Optional[Dict[str, Any]]:
+    def _listed(session: Dict[str, Any], work: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """The conversation's own record of this work, or None when it holds none.
 
         A run names the conversation that asked for it, and only the conversation's stored list says
@@ -539,8 +517,6 @@ class FinishedWorkReports:
                 else:
                     # A run paused again after it was continued waits on something new.
                     seen = shown == status and not (status == "PAUSED" and work.get("continued"))
-                if seen and not entry.get("ended") and cls._unsaid(entry, rows or []):
-                    return entry
                 return None if entry.get("ended") or seen else entry
         return None
 
@@ -582,7 +558,7 @@ class FinishedWorkReports:
         session, rows = await self._read(team.db, session_id)
         if session is None or session.get("team_id") != team.id:
             return False
-        entry = self._listed(session, work, rows)
+        entry = self._listed(session, work)
         if entry is None:
             return False
         user_id = session.get("user_id")
