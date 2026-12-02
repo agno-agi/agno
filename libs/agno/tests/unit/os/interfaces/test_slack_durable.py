@@ -793,6 +793,26 @@ class TestReplyDelivery:
         assert _posted(harness.client) == ["final answer"]
 
     @pytest.mark.asyncio
+    async def test_reply_is_posted_when_the_messages_left_streaming_cannot_be_read(self, durable, no_grace):
+        harness = durable()
+        event_context = await _abandoned_turn(harness)
+        await harness.worker.start()
+        await harness.wait_for_ticket(event_context.run_id, "completed")
+        delivery = _sweeper(harness, harness.client)
+        read_marks = harness.client.conversations_replies.side_effect
+
+        async def refuse_listing(**kwargs: Any) -> dict:
+            # The thread is read for the reply's mark, then Slack refuses the read for messages left streaming
+            if not kwargs.get("include_all_metadata"):
+                raise slack_error("internal_error")
+            return read_marks(**kwargs)
+
+        harness.client.conversations_replies = AsyncMock(side_effect=refuse_listing)
+        await delivery.sweep()
+        assert _posted(harness.client) == ["final answer"]
+        assert (event_context.run_id, 1) in delivery._done
+
+    @pytest.mark.asyncio
     async def test_reply_posted_by_the_process_following_the_turn_is_not_posted_again(self, durable, no_grace):
         harness = durable()
         await harness.worker.start()

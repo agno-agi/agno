@@ -264,14 +264,18 @@ class ReplyDelivery(ThreadDelivery):
                 for event_context in self.ctx.runs.find(channel, thread_ts)
                 for ts in event_context.streaming_message_ts
             }
-            left = await streaming_messages(client, channel, thread_ts, slack["message_ts"])
-            # A later turn of the session streams only after this one ended
-            await stop_streams(
-                client,
-                channel,
-                [message for message in left if float(message["ts"]) < updated and message["ts"] not in followed],
-                "continued below",
-            )
+            # Closing a left message is cleanup, so a failure here does not hold the outcome
+            try:
+                left = await streaming_messages(client, channel, thread_ts, slack["message_ts"])
+                # A later turn of the session streams only after this one ended
+                await stop_streams(
+                    client,
+                    channel,
+                    [message for message in left if float(message["ts"]) < updated and message["ts"] not in followed],
+                    "continued below",
+                )
+            except Exception as exc:
+                log_warning(f"Could not close the messages left streaming before {self._label(key)}: {exc}")
         event_context = EventContext(
             run_id=run_id,
             session_id=row["session_id"],
