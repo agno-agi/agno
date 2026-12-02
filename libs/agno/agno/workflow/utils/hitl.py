@@ -557,6 +557,7 @@ def resolve_executor_pause(
     workflow_run_response: "WorkflowRunOutput",
     *,
     force_find_inner: bool = False,
+    pause_context: Optional[Dict[str, Any]] = None,
 ) -> Optional[tuple]:
     """Resolve the inner Step and paused executor run for an executor-level pause.
 
@@ -572,6 +573,8 @@ def resolve_executor_pause(
         force_find_inner: If True (router branches), skip the ``isinstance(step, Step)``
             short-circuit and always search via ``_find_inner_step_by_executor``,
             falling back to ``step`` itself. Matches existing router behavior.
+        pause_context: Optional nested container pause context pointing directly to the
+            paused inner Step.
 
     Returns:
         Tuple of (inner_step, executor_run) when the pause is resolvable, else None.
@@ -580,12 +583,21 @@ def resolve_executor_pause(
     from agno.workflow.step import Step
     from agno.workflow.workflow import _find_inner_step_by_executor
 
-    if force_find_inner:
-        inner = _find_inner_step_by_executor(step) or step
-    else:
-        inner = step if isinstance(step, Step) else _find_inner_step_by_executor(step)
-
     executor_run = get_last_executor_run(workflow_run_response)
+    executor_id = getattr(executor_run, "agent_id", None) or getattr(executor_run, "team_id", None)
+    executor_name = getattr(executor_run, "agent_name", None) or getattr(executor_run, "team_name", None)
+
+    inner = resolve_paused_inner_step_from_context(step, pause_context)
+    if inner is None:
+        if force_find_inner:
+            inner = _find_inner_step_by_executor(step, executor_id=executor_id, executor_name=executor_name) or step
+        else:
+            inner = (
+                step
+                if isinstance(step, Step)
+                else _find_inner_step_by_executor(step, executor_id=executor_id, executor_name=executor_name)
+            )
+
     if not inner or not executor_run:
         return None
     return inner, executor_run
@@ -598,6 +610,8 @@ def apply_executor_pause(
     executor_response: Any,
     workflow_run_response: "WorkflowRunOutput",
     collected_step_outputs: list,
+    *,
+    pause_context: Optional[Dict[str, Any]] = None,
 ) -> "StepRequirement":
     """Apply executor pause state to the workflow run response.
 
@@ -612,11 +626,15 @@ def apply_executor_pause(
         executor_response: The paused RunOutput/TeamRunOutput from step_executor_runs.
         workflow_run_response: The workflow run output to update.
         collected_step_outputs: Step outputs collected so far.
+        pause_context: Optional serialized container pause context when the pause
+            occurred inside Condition/Loop/Steps/Router.
 
     Returns:
         The created StepRequirement for the executor pause.
     """
     step_req = inner_step._create_executor_step_requirement(step_index, executor_response)
+    if pause_context is not None:
+        step_req.executor_pause_context = pause_context
     workflow_run_response.status = RunStatus.paused
     workflow_run_response.paused_step_index = step_index
     workflow_run_response.paused_step_name = step_name
@@ -662,3 +680,109 @@ def create_executor_paused_event(
         executor_type=step_req.executor_type,
         executor_requirements=step_req.executor_requirements,
     )
+
+
+def build_container_pause_context(
+    container_type: str,
+    step_index: int,
+    container_step_id: Optional[str],
+    current_step_input: Optional["StepInput"],
+    container_step_outputs: Optional[Dict[str, StepOutput]],
+    *,
+    child_context: Optional[Dict[str, Any]] = None,
+    all_results: Optional[List[StepOutput]] = None,
+    branch: Optional[str] = None,
+    iteration: Optional[int] = None,
+    previous_iteration_results: Optional[List[List[StepOutput]]] = None,
+    iteration_results: Optional[List[StepOutput]] = None,
+    iteration_step_input: Optional["StepInput"] = None,
+    selected_choice_indices: Optional[List[Optional[int]]] = None,
+    selected_step_names: Optional[List[Optional[str]]] = None,
+) -> Dict[str, Any]:
+    """Serialize container execution state when an inner step pauses for executor HITL."""
+    ctx: Dict[str, Any] = {
+        "container_type": container_type,
+        "step_index": step_index,
+        "container_step_id": container_step_id,
+        "current_step_input": current_step_input.to_dict() if current_step_input is not None else None,
+        "container_step_outputs": {k: v.to_dict() for k, v in (container_step_outputs or {}).items()},
+        "child_context": child_context,
+    }
+    if all_results is not None:
+        ctx["all_results"] = [r.to_dict() for r in all_results]
+    if branch is not None:
+        ctx["branch"] = branch
+    if iteration is not None:
+        ctx["iteration"] = iteration
+    if previous_iteration_results is not None:
+        ctx["previous_iteration_results"] = [[r.to_dict() for r in ir] for ir in previous_iteration_results]
+    if iteration_results is not None:
+        ctx["iteration_results"] = [r.to_dict() for r in iteration_results]
+    if iteration_step_input is not None:
+        ctx["iteration_step_input"] = iteration_step_input.to_dict()
+    if selected_choice_indices is not None:
+        ctx["selected_choice_indices"] = selected_choice_indices
+    if selected_step_names is not None:
+        ctx["selected_step_names"] = selected_step_names
+    return ctx
+
+
+def restore_step_outputs_list(raw: Optional[List[Any]]) -> List[StepOutput]:
+    """Reconstruct a list of StepOutput objects from serialized dicts."""
+    if not raw:
+        return []
+    return [StepOutput.from_dict(item) if isinstance(item, dict) else item for item in raw]
+
+
+def restore_step_outputs_dict(raw: Optional[Dict[str, Any]]) -> Dict[str, StepOutput]:
+    """Reconstruct a name->StepOutput dict from serialized dicts."""
+    if not raw:
+        return {}
+    return {k: (StepOutput.from_dict(v) if isinstance(v, dict) else v) for k, v in raw.items()}
+
+
+def restore_step_input(raw: Optional[Dict[str, Any]], fallback: "StepInput") -> "StepInput":
+    """Reconstruct a StepInput from serialized dict or return fallback."""
+    from agno.workflow.types import StepInput
+
+    if raw is None:
+        return fallback
+    return StepInput.from_dict(raw)
+
+
+def resolve_paused_inner_step_from_context(
+    step: Any,
+    pause_context: Optional[Dict[str, Any]],
+) -> Optional[Any]:
+    """Walk nested container pause_context to locate the exact paused leaf Step."""
+    from agno.workflow.step import Step
+
+    current = step
+    ctx = pause_context
+    while ctx and current is not None:
+        container_type = ctx.get("container_type")
+        step_index = ctx.get("step_index")
+        if step_index is None:
+            break
+        child = None
+        if container_type == "condition":
+            branch = ctx.get("branch")
+            branch_steps = getattr(current, "steps", None) if branch == "if" else getattr(current, "else_steps", None)
+            if isinstance(branch_steps, list) and 0 <= step_index < len(branch_steps):
+                child = branch_steps[step_index]
+        elif container_type in ("loop", "steps"):
+            container_steps = getattr(current, "steps", None)
+            if isinstance(container_steps, list) and 0 <= step_index < len(container_steps):
+                child = container_steps[step_index]
+        elif container_type == "router":
+            selected_indices = ctx.get("selected_choice_indices")
+            choices = getattr(current, "steps", None) or getattr(current, "choices", None)
+            if isinstance(selected_indices, list) and 0 <= step_index < len(selected_indices):
+                choice_idx = selected_indices[step_index]
+                if choice_idx is not None and isinstance(choices, list) and 0 <= choice_idx < len(choices):
+                    child = choices[choice_idx]
+        if child is None:
+            break
+        current = child
+        ctx = ctx.get("child_context")
+    return current if isinstance(current, Step) else None
