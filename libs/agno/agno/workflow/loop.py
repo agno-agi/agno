@@ -1,6 +1,6 @@
 import inspect
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterator, List, Optional, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterator, List, Optional, Tuple, Union
 from uuid import uuid4
 
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
@@ -420,6 +420,24 @@ class Loop:
             files=current_files + all_files,
         )
 
+    def _init_iteration_resume(
+        self,
+        step_input: StepInput,
+        resume_inner_step_index: Optional[int],
+        resume_iteration_results: Optional[List[StepOutput]],
+    ) -> Tuple[int, List[StepOutput], StepInput, Dict[str, StepOutput], bool]:
+        if resume_inner_step_index is None:
+            return 0, [], step_input, {}, False
+        iteration_results: List[StepOutput] = list(resume_iteration_results or [])
+        loop_step_outputs: Dict[str, StepOutput] = {out.step_name: out for out in iteration_results if out.step_name}
+        current_step_input = (
+            self._update_step_input_from_outputs(step_input, iteration_results[-1], loop_step_outputs)
+            if iteration_results
+            else step_input
+        )
+        early_stop = any(out.stop for out in iteration_results)
+        return resume_inner_step_index, iteration_results, current_step_input, loop_step_outputs, early_stop
+
     def execute(
         self,
         step_input: StepInput,
@@ -438,6 +456,8 @@ class Loop:
         add_session_state_to_context: Optional[bool] = None,
         resume_from_iteration: int = 0,
         previous_iteration_results: Optional[List[List[StepOutput]]] = None,
+        resume_inner_step_index: Optional[int] = None,
+        resume_iteration_results: Optional[List[StepOutput]] = None,
     ) -> StepOutput:
         """Execute loop steps with iteration control - mirrors workflow execution logic
 
@@ -463,11 +483,14 @@ class Loop:
             if workflow_run_response and workflow_run_response.run_id:
                 raise_if_cancelled(workflow_run_response.run_id)
             # Execute all steps in this iteration - mirroring workflow logic
-            iteration_results: List[StepOutput] = []
-            current_step_input = step_input
-            loop_step_outputs = {}  # Track outputs within this loop iteration
+            start_inner, iteration_results, current_step_input, loop_step_outputs, early_termination = (
+                self._init_iteration_resume(step_input, resume_inner_step_index, resume_iteration_results)
+            )
+            resume_inner_step_index = None
+            resume_iteration_results = None
+            steps_slice = [] if early_termination else self.steps[start_inner:]
 
-            for i, step in enumerate(self.steps):
+            for i, step in enumerate(steps_slice, start=start_inner):
                 step_output = step.execute(  # type: ignore[union-attr]
                     current_step_input,
                     session_id=session_id,
@@ -601,6 +624,10 @@ class Loop:
         background_tasks: Optional[Any] = None,
         add_dependencies_to_context: Optional[bool] = None,
         add_session_state_to_context: Optional[bool] = None,
+        resume_from_iteration: int = 0,
+        previous_iteration_results: Optional[List[List[StepOutput]]] = None,
+        resume_inner_step_index: Optional[int] = None,
+        resume_iteration_results: Optional[List[StepOutput]] = None,
     ) -> Iterator[Union[WorkflowRunOutputEvent, StepOutput]]:
         """Execute loop steps with streaming support - mirrors workflow execution logic"""
         log_debug(f"Loop Start: {self.name}", center=True, symbol="=")
@@ -624,8 +651,8 @@ class Loop:
                 parent_step_id=parent_step_id,
             )
 
-        all_results = []
-        iteration = 0
+        all_results = list(previous_iteration_results) if previous_iteration_results else []
+        iteration = resume_from_iteration
         early_termination = False
 
         while iteration < self.max_iterations:
@@ -649,11 +676,14 @@ class Loop:
                 )
 
             # Execute all steps in this iteration - mirroring workflow logic
-            iteration_results = []
-            current_step_input = step_input
-            loop_step_outputs = {}
+            start_inner, iteration_results, current_step_input, loop_step_outputs, early_termination = (
+                self._init_iteration_resume(step_input, resume_inner_step_index, resume_iteration_results)
+            )
+            resume_inner_step_index = None
+            resume_iteration_results = None
+            steps_slice = [] if early_termination else self.steps[start_inner:]
 
-            for i, step in enumerate(self.steps):
+            for i, step in enumerate(steps_slice, start=start_inner):
                 step_outputs_for_iteration = []
 
                 # Loop children always get sequential sub-indices: parent_index.1, parent_index.2, etc.
@@ -843,6 +873,8 @@ class Loop:
         add_session_state_to_context: Optional[bool] = None,
         resume_from_iteration: int = 0,
         previous_iteration_results: Optional[List[List[StepOutput]]] = None,
+        resume_inner_step_index: Optional[int] = None,
+        resume_iteration_results: Optional[List[StepOutput]] = None,
     ) -> StepOutput:
         """Execute loop steps asynchronously with iteration control - mirrors workflow execution logic"""
         # Use workflow logger for async loop orchestration
@@ -861,11 +893,14 @@ class Loop:
             if workflow_run_response and workflow_run_response.run_id:
                 await araise_if_cancelled(workflow_run_response.run_id)
             # Execute all steps in this iteration - mirroring workflow logic
-            iteration_results: List[StepOutput] = []
-            current_step_input = step_input
-            loop_step_outputs = {}  # Track outputs within this loop iteration
+            start_inner, iteration_results, current_step_input, loop_step_outputs, early_termination = (
+                self._init_iteration_resume(step_input, resume_inner_step_index, resume_iteration_results)
+            )
+            resume_inner_step_index = None
+            resume_iteration_results = None
+            steps_slice = [] if early_termination else self.steps[start_inner:]
 
-            for i, step in enumerate(self.steps):
+            for i, step in enumerate(steps_slice, start=start_inner):
                 step_output = await step.aexecute(  # type: ignore[union-attr]
                     current_step_input,
                     session_id=session_id,
@@ -998,6 +1033,10 @@ class Loop:
         background_tasks: Optional[Any] = None,
         add_dependencies_to_context: Optional[bool] = None,
         add_session_state_to_context: Optional[bool] = None,
+        resume_from_iteration: int = 0,
+        previous_iteration_results: Optional[List[List[StepOutput]]] = None,
+        resume_inner_step_index: Optional[int] = None,
+        resume_iteration_results: Optional[List[StepOutput]] = None,
     ) -> AsyncIterator[Union[WorkflowRunOutputEvent, TeamRunOutputEvent, RunOutputEvent, StepOutput]]:
         """Execute loop steps with async streaming support - mirrors workflow execution logic"""
         log_debug(f"Loop Start: {self.name}", center=True, symbol="=")
@@ -1021,8 +1060,8 @@ class Loop:
                 parent_step_id=parent_step_id,
             )
 
-        all_results = []
-        iteration = 0
+        all_results = list(previous_iteration_results) if previous_iteration_results else []
+        iteration = resume_from_iteration
         early_termination = False
 
         while iteration < self.max_iterations:
@@ -1046,11 +1085,14 @@ class Loop:
                 )
 
             # Execute all steps in this iteration - mirroring workflow logic
-            iteration_results = []
-            current_step_input = step_input
-            loop_step_outputs = {}  # Track outputs within this loop iteration
+            start_inner, iteration_results, current_step_input, loop_step_outputs, early_termination = (
+                self._init_iteration_resume(step_input, resume_inner_step_index, resume_iteration_results)
+            )
+            resume_inner_step_index = None
+            resume_iteration_results = None
+            steps_slice = [] if early_termination else self.steps[start_inner:]
 
-            for i, step in enumerate(self.steps):
+            for i, step in enumerate(steps_slice, start=start_inner):
                 step_outputs_for_iteration = []
 
                 # Loop children always get sequential sub-indices: parent_index.1, parent_index.2, etc.

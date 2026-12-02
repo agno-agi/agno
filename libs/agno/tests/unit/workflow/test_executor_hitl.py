@@ -15,6 +15,8 @@ Tests cover:
 import json
 from unittest.mock import MagicMock
 
+import pytest
+
 from agno.models.response import ToolExecution
 from agno.run.requirement import RunRequirement
 from agno.run.workflow import (
@@ -555,3 +557,343 @@ class TestParallelExecutorHITLGuard:
         result = parallel._aggregate_results(outputs)
         assert result.step_name == "test_parallel"
         assert result.is_paused is False
+
+
+class TestContainerExecutorHITLResume:
+    def _make_stub_agent(self, name: str = "clarify_agent", pause_on_calls: tuple[int, ...] = (1,)):
+        from unittest.mock import MagicMock
+
+        from agno.agent import Agent
+        from agno.models.base import Model
+        from agno.run.agent import RunContentEvent, RunOutput
+        from agno.run.base import RunStatus
+        from agno.run.requirement import RunRequirement
+
+        call_state = {"count": 0}
+
+        def _make_paused_output() -> RunOutput:
+            from agno.models.response import ToolExecution
+
+            tool_exec = ToolExecution(
+                tool_call_id="tc-1",
+                tool_name="get_user_input",
+                requires_confirmation=True,
+                confirmed=False,
+            )
+            req = RunRequirement(tool_execution=tool_exec)
+            return RunOutput(
+                run_id=f"run-{call_state['count']}",
+                session_id="exec-sess",
+                content="",
+                status=RunStatus.paused,
+                requirements=[req],
+            )
+
+        def _make_completed_output(text: str) -> RunOutput:
+            return RunOutput(
+                run_id=f"run-{call_state['count']}",
+                session_id="exec-sess",
+                content=text,
+                status=RunStatus.completed,
+            )
+
+        def _run(*args, **kwargs):
+            call_state["count"] += 1
+            if call_state["count"] in pause_on_calls:
+                out = _make_paused_output()
+            else:
+                out = _make_completed_output(f"agent_iter_{call_state['count']}")
+            if kwargs.get("stream"):
+                return iter([RunContentEvent(content=out.content or "", event="RunContent"), out])
+            return out
+
+        def _arun(*args, **kwargs):
+            call_state["count"] += 1
+            if call_state["count"] in pause_on_calls:
+                out = _make_paused_output()
+            else:
+                out = _make_completed_output(f"agent_iter_{call_state['count']}")
+            if kwargs.get("stream"):
+
+                async def _gen():
+                    yield RunContentEvent(content=out.content or "", event="RunContent")
+                    yield out
+
+                return _gen()
+
+            async def _coro():
+                return out
+
+            return _coro()
+
+        def _continue_run(*args, **kwargs):
+            out = _make_completed_output("resolved_answer")
+            if kwargs.get("stream"):
+                return iter([RunContentEvent(content="resolved_answer", event="RunContent"), out])
+            return out
+
+        def _acontinue_run(*args, **kwargs):
+            out = _make_completed_output("resolved_answer")
+            if kwargs.get("stream"):
+
+                async def _gen():
+                    yield RunContentEvent(content="resolved_answer", event="RunContent")
+                    yield out
+
+                return _gen()
+
+            async def _coro():
+                return out
+
+            return _coro()
+
+        agent = Agent(name=name, model=MagicMock(spec=Model))
+        agent.run = _run  # type: ignore[method-assign]
+        agent.arun = _arun  # type: ignore[method-assign]
+        agent.continue_run = _continue_run  # type: ignore[method-assign]
+        agent.acontinue_run = _acontinue_run  # type: ignore[method-assign]
+        return agent
+
+    def _confirm_req(self, response) -> None:
+        req = response.step_requirements[-1]
+        for exec_req in req.executor_requirements:
+            if isinstance(exec_req, dict):
+                exec_req["confirmation"] = True
+                if exec_req.get("tool_execution"):
+                    exec_req["tool_execution"]["confirmed"] = True
+            else:
+                exec_req.confirm()
+
+    def test_condition_resumes_remaining_sub_steps_sync(self):
+        from agno.db.in_memory import InMemoryDb
+        from agno.run.base import RunStatus
+        from agno.workflow.condition import Condition
+        from agno.workflow.step import Step
+        from agno.workflow.types import StepInput
+        from agno.workflow.workflow import Workflow
+
+        seen: list[str] = []
+        agent = self._make_stub_agent()
+
+        def save_resolved(step_input: StepInput) -> StepOutput:
+            seen.append(f"save:{step_input.previous_step_content}")
+            return StepOutput(content=f"saved:{step_input.previous_step_content}")
+
+        def after_step(step_input: StepInput) -> StepOutput:
+            seen.append("after")
+            return StepOutput(content=f"after:{step_input.previous_step_content}")
+
+        wf = Workflow(
+            name="cond-hitl",
+            db=InMemoryDb(),
+            steps=[
+                Condition(
+                    name="need_clarify",
+                    evaluator=lambda _si: True,
+                    steps=[
+                        Step(name="clarify", agent=agent),
+                        Step(name="save_resolved", executor=save_resolved),
+                    ],
+                ),
+                Step(name="after", executor=after_step),
+            ],
+        )
+
+        paused = wf.run("start")
+        assert paused.status == RunStatus.paused
+        self._confirm_req(paused)
+
+        resumed = wf.continue_run(paused)
+        assert resumed.status == RunStatus.completed
+        assert seen == ["save:resolved_answer", "after"]
+        assert resumed.content == "after:saved:resolved_answer"
+
+    def test_condition_resumes_remaining_sub_steps_stream(self):
+        from agno.db.in_memory import InMemoryDb
+        from agno.run.base import RunStatus
+        from agno.workflow.condition import Condition
+        from agno.workflow.step import Step
+        from agno.workflow.types import StepInput
+        from agno.workflow.workflow import Workflow
+
+        seen: list[str] = []
+        agent = self._make_stub_agent()
+
+        def save_resolved(step_input: StepInput) -> StepOutput:
+            seen.append(f"save:{step_input.previous_step_content}")
+            return StepOutput(content=f"saved:{step_input.previous_step_content}")
+
+        wf = Workflow(
+            name="cond-hitl-stream",
+            db=InMemoryDb(),
+            steps=[
+                Condition(
+                    name="need_clarify",
+                    evaluator=lambda _si: True,
+                    steps=[
+                        Step(name="clarify", agent=agent),
+                        Step(name="save_resolved", executor=save_resolved),
+                    ],
+                ),
+                Step(name="after", executor=lambda si: StepOutput(content=f"after:{si.previous_step_content}")),
+            ],
+        )
+
+        list(wf.run("start", stream=True))
+        paused = wf.get_last_run_output()
+        assert paused.status == RunStatus.paused
+        self._confirm_req(paused)
+
+        list(wf.continue_run(paused, stream=True))
+        resumed = wf.get_last_run_output()
+        assert resumed.status == RunStatus.completed
+        assert seen == ["save:resolved_answer"]
+
+    @pytest.mark.asyncio
+    async def test_condition_resumes_remaining_sub_steps_async_and_stream(self):
+        from agno.db.in_memory import InMemoryDb
+        from agno.run.base import RunStatus
+        from agno.workflow.condition import Condition
+        from agno.workflow.step import Step
+        from agno.workflow.types import StepInput
+        from agno.workflow.workflow import Workflow
+
+        for stream in (False, True):
+            seen: list[str] = []
+            agent = self._make_stub_agent()
+
+            def save_resolved(step_input: StepInput, _seen=seen) -> StepOutput:
+                _seen.append(f"save:{step_input.previous_step_content}")
+                return StepOutput(content=f"saved:{step_input.previous_step_content}")
+
+            wf = Workflow(
+                name="cond-hitl-async",
+                db=InMemoryDb(),
+                steps=[
+                    Condition(
+                        name="need_clarify",
+                        evaluator=lambda _si: True,
+                        steps=[
+                            Step(name="clarify", agent=agent),
+                            Step(name="save_resolved", executor=save_resolved),
+                        ],
+                    ),
+                    Step(name="after", executor=lambda si: StepOutput(content=f"after:{si.previous_step_content}")),
+                ],
+            )
+
+            if not stream:
+                paused = await wf.arun("start")
+                assert paused.status == RunStatus.paused
+                self._confirm_req(paused)
+                resumed = await wf.acontinue_run(paused)
+                assert resumed.status == RunStatus.completed
+                assert resumed.content == "after:saved:resolved_answer"
+            else:
+                [e async for e in wf.arun("start", stream=True)]
+                paused = wf.get_last_run_output()
+                assert paused.status == RunStatus.paused
+                self._confirm_req(paused)
+                [e async for e in await wf.acontinue_run(paused, stream=True)]
+                resumed = wf.get_last_run_output()
+                assert resumed.status == RunStatus.completed
+            assert seen == ["save:resolved_answer"]
+
+    def test_loop_resumes_remaining_sub_steps_and_iterations_sync_and_stream(self):
+        from agno.db.in_memory import InMemoryDb
+        from agno.run.base import RunStatus
+        from agno.workflow.loop import Loop
+        from agno.workflow.step import Step
+        from agno.workflow.types import StepInput
+        from agno.workflow.workflow import Workflow
+
+        for stream in (False, True):
+            seen: list[str] = []
+            agent = self._make_stub_agent(pause_on_calls=(1,))
+
+            def collect(step_input: StepInput, _seen=seen) -> StepOutput:
+                _seen.append(f"collect:{step_input.previous_step_content}")
+                return StepOutput(content=f"collected:{step_input.previous_step_content}")
+
+            wf = Workflow(
+                name="loop-hitl",
+                db=InMemoryDb(),
+                steps=[
+                    Loop(
+                        name="retry_loop",
+                        max_iterations=2,
+                        steps=[
+                            Step(name="ask", agent=agent),
+                            Step(name="collect", executor=collect),
+                        ],
+                    ),
+                    Step(name="after", executor=lambda si: StepOutput(content="done")),
+                ],
+            )
+
+            if not stream:
+                paused = wf.run("start")
+                assert paused.status == RunStatus.paused
+                self._confirm_req(paused)
+                resumed = wf.continue_run(paused)
+                assert resumed.status == RunStatus.completed
+            else:
+                list(wf.run("start", stream=True))
+                paused = wf.get_last_run_output()
+                assert paused.status == RunStatus.paused
+                self._confirm_req(paused)
+                list(wf.continue_run(paused, stream=True))
+                resumed = wf.get_last_run_output()
+                assert resumed.status == RunStatus.completed
+
+            assert seen == ["collect:resolved_answer", "collect:agent_iter_2"]
+
+    @pytest.mark.asyncio
+    async def test_loop_resumes_remaining_sub_steps_and_iterations_async_and_stream(self):
+        from agno.db.in_memory import InMemoryDb
+        from agno.run.base import RunStatus
+        from agno.workflow.loop import Loop
+        from agno.workflow.step import Step
+        from agno.workflow.types import StepInput
+        from agno.workflow.workflow import Workflow
+
+        for stream in (False, True):
+            seen: list[str] = []
+            agent = self._make_stub_agent(pause_on_calls=(1,))
+
+            def collect(step_input: StepInput, _seen=seen) -> StepOutput:
+                _seen.append(f"collect:{step_input.previous_step_content}")
+                return StepOutput(content=f"collected:{step_input.previous_step_content}")
+
+            wf = Workflow(
+                name="loop-hitl-async",
+                db=InMemoryDb(),
+                steps=[
+                    Loop(
+                        name="retry_loop",
+                        max_iterations=2,
+                        steps=[
+                            Step(name="ask", agent=agent),
+                            Step(name="collect", executor=collect),
+                        ],
+                    ),
+                    Step(name="after", executor=lambda si: StepOutput(content="done")),
+                ],
+            )
+
+            if not stream:
+                paused = await wf.arun("start")
+                assert paused.status == RunStatus.paused
+                self._confirm_req(paused)
+                resumed = await wf.acontinue_run(paused)
+                assert resumed.status == RunStatus.completed
+            else:
+                [e async for e in wf.arun("start", stream=True)]
+                paused = wf.get_last_run_output()
+                assert paused.status == RunStatus.paused
+                self._confirm_req(paused)
+                [e async for e in await wf.acontinue_run(paused, stream=True)]
+                resumed = wf.get_last_run_output()
+                assert resumed.status == RunStatus.completed
+
+            assert seen == ["collect:resolved_answer", "collect:agent_iter_2"]

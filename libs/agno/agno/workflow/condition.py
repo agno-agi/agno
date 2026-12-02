@@ -1,6 +1,6 @@
 import inspect
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterator, List, Optional, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterator, List, Optional, Tuple, Union
 from uuid import uuid4
 
 from agno.exceptions import RunCancelledException
@@ -472,6 +472,33 @@ class Condition:
         """Check if else_steps is provided and not empty."""
         return self.else_steps is not None and len(self.else_steps) > 0
 
+    def _init_resume_state(
+        self,
+        step_input: StepInput,
+        resume_from_index: int,
+        resume_branch: Optional[str],
+        previous_step_outputs: Optional[List[StepOutput]],
+    ) -> Tuple[WorkflowSteps, str, int, List[StepOutput], StepInput, Dict[str, StepOutput], bool]:
+        branch = resume_branch or CONDITION_BRANCH_IF
+        steps_to_execute: WorkflowSteps = self.else_steps if branch == CONDITION_BRANCH_ELSE else self.steps  # type: ignore[assignment]
+        all_results: List[StepOutput] = list(previous_step_outputs or [])
+        condition_step_outputs: Dict[str, StepOutput] = {out.step_name: out for out in all_results if out.step_name}
+        current_step_input = (
+            self._update_step_input_from_outputs(step_input, all_results[-1], condition_step_outputs)
+            if all_results
+            else step_input
+        )
+        early_stop = any(out.stop for out in all_results)
+        return (
+            steps_to_execute,
+            branch,
+            resume_from_index,
+            all_results,
+            current_step_input,
+            condition_step_outputs,
+            early_stop,
+        )
+
     def execute(
         self,
         step_input: StepInput,
@@ -489,6 +516,9 @@ class Condition:
         add_dependencies_to_context: Optional[bool] = None,
         add_session_state_to_context: Optional[bool] = None,
         force_else_branch: bool = False,
+        resume_from_index: Optional[int] = None,
+        resume_branch: Optional[str] = None,
+        previous_step_outputs: Optional[List[StepOutput]] = None,
     ) -> StepOutput:
         """Execute the condition and its steps with sequential chaining.
 
@@ -508,60 +538,76 @@ class Condition:
 
         # If force_else_branch is set (user rejected with on_reject="else"), skip condition evaluation
         steps_to_execute: WorkflowSteps
-        if force_else_branch:
-            log_debug(f"Condition {self.name} force_else_branch=True, executing else branch directly")
-            if self._has_else_steps():
-                steps_to_execute = self.else_steps  # type: ignore[assignment]
-                branch = CONDITION_BRANCH_ELSE
-                log_debug(f"Condition {self.name} executing {len(steps_to_execute)} else_steps (else branch)")
-            else:
-                # No else_steps provided, skip the condition entirely
-                log_debug(f"Condition {self.name} has no else_steps - skipping condition")
-                return StepOutput(
-                    step_name=self.name,
-                    step_id=conditional_step_id,
-                    step_type=StepType.CONDITION,
-                    content=f"Condition {self.name} rejected - skipped (no else branch)",
-                    success=True,
-                )
+        if resume_from_index is not None:
+            (
+                steps_to_execute,
+                branch,
+                start_index,
+                all_results,
+                current_step_input,
+                condition_step_outputs,
+                early_stop,
+            ) = self._init_resume_state(step_input, resume_from_index, resume_branch, previous_step_outputs)
         else:
-            # Evaluate the condition
-            if run_context is not None and run_context.session_state is not None:
-                condition_result = self._evaluate_condition(
-                    step_input, session_state=run_context.session_state, run_context=run_context
-                )
+            start_index = 0
+            early_stop = False
+            if force_else_branch:
+                log_debug(f"Condition {self.name} force_else_branch=True, executing else branch directly")
+                if self._has_else_steps():
+                    steps_to_execute = self.else_steps  # type: ignore[assignment]
+                    branch = CONDITION_BRANCH_ELSE
+                    log_debug(f"Condition {self.name} executing {len(steps_to_execute)} else_steps (else branch)")
+                else:
+                    # No else_steps provided, skip the condition entirely
+                    log_debug(f"Condition {self.name} has no else_steps - skipping condition")
+                    return StepOutput(
+                        step_name=self.name,
+                        step_id=conditional_step_id,
+                        step_type=StepType.CONDITION,
+                        content=f"Condition {self.name} rejected - skipped (no else branch)",
+                        success=True,
+                    )
             else:
-                condition_result = self._evaluate_condition(
-                    step_input, session_state=session_state, run_context=run_context
-                )
+                # Evaluate the condition
+                if run_context is not None and run_context.session_state is not None:
+                    condition_result = self._evaluate_condition(
+                        step_input, session_state=run_context.session_state, run_context=run_context
+                    )
+                else:
+                    condition_result = self._evaluate_condition(
+                        step_input, session_state=session_state, run_context=run_context
+                    )
 
-            log_debug(f"Condition {self.name} evaluated to: {condition_result}")
+                log_debug(f"Condition {self.name} evaluated to: {condition_result}")
 
-            # Determine which steps to execute
-            if condition_result:
-                steps_to_execute = self.steps
-                branch = CONDITION_BRANCH_IF
-                log_debug(f"Condition {self.name} met, executing {len(steps_to_execute)} steps (if branch)")
-            elif self._has_else_steps():
-                steps_to_execute = self.else_steps  # type: ignore[assignment]
-                branch = CONDITION_BRANCH_ELSE
-                log_debug(f"Condition {self.name} not met, executing {len(steps_to_execute)} else_steps (else branch)")
-            else:
-                # No else_steps provided, return "not met" message
-                log_debug(f"Condition {self.name} not met, skipping {len(self.steps)} steps")
-                return StepOutput(
-                    step_name=self.name,
-                    step_id=conditional_step_id,
-                    step_type=StepType.CONDITION,
-                    content=f"Condition {self.name} not met - skipped {len(self.steps)} steps",
-                    success=True,
-                )
+                # Determine which steps to execute
+                if condition_result:
+                    steps_to_execute = self.steps
+                    branch = CONDITION_BRANCH_IF
+                    log_debug(f"Condition {self.name} met, executing {len(steps_to_execute)} steps (if branch)")
+                elif self._has_else_steps():
+                    steps_to_execute = self.else_steps  # type: ignore[assignment]
+                    branch = CONDITION_BRANCH_ELSE
+                    log_debug(
+                        f"Condition {self.name} not met, executing {len(steps_to_execute)} else_steps (else branch)"
+                    )
+                else:
+                    # No else_steps provided, return "not met" message
+                    log_debug(f"Condition {self.name} not met, skipping {len(self.steps)} steps")
+                    return StepOutput(
+                        step_name=self.name,
+                        step_id=conditional_step_id,
+                        step_type=StepType.CONDITION,
+                        content=f"Condition {self.name} not met - skipped {len(self.steps)} steps",
+                        success=True,
+                    )
 
-        all_results: List[StepOutput] = []
-        current_step_input = step_input
-        condition_step_outputs: Dict[str, StepOutput] = {}
+            all_results = []
+            current_step_input = step_input
+            condition_step_outputs = {}
 
-        for i, step in enumerate(steps_to_execute):
+        steps_slice = [] if early_stop else steps_to_execute[start_index:]
+        for i, step in enumerate(steps_slice, start=start_index):
             try:
                 step_output = step.execute(  # type: ignore[union-attr]
                     current_step_input,
@@ -678,6 +724,9 @@ class Condition:
         add_dependencies_to_context: Optional[bool] = None,
         add_session_state_to_context: Optional[bool] = None,
         force_else_branch: bool = False,
+        resume_from_index: Optional[int] = None,
+        resume_branch: Optional[str] = None,
+        previous_step_outputs: Optional[List[StepOutput]] = None,
     ) -> Iterator[Union[WorkflowRunOutputEvent, StepOutput]]:
         """Execute the condition with streaming support.
 
@@ -697,105 +746,122 @@ class Condition:
 
         # If force_else_branch is set (user rejected with on_reject="else"), skip condition evaluation
         steps_to_execute: WorkflowSteps
-        if force_else_branch:
-            log_debug(f"Condition {self.name} force_else_branch=True, executing else branch directly")
-            condition_result = False  # For event reporting purposes
-
-            if stream_events and workflow_run_response:
-                # Yield condition started event (with condition_result=False since user rejected)
-                yield ConditionExecutionStartedEvent(
-                    run_id=workflow_run_response.run_id or "",
-                    workflow_name=workflow_run_response.workflow_name or "",
-                    workflow_id=workflow_run_response.workflow_id or "",
-                    session_id=workflow_run_response.session_id or "",
-                    step_name=self.name,
-                    step_index=step_index,
-                    condition_result=condition_result,
-                    step_id=conditional_step_id,
-                    parent_step_id=parent_step_id,
-                )
-
-            if self._has_else_steps():
-                steps_to_execute = self.else_steps  # type: ignore[assignment]
-                branch = CONDITION_BRANCH_ELSE
-                log_debug(f"Condition {self.name} executing {len(steps_to_execute)} else_steps (else branch)")
-            else:
-                # No else_steps provided, yield completed event and return
-                if stream_events and workflow_run_response:
-                    yield ConditionExecutionCompletedEvent(
-                        run_id=workflow_run_response.run_id or "",
-                        workflow_name=workflow_run_response.workflow_name or "",
-                        workflow_id=workflow_run_response.workflow_id or "",
-                        session_id=workflow_run_response.session_id or "",
-                        step_name=self.name,
-                        step_index=step_index,
-                        condition_result=False,
-                        executed_steps=0,
-                        branch=None,
-                        step_results=[],
-                        step_id=conditional_step_id,
-                        parent_step_id=parent_step_id,
-                    )
-                return
+        if resume_from_index is not None:
+            (
+                steps_to_execute,
+                branch,
+                start_index,
+                all_results,
+                current_step_input,
+                condition_step_outputs,
+                early_stop,
+            ) = self._init_resume_state(step_input, resume_from_index, resume_branch, previous_step_outputs)
+            condition_result = branch == CONDITION_BRANCH_IF
         else:
-            # Evaluate the condition
-            if run_context is not None and run_context.session_state is not None:
-                condition_result = self._evaluate_condition(
-                    step_input, session_state=run_context.session_state, run_context=run_context
-                )
-            else:
-                condition_result = self._evaluate_condition(
-                    step_input, session_state=session_state, run_context=run_context
-                )
-            log_debug(f"Condition {self.name} evaluated to: {condition_result}")
+            start_index = 0
+            early_stop = False
+            if force_else_branch:
+                log_debug(f"Condition {self.name} force_else_branch=True, executing else branch directly")
+                condition_result = False  # For event reporting purposes
 
-            if stream_events and workflow_run_response:
-                # Yield condition started event
-                yield ConditionExecutionStartedEvent(
-                    run_id=workflow_run_response.run_id or "",
-                    workflow_name=workflow_run_response.workflow_name or "",
-                    workflow_id=workflow_run_response.workflow_id or "",
-                    session_id=workflow_run_response.session_id or "",
-                    step_name=self.name,
-                    step_index=step_index,
-                    condition_result=condition_result,
-                    step_id=conditional_step_id,
-                    parent_step_id=parent_step_id,
-                )
-
-            # Determine which steps to execute
-            if condition_result:
-                steps_to_execute = self.steps
-                branch = CONDITION_BRANCH_IF
-                log_debug(f"Condition {self.name} met, executing {len(steps_to_execute)} steps (if branch)")
-            elif self._has_else_steps():
-                steps_to_execute = self.else_steps  # type: ignore[assignment]
-                branch = CONDITION_BRANCH_ELSE
-                log_debug(f"Condition {self.name} not met, executing {len(steps_to_execute)} else_steps (else branch)")
-            else:
-                # No else_steps provided, yield completed event and return
                 if stream_events and workflow_run_response:
-                    yield ConditionExecutionCompletedEvent(
+                    # Yield condition started event (with condition_result=False since user rejected)
+                    yield ConditionExecutionStartedEvent(
                         run_id=workflow_run_response.run_id or "",
                         workflow_name=workflow_run_response.workflow_name or "",
                         workflow_id=workflow_run_response.workflow_id or "",
                         session_id=workflow_run_response.session_id or "",
                         step_name=self.name,
                         step_index=step_index,
-                        condition_result=False,
-                        executed_steps=0,
-                        branch=None,
-                        step_results=[],
+                        condition_result=condition_result,
                         step_id=conditional_step_id,
                         parent_step_id=parent_step_id,
                     )
-                return
 
-        all_results: List[StepOutput] = []
-        current_step_input = step_input
-        condition_step_outputs: Dict[str, StepOutput] = {}
+                if self._has_else_steps():
+                    steps_to_execute = self.else_steps  # type: ignore[assignment]
+                    branch = CONDITION_BRANCH_ELSE
+                    log_debug(f"Condition {self.name} executing {len(steps_to_execute)} else_steps (else branch)")
+                else:
+                    # No else_steps provided, yield completed event and return
+                    if stream_events and workflow_run_response:
+                        yield ConditionExecutionCompletedEvent(
+                            run_id=workflow_run_response.run_id or "",
+                            workflow_name=workflow_run_response.workflow_name or "",
+                            workflow_id=workflow_run_response.workflow_id or "",
+                            session_id=workflow_run_response.session_id or "",
+                            step_name=self.name,
+                            step_index=step_index,
+                            condition_result=False,
+                            executed_steps=0,
+                            branch=None,
+                            step_results=[],
+                            step_id=conditional_step_id,
+                            parent_step_id=parent_step_id,
+                        )
+                    return
+            else:
+                # Evaluate the condition
+                if run_context is not None and run_context.session_state is not None:
+                    condition_result = self._evaluate_condition(
+                        step_input, session_state=run_context.session_state, run_context=run_context
+                    )
+                else:
+                    condition_result = self._evaluate_condition(
+                        step_input, session_state=session_state, run_context=run_context
+                    )
+                log_debug(f"Condition {self.name} evaluated to: {condition_result}")
 
-        for i, step in enumerate(steps_to_execute):
+                if stream_events and workflow_run_response:
+                    # Yield condition started event
+                    yield ConditionExecutionStartedEvent(
+                        run_id=workflow_run_response.run_id or "",
+                        workflow_name=workflow_run_response.workflow_name or "",
+                        workflow_id=workflow_run_response.workflow_id or "",
+                        session_id=workflow_run_response.session_id or "",
+                        step_name=self.name,
+                        step_index=step_index,
+                        condition_result=condition_result,
+                        step_id=conditional_step_id,
+                        parent_step_id=parent_step_id,
+                    )
+
+                # Determine which steps to execute
+                if condition_result:
+                    steps_to_execute = self.steps
+                    branch = CONDITION_BRANCH_IF
+                    log_debug(f"Condition {self.name} met, executing {len(steps_to_execute)} steps (if branch)")
+                elif self._has_else_steps():
+                    steps_to_execute = self.else_steps  # type: ignore[assignment]
+                    branch = CONDITION_BRANCH_ELSE
+                    log_debug(
+                        f"Condition {self.name} not met, executing {len(steps_to_execute)} else_steps (else branch)"
+                    )
+                else:
+                    # No else_steps provided, yield completed event and return
+                    if stream_events and workflow_run_response:
+                        yield ConditionExecutionCompletedEvent(
+                            run_id=workflow_run_response.run_id or "",
+                            workflow_name=workflow_run_response.workflow_name or "",
+                            workflow_id=workflow_run_response.workflow_id or "",
+                            session_id=workflow_run_response.session_id or "",
+                            step_name=self.name,
+                            step_index=step_index,
+                            condition_result=False,
+                            executed_steps=0,
+                            branch=None,
+                            step_results=[],
+                            step_id=conditional_step_id,
+                            parent_step_id=parent_step_id,
+                        )
+                    return
+
+            all_results = []
+            current_step_input = step_input
+            condition_step_outputs = {}
+
+        steps_slice = [] if early_stop else steps_to_execute[start_index:]
+        for i, step in enumerate(steps_slice, start=start_index):
             if workflow_run_response and workflow_run_response.run_id:
                 raise_if_cancelled(workflow_run_response.run_id)
             try:
@@ -944,6 +1010,9 @@ class Condition:
         add_dependencies_to_context: Optional[bool] = None,
         add_session_state_to_context: Optional[bool] = None,
         force_else_branch: bool = False,
+        resume_from_index: Optional[int] = None,
+        resume_branch: Optional[str] = None,
+        previous_step_outputs: Optional[List[StepOutput]] = None,
     ) -> StepOutput:
         """Async execute the condition and its steps with sequential chaining.
 
@@ -963,60 +1032,76 @@ class Condition:
 
         # If force_else_branch is set (user rejected with on_reject="else"), skip condition evaluation
         steps_to_execute: WorkflowSteps
-        if force_else_branch:
-            log_debug(f"Condition {self.name} force_else_branch=True, executing else branch directly")
-            if self._has_else_steps():
-                steps_to_execute = self.else_steps  # type: ignore[assignment]
-                branch = CONDITION_BRANCH_ELSE
-                log_debug(f"Condition {self.name} executing {len(steps_to_execute)} else_steps (else branch)")
-            else:
-                # No else_steps provided, skip the condition entirely
-                log_debug(f"Condition {self.name} has no else_steps - skipping condition")
-                return StepOutput(
-                    step_name=self.name,
-                    step_id=conditional_step_id,
-                    step_type=StepType.CONDITION,
-                    content=f"Condition {self.name} rejected - skipped (no else branch)",
-                    success=True,
-                )
+        if resume_from_index is not None:
+            (
+                steps_to_execute,
+                branch,
+                start_index,
+                all_results,
+                current_step_input,
+                condition_step_outputs,
+                early_stop,
+            ) = self._init_resume_state(step_input, resume_from_index, resume_branch, previous_step_outputs)
         else:
-            # Evaluate the condition
-            if run_context is not None and run_context.session_state is not None:
-                condition_result = await self._aevaluate_condition(
-                    step_input, session_state=run_context.session_state, run_context=run_context
-                )
+            start_index = 0
+            early_stop = False
+            if force_else_branch:
+                log_debug(f"Condition {self.name} force_else_branch=True, executing else branch directly")
+                if self._has_else_steps():
+                    steps_to_execute = self.else_steps  # type: ignore[assignment]
+                    branch = CONDITION_BRANCH_ELSE
+                    log_debug(f"Condition {self.name} executing {len(steps_to_execute)} else_steps (else branch)")
+                else:
+                    # No else_steps provided, skip the condition entirely
+                    log_debug(f"Condition {self.name} has no else_steps - skipping condition")
+                    return StepOutput(
+                        step_name=self.name,
+                        step_id=conditional_step_id,
+                        step_type=StepType.CONDITION,
+                        content=f"Condition {self.name} rejected - skipped (no else branch)",
+                        success=True,
+                    )
             else:
-                condition_result = await self._aevaluate_condition(
-                    step_input, session_state=session_state, run_context=run_context
-                )
-            log_debug(f"Condition {self.name} evaluated to: {condition_result}")
+                # Evaluate the condition
+                if run_context is not None and run_context.session_state is not None:
+                    condition_result = await self._aevaluate_condition(
+                        step_input, session_state=run_context.session_state, run_context=run_context
+                    )
+                else:
+                    condition_result = await self._aevaluate_condition(
+                        step_input, session_state=session_state, run_context=run_context
+                    )
+                log_debug(f"Condition {self.name} evaluated to: {condition_result}")
 
-            # Determine which steps to execute
-            if condition_result:
-                steps_to_execute = self.steps
-                branch = CONDITION_BRANCH_IF
-                log_debug(f"Condition {self.name} met, executing {len(steps_to_execute)} steps (if branch)")
-            elif self._has_else_steps():
-                steps_to_execute = self.else_steps  # type: ignore[assignment]
-                branch = CONDITION_BRANCH_ELSE
-                log_debug(f"Condition {self.name} not met, executing {len(steps_to_execute)} else_steps (else branch)")
-            else:
-                # No else_steps provided, return "not met" message
-                log_debug(f"Condition {self.name} not met, skipping {len(self.steps)} steps")
-                return StepOutput(
-                    step_name=self.name,
-                    step_id=conditional_step_id,
-                    step_type=StepType.CONDITION,
-                    content=f"Condition {self.name} not met - skipped {len(self.steps)} steps",
-                    success=True,
-                )
+                # Determine which steps to execute
+                if condition_result:
+                    steps_to_execute = self.steps
+                    branch = CONDITION_BRANCH_IF
+                    log_debug(f"Condition {self.name} met, executing {len(steps_to_execute)} steps (if branch)")
+                elif self._has_else_steps():
+                    steps_to_execute = self.else_steps  # type: ignore[assignment]
+                    branch = CONDITION_BRANCH_ELSE
+                    log_debug(
+                        f"Condition {self.name} not met, executing {len(steps_to_execute)} else_steps (else branch)"
+                    )
+                else:
+                    # No else_steps provided, return "not met" message
+                    log_debug(f"Condition {self.name} not met, skipping {len(self.steps)} steps")
+                    return StepOutput(
+                        step_name=self.name,
+                        step_id=conditional_step_id,
+                        step_type=StepType.CONDITION,
+                        content=f"Condition {self.name} not met - skipped {len(self.steps)} steps",
+                        success=True,
+                    )
 
-        # Chain steps sequentially like Loop does
-        all_results: List[StepOutput] = []
-        current_step_input = step_input
-        condition_step_outputs: Dict[str, StepOutput] = {}
+            # Chain steps sequentially like Loop does
+            all_results = []
+            current_step_input = step_input
+            condition_step_outputs = {}
 
-        for i, step in enumerate(steps_to_execute):
+        steps_slice = [] if early_stop else steps_to_execute[start_index:]
+        for i, step in enumerate(steps_slice, start=start_index):
             try:
                 step_output = await step.aexecute(  # type: ignore[union-attr]
                     current_step_input,
@@ -1131,6 +1216,9 @@ class Condition:
         add_dependencies_to_context: Optional[bool] = None,
         add_session_state_to_context: Optional[bool] = None,
         force_else_branch: bool = False,
+        resume_from_index: Optional[int] = None,
+        resume_branch: Optional[str] = None,
+        previous_step_outputs: Optional[List[StepOutput]] = None,
     ) -> AsyncIterator[Union[WorkflowRunOutputEvent, TeamRunOutputEvent, RunOutputEvent, StepOutput]]:
         """Async execute the condition with streaming support.
 
@@ -1150,106 +1238,123 @@ class Condition:
 
         # If force_else_branch is set (user rejected with on_reject="else"), skip condition evaluation
         steps_to_execute: WorkflowSteps
-        if force_else_branch:
-            log_debug(f"Condition {self.name} force_else_branch=True, executing else branch directly")
-            condition_result = False  # For event reporting purposes
-
-            if stream_events and workflow_run_response:
-                # Yield condition started event (with condition_result=False since user rejected)
-                yield ConditionExecutionStartedEvent(
-                    run_id=workflow_run_response.run_id or "",
-                    workflow_name=workflow_run_response.workflow_name or "",
-                    workflow_id=workflow_run_response.workflow_id or "",
-                    session_id=workflow_run_response.session_id or "",
-                    step_name=self.name,
-                    step_index=step_index,
-                    condition_result=condition_result,
-                    step_id=conditional_step_id,
-                    parent_step_id=parent_step_id,
-                )
-
-            if self._has_else_steps():
-                steps_to_execute = self.else_steps  # type: ignore[assignment]
-                branch = CONDITION_BRANCH_ELSE
-                log_debug(f"Condition {self.name} executing {len(steps_to_execute)} else_steps (else branch)")
-            else:
-                # No else_steps provided, yield completed event and return
-                if stream_events and workflow_run_response:
-                    yield ConditionExecutionCompletedEvent(
-                        run_id=workflow_run_response.run_id or "",
-                        workflow_name=workflow_run_response.workflow_name or "",
-                        workflow_id=workflow_run_response.workflow_id or "",
-                        session_id=workflow_run_response.session_id or "",
-                        step_name=self.name,
-                        step_index=step_index,
-                        condition_result=False,
-                        executed_steps=0,
-                        branch=None,
-                        step_results=[],
-                        step_id=conditional_step_id,
-                        parent_step_id=parent_step_id,
-                    )
-                return
+        if resume_from_index is not None:
+            (
+                steps_to_execute,
+                branch,
+                start_index,
+                all_results,
+                current_step_input,
+                condition_step_outputs,
+                early_stop,
+            ) = self._init_resume_state(step_input, resume_from_index, resume_branch, previous_step_outputs)
+            condition_result = branch == CONDITION_BRANCH_IF
         else:
-            # Evaluate the condition
-            if run_context is not None and run_context.session_state is not None:
-                condition_result = await self._aevaluate_condition(
-                    step_input, session_state=run_context.session_state, run_context=run_context
-                )
-            else:
-                condition_result = await self._aevaluate_condition(
-                    step_input, session_state=session_state, run_context=run_context
-                )
-            log_debug(f"Condition {self.name} evaluated to: {condition_result}")
+            start_index = 0
+            early_stop = False
+            if force_else_branch:
+                log_debug(f"Condition {self.name} force_else_branch=True, executing else branch directly")
+                condition_result = False  # For event reporting purposes
 
-            if stream_events and workflow_run_response:
-                # Yield condition started event
-                yield ConditionExecutionStartedEvent(
-                    run_id=workflow_run_response.run_id or "",
-                    workflow_name=workflow_run_response.workflow_name or "",
-                    workflow_id=workflow_run_response.workflow_id or "",
-                    session_id=workflow_run_response.session_id or "",
-                    step_name=self.name,
-                    step_index=step_index,
-                    condition_result=condition_result,
-                    step_id=conditional_step_id,
-                    parent_step_id=parent_step_id,
-                )
-
-            # Determine which steps to execute
-            if condition_result:
-                steps_to_execute = self.steps
-                branch = CONDITION_BRANCH_IF
-                log_debug(f"Condition {self.name} met, executing {len(steps_to_execute)} steps (if branch)")
-            elif self._has_else_steps():
-                steps_to_execute = self.else_steps  # type: ignore[assignment]
-                branch = CONDITION_BRANCH_ELSE
-                log_debug(f"Condition {self.name} not met, executing {len(steps_to_execute)} else_steps (else branch)")
-            else:
-                # No else_steps provided, yield completed event and return
                 if stream_events and workflow_run_response:
-                    yield ConditionExecutionCompletedEvent(
+                    # Yield condition started event (with condition_result=False since user rejected)
+                    yield ConditionExecutionStartedEvent(
                         run_id=workflow_run_response.run_id or "",
                         workflow_name=workflow_run_response.workflow_name or "",
                         workflow_id=workflow_run_response.workflow_id or "",
                         session_id=workflow_run_response.session_id or "",
                         step_name=self.name,
                         step_index=step_index,
-                        condition_result=False,
-                        executed_steps=0,
-                        branch=None,
-                        step_results=[],
+                        condition_result=condition_result,
                         step_id=conditional_step_id,
                         parent_step_id=parent_step_id,
                     )
-                return
 
-        # Chain steps sequentially like Loop does
-        all_results: List[StepOutput] = []
-        current_step_input = step_input
-        condition_step_outputs: Dict[str, StepOutput] = {}
+                if self._has_else_steps():
+                    steps_to_execute = self.else_steps  # type: ignore[assignment]
+                    branch = CONDITION_BRANCH_ELSE
+                    log_debug(f"Condition {self.name} executing {len(steps_to_execute)} else_steps (else branch)")
+                else:
+                    # No else_steps provided, yield completed event and return
+                    if stream_events and workflow_run_response:
+                        yield ConditionExecutionCompletedEvent(
+                            run_id=workflow_run_response.run_id or "",
+                            workflow_name=workflow_run_response.workflow_name or "",
+                            workflow_id=workflow_run_response.workflow_id or "",
+                            session_id=workflow_run_response.session_id or "",
+                            step_name=self.name,
+                            step_index=step_index,
+                            condition_result=False,
+                            executed_steps=0,
+                            branch=None,
+                            step_results=[],
+                            step_id=conditional_step_id,
+                            parent_step_id=parent_step_id,
+                        )
+                    return
+            else:
+                # Evaluate the condition
+                if run_context is not None and run_context.session_state is not None:
+                    condition_result = await self._aevaluate_condition(
+                        step_input, session_state=run_context.session_state, run_context=run_context
+                    )
+                else:
+                    condition_result = await self._aevaluate_condition(
+                        step_input, session_state=session_state, run_context=run_context
+                    )
+                log_debug(f"Condition {self.name} evaluated to: {condition_result}")
 
-        for i, step in enumerate(steps_to_execute):
+                if stream_events and workflow_run_response:
+                    # Yield condition started event
+                    yield ConditionExecutionStartedEvent(
+                        run_id=workflow_run_response.run_id or "",
+                        workflow_name=workflow_run_response.workflow_name or "",
+                        workflow_id=workflow_run_response.workflow_id or "",
+                        session_id=workflow_run_response.session_id or "",
+                        step_name=self.name,
+                        step_index=step_index,
+                        condition_result=condition_result,
+                        step_id=conditional_step_id,
+                        parent_step_id=parent_step_id,
+                    )
+
+                # Determine which steps to execute
+                if condition_result:
+                    steps_to_execute = self.steps
+                    branch = CONDITION_BRANCH_IF
+                    log_debug(f"Condition {self.name} met, executing {len(steps_to_execute)} steps (if branch)")
+                elif self._has_else_steps():
+                    steps_to_execute = self.else_steps  # type: ignore[assignment]
+                    branch = CONDITION_BRANCH_ELSE
+                    log_debug(
+                        f"Condition {self.name} not met, executing {len(steps_to_execute)} else_steps (else branch)"
+                    )
+                else:
+                    # No else_steps provided, yield completed event and return
+                    if stream_events and workflow_run_response:
+                        yield ConditionExecutionCompletedEvent(
+                            run_id=workflow_run_response.run_id or "",
+                            workflow_name=workflow_run_response.workflow_name or "",
+                            workflow_id=workflow_run_response.workflow_id or "",
+                            session_id=workflow_run_response.session_id or "",
+                            step_name=self.name,
+                            step_index=step_index,
+                            condition_result=False,
+                            executed_steps=0,
+                            branch=None,
+                            step_results=[],
+                            step_id=conditional_step_id,
+                            parent_step_id=parent_step_id,
+                        )
+                    return
+
+            # Chain steps sequentially like Loop does
+            all_results = []
+            current_step_input = step_input
+            condition_step_outputs = {}
+
+        steps_slice = [] if early_stop else steps_to_execute[start_index:]
+        for i, step in enumerate(steps_slice, start=start_index):
             if workflow_run_response and workflow_run_response.run_id:
                 await araise_if_cancelled(workflow_run_response.run_id)
             try:

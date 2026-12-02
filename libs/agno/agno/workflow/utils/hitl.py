@@ -598,6 +598,7 @@ def apply_executor_pause(
     executor_response: Any,
     workflow_run_response: "WorkflowRunOutput",
     collected_step_outputs: list,
+    paused_step_output: Any = None,
 ) -> "StepRequirement":
     """Apply executor pause state to the workflow run response.
 
@@ -617,6 +618,8 @@ def apply_executor_pause(
         The created StepRequirement for the executor pause.
     """
     step_req = inner_step._create_executor_step_requirement(step_index, executor_response)
+    if paused_step_output is not None:
+        step_req.step_output = paused_step_output
     workflow_run_response.status = RunStatus.paused
     workflow_run_response.paused_step_index = step_index
     workflow_run_response.paused_step_name = step_name

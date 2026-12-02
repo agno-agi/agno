@@ -350,6 +350,53 @@ def _find_inner_step_by_executor(
     return None
 
 
+def _find_container_inner_step(
+    container: Union[Condition, Loop],
+    executor_step_req: StepRequirement,
+) -> Tuple[Optional[str], Optional[int]]:
+    executor_id = executor_step_req.executor_id
+    executor_name = executor_step_req.executor_name
+    req_step_id = executor_step_req.step_id
+
+    branches: List[Tuple[Optional[str], List[Any]]] = (
+        [("if", list(container.steps)), ("else", list(container.else_steps or []))]
+        if isinstance(container, Condition)
+        else [(None, list(container.steps))]
+    )
+
+    for branch_name, branch_steps in branches:
+        for idx, inner in enumerate(branch_steps):
+            if isinstance(inner, Step):
+                if req_step_id and getattr(inner, "step_id", None) == req_step_id:
+                    return branch_name, idx
+                executor = getattr(inner, "agent", None) or getattr(inner, "team", None)
+                if executor is not None:
+                    eid = getattr(executor, "id", None) or getattr(executor, "agent_id", None)
+                    ename = getattr(executor, "name", None)
+                    if (executor_id and eid == executor_id) or (executor_name and ename == executor_name):
+                        return branch_name, idx
+            elif _find_inner_step_by_executor(inner, executor_id, executor_name) is not None:
+                return branch_name, idx
+
+    return None, None
+
+
+def _build_loop_resume_state(
+    loop_step: Loop,
+    inner_idx: int,
+    paused_step_output: Optional[StepOutput],
+) -> Tuple[int, List[List[StepOutput]], List[StepOutput]]:
+    paused_steps = list(paused_step_output.steps) if paused_step_output and paused_step_output.steps else []
+    num_steps = len(loop_step.steps)
+    if not paused_steps or num_steps <= 0:
+        return 0, [], []
+    completed_count = max(0, len(paused_steps) - 1 - inner_idx)
+    completed_flat = paused_steps[:completed_count]
+    previous_iterations = [completed_flat[j : j + num_steps] for j in range(0, len(completed_flat), num_steps)]
+    prior_in_iter = paused_steps[completed_count:-1]
+    return len(previous_iterations), previous_iterations, prior_in_iter
+
+
 def _find_paused_executor_run(
     workflow_run_response: "WorkflowRunOutput",
     executor_run_id: Optional[str],
@@ -3122,7 +3169,13 @@ class Workflow:
                         if resolved:
                             _inner, _executor_run = resolved
                             apply_executor_pause(
-                                _inner, i, step_name, _executor_run, workflow_run_response, collected_step_outputs
+                                _inner,
+                                i,
+                                step_name,
+                                _executor_run,
+                                workflow_run_response,
+                                collected_step_outputs,
+                                paused_step_output=step_output if isinstance(step, (Condition, Loop)) else None,
                             )
                             save_paused_session(self, session, workflow_run_response)
                             return workflow_run_response
@@ -3512,6 +3565,9 @@ class Workflow:
                                             _executor_run,
                                             workflow_run_response,
                                             collected_step_outputs,
+                                            paused_step_output=step_output
+                                            if isinstance(step, (Condition, Loop))
+                                            else None,
                                         )
                                         yield create_executor_paused_event(
                                             step_req, _inner, i, step_name, workflow_run_response
@@ -4129,7 +4185,13 @@ class Workflow:
                         if resolved:
                             _inner, _executor_run = resolved
                             apply_executor_pause(
-                                _inner, i, step_name, _executor_run, workflow_run_response, collected_step_outputs
+                                _inner,
+                                i,
+                                step_name,
+                                _executor_run,
+                                workflow_run_response,
+                                collected_step_outputs,
+                                paused_step_output=step_output if isinstance(step, (Condition, Loop)) else None,
                             )
                             await asave_paused_session(self, workflow_session, workflow_run_response)
                             return workflow_run_response
@@ -4553,6 +4615,9 @@ class Workflow:
                                             _executor_run,
                                             workflow_run_response,
                                             collected_step_outputs,
+                                            paused_step_output=step_output
+                                            if isinstance(step, (Condition, Loop))
+                                            else None,
                                         )
                                         yield create_executor_paused_event(
                                             step_req, _inner, i, step_name, workflow_run_response
@@ -7127,6 +7192,41 @@ class Workflow:
                             save_paused_session(self, session, workflow_run_response)
                             return workflow_run_response
 
+                    if isinstance(step, (Condition, Loop)):
+                        resume_kw = self._build_container_resume_kwargs(step, executor_step_req, step_output)
+                        if resume_kw is not None:
+                            step_output = step.execute(
+                                step_input,
+                                session_id=session.session_id,
+                                user_id=self.user_id,
+                                workflow_run_response=workflow_run_response,
+                                run_context=run_context,
+                                store_executor_outputs=self.store_executor_outputs,
+                                workflow_media_storage=self.media_storage,
+                                workflow_session=session,
+                                add_workflow_history_to_steps=self.add_workflow_history_to_steps
+                                if self.add_workflow_history_to_steps
+                                else None,
+                                num_history_runs=self.num_history_runs,
+                                background_tasks=background_tasks,
+                                **resume_kw,
+                            )
+                            if is_executor_pause(step_output):
+                                resolved = resolve_executor_pause(step, workflow_run_response)
+                                if resolved:
+                                    _inner, _executor_run = resolved
+                                    apply_executor_pause(
+                                        _inner,
+                                        i,
+                                        step_name,
+                                        _executor_run,
+                                        workflow_run_response,
+                                        collected_step_outputs,
+                                        paused_step_output=step_output,
+                                    )
+                                    save_paused_session(self, session, workflow_run_response)
+                                    return workflow_run_response
+
                     # Executor completed - continue with result
                     if workflow_run_response is not None and hasattr(step, "_store_executor_response"):
                         self._store_continue_executor_response(workflow_run_response, step_output)
@@ -7557,6 +7657,34 @@ class Workflow:
             self._log_workflow_telemetry(session_id=session.session_id, run_id=workflow_run_response.run_id)
 
         return workflow_run_response
+
+    def _build_container_resume_kwargs(
+        self,
+        step: Union[Condition, Loop],
+        executor_step_req: StepRequirement,
+        step_output: StepOutput,
+    ) -> Optional[Dict[str, Any]]:
+        branch, inner_idx = _find_container_inner_step(step, executor_step_req)
+        if inner_idx is None:
+            return None
+        if isinstance(step, Condition):
+            paused_steps = (
+                list(executor_step_req.step_output.steps[:-1])
+                if executor_step_req.step_output and executor_step_req.step_output.steps
+                else []
+            )
+            return {
+                "resume_from_index": inner_idx + 1,
+                "resume_branch": branch,
+                "previous_step_outputs": [*paused_steps, step_output],
+            }
+        iter_idx, prev_iters, prior_in_iter = _build_loop_resume_state(step, inner_idx, executor_step_req.step_output)
+        return {
+            "resume_from_iteration": iter_idx,
+            "previous_iteration_results": prev_iters,
+            "resume_inner_step_index": inner_idx + 1,
+            "resume_iteration_results": [*prior_in_iter, step_output],
+        }
 
     def _route_executor_requirements(
         self,
@@ -7997,6 +8125,51 @@ class Workflow:
                             yield create_executor_paused_event(new_req, _inner, i, step_name, workflow_run_response)
                             save_paused_session(self, session, workflow_run_response)
                             return
+
+                    if isinstance(step, (Condition, Loop)):
+                        resume_kw = self._build_container_resume_kwargs(step, executor_step_req, step_output)
+                        if resume_kw is not None:
+                            for event in step.execute_stream(
+                                step_input,
+                                session_id=session.session_id,
+                                user_id=self.user_id,
+                                stream_events=stream_events,
+                                stream_executor_events=self.stream_executor_events,
+                                workflow_run_response=workflow_run_response,
+                                step_index=i,
+                                run_context=run_context,
+                                store_executor_outputs=self.store_executor_outputs,
+                                workflow_media_storage=self.media_storage,
+                                workflow_session=session,
+                                add_workflow_history_to_steps=self.add_workflow_history_to_steps
+                                if self.add_workflow_history_to_steps
+                                else None,
+                                num_history_runs=self.num_history_runs,
+                                background_tasks=background_tasks,
+                                **resume_kw,
+                            ):
+                                if isinstance(event, StepOutput):
+                                    if is_executor_pause(event):
+                                        resolved = resolve_executor_pause(step, workflow_run_response)
+                                        if resolved:
+                                            _inner, _executor_run = resolved
+                                            new_req = apply_executor_pause(
+                                                _inner,
+                                                i,
+                                                step_name,
+                                                _executor_run,
+                                                workflow_run_response,
+                                                collected_step_outputs,
+                                                paused_step_output=event,
+                                            )
+                                            yield create_executor_paused_event(
+                                                new_req, _inner, i, step_name, workflow_run_response
+                                            )
+                                            save_paused_session(self, session, workflow_run_response)
+                                            return
+                                    step_output = event
+                                else:
+                                    yield event
 
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
@@ -9209,6 +9382,41 @@ class Workflow:
                             await asave_paused_session(self, session, workflow_run_response)
                             return workflow_run_response
 
+                    if isinstance(step, (Condition, Loop)):
+                        resume_kw = self._build_container_resume_kwargs(step, executor_step_req, step_output)
+                        if resume_kw is not None:
+                            step_output = await step.aexecute(
+                                step_input,
+                                session_id=session.session_id,
+                                user_id=self.user_id,
+                                workflow_run_response=workflow_run_response,
+                                run_context=run_context,
+                                store_executor_outputs=self.store_executor_outputs,
+                                workflow_media_storage=self.media_storage,
+                                workflow_session=session,
+                                add_workflow_history_to_steps=self.add_workflow_history_to_steps
+                                if self.add_workflow_history_to_steps
+                                else None,
+                                num_history_runs=self.num_history_runs,
+                                background_tasks=background_tasks,
+                                **resume_kw,
+                            )
+                            if is_executor_pause(step_output):
+                                resolved = resolve_executor_pause(step, workflow_run_response)
+                                if resolved:
+                                    _inner, _executor_run = resolved
+                                    apply_executor_pause(
+                                        _inner,
+                                        i,
+                                        step_name,
+                                        _executor_run,
+                                        workflow_run_response,
+                                        collected_step_outputs,
+                                        paused_step_output=step_output,
+                                    )
+                                    await asave_paused_session(self, session, workflow_run_response)
+                                    return workflow_run_response
+
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
                     _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
@@ -9768,6 +9976,51 @@ class Workflow:
                             yield create_executor_paused_event(new_req, _inner, i, step_name, workflow_run_response)
                             await asave_paused_session(self, session, workflow_run_response)
                             return
+
+                    if isinstance(step, (Condition, Loop)):
+                        resume_kw = self._build_container_resume_kwargs(step, executor_step_req, step_output)
+                        if resume_kw is not None:
+                            async for event in step.aexecute_stream(
+                                step_input,
+                                session_id=session.session_id,
+                                user_id=self.user_id,
+                                stream_events=stream_events,
+                                stream_executor_events=self.stream_executor_events,
+                                workflow_run_response=workflow_run_response,
+                                step_index=i,
+                                run_context=run_context,
+                                store_executor_outputs=self.store_executor_outputs,
+                                workflow_media_storage=self.media_storage,
+                                workflow_session=session,
+                                add_workflow_history_to_steps=self.add_workflow_history_to_steps
+                                if self.add_workflow_history_to_steps
+                                else None,
+                                num_history_runs=self.num_history_runs,
+                                background_tasks=background_tasks,
+                                **resume_kw,
+                            ):
+                                if isinstance(event, StepOutput):
+                                    if is_executor_pause(event):
+                                        resolved = resolve_executor_pause(step, workflow_run_response)
+                                        if resolved:
+                                            _inner, _executor_run = resolved
+                                            new_req = apply_executor_pause(
+                                                _inner,
+                                                i,
+                                                step_name,
+                                                _executor_run,
+                                                workflow_run_response,
+                                                collected_step_outputs,
+                                                paused_step_output=event,
+                                            )
+                                            yield create_executor_paused_event(
+                                                new_req, _inner, i, step_name, workflow_run_response
+                                            )
+                                            await asave_paused_session(self, session, workflow_run_response)
+                                            return
+                                    step_output = event
+                                else:
+                                    yield event
 
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
