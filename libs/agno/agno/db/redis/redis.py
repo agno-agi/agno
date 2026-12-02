@@ -4615,7 +4615,11 @@ class RedisDb(BaseDb):
                     if flips_failed and (job.get("payload") or {}).get("serialize_session") is True:
                         job = self._q_stamp_session_seq(pipe, job)
                     payload = dict(job.get("payload") or {})
-                    payload["continue"] = dict(continue_payload)
+                    payload["continue"] = (
+                        {**continue_payload, "leg_attempt": job["attempt"] + 1}
+                        if flips_failed
+                        else dict(continue_payload)
+                    )
                     job.update(
                         status="queued",
                         payload=payload,

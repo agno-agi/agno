@@ -337,11 +337,12 @@ class TestWaitingLifecycleParity:
         assert result["outcome"] == "queued"
         job = result["job"]
         assert (job["status"], job["max_attempts"]) == ("queued", job["attempt"] + 1)
-        assert job["payload"]["continue"] == {"input": "go on"}
+        # The leg's attempt rides along: a requeue of the leg can tell it is running the continue again.
+        assert job["payload"]["continue"] == {"input": "go on", "leg_attempt": claimed["attempt"] + 1}
         assert (await store.continue_job("r1", {"input": "again"}, from_failed=True))["outcome"] == "attach"
         leg = await store.claim_job("w2")
         assert leg["id"] == "r1" and leg["attempt"] == claimed["attempt"] + 1
-        assert leg["payload"]["continue"] == {"input": "go on"}
+        assert leg["payload"]["continue"] == {"input": "go on", "leg_attempt": leg["attempt"]}
 
         # Only a failed ticket: a finished or cancelled one stays as it is.
         assert await store.complete_job("r1", "w2", leg["attempt"], "completed")
@@ -569,7 +570,7 @@ class TestSyncPostgresContinueJobStamps:
             assert result["outcome"] == "queued"
             job = result["job"]
             assert (job["status"], job["max_attempts"]) == ("queued", job["attempt"] + 1)
-            assert job["payload"]["continue"] == {"input": "go on"}
+            assert job["payload"]["continue"] == {"input": "go on", "leg_attempt": claimed["attempt"] + 1}
             assert job["payload"]["session_seq"] > db.get_job("r2")["payload"]["session_seq"]
             json.dumps(job)
             # The turn accepted while r1 was failed runs first.

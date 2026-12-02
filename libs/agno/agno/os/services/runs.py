@@ -73,7 +73,7 @@ async def continue_paused_run(
     from agno.os.job_queue import (
         acontinue_after_failure,
         araise_if_ticket_owns_continue,
-        await_continued_run,
+        await_continued_leg,
         get_active_queue_worker,
     )
 
@@ -93,7 +93,12 @@ async def continue_paused_run(
             {"continue_from": "end", "kwargs": {}},
         )
         if accepted is not None:
-            return await await_continued_run(get_active_queue_worker(), component, run_id, session_id, user_id)
+            # A leg that has not finished is returned as it stands: RUNNING, to be polled.
+            await await_continued_leg(get_active_queue_worker(), component, run_id, session_id, user_id)
+            continued = await component.aget_run_output(run_id, session_id=session_id, user_id=user_id)
+            if continued is None:
+                raise ValueError(f"Run {run_id} not found")
+            return continued
     await araise_if_ticket_owns_continue(
         get_active_queue_worker(), run_id, component_type=component_type, component_id=getattr(component, "id", None)
     )

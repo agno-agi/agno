@@ -2774,6 +2774,22 @@ class QueueWorker:
                     f"Job queue: attempt stamp failed for job {job_id} (worker={self.worker_id}, "
                     f"attempt={attempt}): {e}"
                 )
+        cont = payload.get("continue") or {}
+        leg_attempt = cont.get("leg_attempt")
+        if (
+            isinstance(leg_attempt, int)
+            and attempt > leg_attempt
+            and component_for_stamp is not None
+            and cont.get("input") is not None
+            and cont.get("continue_from", "end") == "end"
+            and isinstance(cont.get("input_seen"), int)
+        ):
+            # A requeue of a continued leg runs that continue again. Its input is not added a second
+            # time when the run the lost leg saved already holds it.
+            earlier = await self._aread_earlier_attempt_run(component_for_stamp, job)
+            if earlier is not None and _count_user_messages(earlier, cont["input"]) > cont["input_seen"]:
+                job = {**job, "payload": {**payload, "continue": {k: v for k, v in cont.items() if k != "input"}}}
+                payload = job["payload"]
         resumed = bool((payload.get("continue") or {}).get("after_failure"))
         if attempt > 1 and job_type == "run" and component_for_stamp is not None and not payload.get("continue"):
             # Read after the attempt stamp: from here a write of the earlier attempt is refused.
@@ -3369,13 +3385,16 @@ async def acontinue_via_queue(
     # not silent automation. Attempt-scoped intent (roadmap, with the
     # queue/steering ownership convergence) dissolves this entirely.
     if after_failure:
+        parameters = inspect.signature(queue_worker.store.continue_job).parameters.values()
+        if not any(p.name == "from_failed" or p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters):
+            log_warning(
+                f"Job queue: {type(queue_worker.store).__name__}.continue_job cannot flip a failed ticket; "
+                f"run {run_id} is continued in this process"
+            )
+            return None
         # The worker reads this: the leg starts from a row that is not PAUSED.
         continue_payload["after_failure"] = True
-        try:
-            result = await queue_worker.store.continue_job(run_id, continue_payload, from_failed=True)
-        except TypeError:
-            # A store written before from_failed existed: the caller continues as it did before.
-            return None
+        result = await queue_worker.store.continue_job(run_id, continue_payload, from_failed=True)
     else:
         result = await queue_worker.store.continue_job(run_id, continue_payload)
     if result.get("outcome") == "queued":
@@ -3400,8 +3419,10 @@ async def acontinue_via_queue(
         with contextlib.suppress(Exception):
             from agno.os.event_streams import get_event_stream
 
-            # A failed run's stream ended with an error: that end is lifted too, now that this continue owns the ticket.
-            await get_event_stream().reopen_run(run_id, include_error=after_failure)
+            # A failed run's stream ended with an error: that end is lifted too, unless the leg's own attempt has begun.
+            await get_event_stream().reopen_run(
+                run_id, include_error=after_failure, generation=job.get("attempt") if after_failure else None
+            )
     return result
 
 
@@ -3439,10 +3460,16 @@ async def acontinue_after_failure(
         current = await queue_worker.store.get_job(run_id)
     if current is None or current.get("status") not in ("failed", "queued"):
         return None
+    if (current.get("payload") or {}).get("company_task_id"):
+        # A Task run is retried by starting the Task's next attempt, not on this ticket.
+        return None
     run = await reader(run_id, session_id=session_id, user_id=user_id)
     raw = getattr(run, "status", None)
     if str(getattr(raw, "value", raw) or "").upper() not in (RunStatus.running.value, RunStatus.error.value):
         return None
+    if continue_payload.get("input") is not None:
+        # A requeue of this leg reads it to tell whether the leg already saved its input.
+        continue_payload = {**continue_payload, "input_seen": _count_user_messages(run, continue_payload["input"])}
     accepted = await acontinue_via_queue(
         queue_worker,
         run_id,
@@ -3475,22 +3502,51 @@ async def acontinue_after_failure(
     return accepted
 
 
-async def await_continued_run(
-    queue_worker: Any, component: Any, run_id: str, session_id: Optional[str], user_id: Optional[str]
-) -> Any:
-    """Wait for a queued continue to leave the queue, then return the stored run.
+CONTINUE_START_TIMEOUT_SECONDS = 30.0
 
-    For a caller that asked for the finished run in its response. The leg runs on a worker: when
-    this wait is cancelled, because the caller went away, the leg still finishes.
+
+def _count_user_messages(run: Any, content: Any) -> int:
+    return sum(1 for m in getattr(run, "messages", None) or [] if m.role == "user" and m.content == content)
+
+
+async def await_continued_leg(
+    queue_worker: Any,
+    component: Any,
+    run_id: str,
+    session_id: Optional[str],
+    user_id: Optional[str],
+    request: Any = None,
+    start_timeout: float = CONTINUE_START_TIMEOUT_SECONDS,
+) -> bool:
+    """Wait for a queued continue to leave the queue. True when it did; False when the caller went
+    away, or no worker started the leg within start_timeout (it may be queued behind another turn
+    of its session). The leg runs on a worker either way.
+
+    A ticket that cannot be read is not taken as finished: the run row decides then.
     """
+    from agno.run.base import RunStatus
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + start_timeout
     interval = 0.1
     while True:
-        ticket = await queue_worker.store.get_job(run_id)
-        if ticket is None or ticket.get("status") not in ("queued", "running"):
-            break
+        if request is not None and await request.is_disconnected():
+            return False
+        ticket = None
+        with contextlib.suppress(Exception):
+            ticket = await queue_worker.store.get_job(run_id)
+        status = (ticket or {}).get("status")
+        if ticket is not None and status not in ("queued", "running"):
+            return True
+        if ticket is None:
+            run = await component.aget_run_output(run_id, session_id=session_id, user_id=user_id)
+            raw = getattr(run, "status", None)
+            if str(getattr(raw, "value", raw) or "").upper() not in (RunStatus.running.value, RunStatus.pending.value):
+                return True
+        if status != "running" and loop.time() >= deadline:
+            return False
         await asyncio.sleep(interval)
         interval = min(interval * 2, 1.0)
-    return await component.aget_run_output(run_id, session_id=session_id, user_id=user_id)
 
 
 def validate_seam_input(component: Any, input: Any) -> None:

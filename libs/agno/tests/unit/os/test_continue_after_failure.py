@@ -28,6 +28,7 @@ from agno.os.job_queue import (
     QueueWorker,
     acontinue_after_failure,
     araise_if_ticket_owns_continue,
+    await_continued_leg,
     set_active_queue_worker,
 )
 from agno.run import RunStatus
@@ -46,10 +47,14 @@ class _TranscriptModel(Model):
     def __init__(self, plan: List[List[tuple]]):
         super().__init__(id="scripted", name="scripted", provider="test")
         self._plan = plan
+        self.fail_calls = 0
 
     def _next(self, args: tuple, kwargs: Dict[str, Any]) -> ModelResponse:
         from agno.metrics import MessageMetrics
 
+        if self.fail_calls:
+            self.fail_calls -= 1
+            raise RuntimeError("model unavailable")
         messages = kwargs.get("messages") or (args[0] if args else [])
         done = [m.tool_name for m in messages if m.role == "tool"]
         response = ModelResponse(role="assistant")
@@ -380,7 +385,7 @@ async def test_run_row_reads_running_from_the_moment_the_continue_is_accepted(mo
     await harness.worker._execute_claimed(claimed)  # type: ignore[arg-type]
     assert writes[:2] == [
         {"fields": {"queue_attempt": 2}, "expected_attempt": 2},
-        {"fields": {"status": "RUNNING"}, "expected_attempt": 2},
+        {"fields": {"status": "RUNNING", "error_cause": None}, "expected_attempt": 2},
     ]
 
 
@@ -465,7 +470,7 @@ class TestStore:
         assert flipped["outcome"] == "queued"
         job = flipped["job"]
         assert (job["status"], job["attempt"], job["max_attempts"]) == ("queued", 1, 2)
-        assert job["payload"]["continue"] == {"a": 1}
+        assert job["payload"]["continue"] == {"a": 1, "leg_attempt": 2}
         assert job["payload"]["input"] == "hi"
 
     @pytest.mark.parametrize("status", ["completed", "cancelled"])
@@ -493,3 +498,220 @@ class TestStore:
         flipped = await store.continue_job("j1", {}, from_failed=True)
 
         assert flipped["job"]["payload"]["session_seq"] > (await store.get_job("j2"))["payload"]["session_seq"]  # type: ignore[index]
+
+
+@pytest.mark.asyncio
+async def test_requeue_of_a_lost_continued_leg_uses_the_continue_input_once():
+    harness = _Harness()
+    await harness.lose_worker_mid_run()
+    await harness.fail_the_ticket()
+    harness.hold_second_slow_step = asyncio.Event()
+    accepted = await acontinue_after_failure(
+        harness.worker, harness.component, "agent", "component-1", RUN_ID, SESSION_ID, None, {"input": "also email Bob"}
+    )
+    assert accepted is not None and accepted["outcome"] == "queued"
+
+    # The continued leg is lost too, and its ticket is failed after its one execution.
+    claimed = await harness.store.claim_job("lost-worker")
+    leg = asyncio.create_task(harness.lost_worker._execute_claimed(claimed))  # type: ignore[arg-type]
+    await asyncio.wait_for(harness.slow_step_started.wait(), timeout=5)
+    ownership = get_worker_ownership(RUN_ID)
+    assert ownership is not None
+    ownership.cancellation_cause = "lease_lost"
+    leg.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await leg
+    await harness.fail_the_ticket()
+
+    assert await harness.store.requeue_job(RUN_ID)
+    harness.hold_second_slow_step.set()
+    claimed = await harness.store.claim_job("live-worker")
+    await harness.worker._execute_claimed(claimed)  # type: ignore[arg-type]
+
+    run = await harness.stored_run()
+    assert run.status == RunStatus.completed
+    assert [m.content for m in run.messages if m.role == "user"] == ["go", "also email Bob"]
+    assert harness.tool_calls.count("create_record") == 1
+
+
+@pytest.mark.asyncio
+async def test_requeue_of_a_failed_continued_leg_does_not_add_its_input_again():
+    harness = _Harness()
+    await harness.lose_worker_mid_run()
+    await harness.fail_the_ticket()
+    accepted = await acontinue_after_failure(
+        harness.worker, harness.component, "agent", "component-1", RUN_ID, SESSION_ID, None, {"input": "also email Bob"}
+    )
+    assert accepted is not None and accepted["outcome"] == "queued"
+
+    # The leg saves the run with its input, then fails on its own.
+    harness.component.model.fail_calls = 1
+    claimed = await harness.store.claim_job("live-worker")
+    await harness.worker._execute_claimed(claimed)  # type: ignore[arg-type]
+    assert (await harness.ticket())["status"] == "failed"
+    assert [m.content for m in (await harness.stored_run()).messages if m.role == "user"] == ["go", "also email Bob"]
+
+    assert await harness.store.requeue_job(RUN_ID)
+    claimed = await harness.store.claim_job("live-worker")
+    await harness.worker._execute_claimed(claimed)  # type: ignore[arg-type]
+
+    run = await harness.stored_run()
+    assert run.status == RunStatus.completed
+    assert [m.content for m in run.messages if m.role == "user"] == ["go", "also email Bob"]
+
+
+@pytest.mark.asyncio
+async def test_accept_does_not_reopen_the_stream_of_a_leg_that_already_ended():
+    import agno.os.event_streams as event_streams
+    from agno.os.event_streams import InMemoryEventStream, get_event_stream, set_event_stream
+    from agno.os.managers import EventsBuffer, SSESubscriberManager
+
+    original = event_streams._event_stream
+    set_event_stream(InMemoryEventStream(events_buffer=EventsBuffer(), subscriber_manager=SSESubscriberManager()))
+    harness = _Harness()
+    try:
+        await harness.lose_worker_mid_run(stream=True)
+        await harness.fail_the_ticket()
+        continue_job = harness.store.continue_job
+
+        async def fast_worker(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+            # A worker claims the leg and fails it before the accepting door reopens the stream.
+            result = await continue_job(*args, **kwargs)
+            await get_event_stream().begin_attempt(RUN_ID, 2)
+            await get_event_stream().complete_run(RUN_ID, RunStatus.error)
+            return result
+
+        harness.store.continue_job = fast_worker  # type: ignore[method-assign]
+        accepted = await acontinue_after_failure(
+            harness.worker, harness.component, "agent", "component-1", RUN_ID, SESSION_ID, None, {}, True
+        )
+
+        assert accepted is not None and accepted["outcome"] == "queued"
+        assert await get_event_stream().get_run_status(RUN_ID) == RunStatus.error
+    finally:
+        event_streams._event_stream = original
+
+
+@pytest.mark.asyncio
+async def test_company_task_run_is_not_continued_on_its_ticket():
+    harness = _Harness()
+    await harness.lose_worker_mid_run()
+    await harness.fail_the_ticket()
+    harness.store._jobs[RUN_ID]["payload"]["company_task_id"] = "task-1"
+
+    accepted = await acontinue_after_failure(
+        harness.worker, harness.component, "agent", "component-1", RUN_ID, SESSION_ID, None, {}
+    )
+
+    assert accepted is None
+    assert (await harness.ticket())["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_store_that_cannot_flip_a_failed_ticket_is_declined():
+    harness = _Harness()
+    await harness.lose_worker_mid_run()
+    await harness.fail_the_ticket()
+
+    async def continue_job(job_id: str, continue_payload: Dict[str, Any]) -> Dict[str, Any]:
+        raise AssertionError("never called")
+
+    harness.store.continue_job = continue_job  # type: ignore[method-assign,assignment]
+
+    assert (
+        await acontinue_after_failure(
+            harness.worker, harness.component, "agent", "component-1", RUN_ID, SESSION_ID, None, {}
+        )
+        is None
+    )
+    assert (await harness.ticket())["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_type_error_inside_a_store_is_not_taken_for_an_old_store():
+    harness = _Harness()
+    await harness.lose_worker_mid_run()
+    await harness.fail_the_ticket()
+
+    async def continue_job(job_id: str, continue_payload: Dict[str, Any], from_failed: bool = False) -> Any:
+        raise TypeError("bad row")
+
+    harness.store.continue_job = continue_job  # type: ignore[method-assign]
+
+    with pytest.raises(TypeError, match="bad row"):
+        await acontinue_after_failure(
+            harness.worker, harness.component, "agent", "component-1", RUN_ID, SESSION_ID, None, {}
+        )
+
+
+class _Component:
+    def __init__(self, *statuses: RunStatus):
+        self._statuses = list(statuses)
+
+    async def aget_run_output(self, run_id: str, session_id: Optional[str] = None, user_id: Optional[str] = None):
+        status = self._statuses.pop(0) if len(self._statuses) > 1 else self._statuses[0]
+        return type("Run", (), {"status": status})()
+
+
+class _Store:
+    def __init__(self, *tickets: Optional[Dict[str, Any]]):
+        self._tickets = list(tickets)
+
+    async def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        return self._tickets.pop(0) if len(self._tickets) > 1 else self._tickets[0]
+
+
+class _Request:
+    def __init__(self, gone: bool):
+        self.gone = gone
+
+    async def is_disconnected(self) -> bool:
+        return self.gone
+
+
+@pytest.mark.asyncio
+async def test_wait_ends_when_the_caller_goes_away():
+    worker = type("Worker", (), {"store": _Store({"status": "queued"})})()
+
+    ended = await asyncio.wait_for(
+        await_continued_leg(worker, _Component(RunStatus.running), RUN_ID, SESSION_ID, None, request=_Request(True)),
+        timeout=1,
+    )
+
+    assert ended is False
+
+
+@pytest.mark.asyncio
+async def test_wait_gives_up_on_a_leg_no_worker_starts():
+    worker = type("Worker", (), {"store": _Store({"status": "queued"})})()
+
+    ended = await asyncio.wait_for(
+        await_continued_leg(worker, _Component(RunStatus.running), RUN_ID, SESSION_ID, None, start_timeout=0.3),
+        timeout=2,
+    )
+
+    assert ended is False
+
+
+@pytest.mark.asyncio
+async def test_wait_keeps_going_while_a_started_leg_runs():
+    worker = type("Worker", (), {"store": _Store(*[{"status": "running"}] * 4, {"status": "completed"})})()
+
+    ended = await asyncio.wait_for(
+        await_continued_leg(worker, _Component(RunStatus.running), RUN_ID, SESSION_ID, None, start_timeout=0),
+        timeout=5,
+    )
+
+    assert ended is True
+
+
+@pytest.mark.asyncio
+async def test_unreadable_ticket_is_not_taken_for_a_finished_leg():
+    # The store cannot be read twice while the run row still says RUNNING, then the leg is found finished.
+    worker = type("Worker", (), {"store": _Store(None, None, {"status": "completed"})})()
+    component = _Component(RunStatus.running, RunStatus.running, RunStatus.completed)
+
+    ended = await asyncio.wait_for(await_continued_leg(worker, component, RUN_ID, SESSION_ID, None), timeout=5)
+
+    assert ended is True
+    assert worker.store._tickets == [{"status": "completed"}]

@@ -9612,7 +9612,9 @@ class PostgresDb(BaseDb):
             payload = dict(job.get("payload") or {})
             if flips_failed and is_serialized(job):
                 payload = dict(with_session_seq(job, self._q_next_session_seq(sess, table, job))["payload"])
-            payload["continue"] = dict(continue_payload)
+            payload["continue"] = (
+                {**continue_payload, "leg_attempt": job["attempt"] + 1} if flips_failed else dict(continue_payload)
+            )
             values: Dict[str, Any] = {
                 "status": "queued",
                 "payload": payload,

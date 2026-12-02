@@ -392,7 +392,9 @@ class InMemoryQueueStore:
             payload = dict(job.get("payload") or {})
             if flips_failed and is_serialized(job):
                 payload = dict(with_session_seq(job, next_session_seq(job, self._jobs.values()))["payload"])
-            payload["continue"] = dict(continue_payload)
+            payload["continue"] = (
+                {**continue_payload, "leg_attempt": job["attempt"] + 1} if flips_failed else dict(continue_payload)
+            )
             job.update(
                 status="queued",
                 payload=payload,

@@ -44,7 +44,7 @@ from agno.os.job_queue import (
     acontinue_via_queue,
     araise_if_ticket_owns_continue,
     aticket_poll_fallback,
-    await_continued_run,
+    await_continued_leg,
     component_is_queueable,
     ensure_duplicate_matches_component,
     normalize_idempotency_key,
@@ -1332,7 +1332,8 @@ def get_team_router(
             "- Provide manual tool execution results\n"
             "- Resume after admin approval (requirements can be empty; resolution fetched from DB)\n"
             "- Resume a run that stopped mid-flight. A run that rode the durable queue is resumed "
-            "by a queue worker, with or without `background`\n\n"
+            "by a queue worker, with or without `background`. Without it the response waits for "
+            "the run, or is a 202 if no worker starts it within 30 seconds\n\n"
             "**Requirements Parameter:**\n"
             "JSON string containing array of requirement objects with tool execution results.\n"
             "Can be empty when an admin-required approval has been resolved."
@@ -1582,12 +1583,14 @@ def get_team_router(
                         queued_run_tail_streamer(run_id, from_index=after_failure.get("tail_from")),
                         media_type="text/event-stream",
                     )
-                if background:
+                if background or not await await_continued_leg(
+                    queue_worker, team, run_id, session_id, user_id, request=request
+                ):
                     return JSONResponse(
                         status_code=202,
                         content={"run_id": run_id, "session_id": session_id, "status": "RUNNING"},
                     )
-                continued = await await_continued_run(queue_worker, team, run_id, session_id, user_id)
+                continued = await team.aget_run_output(run_id, session_id=session_id, user_id=user_id)
                 if continued is None:
                     raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
                 return continued.to_dict()

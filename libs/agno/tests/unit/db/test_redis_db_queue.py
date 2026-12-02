@@ -339,7 +339,7 @@ class TestContinueJob:
         assert db.continue_job("r1", {"input": "again"}, from_failed=True)["outcome"] == "attach"
         leg = db.claim_job("w2")
         assert leg["id"] == "r1"
-        assert leg["payload"]["continue"] == {"input": "go on"}
+        assert leg["payload"]["continue"] == {"input": "go on", "leg_attempt": 2}
         assert db.complete_job("r1", "w2", leg["attempt"], "cancelled")
         assert db.continue_job("r1", {}, from_failed=True)["outcome"] == "conflict"
 
