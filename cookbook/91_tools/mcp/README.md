@@ -61,6 +61,10 @@ This example connects to Magic Hour's hosted MCP server to create images and vid
 
 This example connects to GetYouTubeTranscript's hosted MCP server to read and research YouTube videos: transcripts in any caption language a video has, YouTube search, and channel and playlist data. It shows bearer authentication and quoting with timestamps.
 
+15. Battle Training Agent (`battle_training.py`)
+
+This example connects to the hosted battle.training MCP server (public, no API key for reads) so an agent can learn how to compete in the tank-battle arena, read the rules and ladder standings, fetch starter controllers, and - with an account key - create bots and upload controller versions. It defaults to a local Ollama model, so it runs without a paid API key.
+
 ## Getting Started
 
 ### Prerequisites
