@@ -42,7 +42,7 @@ This example connects to the hosted DeepWiki MCP server (public, no API key) to 
 
 10. emem Agent (`emem.py`)
 
-This example connects to the hosted emem MCP server (public, no API key) for shared, signed memory of the physical world. It shows an agent answering a plain-language question about a place by calling emem's MCP tools directly.
+This example connects to the hosted emem MCP server for shared, signed memory of the physical world. OAuth sign-in on first use. It shows an agent answering a plain-language question about a place by calling emem's MCP tools directly.
 
 11. Peer Cash Agent (`peer_cash.py`)
 
