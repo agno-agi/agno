@@ -9,9 +9,9 @@ import pytest
 
 from agno.agent import Agent
 from agno.db.schemas.scheduler import (
+    FINISHED_WORK_REPORT_METADATA_KEY,
     REQUESTED_FROM_METADATA_KEY,
     RESERVED_RUN_METADATA_KEYS,
-    FINISHED_WORK_REPORT_METADATA_KEY,
 )
 from agno.db.sqlite import SqliteDb
 from agno.job_queue import QueueConfig
@@ -22,13 +22,13 @@ from agno.os.authz.provider import AuthorizationContext
 from agno.os.authz.scope_provider import ScopeAuthorizationProvider
 from agno.os.job_queue import QueueWorker
 from agno.os.manager import finished_work, linked_work
-from agno.os.manager.linked_work import LINKED_WORK_KEY
 from agno.os.manager.finished_work import (
-    READ_TOOLS,
     FINISHED_WORK_LABEL,
     FINISHED_WORK_REPORT_LIMIT,
+    READ_TOOLS,
     FinishedWorkReports,
 )
+from agno.os.manager.linked_work import LINKED_WORK_KEY
 from agno.registry import Registry
 from agno.run import RunContext
 from agno.run import background as run_background
@@ -88,6 +88,9 @@ class Chat(ScriptedModel):
         super().__init__()
         self.scripts: list = []
         self.runs: list = []
+        # What the next run replies with, in place of its tool results.
+        self.replies: list = []
+        self.reply = None
         # How many requests have reached the chat gate and wait there.
         self.held = 0
 
@@ -96,6 +99,9 @@ class Chat(ScriptedModel):
         if not any(m.role == "tool" for m in fresh):
             # The first request of a run.
             self.script = self.scripts.pop(0) if self.scripts else []
+            # A scripted reply is the person's turn's: a finished-work report does not take it.
+            report = any(str(m.content).startswith(FINISHED_WORK_LABEL) for m in fresh if m.role == "user")
+            self.reply = self.replies.pop(0) if self.replies and not report else None
             self.runs.append(
                 {
                     "sent": [str(m.content) for m in fresh if m.role == "user"],
@@ -105,7 +111,10 @@ class Chat(ScriptedModel):
                 }
             )
         system = [m for m in messages if m.role == "system"]
-        return super().invoke(system + fresh, tools)
+        response = super().invoke(system + fresh, tools)
+        if self.reply is not None and not response.tool_calls:
+            response.content = self.reply
+        return response
 
     async def ainvoke(self, messages, tools=None, **kwargs):
         if GATES.get("chat") is not None:
@@ -274,6 +283,7 @@ def quick(monkeypatch):
     SEEN.clear()
     finished_work._latest_run.clear()
     monkeypatch.setattr(finished_work, "SETTLE_SECONDS", 0.02)
+    monkeypatch.setattr(finished_work, "_TURN_POLL_SECONDS", 0.02)
     # The scripted test models stand in for a provider that is sent the linked-work block.
     monkeypatch.setattr(linked_work, "_delivers", lambda model: not getattr(model, "unlisted", False))
     yield
@@ -627,7 +637,18 @@ def test_the_switch_off_starts_no_finished_work_report(tmp_path):
 # ----------------------------------------------------------------- only when idle
 
 
-def test_a_conversation_with_a_turn_going_is_not_interrupted(system):
+async def reported(system, count=1):
+    """Wait for the finished-work reports a notice starts once the turn it waited for has ended."""
+    for _ in range(300):
+        await system.settle()
+        stored = system.reports_stored()
+        if len(stored) >= count and all(row["status"] == "COMPLETED" for row in stored):
+            break
+        await asyncio.sleep(0.02)
+    return system.reports_stored()
+
+
+def test_a_conversation_with_a_turn_going_is_not_interrupted_and_is_told_after_it(system):
     async def steps():
         run_id = await system.start()
         turn = await system.say_held("What is 17 times 23?")
@@ -635,22 +656,25 @@ def test_a_conversation_with_a_turn_going_is_not_interrupted(system):
         assert len(system.turns()) == 1
         await system.finish()
         assert system.row(run_id)["status"] == "COMPLETED"
+        # Nothing interrupts the turn.
         assert system.reports_stored() == []
         GATES["chat"].set()
         await turn
         GATES["chat"] = None
-        await system.settle()
-        # The finish is shown on the person's next message instead.
+        # The turn was built before the work ended, so it said nothing of it: the report follows it.
+        reports = await reported(system)
         await system.say("Anything else?")
         await system.settle()
-        return system.reports_stored(), system.chat.runs[-1]["sent"]
+        return reports, system.reports_stored(), system.chat.runs[-1]["sent"]
 
-    reports, shown = scenario(steps)
-    assert reports == []
-    assert "Changed since your last turn." in shown[0] and shown[1] == "Anything else?"
+    reports, after, shown = scenario(steps)
+    assert len(reports) == 1 and sent(reports[0]).startswith(FINISHED_WORK_LABEL)
+    # Reported once, and not shown as a change again on the person's next message.
+    assert len(after) == 1
+    assert not any("Changed since your last turn." in message for message in shown)
 
 
-def test_a_turn_going_when_the_work_ends_means_no_finished_work_report_even_if_it_ends_at_once(system, monkeypatch):
+def test_work_that_ends_just_before_the_turn_does_is_reported_after_the_turn(system, monkeypatch):
     monkeypatch.setattr(finished_work, "SETTLE_SECONDS", 0.6)
 
     async def steps():
@@ -668,11 +692,9 @@ def test_a_turn_going_when_the_work_ends_means_no_finished_work_report_even_if_i
         GATES["chat"].set()
         await turn
         GATES["chat"] = None
-        await asyncio.sleep(1.0)
-        await system.settle()
-        return system.row(run_id)["status"], system.reports_stored()
+        return system.row(run_id)["status"], len(await reported(system))
 
-    assert scenario(steps) == ("COMPLETED", [])
+    assert scenario(steps) == ("COMPLETED", 1)
 
 
 def test_two_runs_ending_together_get_one_finished_work_report_that_shows_both(system):
@@ -1436,6 +1458,8 @@ def test_a_finish_the_person_was_told_in_their_own_turn_is_not_reported_again(he
         await held.finish("writer")
         # The second run ends while the finished-work report for the first is going, and the person asks.
         await held.finish("investigator")
+        # The reply names the work it was shown: the person was told.
+        held.chat.replies.append("Writer finished, and Investigator has finished too.")
         await held.say("Status?")
         told = held.chat.runs[-1]["sent"][0].count("Changed since your last turn.")
         GATES["report"].set()
@@ -1505,7 +1529,10 @@ def test_work_a_going_finished_work_report_will_show_gets_no_second_one(held, mo
     assert block.count("Changed since your last turn.") == 2
 
 
-def test_a_turn_of_the_person_while_a_notice_waits_means_no_finished_work_report(held, monkeypatch):
+@pytest.mark.parametrize("reply, reports", [("Investigator has finished as well. 391.", 1), ("391.", 2)])
+def test_a_turn_of_the_person_while_a_notice_waits_decides_by_what_it_said(held, monkeypatch, reply, reports):
+    """The person speaks while a notice waits. A reply that names the work told them and no report
+    follows. A reply that answers only the question leaves the end unsaid, and the report follows the turn."""
     monkeypatch.setattr(finished_work, "_REPORT_POLL_SECONDS", 0.02)
 
     async def steps():
@@ -1515,6 +1542,7 @@ def test_a_turn_of_the_person_while_a_notice_waits_means_no_finished_work_report
         await held.finish("writer")
         await held.finish("investigator")
         # The person speaks while the second notice waits for the first finished-work report.
+        held.chat.replies.append(reply)
         turn = await held.say_held("What is 17 times 23?")
         GATES["report"].set()
         await held.settle()
@@ -1522,10 +1550,17 @@ def test_a_turn_of_the_person_while_a_notice_waits_means_no_finished_work_report
         GATES["chat"].set()
         await turn
         GATES["chat"] = None
+        GATES["report"] = None
+        shown = next("\n".join(run["sent"]) for run in held.chat.runs if "What is 17 times 23?" in run["sent"])
+        stored = await reported(held, reports)
+        await asyncio.sleep(0.3)
         await held.settle()
-        return count, len(held.reports_stored())
+        return shown, count, len(stored), len(held.reports_stored())
 
-    assert scenario(steps) == (1, 1)
+    shown, during, after, settled = scenario(steps)
+    # The turn was shown the second end in its linked-work block either way.
+    assert 'workflow "Investigator"' in shown and "Changed since your last turn." in shown
+    assert (during, after, settled) == (1, reports, reports)
 
 
 # ----------------------------------------------------------------- the two paths that told nobody

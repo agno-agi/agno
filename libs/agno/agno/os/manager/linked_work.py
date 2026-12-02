@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb
+from agno.db.schemas.scheduler import FINISHED_WORK_REPORT_METADATA_KEY
 from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING
 from agno.run.authorization import _caller_authorization
 from agno.utils.log import log_warning
@@ -576,6 +577,10 @@ class LinkedWork:
         """
         run_id = getattr(run_context, "run_id", None)
         entries = _entries(run_context)
+        # The work a finished-work report was started for. It is marked as changed in that report even
+        # when a turn of the person was shown the same state before: that turn did not say it.
+        metadata = getattr(run_context, "metadata", None)
+        reported = metadata.get(FINISHED_WORK_REPORT_METADATA_KEY) if isinstance(metadata, dict) else None
         tasks: List[str] = []
         runs: List[str] = []
         for entry, value in read:
@@ -603,6 +608,8 @@ class LinkedWork:
                     # An unavailable ticket cannot establish a change. Keep the entry for the next turn.
                     continue
                 status, phase = str(value.get("status")), _task_phase(value, paused)
+                # The reply of a turn is matched against this name to tell whether it said the change.
+                entry["title"] = _one_line(value.get("title"))
             receipt_in = entry.get("receipt_in")
             shown_in = receipt_in or entry.get("changed_in")
             unheard = (
@@ -610,7 +617,13 @@ class LinkedWork:
                 and shown_in != run_id
                 and not self._replied(session, shown_in, tool_receipt=receipt_in is not None)
             )
-            if entry.get("shown") != phase or unheard:
+            unsaid = (
+                isinstance(reported, dict)
+                and reported.get("kind") == entry.get("kind")
+                and reported.get("id") == entry["id"]
+                and entry.get("changed_in") not in (None, run_id)
+            )
+            if entry.get("shown") != phase or unheard or unsaid:
                 entry["shown"] = phase
                 entry["changed_in"] = run_id
                 entry.pop("receipt_in", None)
