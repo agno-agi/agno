@@ -134,13 +134,16 @@ def _refusal(authority: Any) -> Optional[str]:
     return None
 
 
-def _requested_from(run_context: Any) -> Dict[str, str]:
+def _requested_from(run_context: Any) -> Dict[str, Any]:
+    from agno.run.background import turn_from_run_route
+
     conversation = {
         "session_id": getattr(run_context, "session_id", None),
         "run_id": getattr(run_context, "run_id", None),
         "team_id": "superagent",
     }
-    return {key: item for key, item in conversation.items() if isinstance(item, str)}
+    ids: Dict[str, Any] = {key: item for key, item in conversation.items() if isinstance(item, str)}
+    return {**ids, "reports_shown": turn_from_run_route.get()}
 
 
 # The most Tasks one chat run creates already accepted. Past it a Task is recorded as a proposal,
