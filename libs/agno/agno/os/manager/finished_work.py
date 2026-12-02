@@ -56,9 +56,7 @@ _LOST_AFTER_SECONDS = 3600
 _REPORT_WAIT_SECONDS = 120.0
 _REPORT_POLL_SECONDS = 0.5
 
-# How long a notice waits for a turn of the person that is going when the work ends, and how often it
-# looks. The finished-work report follows that turn. A turn still going after this long, such as one
-# paused for a confirmation nobody answers, is not waited for: the person's next message shows the work.
+# Max wait for an in-progress turn before reporting; past this, the next message shows the work.
 _TURN_WAIT_SECONDS = 900.0
 _TURN_POLL_SECONDS = 1.0
 
