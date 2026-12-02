@@ -1404,8 +1404,6 @@ def get_team_router(
             if "metadata" in kwargs:
                 log_warning("Metadata parameter passed in both request state and kwargs, using request state")
             kwargs["metadata"] = metadata
-        # A continued turn is a turn of the run route as well
-        turn_from_run_route.set(True)
 
         # Parse the JSON string manually
         try:
@@ -1557,7 +1555,6 @@ def get_team_router(
                 "input": input,
                 "continue_from": continue_from_value,
                 "kwargs": kwargs,
-                RUN_ROUTE_PAYLOAD_KEY: True,
             }
             team_is_queueable = component_is_queueable(team, team_id, os.teams, os.db)
             if (
