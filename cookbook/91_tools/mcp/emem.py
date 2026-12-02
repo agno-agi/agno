@@ -6,7 +6,7 @@ summary of them. Every fact has one address, so two agents mean the same
 thing when they name it. Every fact is signed, so you can check it without
 trusting whoever handed it to you.
 
-No API key or account is required for reads.
+Reads and writes need a signed-in emem account. The host signs you in through OAuth on first use.
 
 Example prompts to try:
 - "Has this place flooded historically?"
