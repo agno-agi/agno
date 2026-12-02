@@ -4705,13 +4705,13 @@ class Knowledge(RemoteKnowledge):
             content.status = ContentStatus.FAILED
             content.status_message = f"Could not {operation} embedding"
             await self._aupdate_content(content)
-            return
+            raise
 
         if embedding_error is not None:
             log_error(f"Error {operation}ing document: {embedding_error.safe_message}")
             self._set_embedding_failure_status(content, embedding_error, read_documents, operation, attempts)
             await self._aupdate_content(content)
-            return
+            raise embedding_error
 
         # The row now provably owns vectors; deletion reads this marker to tell an
         # operational False apart from a zero-match no-op.
@@ -4788,13 +4788,13 @@ class Knowledge(RemoteKnowledge):
             content.status = ContentStatus.FAILED
             content.status_message = f"Could not {operation} embedding"
             self._update_content(content)
-            return
+            raise
 
         if embedding_error is not None:
             log_error(f"Error {operation}ing document: {embedding_error.safe_message}")
             self._set_embedding_failure_status(content, embedding_error, read_documents, operation, attempts)
             self._update_content(content)
-            return
+            raise embedding_error
 
         # See the matching marker in _ahandle_vector_db_insert.
         content.metadata = set_agno_metadata(content.metadata, "vectors_indexed", True)

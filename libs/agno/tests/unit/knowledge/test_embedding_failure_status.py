@@ -187,7 +187,8 @@ class TestVectorDbInsertMarksStatus:
         knowledge = self._knowledge_with_db(insert_side_effect=error)
         content = Content(content_hash="abc")
 
-        knowledge._handle_vector_db_insert(content, make_documents(0, 5), upsert=False)
+        with pytest.raises(EmbeddingError):
+            knowledge._handle_vector_db_insert(content, make_documents(0, 5), upsert=False)
 
         assert content.status == ContentStatus.FAILED
         knowledge._update_content.assert_called_once()
@@ -221,7 +222,8 @@ class TestVectorDbInsertMarksStatus:
         knowledge._aupdate_content = AsyncMock()
         content = Content(content_hash="abc")
 
-        await knowledge._ahandle_vector_db_insert(content, make_documents(0, 5), upsert=False)
+        with pytest.raises(EmbeddingError):
+            await knowledge._ahandle_vector_db_insert(content, make_documents(0, 5), upsert=False)
 
         assert content.status == ContentStatus.FAILED
         knowledge._aupdate_content.assert_awaited_once()
@@ -289,7 +291,8 @@ class TestEmbeddingRetry:
         knowledge = self._knowledge(bad_key)
         content = Content(name="q3.pdf")
 
-        knowledge._handle_vector_db_insert(content, make_documents(0, 10), upsert=False)
+        with pytest.raises(EmbeddingError):
+            knowledge._handle_vector_db_insert(content, make_documents(0, 10), upsert=False)
 
         assert calls["n"] == 1, "a rejected credential fails identically on every attempt"
         assert content.status == ContentStatus.FAILED
@@ -304,7 +307,8 @@ class TestEmbeddingRetry:
         knowledge = self._knowledge(always, retries=2)
         content = Content(name="q3.pdf")
 
-        knowledge._handle_vector_db_insert(content, make_documents(4, 10), upsert=False)
+        with pytest.raises(EmbeddingError):
+            knowledge._handle_vector_db_insert(content, make_documents(4, 10), upsert=False)
 
         assert calls["n"] == 3  # first attempt plus two retries
         assert content.status == ContentStatus.FAILED
@@ -319,7 +323,8 @@ class TestEmbeddingRetry:
         knowledge = self._knowledge(always, retries=0)
         content = Content(name="q3.pdf")
 
-        knowledge._handle_vector_db_insert(content, make_documents(0, 10), upsert=False)
+        with pytest.raises(EmbeddingError):
+            knowledge._handle_vector_db_insert(content, make_documents(0, 10), upsert=False)
 
         assert calls["n"] == 1
 
@@ -334,7 +339,8 @@ class TestEmbeddingRetry:
         knowledge = self._knowledge(boom)
         content = Content(name="q3.pdf")
 
-        knowledge._handle_vector_db_insert(content, make_documents(0, 10), upsert=False)
+        with pytest.raises(RuntimeError):
+            knowledge._handle_vector_db_insert(content, make_documents(0, 10), upsert=False)
 
         assert calls["n"] == 1
         assert content.status == ContentStatus.FAILED
@@ -385,7 +391,8 @@ class TestEmbeddingRetry:
         knowledge.embedding_retry_backoff = 0.0
         content = Content(name="q3.pdf")
 
-        await knowledge._ahandle_vector_db_insert(content, make_documents(0, 10), upsert=False)
+        with pytest.raises(EmbeddingError):
+            await knowledge._ahandle_vector_db_insert(content, make_documents(0, 10), upsert=False)
 
         assert calls["n"] == 1
         assert content.status == ContentStatus.FAILED
@@ -552,7 +559,8 @@ class TestRetryConfigEdgeCases:
         knowledge = self._knowledge(retries=2, backoff=-1.0)
         content = Content(name="doc")
 
-        knowledge._handle_vector_db_insert(content, make_documents(0, 3), upsert=False)
+        with pytest.raises(EmbeddingError):
+            knowledge._handle_vector_db_insert(content, make_documents(0, 3), upsert=False)
 
         assert content.status == ContentStatus.FAILED
         assert "rate_limit" in content.status_message, "the real reason must survive"
