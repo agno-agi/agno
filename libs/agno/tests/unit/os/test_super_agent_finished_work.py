@@ -179,12 +179,20 @@ class System:
             AuthorizationContext(principal_id=user, scopes=SCOPES if scopes is None else scopes, claims={"sub": user}),
         )
 
-    async def say(self, message, *script, user="alice", session=CHAT):
-        """One turn of the person: Super Agent calls the scripted tools, then replies."""
+    async def say(self, message, *script, user="alice", session=CHAT, route=True):
+        """One turn of the person: Super Agent calls the scripted tools, then replies.
+
+        route says the turn came through the run route, as from the AgentOS UI. Without it the turn is
+        a chat interface's, which calls Super Agent itself.
+        """
         self.chat.scripts.append(list(script))
         authority = self.authority(user)
-        with authorization_scope(lambda: authority):
-            return await self.os.manager.arun(message, user_id=user, session_id=session)
+        marked = run_background.turn_from_run_route.set(route)
+        try:
+            with authorization_scope(lambda: authority):
+                return await self.os.manager.arun(message, user_id=user, session_id=session)
+        finally:
+            run_background.turn_from_run_route.reset(marked)
 
     async def say_held(self, message, **turn):
         """Start a turn of the person and return once it is held at the chat gate: its messages are
@@ -429,7 +437,81 @@ def test_a_task_run_that_ends_is_reported_and_the_task_stays_in_review(tmp_path)
     assert '"status": "in_review"' in content(reports[0])
 
 
+def test_work_started_after_a_confirmation_on_the_run_route_is_reported(system):
+    import httpx
+
+    from agno.run.base import RunStatus
+    from agno.tools import tool
+
+    @tool(requires_confirmation=True)
+    def publish() -> str:
+        """Publish the page."""
+        return "published"
+
+    queued = system.queue is not None
+
+    async def steps():
+        system.os.manager.tools.append(publish)
+        start = {"component_type": "agent", "component_id": "writer", "message": "Go"}
+        # The turn pauses on publish, and starts the run only once the person confirms it
+        system.chat.scripts.append([("publish", {}), ("start_background_run", start)])
+        form = {"session_id": CHAT, "user_id": "alice", "stream": "false", "background": str(queued).lower()}
+        transport = httpx.ASGITransport(app=system.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://agentos") as client:
+            response = await client.post("/teams/superagent/runs", data={"message": "Publish, then start", **form})
+            assert response.status_code in (200, 202), response.text
+            run_id = response.json()["run_id"]
+            await system.settle()
+            paused = await system.os.manager.aget_run_output(run_id=run_id, session_id=CHAT)
+            assert paused.status == RunStatus.paused
+            for requirement in paused.requirements:
+                requirement.confirm()
+            decided = json.dumps([requirement.to_dict() for requirement in paused.requirements])
+            response = await client.post(
+                f"/teams/superagent/runs/{run_id}/continue", data={"requirements": decided, **form}
+            )
+            assert response.status_code in (200, 202), response.text
+        await system.settle()
+        system.chat.scripts.append([])
+        await system.finish()
+        return system.reports_stored()
+
+    reports = scenario(steps)
+    assert len(reports) == 1 and sent(reports[0]).startswith(FINISHED_WORK_LABEL)
+
+
 # ----------------------------------------------------------------- it does not fire
+
+
+def test_a_chat_interface_conversation_gets_no_report_and_its_next_turn_is_shown_the_work(system):
+    async def steps():
+        run_id = await system.start(route=False)
+        await system.finish()
+        reports = system.reports_stored()
+        await system.say("Is it done?", route=False)
+        return run_id, reports, system.chat.runs[-1]["sent"][0]
+
+    run_id, reports, block = scenario(steps)
+    # A chat interface shows only its own replies: a finished-work report there would reach nobody
+    assert reports == [] and len(system.chat.runs) == 2
+    # Nothing marked the work reported, so the person's next turn is shown that it ended
+    assert f"run {run_id}): finished" in block and "Changed since your last turn." in block
+
+
+def test_a_task_a_chat_interface_conversation_started_gets_no_report(tmp_path):
+    system = System(tmp_path, queue=True, company=True)
+
+    async def steps():
+        add = {"title": "Draft", "brief": "Write", "start": True, "executor_type": "agent", "executor_id": "writer"}
+        run = await system.say("Do the draft task now", ("add_company_task", add), route=False)
+        assert "Queued" in run.tools[0].result, run.tools[0].result
+        await system.finish()
+        listed = (await system.os.manager.aget_session_state(session_id=CHAT))[LINKED_WORK_KEY]
+        return system.db.get_task(listed[0]["id"]), system.reports_stored()
+
+    task, reports = scenario(steps)
+    system.close()
+    assert task["status"] == "in_review" and reports == []
 
 
 def test_work_that_names_no_conversation_tells_nobody(system, monkeypatch):
