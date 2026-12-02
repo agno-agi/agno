@@ -132,18 +132,20 @@ def extract_event_context(event: dict) -> Dict[str, Any]:
 
 
 def strip_bot_mention(text: str, bot_user_id: Optional[str], bot_name: Optional[str] = None) -> str:
-    """Replace the bot's own @mention with its display name (or remove if no name).
+    """Remove the bot's own @mention, or put its display name in its place inside a sentence.
 
     Slack encodes mentions as ``<@U123>``. When a user @-mentions the bot,
     the agent shouldn't see its own ID in the text — it just adds noise and
     causes the model to echo back the raw mention tag.
 
     If bot_name is provided, the mention is replaced with that name so the
-    agent sees "hi Scout" instead of "hi " when the user types "hi @Scout".
+    agent sees "hey Scout add a task" instead of "hey add a task" when the
+    user types "hey @Scout add a task".
 
-    The mention that opens a message only addresses the bot, so it is removed:
-    as a name it reads as part of the request ("Scout create a project" names
-    the project Scout). A message that is only the mention keeps the name.
+    The mention that opens or closes a message only addresses the bot, so it
+    is removed: as a name it reads as part of the request ("Scout create a
+    project" names the project Scout). A message that is only the mention
+    keeps the name.
 
     Only processes the *bot's* mention; other users' mentions are preserved.
     """
@@ -153,9 +155,11 @@ def strip_bot_mention(text: str, bot_user_id: Optional[str], bot_name: Optional[
 
     mention = rf"\s*<@{re.escape(bot_user_id)}>\s*"
     if bot_name:
-        text = re.sub(rf"^{mention}", "", text) or text
+        # The comma after an address goes with it; a closing mention may be followed by the sentence's punctuation
+        text = re.sub(rf"^(?:{mention})+[,:]?\s*|[,:]?(?:{mention})+(?=[.!?]*$)", "", text) or bot_name
     replacement = f" {bot_name} " if bot_name else " "
-    return re.sub(mention, replacement, text).strip()
+    # A function, so a backslash in the bot's name is not read as a group reference
+    return re.sub(mention, lambda match: replacement, text).strip()
 
 
 def confirmed_email(member: Dict[str, Any]) -> Optional[str]:
