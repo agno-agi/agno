@@ -232,6 +232,13 @@ def test_the_note_names_the_task_the_cut_turn_added_and_does_not_add_it_again(ch
     assert chat.db.get_tasks(limit=10)[1] == 1
 
 
+def test_the_note_names_the_tools_whose_results_the_cut_turn_saved(chat):  # noqa: F811
+    cut(chat, "List the Goals, then research", calls=[("list_company_goals", {})])
+    note = say(chat, "Did that go through?")
+    assert "Tools whose results it saved before it was cut: list_company_goals." in note
+    assert NOTHING_RECORDED in note and UNLISTED in note
+
+
 def test_work_started_in_the_tool_batch_the_worker_died_in_is_not_on_record(chat, monkeypatch):  # noqa: F811
     from agno.os.manager import company_tasks
 

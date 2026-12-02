@@ -98,6 +98,17 @@ def _touched(run: Any) -> List[str]:
     return named
 
 
+def _saved_tools(run: Any) -> List[str]:
+    """The tools of that turn whose results were saved before it was cut, each named once in the order called.
+    A tool still running when it was cut has no saved result and is not named."""
+    named: List[str] = []
+    for tool in getattr(run, "tools", None) or []:
+        name = getattr(tool, "tool_name", None)
+        if isinstance(name, str) and getattr(tool, "result", None) is not None and name not in named:
+            named.append(name)
+    return named
+
+
 def _note(runs: List[Any]) -> Optional[str]:
     lines = []
     for run in runs[:_NAMED]:
@@ -117,7 +128,9 @@ def _note(runs: List[Any]) -> Optional[str]:
             if touched
             else "No Task or background run is recorded as added, started, acted on or read by it."
         )
-        lines.append(f"- Sent{when}: {said}\n  {work}")
+        tools = _saved_tools(run)
+        saved = f"Tools whose results it saved before it was cut: {', '.join(tools)}.\n  " if tools else ""
+        lines.append(f"- Sent{when}: {said}\n  {saved}{work}")
     if not lines:
         return None
     one = len(lines) == 1
