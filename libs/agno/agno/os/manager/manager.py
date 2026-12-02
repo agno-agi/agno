@@ -361,7 +361,12 @@ def _platform_reports(agentos_tools: Any, db: Any) -> Any:
 
 
 def _caller_administers() -> bool:
-    """Whether the caller of this run holds administrator authority. With no caller authority nothing is checked."""
+    """Whether the caller of this run holds administrator authority. With no caller authority nothing is checked.
+
+    Asked synchronously, whatever the authority's enforce_tools says, as a call of either report would ask:
+    Super Agent checks every caller of its own tools, and an async report runs its sync variant on Super
+    Agent's synchronous database.
+    """
     authority = _caller_authorization()
     if authority is None:
         return True

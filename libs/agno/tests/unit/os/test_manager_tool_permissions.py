@@ -327,13 +327,23 @@ def test_routine_tool_is_refused_without_run_permission_on_mini_agent(platform, 
     assert routine_names(os) == before
 
 
-def test_platform_reports_are_not_offered_when_authority_cannot_be_read(monkeypatch):
-    # A roles database read only asynchronously cannot answer the synchronous check, so the reports are left out
+def test_platform_reports_are_not_offered_when_authority_cannot_be_read(monkeypatch, tmp_path):
+    # A roles database read only asynchronously cannot answer the synchronous check. Each report asks that same
+    # check when called, an async report through its sync variant, so offered it would fail for every caller.
     import agno.os.manager.manager as manager_module
 
     class Unreadable:
+        enforce_tools = True
+
+        async def arequire(self, *args):
+            return None
+
         def require(self, *args):
             raise RuntimeError("the authorization database is async")
 
     monkeypatch.setattr(manager_module, "_caller_authorization", lambda *args: Unreadable())
     assert manager_module._caller_administers() is False
+    report = AgentOSTools(db=SqliteDb(db_file=str(tmp_path / "os.db")), include_tools=["get_run_activity"])
+    with authorization_scope(lambda: Unreadable()):
+        with pytest.raises(RuntimeError, match="async"):
+            asyncio.run(report.get_async_functions()["get_run_activity"].entrypoint(days=1))
