@@ -275,6 +275,81 @@ async def test_a_steer_stays_pending_until_its_checkpoint_is_written(monkeypatch
     scene.assert_steered()
 
 
+def _break_the_first_checkpoint(scene: _Scene, monkeypatch, how: str) -> None:
+    """Make the checkpoint after the first batch store nothing, without anything raising into the run.
+
+    "error": the database refuses the writes; the storage layer logs that and carries on.
+    "fenced": the save is dropped as a stale attempt's, which reports as handled.
+    """
+    db = scene.component.db
+    real_session, real_run = db.upsert_session, db.upsert_run
+    broken = [True]
+
+    def upsert_session(*args, **kwargs):
+        if broken[0]:
+            if how == "error":
+                raise ConnectionError("database unavailable")
+            return None
+        return real_session(*args, **kwargs)
+
+    def upsert_run(*args, **kwargs):
+        if broken[0]:
+            raise ConnectionError("database unavailable")
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(db, "upsert_session", upsert_session)
+    monkeypatch.setattr(db, "upsert_run", upsert_run)
+    if how == "fenced":
+        from agno.run import status_persist
+
+        async def adropped(*args, **kwargs):
+            return broken[0]
+
+        monkeypatch.setattr(status_persist, "persist_worker_owned_run", lambda *args, **kwargs: broken[0])
+        monkeypatch.setattr(status_persist, "apersist_worker_owned_run", adropped)
+
+    # The write works again from the second batch on.
+    real_get_pending = steer_module.get_steering_manager().get_pending_steers
+
+    def repair_after_reading(run_id):
+        pending = real_get_pending(run_id)
+        if scene.model.calls and len(scene.model.calls) >= 2:
+            broken[0] = False
+        return pending
+
+    monkeypatch.setattr(steer_module.get_steering_manager(), "get_pending_steers", repair_after_reading)
+    monkeypatch.setattr(steer_module.get_steering_manager(), "aget_pending_steers", _async(repair_after_reading))
+
+
+def _async(fn):
+    async def wrapper(*args, **kwargs):
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("how", ["error", "fenced"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.asyncio
+async def test_a_steer_stays_pending_when_its_checkpoint_was_not_stored(
+    component_type: str, how: str, mode: str, monkeypatch
+):
+    scene = _Scene(component_type, checkpoint="tool-batch")
+    _break_the_first_checkpoint(scene, monkeypatch, how)
+
+    if mode == "sync":
+        scene.component.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+    else:
+        await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    # Nothing raised, but the store never got the steer: a run resumed here must find it again.
+    assert scene.stored_at_second is None
+    assert [s.id for s in scene.pending_at_second] == [scene.steer.id]
+    # The run still took it in, once, and acknowledged it after the next checkpoint, which was stored.
+    scene.assert_steered()
+
+
 @pytest.mark.asyncio
 async def test_without_checkpointing_a_steer_is_acknowledged_when_taken_in():
     scene = _Scene(checkpoint=None)

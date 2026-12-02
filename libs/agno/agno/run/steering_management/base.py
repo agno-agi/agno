@@ -22,7 +22,7 @@ class BaseRunSteeringManager(ABC):
     """Holds the steers sent to runs until each run takes them in.
 
     A steer is read first and acknowledged later, once the run has stored it, so a
-    run that stops in between finds it again when it is resumed. Use
+    run that stops in between, or whose write failed, finds it again when it is resumed. Use
     set_steering_manager() to replace the global instance with your own.
     """
 

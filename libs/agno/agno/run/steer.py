@@ -6,6 +6,7 @@ There the run appends it to its messages, so the next model call sees it. A run
 that makes no further tool call never takes it in.
 """
 
+from inspect import isawaitable
 from typing import Any, Iterable, List, Optional
 
 from agno.models.message import Message
@@ -121,6 +122,72 @@ async def atake_steers(
         return _append_steers(pending, messages, run_response, role, delivered) if pending else []
     except Exception as e:
         log_warning(f"Could not take in the steers of run {run_id}: {e}")
+        return []
+
+
+def _stored_run_in(session: Any, run_id: str) -> Any:
+    runs = (session.get("runs") if isinstance(session, dict) else getattr(session, "runs", None)) or []
+    for run in runs:
+        if (run.get("run_id") if isinstance(run, dict) else getattr(run, "run_id", None)) == run_id:
+            return run
+    return None
+
+
+def _steers_in(run: Any, steer_ids: List[str]) -> List[str]:
+    messages = (run.get("messages") if isinstance(run, dict) else getattr(run, "messages", None)) or []
+    stored = {message.get("id") if isinstance(message, dict) else getattr(message, "id", None) for message in messages}
+    return [steer_id for steer_id in steer_ids if steer_id in stored]
+
+
+def stored_steers(db: Any, run_id: Optional[str], session_id: Optional[str], steer_ids: Iterable[str]) -> List[str]:
+    """The steers among ``steer_ids`` that the stored run holds as messages.
+
+    A checkpoint write that fails is logged and not raised, and one that is refused
+    because a newer attempt owns the run reports as handled. So the only proof that a
+    steer was stored is to read the run back. Reads the database, never a cached
+    session. Never raises: a run that cannot be read holds no steers.
+    """
+    ids = list(steer_ids)
+    if db is None or not run_id or not ids:
+        return []
+    try:
+        run = None
+        try:
+            run = db.get_run(run_id=run_id)
+        except NotImplementedError:
+            pass
+        if run is None and session_id:
+            # An adapter that keeps runs inside the session row.
+            run = _stored_run_in(db.get_session(session_id=session_id, deserialize=False), run_id)
+        return _steers_in(run, ids) if run is not None else []
+    except Exception as e:
+        log_warning(f"Could not confirm the stored steers of run {run_id}: {e}")
+        return []
+
+
+async def astored_steers(
+    db: Any, run_id: Optional[str], session_id: Optional[str], steer_ids: Iterable[str]
+) -> List[str]:
+    """Async variant of :func:`stored_steers`. Accepts a sync or an async database."""
+    ids = list(steer_ids)
+    if db is None or not run_id or not ids:
+        return []
+    try:
+        run = None
+        try:
+            run = db.get_run(run_id=run_id)
+            if isawaitable(run):
+                run = await run
+        except NotImplementedError:
+            pass
+        if run is None and session_id:
+            session = db.get_session(session_id=session_id, deserialize=False)
+            if isawaitable(session):
+                session = await session
+            run = _stored_run_in(session, run_id)
+        return _steers_in(run, ids) if run is not None else []
+    except Exception as e:
+        log_warning(f"Could not confirm the stored steers of run {run_id}: {e}")
         return []
 
 

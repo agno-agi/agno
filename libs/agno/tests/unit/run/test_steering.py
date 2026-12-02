@@ -7,7 +7,7 @@ import pytest
 
 from agno.models.message import Message
 from agno.run import steer as steer_module
-from agno.run.steer import ack_steers, asteer_run, atake_steers, steer_run, take_steers
+from agno.run.steer import ack_steers, asteer_run, astored_steers, atake_steers, steer_run, stored_steers, take_steers
 from agno.run.steering_management import BaseRunSteeringManager, InMemoryRunSteeringManager, RunSteer
 
 RUN_ID = "r1"
@@ -182,6 +182,93 @@ def test_a_manager_fault_reaches_the_caller_who_steers(monkeypatch):
 
     with pytest.raises(ConnectionError):
         steer_run(RUN_ID, "change course")
+
+
+# -- Confirming what the store holds -------------------------------------------
+
+
+class _Db:
+    """A database that returns what it is given, and counts its reads."""
+
+    def __init__(self, run=None, session=None, run_error=None, session_error=None):
+        self.run, self.session, self.run_error, self.session_error = run, session, run_error, session_error
+        self.reads = 0
+
+    def get_run(self, run_id, deserialize=True):
+        self.reads += 1
+        if self.run_error is not None:
+            raise self.run_error
+        return self.run
+
+    def get_session(self, session_id, deserialize=True):
+        self.reads += 1
+        if self.session_error is not None:
+            raise self.session_error
+        return self.session
+
+
+class _AsyncDb(_Db):
+    async def get_run(self, run_id, deserialize=True):  # type: ignore[override]
+        return super().get_run(run_id, deserialize)
+
+    async def get_session(self, session_id, deserialize=True):  # type: ignore[override]
+        return super().get_session(session_id, deserialize)
+
+
+def _stored_run(*message_ids: str) -> SimpleNamespace:
+    return SimpleNamespace(run_id=RUN_ID, messages=[Message(role="user", content="x", id=i) for i in message_ids])
+
+
+def test_only_the_steers_the_stored_run_holds_are_confirmed():
+    db = _Db(run=_stored_run("s1", "other"))
+
+    assert stored_steers(db, RUN_ID, "session", ["s1", "s2"]) == ["s1"]
+
+
+def test_a_run_stored_as_a_dict_is_read_too():
+    db = _Db(run={"run_id": RUN_ID, "messages": [{"id": "s1", "role": "user"}]})
+
+    assert stored_steers(db, RUN_ID, "session", ["s1", "s2"]) == ["s1"]
+
+
+@pytest.mark.parametrize("run_error", [None, NotImplementedError()])
+def test_a_run_kept_inside_its_session_row_is_found(run_error):
+    session = {
+        "runs": [{"run_id": "another", "messages": [{"id": "s2"}]}, {"run_id": RUN_ID, "messages": [{"id": "s1"}]}]
+    }
+    db = _Db(run=None, session=session, run_error=run_error)
+
+    assert stored_steers(db, RUN_ID, "session", ["s1", "s2"]) == ["s1"]
+
+
+@pytest.mark.parametrize(
+    "db",
+    [
+        _Db(run=None, session=None),
+        _Db(run=None, session={"runs": []}),
+        _Db(run_error=ConnectionError("down")),
+        _Db(run=None, session_error=ConnectionError("down")),
+        None,
+    ],
+)
+def test_a_run_that_cannot_be_read_confirms_nothing(db):
+    assert stored_steers(db, RUN_ID, "session", ["s1"]) == []
+
+
+def test_nothing_to_confirm_reads_nothing():
+    db = _Db(run=_stored_run("s1"))
+
+    assert stored_steers(db, RUN_ID, "session", []) == []
+    assert db.reads == 0
+
+
+@pytest.mark.parametrize("db_type", [_Db, _AsyncDb])
+@pytest.mark.asyncio
+async def test_async_confirmation_reads_a_sync_or_an_async_database(db_type):
+    assert await astored_steers(db_type(run=_stored_run("s1")), RUN_ID, "session", ["s1", "s2"]) == ["s1"]
+    in_session = db_type(run=None, session={"runs": [{"run_id": RUN_ID, "messages": [{"id": "s2"}]}]})
+    assert await astored_steers(in_session, RUN_ID, "session", ["s1", "s2"]) == ["s2"]
+    assert await astored_steers(db_type(run_error=ConnectionError("down")), RUN_ID, "session", ["s1"]) == []
 
 
 # -- Redis manager ------------------------------------------------------------

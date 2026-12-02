@@ -82,7 +82,7 @@ from agno.run.cancel import (
 from agno.run.concurrency import SSE_KEEPALIVE_INTERVAL_SECONDS, background_run_slot
 from agno.run.messages import RunMessages
 from agno.run.status_persist import apersist_run_transition
-from agno.run.steer import aack_steers, ack_steers, atake_steers, take_steers
+from agno.run.steer import aack_steers, ack_steers, astored_steers, atake_steers, stored_steers, take_steers
 from agno.run.steer import asteer_run as asteer_run_global
 from agno.run.steer import steer_run as steer_run_global
 from agno.run.steering_management.base import RunSteer
@@ -5184,7 +5184,7 @@ def build_team_after_tool_results_callback(
 
     With ``team.checkpoint='tool-batch'`` it then syncs run_response with the in-flight
     model_response and writes a checkpoint to the session, steers included. A steer is
-    acknowledged only after that write.
+    acknowledged only once the stored run is read back and holds it.
     """
     checkpointing = team.checkpoint == "tool-batch"
 
@@ -5193,6 +5193,9 @@ def build_team_after_tool_results_callback(
         if checkpointing:
             _sync_team_run_response_with_model_response(run_response, run_messages, model_response)
             checkpoint_team_run(team, run_response, session, run_context)
+            if team.db is not None:
+                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
+                taken = stored_steers(team.db, run_response.run_id, session.session_id, taken)
         ack_steers(run_response.run_id, taken)
 
     return _callback
@@ -5214,6 +5217,9 @@ def abuild_team_after_tool_results_callback(
         if checkpointing:
             _sync_team_run_response_with_model_response(run_response, run_messages, model_response)
             await acheckpoint_team_run(team, run_response, session, run_context)
+            if team.db is not None:
+                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
+                taken = await astored_steers(team.db, run_response.run_id, session.session_id, taken)
         await aack_steers(run_response.run_id, taken)
 
     return _callback
