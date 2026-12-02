@@ -1,0 +1,60 @@
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from time import time
+from typing import Iterable, List
+from uuid import uuid4
+
+
+@dataclass
+class RunSteer:
+    """A message sent to a run while it executes.
+
+    The run takes it in at its next tool-batch boundary, as a user message whose
+    ``id`` is the steer's ``id``.
+    """
+
+    content: str
+    id: str = field(default_factory=lambda: str(uuid4()))
+    created_at: float = field(default_factory=time)
+
+
+class BaseRunSteeringManager(ABC):
+    """Holds the steers sent to runs until each run takes them in.
+
+    A steer is read first and acknowledged later, once the run has stored it, so a
+    run that stops in between finds it again when it is resumed. Use
+    set_steering_manager() to replace the global instance with your own.
+    """
+
+    # Whether a steer held here can be read by a run executing in another process.
+    reaches_other_processes: bool = True
+
+    @abstractmethod
+    def add_steer(self, run_id: str, steer: RunSteer) -> None:
+        """Hold a steer for a run. Raises when it cannot be held."""
+        pass
+
+    @abstractmethod
+    async def aadd_steer(self, run_id: str, steer: RunSteer) -> None:
+        """Hold a steer for a run (async version). Raises when it cannot be held."""
+        pass
+
+    @abstractmethod
+    def get_pending_steers(self, run_id: str) -> List[RunSteer]:
+        """The steers a run has not acknowledged, oldest first."""
+        pass
+
+    @abstractmethod
+    async def aget_pending_steers(self, run_id: str) -> List[RunSteer]:
+        """The steers a run has not acknowledged, oldest first (async version)."""
+        pass
+
+    @abstractmethod
+    def ack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop the steers a run has stored."""
+        pass
+
+    @abstractmethod
+    async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop the steers a run has stored (async version)."""
+        pass

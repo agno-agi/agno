@@ -1,0 +1,285 @@
+"""The steering managers, and the rule for when a run takes a steer in."""
+
+from types import SimpleNamespace
+from typing import List
+
+import pytest
+
+from agno.models.message import Message
+from agno.run import steer as steer_module
+from agno.run.steer import ack_steers, asteer_run, atake_steers, steer_run, take_steers
+from agno.run.steering_management import BaseRunSteeringManager, InMemoryRunSteeringManager, RunSteer
+
+RUN_ID = "r1"
+
+
+@pytest.fixture(autouse=True)
+def manager(monkeypatch) -> InMemoryRunSteeringManager:
+    """A fresh process manager per test."""
+    fresh = InMemoryRunSteeringManager()
+    monkeypatch.setattr(steer_module, "_steering_manager", fresh)
+    return fresh
+
+
+def _run(requirements: List[object] = ()) -> SimpleNamespace:  # type: ignore[assignment]
+    return SimpleNamespace(run_id=RUN_ID, requirements=list(requirements))
+
+
+def _tool_batch(answered: bool = True) -> List[Message]:
+    messages = [
+        Message(role="user", content="go"),
+        Message(role="assistant", tool_calls=[{"id": "call_1", "type": "function", "function": {"name": "t"}}]),
+    ]
+    if answered:
+        messages.append(Message(role="tool", tool_call_id="call_1", content="done"))
+    return messages
+
+
+# -- In-memory manager --------------------------------------------------------
+
+
+def test_steers_are_pending_oldest_first_until_acknowledged(manager):
+    first, second = steer_run(RUN_ID, "first"), steer_run(RUN_ID, "second")
+
+    assert [s.content for s in manager.get_pending_steers(RUN_ID)] == ["first", "second"]
+
+    manager.ack_steers(RUN_ID, [first.id])
+    assert [s.id for s in manager.get_pending_steers(RUN_ID)] == [second.id]
+
+    manager.ack_steers(RUN_ID, [second.id, "unknown"])
+    assert manager.get_pending_steers(RUN_ID) == []
+    assert manager._steers == {}
+
+
+def test_steers_belong_to_their_run(manager):
+    steer_run("other", "for another run")
+
+    assert manager.get_pending_steers(RUN_ID) == []
+
+
+def test_a_steer_expires(manager):
+    now = [1000.0]
+    manager._clock = lambda: now[0]
+    manager.add_steer(RUN_ID, RunSteer(content="old", created_at=now[0]))
+
+    now[0] += InMemoryRunSteeringManager.DEFAULT_TTL_SECONDS - 1
+    assert len(manager.get_pending_steers(RUN_ID)) == 1
+
+    now[0] += 2
+    assert manager.get_pending_steers(RUN_ID) == []
+    assert manager._steers == {}
+
+
+@pytest.mark.parametrize("bad", ["", "   ", None, 3])
+def test_a_steer_needs_text(bad):
+    with pytest.raises(ValueError):
+        steer_run(RUN_ID, bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_async_steer_is_held(manager):
+    steer = await asteer_run(RUN_ID, "async")
+
+    assert [s.id for s in await manager.aget_pending_steers(RUN_ID)] == [steer.id]
+
+
+# -- Taking steers in ---------------------------------------------------------
+
+
+def test_a_steer_becomes_a_user_message_with_its_id():
+    steer = steer_run(RUN_ID, "change course")
+    messages = _tool_batch()
+    delivered: List[RunSteer] = []
+
+    taken = take_steers(_run(), messages, delivered=delivered)
+
+    assert taken == [steer.id]
+    assert (messages[-1].role, messages[-1].content, messages[-1].id) == ("user", "change course", steer.id)
+    assert delivered == [steer]
+
+
+def test_a_steer_waits_while_a_tool_call_has_no_result(manager):
+    # The batch paused for a person: a user message here would follow an unanswered tool call.
+    steer_run(RUN_ID, "change course")
+    messages = _tool_batch(answered=False)
+
+    assert take_steers(_run(), messages) == []
+    assert len(messages) == 2
+    assert len(manager.get_pending_steers(RUN_ID)) == 1
+
+
+def test_a_steer_waits_while_a_requirement_is_unresolved(manager):
+    steer_run(RUN_ID, "change course")
+    messages = _tool_batch()
+    waiting = SimpleNamespace(is_resolved=lambda: False)
+
+    assert take_steers(_run([waiting]), messages) == []
+    assert len(messages) == 3
+
+    resolved = SimpleNamespace(is_resolved=lambda: True)
+    assert len(take_steers(_run([resolved]), messages)) == 1
+    assert len(messages) == 4
+
+
+def test_a_steer_that_was_not_acknowledged_is_not_appended_twice():
+    steer = steer_run(RUN_ID, "change course")
+    messages = _tool_batch()
+    delivered: List[RunSteer] = []
+
+    take_steers(_run(), messages, delivered=delivered)
+    # No acknowledgement: the checkpoint write failed, or the run was resumed from it.
+    taken_again = take_steers(_run(), messages, delivered=delivered)
+
+    assert taken_again == [steer.id]
+    assert [m.id for m in messages].count(steer.id) == 1
+    assert delivered == [steer]
+
+    ack_steers(RUN_ID, taken_again)
+    assert take_steers(_run(), messages) == []
+
+
+def test_a_run_nobody_steered_is_untouched():
+    messages = _tool_batch()
+
+    assert take_steers(_run(), messages) == []
+    assert len(messages) == 3
+
+
+class _BrokenManager(BaseRunSteeringManager):
+    def add_steer(self, run_id, steer):
+        raise ConnectionError("down")
+
+    async def aadd_steer(self, run_id, steer):
+        raise ConnectionError("down")
+
+    def get_pending_steers(self, run_id):
+        raise ConnectionError("down")
+
+    async def aget_pending_steers(self, run_id):
+        raise ConnectionError("down")
+
+    def ack_steers(self, run_id, steer_ids):
+        raise ConnectionError("down")
+
+    async def aack_steers(self, run_id, steer_ids):
+        raise ConnectionError("down")
+
+
+@pytest.mark.asyncio
+async def test_a_manager_fault_never_raises_into_a_run(monkeypatch):
+    monkeypatch.setattr(steer_module, "_steering_manager", _BrokenManager())
+    messages = _tool_batch()
+
+    assert take_steers(_run(), messages) == []
+    assert await atake_steers(_run(), messages) == []
+    ack_steers(RUN_ID, ["s1"])
+    await steer_module.aack_steers(RUN_ID, ["s1"])
+    assert len(messages) == 3
+
+
+def test_a_manager_fault_reaches_the_caller_who_steers(monkeypatch):
+    monkeypatch.setattr(steer_module, "_steering_manager", _BrokenManager())
+
+    with pytest.raises(ConnectionError):
+        steer_run(RUN_ID, "change course")
+
+
+# -- Redis manager ------------------------------------------------------------
+
+
+@pytest.fixture
+def redis_manager():
+    fakeredis = pytest.importorskip("fakeredis")
+    from agno.run.steering_management import RedisRunSteeringManager
+
+    server = fakeredis.FakeServer()
+    return RedisRunSteeringManager(
+        redis_client=fakeredis.FakeRedis(server=server),
+        async_redis_client=fakeredis.FakeAsyncRedis(server=server),
+    )
+
+
+def test_redis_holds_steers_until_acknowledged(redis_manager):
+    first = RunSteer(content="first", created_at=1.0)
+    second = RunSteer(content="second", created_at=2.0)
+    redis_manager.add_steer(RUN_ID, second)
+    redis_manager.add_steer(RUN_ID, first)
+
+    assert redis_manager.get_pending_steers(RUN_ID) == [first, second]
+    assert redis_manager.get_pending_steers("other") == []
+    assert 0 < redis_manager.redis_client.ttl(redis_manager._get_key(RUN_ID)) <= 3600
+
+    redis_manager.ack_steers(RUN_ID, [first.id])
+    assert redis_manager.get_pending_steers(RUN_ID) == [second]
+
+
+@pytest.mark.asyncio
+async def test_redis_async_and_sync_share_the_steers(redis_manager):
+    steer = RunSteer(content="from another process")
+    await redis_manager.aadd_steer(RUN_ID, steer)
+
+    assert redis_manager.get_pending_steers(RUN_ID) == [steer]
+    assert await redis_manager.aget_pending_steers(RUN_ID) == [steer]
+
+    await redis_manager.aack_steers(RUN_ID, [steer.id])
+    assert await redis_manager.aget_pending_steers(RUN_ID) == []
+
+
+def test_redis_reads_fail_open_and_adds_raise(redis_manager):
+    def down(*args, **kwargs):
+        raise ConnectionError("down")
+
+    redis_manager.redis_client.hgetall = down
+    redis_manager.redis_client.hdel = down
+    redis_manager.redis_client.pipeline = down
+
+    assert redis_manager.get_pending_steers(RUN_ID) == []
+    redis_manager.ack_steers(RUN_ID, ["s1"])
+    with pytest.raises(ConnectionError):
+        redis_manager.add_steer(RUN_ID, RunSteer(content="x"))
+
+
+def test_queue_coordination_wires_the_redis_steering_manager(monkeypatch):
+    fakeredis = pytest.importorskip("fakeredis")
+    from agno.job_queue.config import RedisCoordination
+    from agno.os import event_streams, job_queue
+    from agno.run import cancel as cancel_module
+    from agno.run.steering_management import RedisRunSteeringManager
+
+    monkeypatch.setattr(steer_module, "_steering_manager_explicitly_set", False)
+    # Leave the process's other transports as they are.
+    monkeypatch.setattr(cancel_module, "_cancellation_manager_explicitly_set", True)
+    monkeypatch.setattr(event_streams, "event_stream_explicitly_set", lambda: True)
+    server = fakeredis.FakeServer()
+
+    job_queue._apply_coordination(
+        RedisCoordination(
+            sync_client=fakeredis.FakeRedis(server=server),
+            async_client=fakeredis.FakeAsyncRedis(server=server),
+            key_prefix="app",
+        )
+    )
+
+    wired = steer_module.get_steering_manager()
+    assert isinstance(wired, RedisRunSteeringManager)
+    assert wired.key_prefix == "app:run:steering:"
+
+
+def test_queue_coordination_keeps_an_explicit_steering_manager(monkeypatch, manager):
+    fakeredis = pytest.importorskip("fakeredis")
+    from agno.job_queue.config import RedisCoordination
+    from agno.os import event_streams, job_queue
+    from agno.run import cancel as cancel_module
+
+    monkeypatch.setattr(steer_module, "_steering_manager_explicitly_set", True)
+    monkeypatch.setattr(cancel_module, "_cancellation_manager_explicitly_set", True)
+    monkeypatch.setattr(event_streams, "event_stream_explicitly_set", lambda: True)
+    server = fakeredis.FakeServer()
+
+    job_queue._apply_coordination(
+        RedisCoordination(
+            sync_client=fakeredis.FakeRedis(server=server), async_client=fakeredis.FakeAsyncRedis(server=server)
+        )
+    )
+
+    assert steer_module.get_steering_manager() is manager

@@ -39,6 +39,7 @@ from agno.run.agent import (
     RunOutputEvent,
     RunPausedEvent,
     RunStartedEvent,
+    RunSteeredEvent,
     SessionSummaryCompletedEvent,
     SessionSummaryStartedEvent,
     ToolCallCompletedEvent,
@@ -73,6 +74,7 @@ from agno.run.team import RunCompletedEvent as TeamRunCompletedEvent
 from agno.run.team import RunContentCompletedEvent as TeamRunContentCompletedEvent
 from agno.run.team import RunContentEvent as TeamRunContentEvent
 from agno.run.team import RunContinuedEvent as TeamRunContinuedEvent
+from agno.run.team import RunSteeredEvent as TeamRunSteeredEvent
 from agno.run.team import RunErrorEvent as TeamRunErrorEvent
 from agno.run.team import RunPausedEvent as TeamRunPausedEvent
 from agno.run.team import RunStartedEvent as TeamRunStartedEvent
@@ -83,6 +85,7 @@ from agno.run.team import TaskData as TeamTaskData
 from agno.run.team import TaskIterationCompletedEvent as TeamTaskIterationCompletedEvent
 from agno.run.team import TaskIterationStartedEvent as TeamTaskIterationStartedEvent
 from agno.run.team import TaskStateUpdatedEvent as TeamTaskStateUpdatedEvent
+from agno.run.steering_management.base import RunSteer
 from agno.run.team import TaskUpdatedEvent as TeamTaskUpdatedEvent
 from agno.run.team import TeamRunEvent, TeamRunInput, TeamRunOutput, TeamRunOutputEvent
 from agno.run.team import ToolCallCompletedEvent as TeamToolCallCompletedEvent
@@ -188,6 +191,28 @@ def create_run_continued_event(from_run_response: RunOutput) -> RunContinuedEven
         agent_id=from_run_response.agent_id,  # type: ignore
         agent_name=from_run_response.agent_name,  # type: ignore
         run_id=from_run_response.run_id,
+    )
+
+
+def create_run_steered_event(from_run_response: RunOutput, steer: RunSteer) -> RunSteeredEvent:
+    return RunSteeredEvent(
+        session_id=from_run_response.session_id,
+        agent_id=from_run_response.agent_id,  # type: ignore
+        agent_name=from_run_response.agent_name,  # type: ignore
+        run_id=from_run_response.run_id,
+        steer_id=steer.id,
+        content=steer.content,
+    )
+
+
+def create_team_run_steered_event(from_run_response: TeamRunOutput, steer: RunSteer) -> TeamRunSteeredEvent:
+    return TeamRunSteeredEvent(
+        session_id=from_run_response.session_id,
+        team_id=from_run_response.team_id,  # type: ignore
+        team_name=from_run_response.team_name,  # type: ignore
+        run_id=from_run_response.run_id,
+        steer_id=steer.id,
+        content=steer.content,
     )
 
 

@@ -81,6 +81,10 @@ from agno.run.concurrency import SSE_KEEPALIVE_INTERVAL_SECONDS, background_run_
 from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
 from agno.run.status_persist import apersist_run_transition
+from agno.run.steer import aack_steers, ack_steers, atake_steers, take_steers
+from agno.run.steer import asteer_run as asteer_run_global
+from agno.run.steer import steer_run as steer_run_global
+from agno.run.steering_management.base import RunSteer
 from agno.session import AgentSession
 from agno.session._utils import resolve_run_index
 from agno.tools.function import Function
@@ -6503,22 +6507,27 @@ def build_after_tool_results_callback(
     session: AgentSession,
     run_messages: RunMessages,
     run_context: Optional[RunContext] = None,
-) -> Optional[Any]:
-    """Build the sync ``after_tool_results`` callback for ``checkpoint="tool-batch"``.
+    steered: Optional[List[RunSteer]] = None,
+) -> Any:
+    """Build the sync ``after_tool_results`` callback the model calls after each tool batch.
 
-    Returns ``None`` when checkpointing is not enabled — the caller passes the
-    result directly to the model's ``after_tool_results=`` kwarg, and the
-    zero-cost path is taken when the callback is None.
+    The callback takes in the steers sent to the run (see :mod:`agno.run.steer`): each
+    becomes a user message the next model call sees. ``steered`` collects them, for the
+    caller to report.
 
-    The returned callback receives the current ``ModelResponse``, syncs
-    ``run_response`` with the in-flight messages/tools, and writes a checkpoint.
+    With ``checkpoint="tool-batch"`` it then syncs ``run_response`` with the in-flight
+    messages/tools and writes a checkpoint, steers included. A steer is acknowledged
+    only after that write, so a run that stops before it finds the steer again when it
+    is resumed.
     """
-    if agent.checkpoint != "tool-batch":
-        return None
+    checkpointing = agent.checkpoint == "tool-batch"
 
     def _callback(model_response: ModelResponse) -> None:
-        _sync_run_response_with_model_response(run_response, run_messages, model_response)
-        checkpoint_run(agent, run_response, session, run_context)
+        taken = take_steers(run_response, run_messages.messages, role=agent.user_message_role, delivered=steered)
+        if checkpointing:
+            _sync_run_response_with_model_response(run_response, run_messages, model_response)
+            checkpoint_run(agent, run_response, session, run_context)
+        ack_steers(run_response.run_id, taken)
 
     return _callback
 
@@ -6529,14 +6538,17 @@ def abuild_after_tool_results_callback(
     session: AgentSession,
     run_messages: RunMessages,
     run_context: Optional[RunContext] = None,
-) -> Optional[Any]:
+    steered: Optional[List[RunSteer]] = None,
+) -> Any:
     """Async variant of :func:`build_after_tool_results_callback`."""
-    if agent.checkpoint != "tool-batch":
-        return None
+    checkpointing = agent.checkpoint == "tool-batch"
 
     async def _callback(model_response: ModelResponse) -> None:
-        _sync_run_response_with_model_response(run_response, run_messages, model_response)
-        await acheckpoint_run(agent, run_response, session, run_context)
+        taken = await atake_steers(run_response, run_messages.messages, role=agent.user_message_role, delivered=steered)
+        if checkpointing:
+            _sync_run_response_with_model_response(run_response, run_messages, model_response)
+            await acheckpoint_run(agent, run_response, session, run_context)
+        await aack_steers(run_response.run_id, taken)
 
     return _callback
 
@@ -6724,3 +6736,5 @@ async def afork_session_dispatch(
 
 cancel_run = cancel_run_global
 acancel_run = acancel_run_global
+steer_run = steer_run_global
+asteer_run = asteer_run_global

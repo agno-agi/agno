@@ -205,3 +205,13 @@
 **Result:** Reasoning events stream and the final answer prints.
 
 ---
+
+### steer_run.py
+
+**Status:** PASS
+
+**Description:** Sends a message to the agent while it is working, with `gpt-5.6-luna`. Tested 2026-12-02.
+
+**Result:** The run emitted `RunSteered` after the research tool batch and answered with the two-line summary the steer asked for, not the report.
+
+---
