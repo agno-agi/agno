@@ -18,6 +18,7 @@ from agno.models.base import Model
 from agno.models.response import ModelResponse, ModelResponseEvent
 from agno.run import RunStatus
 from agno.run.agent import RunOutput
+from agno.run.requirement import RunRequirement
 from agno.tools import tool
 
 
@@ -276,3 +277,61 @@ def test_continue_without_checkpointing_saves_nothing_mid_run():
     agent.continue_run(run_id=paused.run_id, session_id="s1", requirements=_approve(paused))
 
     assert seen["status"] == RunStatus.paused
+
+
+class _FailingModel(_TranscriptModel):
+    """A provider that is down."""
+
+    def _next(self, args: tuple, kwargs: Dict[str, Any]) -> ModelResponse:
+        raise RuntimeError("provider is down")
+
+
+def _reject(run: RunOutput) -> List[Any]:
+    """The decision as a client sends it: a copy of the requirements the run paused with."""
+    requirements = [RunRequirement.from_dict(r.to_dict()) for r in run.active_requirements]
+    for requirement in requirements:
+        requirement.reject("no")
+    return requirements
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_rejection_sent_again_is_answered_once(stream: bool):
+    agent = _agent(APPROVE_THEN_FINISH_PLAN, [send_email, finish])
+    paused = agent.run("go", session_id="s1")
+    agent.model = _FailingModel([])
+    if stream:
+        for _ in agent.continue_run(run_id=paused.run_id, session_id="s1", requirements=_reject(paused), stream=True):
+            pass
+    else:
+        agent.continue_run(run_id=paused.run_id, session_id="s1", requirements=_reject(paused))
+    agent.model = _TranscriptModel(APPROVE_THEN_FINISH_PLAN)
+
+    agent.continue_run(run_id=paused.run_id, session_id="s1", requirements=_reject(paused))
+
+    stored = agent.get_run_output(paused.run_id, session_id="s1")  # type: ignore[arg-type]
+    assert stored is not None
+    assert stored.status == RunStatus.completed
+    assert [m.tool_name for m in stored.messages or [] if m.role == "tool"] == ["send_email", "finish"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_rejection_sent_again_is_answered_once_async(stream: bool):
+    agent = _agent(APPROVE_THEN_FINISH_PLAN, [send_email, finish])
+    paused = await agent.arun("go", session_id="s1")
+    agent.model = _FailingModel([])
+    if stream:
+        async for _ in agent.acontinue_run(
+            run_id=paused.run_id, session_id="s1", requirements=_reject(paused), stream=True
+        ):
+            pass
+    else:
+        await agent.acontinue_run(run_id=paused.run_id, session_id="s1", requirements=_reject(paused))
+    agent.model = _TranscriptModel(APPROVE_THEN_FINISH_PLAN)
+
+    await agent.acontinue_run(run_id=paused.run_id, session_id="s1", requirements=_reject(paused))
+
+    stored = await agent.aget_run_output(paused.run_id, session_id="s1")  # type: ignore[arg-type]
+    assert stored is not None
+    assert stored.status == RunStatus.completed
+    assert [m.tool_name for m in stored.messages or [] if m.role == "tool"] == ["send_email", "finish"]
