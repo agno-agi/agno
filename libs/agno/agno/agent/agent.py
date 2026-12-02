@@ -929,19 +929,23 @@ class Agent:
         *,
         source_session_id: Optional[str] = None,
         user_id: Optional[str] = None,
+        until_run_id: Optional[str] = None,
     ) -> str:
         """Branch a session into a new independent session.
 
-        Deep-copies every run from ``source_session_id`` into a new session with
-        a fresh ``session_id`` and fresh ``run_id``s. The original session is
-        untouched. Useful for exploring alternative conversation paths without
-        polluting the source.
+        Deep-copies runs from ``source_session_id`` (all runs by default, or up
+        through ``until_run_id`` inclusive) into a new session with a fresh
+        ``session_id`` and fresh ``run_id``s. The original session is untouched.
+        Useful for exploring alternative conversation paths without polluting
+        the source.
 
         Args:
             source_session_id: The session to fork. Defaults to the agent's
                 current ``session_id``.
             user_id: Caller user_id. Must own the source session. The new
                 session inherits this user_id.
+            until_run_id: Optional ``run_id`` in the source session to fork at
+                (inclusive). Runs after this point are excluded from the fork.
 
         Returns:
             The new ``session_id``.
@@ -950,6 +954,7 @@ class Agent:
             self,
             source_session_id=source_session_id,
             user_id=user_id,
+            until_run_id=until_run_id,
         )
 
     async def afork_session(
@@ -957,12 +962,14 @@ class Agent:
         *,
         source_session_id: Optional[str] = None,
         user_id: Optional[str] = None,
+        until_run_id: Optional[str] = None,
     ) -> str:
         """Async variant of :meth:`fork_session`."""
         return await _run.afork_session_dispatch(
             self,
             source_session_id=source_session_id,
             user_id=user_id,
+            until_run_id=until_run_id,
         )
 
     # ---------------------------------------------------------------
