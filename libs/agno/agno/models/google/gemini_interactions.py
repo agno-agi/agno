@@ -476,7 +476,7 @@ class GeminiInteractions(Model):
         if not use_agent_path:
             # The API takes one system instruction, so every system and developer message is joined into it in order
             texts = [msg.get_content_string() for msg in messages if msg.role in ["system", "developer"]]
-            system_message = "\n\n".join(text for text in texts if text)
+            system_message = "\n\n".join(text for text in texts if isinstance(text, str) and text)
             if system_message:
                 kwargs["system_instruction"] = system_message
 

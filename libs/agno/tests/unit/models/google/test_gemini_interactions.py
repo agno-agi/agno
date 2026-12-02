@@ -293,11 +293,12 @@ class TestGetRequestKwargs:
         kwargs = model._get_request_kwargs(messages)
         assert kwargs["system_instruction"] == "You are a poet"
 
-    def test_system_message_with_a_null_text_part_is_left_out_of_system_instruction(self):
+    @pytest.mark.parametrize("text", [None, 123])
+    def test_system_message_with_a_non_string_text_part_is_left_out_of_system_instruction(self, text):
         model = self._make_model()
         messages = [
             Message(role="system", content="You are a poet"),
-            Message(role="developer", content=[{"type": "text", "text": None}]),
+            Message(role="developer", content=[{"type": "text", "text": text}]),
             Message(role="user", content="Write a haiku"),
         ]
         kwargs = model._get_request_kwargs(messages)
@@ -576,10 +577,11 @@ class TestDeepResearchAgentPath:
         assert "system_instruction" not in kwargs
         assert kwargs["input"] == [{"type": "user_input", "content": [{"type": "text", "text": "What is a TPU?"}]}]
 
-    def test_agent_path_drops_a_system_message_with_a_null_text_part(self):
+    @pytest.mark.parametrize("text", [None, 123])
+    def test_agent_path_drops_a_system_message_with_a_non_string_text_part(self, text):
         model = self._make_model(agent="deep-research-preview-04-2026")
         messages = [
-            Message(role="system", content=[{"type": "text", "text": None}]),
+            Message(role="system", content=[{"type": "text", "text": text}]),
             Message(role="user", content="What is a TPU?"),
         ]
         kwargs = model._get_request_kwargs(messages)
