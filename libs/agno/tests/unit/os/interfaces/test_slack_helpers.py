@@ -216,6 +216,19 @@ class TestStopStreams:
             None,
         ]
 
+    @pytest.mark.asyncio
+    async def test_open_tasks_of_a_plan_close_as_complete(self):
+        client = AsyncMock()
+        # In plan mode the cards are the tasks of one plan block
+        tasks = [
+            {"task_id": "tc1", "title": "lookup", "status": "in_progress"},
+            {"task_id": "tc2", "title": "search", "status": "complete"},
+        ]
+        await stop_streams(client, "C123", [{"ts": "100.2", "blocks": [{"type": "plan", "tasks": tasks}]}], "stopped")
+        assert client.chat_stopStream.call_args.kwargs["chunks"] == [
+            {"type": "task_update", "id": "tc1", "title": "lookup: stopped", "status": "complete"}
+        ]
+
 
 class TestUploadResponseMediaAsync:
     @pytest.mark.asyncio
@@ -489,6 +502,8 @@ class TestStripBotMention:
     def test_repeated_mention_only_with_bot_name(self):
         result = strip_bot_mention("<@U0APCSS3MDH> <@U0APCSS3MDH>", "U0APCSS3MDH", "Scout")
         assert result == "Scout"
+        result = strip_bot_mention("<@U0APCSS3MDH>?", "U0APCSS3MDH", "Scout")
+        assert result == "Scout?"
 
     def test_mention_only_with_bot_name(self):
         result = strip_bot_mention("<@U0APCSS3MDH>", "U0APCSS3MDH", "Scout")

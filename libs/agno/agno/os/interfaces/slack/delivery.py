@@ -203,7 +203,8 @@ class ReplyDelivery(ThreadDelivery):
 
     The process that accepts a turn follows its ticket and posts the reply. When that process shuts down
     or dies first, the ticket still runs, on this replica or another, and its outcome is read here from
-    the stored run: the answer, the error, or the approval card of a pause.
+    the stored run: the answer, the error, or the approval card of a pause. A message that process left
+    streaming is ended first.
     """
 
     title = "reply delivery"
@@ -272,7 +273,8 @@ class ReplyDelivery(ThreadDelivery):
                     client,
                     channel,
                     [message for message in left if float(message["ts"]) < updated and message["ts"] not in followed],
-                    "continued below",
+                    # Only an answer or an approval card below goes on from it; any other outcome ended it
+                    "continued below" if run.status in (RunStatus.completed, RunStatus.paused) else "stopped",
                 )
             except Exception as exc:
                 log_warning(f"Could not close the messages left streaming before {self._label(key)}: {exc}")

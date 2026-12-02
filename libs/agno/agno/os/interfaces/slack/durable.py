@@ -163,10 +163,10 @@ async def waits_behind_stop(run_id: str) -> bool:
         return False
     try:
         blocker = await lookup(run_id)
+        return blocker is not None and await ais_cancelled(blocker)
     except Exception:
         # Unread, the turn still waits its turn; only the notice is left out
         return False
-    return blocker is not None and await ais_cancelled(blocker)
 
 
 def reply_mark(run_id: str, attempt: int) -> Dict[str, Any]:

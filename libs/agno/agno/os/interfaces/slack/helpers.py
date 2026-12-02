@@ -156,7 +156,9 @@ def strip_bot_mention(text: str, bot_user_id: Optional[str], bot_name: Optional[
     mention = rf"\s*<@{re.escape(bot_user_id)}>\s*"
     if bot_name:
         # The comma after an address goes with it; a closing mention may be followed by the sentence's punctuation
-        text = re.sub(rf"^(?:{mention})+[,:]?\s*|[,:]?(?:{mention})+(?=[.!?]*$)", "", text) or bot_name
+        request = re.sub(rf"^(?:{mention})+[,:]?\s*|[,:]?(?:{mention})+(?=[.!?]*$)", "", text)
+        # A message that is only the mention, with or without punctuation, keeps the name
+        text = request if request.strip(".!?") else bot_name + request
     replacement = f" {bot_name} " if bot_name else " "
     # A function, so a backslash in the bot's name is not read as a group reference
     return re.sub(mention, lambda match: replacement, text).strip()
@@ -616,7 +618,8 @@ async def streaming_messages(async_client: Any, channel: str, thread_ts: str, ol
             return messages
 
 
-def _open_cards(message: Dict[str, Any], suffix: str) -> List[Dict[str, Any]]:
+def _stored_open_cards(message: Dict[str, Any], suffix: str) -> List[Dict[str, Any]]:
+    """The task updates that close the open cards of a message as Slack stores it."""
     # A plan block holds its cards; in the timeline each card is a block of its own
     cards: List[Dict[str, Any]] = []
     for block in message.get("blocks") or []:
@@ -637,10 +640,10 @@ def _open_cards(message: Dict[str, Any], suffix: str) -> List[Dict[str, Any]]:
 
 
 async def stop_streams(async_client: Any, channel: str, messages: List[Dict[str, Any]], suffix: str) -> None:
-    # For streamed messages no run here writes to, such as those of a process that died mid-reply
+    """Stop streamed messages no run here writes to, such as those of a process that died mid-reply."""
     for message in messages:
         # Open cards would show as failed in a stopped message, so they close as complete here
-        chunks = _open_cards(message, suffix)
+        chunks = _stored_open_cards(message, suffix)
         # A refused chunk leaves the message streaming, so a bare stop follows it
         attempts = [chunks, None] if chunks else [None]
         for attempt in attempts:

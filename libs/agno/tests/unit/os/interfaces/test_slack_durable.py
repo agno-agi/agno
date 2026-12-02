@@ -529,6 +529,86 @@ class TestStop:
             first_turn.cancel()
             await asyncio.gather(first_turn, return_exceptions=True)
 
+    @pytest.mark.asyncio
+    async def test_a_turn_behind_a_turn_not_stopped_is_not_told_it_waits(self, durable):
+        release = asyncio.Event()
+
+        async def lookup() -> str:
+            """Look something up."""
+            await release.wait()
+            return "found"
+
+        call = {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+        harness = durable(tools=[lookup], tool_call=call)
+        await harness.worker.start()
+        first = harness.event_context(ts="100.1")
+        first_turn = asyncio.create_task(run_event(first, harness.client, harness.ctx))
+        waiting_client = make_client()
+        harness.ctx.web = lambda: waiting_client
+
+        async def until(condition: Any) -> None:
+            while not condition():
+                await asyncio.sleep(0.01)
+
+        try:
+            await asyncio.wait_for(until(lambda: first.streaming_message_ts), 5)
+            waiting = harness.event_context(ts="100.2", thread_ts="100.1")
+            waiting_turn = asyncio.create_task(run_event(waiting, waiting_client, harness.ctx))
+            await harness.wait_for_ticket(waiting.run_id, "queued")
+            await harness.wait_for_stored(waiting)
+
+            release.set()
+            await asyncio.wait_for(waiting_turn, 10)
+            assert (await harness.ticket(first.run_id))["status"] == "completed"
+            assert "final answer" in stream_text(waiting_client)
+            waiting_client.chat_postEphemeral.assert_not_called()
+        finally:
+            release.set()
+            first_turn.cancel()
+            await asyncio.gather(first_turn, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_a_turn_behind_a_stop_is_answered_when_the_stop_cannot_be_read(self, durable):
+        release = asyncio.Event()
+
+        async def lookup() -> str:
+            """Look something up."""
+            await release.wait()
+            return "found"
+
+        call = {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+        harness = durable(tools=[lookup], tool_call=call)
+        await harness.worker.start()
+        first = harness.event_context(ts="100.1")
+        first_turn = asyncio.create_task(run_event(first, harness.client, harness.ctx))
+        waiting_client = make_client()
+        harness.ctx.web = lambda: waiting_client
+
+        async def until(condition: Any) -> None:
+            while not condition():
+                await asyncio.sleep(0.01)
+
+        try:
+            await asyncio.wait_for(until(lambda: first.streaming_message_ts), 5)
+            await stop_runs(harness.ctx, harness.client, "U123", "C123", "100.1", list(first.streaming_message_ts))
+            waiting = harness.event_context(ts="100.2", thread_ts="100.1")
+            # A cancellation store that fails the read leaves out only the notice
+            unreadable = AsyncMock(side_effect=RuntimeError("cancellation store unavailable"))
+            with patch("agno.os.interfaces.slack.durable.ais_cancelled", unreadable):
+                waiting_turn = asyncio.create_task(run_event(waiting, waiting_client, harness.ctx))
+                await harness.wait_for_ticket(waiting.run_id, "queued")
+                await harness.wait_for_stored(waiting)
+
+                release.set()
+                await asyncio.wait_for(waiting_turn, 10)
+            assert unreadable.await_count == 1
+            assert "final answer" in stream_text(waiting_client)
+            waiting_client.chat_postEphemeral.assert_not_called()
+        finally:
+            release.set()
+            first_turn.cancel()
+            await asyncio.gather(first_turn, return_exceptions=True)
+
 
 class TestFallback:
     @pytest.mark.asyncio
@@ -811,6 +891,44 @@ class TestReplyDelivery:
         await delivery.sweep()
         assert _posted(harness.client) == ["final answer"]
         assert (event_context.run_id, 1) in delivery._done
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("queue_per_session,closed", [(True, [("100.2", "lookup: stopped")]), (False, [])])
+    async def test_message_the_turn_left_streaming_is_closed_by_its_outcome(
+        self, durable, no_grace, queue_per_session, closed
+    ):
+        async def fail() -> None:
+            raise RuntimeError("model is down")
+
+        harness = durable(model=FakeModel(on_call=fail))
+        harness.worker.config.queue_per_session = queue_per_session
+        event_context = await _abandoned_turn(harness)
+        await harness.worker.start()
+        while (await harness.ticket(event_context.run_id))["status"] in ("queued", "running"):
+            await asyncio.sleep(0.01)
+        client = make_client()
+        delivery = _sweeper(harness, client)
+        # A turn of this process still streams in the thread
+        harness.event_context(ts="100.3", thread_ts="100.1").streaming_message_ts.append("100.4")
+        read_marks = client.conversations_replies.side_effect
+        card = {"type": "task_card", "task_id": "tc1", "title": "lookup", "status": "in_progress"}
+        streaming = [
+            {"ts": "100.2", "streaming_state": "in_progress", "blocks": [card]},
+            {"ts": "100.4", "streaming_state": "in_progress"},
+            {"ts": "9999999999.1", "streaming_state": "in_progress"},
+        ]
+
+        async def read_thread(**kwargs: Any) -> dict:
+            # Left by the process that died, followed by this one, and a later turn's
+            return read_marks(**kwargs) if kwargs.get("include_all_metadata") else {"messages": streaming}
+
+        client.conversations_replies = AsyncMock(side_effect=read_thread)
+        # Slack takes the stop of a message another process posted
+        client.chat_stopStream = AsyncMock(return_value={"ok": True})
+        await delivery.sweep()
+        stops = client.chat_stopStream.call_args_list
+        assert [(stop.kwargs["ts"], stop.kwargs["chunks"][0]["title"]) for stop in stops] == closed
+        assert len(_posted(client)) == 1 and "error" in _posted(client)[0]
 
     @pytest.mark.asyncio
     async def test_reply_posted_by_the_process_following_the_turn_is_not_posted_again(self, durable, no_grace):

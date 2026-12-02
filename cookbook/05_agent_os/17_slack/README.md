@@ -230,6 +230,8 @@ before the run paused still stops it and freezes the card to "Stopped". Only the
 person who started the run, a Slack user mapped to the same principal, or a user
 in `approvers=` can stop it; anyone else who presses Stop on a streaming reply
 gets a private notice.
+For Super Agent on a durable queue, a message sent after a Stop waits until the
+stopped reply ends at its next step; its sender gets a private notice saying so.
 
 ## Approvers and User Mapping
 
@@ -460,8 +462,6 @@ app = agent_os.get_app()
 
 - Starting a Task ends the turn with a receipt in the thread. The Task runs in
   its own session on the durable queue.
-- A message sent after a Stop waits until the stopped turn ends its current
-  step; its sender gets a private notice saying so.
 - When the Task has a result (in review, done, or cancelled, or its run ended in
   an error), the result is posted once into the thread that started it, with its
   recorded evidence count. The posted message carries the Task and attempt in
@@ -469,6 +469,8 @@ app = agent_os.get_app()
 - A result is posted only to the thread whose run started the Task, and only
   when the run's user wrote the Slack message that started it (read back from
   Slack). Anyone who asks in a thread gets their own Task's result there.
+- On a durable queue, when a restart cuts a turn off, the thread is told its
+  message was not answered, and the reply left streaming is closed.
 
 Slack serves Super Agent under `AgentOS(authorization=...)` or a
 `JWTMiddleware(authorization=True)` with or without `users=`. Its tools always
