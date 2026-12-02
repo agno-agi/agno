@@ -791,6 +791,84 @@ def test_no_more_than_the_limit_while_nobody_speaks(system):
     assert after == FINISHED_WORK_REPORT_LIMIT + 1
 
 
+def test_two_ends_a_silent_turn_was_shown_are_both_told_by_one_report(system, monkeypatch):
+    """A turn of the person is shown two ends and says neither. The report started for the first shows
+    both as changed, so the second is not retired as heard without the person being told."""
+    monkeypatch.setattr(finished_work, "_TURN_POLL_SECONDS", 0.4)
+
+    async def steps():
+        await system.start()
+        await system.start("workflow", "investigator")
+        first = await system.say_held("What is 17 times 23?")
+        # Both runs end while a turn is going: each notice waits for it.
+        await system.finish("writer", "investigator")
+        GATES["chat"].set()
+        await first
+        # The person speaks again before the notices look: this turn is shown both ends, and says neither.
+        system.chat.replies.append("391.")
+        second = await system.say_held("And 18 times 23?")
+        GATES["chat"].set()
+        await second
+        GATES["chat"] = None
+        shown = next("\n".join(run["sent"]) for run in system.chat.runs if "And 18 times 23?" in run["sent"])
+        stored = await reported(system)
+        await asyncio.sleep(1.0)
+        await system.settle()
+        report = next("\n".join(run["sent"]) for run in system.chat.runs if FINISHED_WORK_LABEL in "".join(run["sent"]))
+        await system.say("Thanks")
+        return shown, len(stored), len(system.reports_stored()), report, system.chat.runs[-1]["sent"]
+
+    shown, first_count, count, report, last = scenario(steps)
+    assert shown.count("Changed since your last turn.") == 2
+    assert (first_count, count) == (1, 1)
+    # The one report shows both runs as changed, not only the one it was started for. Its own
+    # instructions quote the words once more, without the full stop of a line before them.
+    assert report.count(". Changed since your last turn.") == 2
+    assert not any("Changed since your last turn." in message for message in last)
+
+
+@pytest.mark.parametrize(
+    "entry, reply, said",
+    [
+        # Named, and said to have ended.
+        ({"id": "r1", "name": "Investigator", "shown": "COMPLETED"}, "Investigator finished: no leak found.", True),
+        # Named only: the reply says nothing of its end.
+        ({"id": "r1", "name": "Investigator", "shown": "COMPLETED"}, "I started Investigator for you.", False),
+        ({"id": "r1", "name": "Investigator", "shown": "COMPLETED"}, "391.", False),
+        # A failure is not told by a word for success.
+        ({"id": "r1", "name": "Investigator", "shown": "ERROR"}, "Investigator is done.", False),
+        ({"id": "r1", "name": "Investigator", "shown": "ERROR"}, "Investigator failed.", True),
+        # An entry stored without a name is matched by its component id, as its line shows it.
+        ({"id": "r1", "component_id": "investigator", "shown": "COMPLETED"}, "The investigator run completed.", True),
+        # A Task's state is how its latest run ended.
+        (
+            {"id": "t1", "title": "Draft notes", "shown": "in_review:j1:COMPLETED"},
+            "Draft notes is ready for review.",
+            True,
+        ),
+        ({"id": "t1", "title": "Draft notes", "shown": "in_review:j1:COMPLETED"}, "I added Draft notes.", False),
+        # A title with double quotes is matched as it was written.
+        (
+            {"id": "t1", "title": 'Fix the "Save" button', "shown": "in_review:j1:COMPLETED"},
+            'Fix the "Save" button is finished.',
+            True,
+        ),
+        # A long title is matched by its start, with no ellipsis in the way.
+        (
+            {
+                "id": "t1",
+                "title": linked_work.match_name("Write the " + "very " * 30 + "long guide"),
+                "shown": "in_review:j1:COMPLETED",
+            },
+            "Write the " + "very " * 30 + "long guide has finished.",
+            True,
+        ),
+    ],
+)
+def test_a_reply_tells_the_person_only_when_it_names_the_work_and_says_its_state(entry, reply, said):
+    assert linked_work.reply_says(entry, reply) is said
+
+
 def test_stored_runs_decide_busy_and_the_count():
     now = time.time()
 
@@ -1529,7 +1607,15 @@ def test_work_a_going_finished_work_report_will_show_gets_no_second_one(held, mo
     assert block.count("Changed since your last turn.") == 2
 
 
-@pytest.mark.parametrize("reply, reports", [("Investigator has finished as well. 391.", 1), ("391.", 2)])
+@pytest.mark.parametrize(
+    "reply, reports",
+    [
+        ("Investigator has finished as well. 391.", 1),
+        ("391.", 2),
+        # Naming the work is not telling the person it ended.
+        ("I started Investigator earlier. 391.", 2),
+    ],
+)
 def test_a_turn_of_the_person_while_a_notice_waits_decides_by_what_it_said(held, monkeypatch, reply, reports):
     """The person speaks while a notice waits. A reply that names the work told them and no report
     follows. A reply that answers only the question leaves the end unsaid, and the report follows the turn."""

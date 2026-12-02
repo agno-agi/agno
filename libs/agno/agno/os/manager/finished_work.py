@@ -30,7 +30,7 @@ from weakref import ReferenceType, WeakValueDictionary, ref
 from agno.db.base import AsyncBaseDb, SessionType
 from agno.db.schemas.scheduler import FINISHED_WORK_REPORT_METADATA_KEY
 from agno.guardrails.base import BaseGuardrail
-from agno.os.manager.linked_work import LINKED_WORK_KEY, RUN_STATUS_MEANING
+from agno.os.manager.linked_work import LINKED_WORK_KEY, RUN_STATUS_MEANING, reply_says
 from agno.run.authorization import FINISHED_WORK_REPORT_REFUSAL, in_finished_work_report
 from agno.utils.log import log_debug, log_warning
 
@@ -498,8 +498,8 @@ class FinishedWorkReports:
 
         Being shown an end is not telling the person. A turn that acted on the work with a tool holds a
         receipt and no such mark. For a turn that was only shown the end in its linked-work block, the
-        stored reply decides: one that names the work told the person, one that does not left it unsaid.
-        A turn too old to be among the runs read is taken to have told them.
+        stored reply decides: one that names the work and says it ended told the person, any other
+        left it unsaid. A turn too old to be among the runs read is taken to have told them.
         """
         shown_in = entry.get("changed_in")
         if not isinstance(shown_in, str) or entry.get("receipt_in"):
@@ -509,10 +509,7 @@ class FinishedWorkReports:
                 continue
             if row.get("parent_run_id") is not None or _is_report(row):
                 return False
-            reply = (row.get("run_data") or {}).get("content")
-            reply = reply.lower() if isinstance(reply, str) else ""
-            names = [entry.get("id"), entry.get("title"), entry.get("name")]
-            return not any(isinstance(name, str) and len(name) > 3 and name.lower() in reply for name in names)
+            return not reply_says(entry, (row.get("run_data") or {}).get("content"))
         return False
 
     @classmethod
