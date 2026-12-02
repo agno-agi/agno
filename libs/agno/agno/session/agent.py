@@ -281,9 +281,9 @@ class AgentSession:
             session_runs = self.runs
             for run_response in session_runs[::-1]:
                 if run_response and run_response.messages:
-                    for message in run_response.messages or []:
+                    for message in reversed(run_response.messages):
                         if message.tool_calls:
-                            for tool_call in message.tool_calls:
+                            for tool_call in reversed(message.tool_calls):
                                 tool_calls.append(tool_call)
                                 if num_calls and len(tool_calls) >= num_calls:
                                     return tool_calls
