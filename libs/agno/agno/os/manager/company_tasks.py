@@ -283,7 +283,8 @@ class CompanyTaskTools(Toolkit):
             title: The Task's title.
             brief: The Task brief. A brief the person dictated is saved in their words. Otherwise write
                 it for the executor: the outcome, the deliverable, how it is checked and any restrictions
-                the person gave.
+                the person gave on the work. Whether and when the Task starts is never written here: start
+                says that, and the executor reads the brief only once the Task has been started.
             start: True when the person asked for the work to be done, which queues its run now. False
                 when they asked to add a Task: it stays Ready until someone starts it.
             project_id: The active Project this Task is part of: check list_company_projects for the one
