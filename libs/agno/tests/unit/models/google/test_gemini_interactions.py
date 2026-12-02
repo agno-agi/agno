@@ -293,6 +293,16 @@ class TestGetRequestKwargs:
         kwargs = model._get_request_kwargs(messages)
         assert kwargs["system_instruction"] == "You are a poet"
 
+    def test_system_message_with_a_null_text_part_is_left_out_of_system_instruction(self):
+        model = self._make_model()
+        messages = [
+            Message(role="system", content="You are a poet"),
+            Message(role="developer", content=[{"type": "text", "text": None}]),
+            Message(role="user", content="Write a haiku"),
+        ]
+        kwargs = model._get_request_kwargs(messages)
+        assert kwargs["system_instruction"] == "You are a poet"
+
     def test_system_instruction_is_sent_in_full_on_a_chained_request(self):
         model = self._make_model()
         messages = [
@@ -560,6 +570,16 @@ class TestDeepResearchAgentPath:
         model = self._make_model(agent="deep-research-preview-04-2026")
         messages = [
             Message(role="developer", content="Be concise."),
+            Message(role="user", content="What is a TPU?"),
+        ]
+        kwargs = model._get_request_kwargs(messages)
+        assert "system_instruction" not in kwargs
+        assert kwargs["input"] == [{"type": "user_input", "content": [{"type": "text", "text": "What is a TPU?"}]}]
+
+    def test_agent_path_drops_a_system_message_with_a_null_text_part(self):
+        model = self._make_model(agent="deep-research-preview-04-2026")
+        messages = [
+            Message(role="system", content=[{"type": "text", "text": None}]),
             Message(role="user", content="What is a TPU?"),
         ]
         kwargs = model._get_request_kwargs(messages)
