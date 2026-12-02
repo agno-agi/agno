@@ -1357,8 +1357,6 @@ async def test_a_routine_names_the_tools_as_they_are_now(database):
     await MigrationManager(db).up()
 
     message = (await _call(db.get_schedule, ROUTINE))["payload"]["message"]
-    # The line before the instructions names the Goal the Routine operates on.
-    assert message.startswith(f'Operate only on Goal "{GOAL}".\n\n')
     assert message.endswith(
         "Call refresh_company_goal for that Product. Inspect Sources with read_goal_source, then "
         "use intake_goal_source for Task proposals and update_goal_status for the report."
@@ -1367,6 +1365,31 @@ async def test_a_routine_names_the_tools_as_they_are_now(database):
     assert not set(re.findall(r"\w+", message)) & set(CompanyTools.renamed_tools)
     # A schedule that is not a Routine keeps its own message.
     assert INSTRUCTIONS_3_2_0 in (await _call(db.get_schedule, "a-persons-schedule"))["payload"]["message"]
+
+
+async def test_a_routine_names_the_goal_in_the_line_its_message_starts_with(database):
+    _write_3_2_0(database)
+    _name_the_3_2_0_tools(database)
+    db = database.db()
+
+    await MigrationManager(db).up()
+
+    message = (await _call(db.get_schedule, ROUTINE))["payload"]["message"]
+    assert message.startswith(f'Operate only on Goal "{GOAL}".\n\n')
+    # A schedule that is not a Routine keeps its own message.
+    kept = (await _call(db.get_schedule, "a-persons-schedule"))["payload"]["message"]
+    assert kept == f'Operate only on Product "{GOAL}".\n\n{INSTRUCTIONS_3_2_0}'
+
+
+def test_a_routine_in_mongodb_names_the_goal_in_the_line_its_message_starts_with():
+    routine = _stored_routine(0)
+    message = f'Operate only on Product "{GOAL}".\n\nReview the guide.'
+    db = MongoDb([{**routine, "payload": {**routine["payload"], "message": message}}], [])
+
+    assert v3_3_0.up(db, "schedules", "agno_schedules") is True
+
+    assert db.schedules["routine-0"]["payload"]["message"] == f'Operate only on Goal "{GOAL}".\n\nReview the guide.'
+    assert v3_3_0.up(db, "schedules", "agno_schedules") is False
 
 
 def _run_on_the_former_executor(database: _Database, routine: str) -> None:

@@ -125,6 +125,10 @@ class System:
         context = RunContext(run_id="chat-run", session_id="chat-session", user_id="alice")
         return asyncio.run(CompanyTaskTools(self.os).astart_company_task(task_id, _agno_run_context=context))
 
+    def cancel_from_chat(self, task_id):
+        context = RunContext(run_id="chat-run", session_id="chat-session", user_id="alice")
+        return asyncio.run(CompanyTaskTools(self.os).acancel_company_task(task_id, _agno_run_context=context))
+
     def status_from_chat(self, task_id):
         context = RunContext(run_id="chat-run", session_id="chat-session", user_id="alice")
         tools = CompanyTaskTools(self.os)
@@ -375,20 +379,72 @@ def test_a_task_whose_run_was_cancelled_waits_in_review(system):
     assert system.start_from_chat(task["id"]).startswith("Queued 'Draft'")
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_a_task_run_that_has_ended_is_not_cancelled(system, fails):
-    task, run_id = failed(system) if fails else system.started()
-    if not fails:
+@pytest.mark.parametrize("kept", [True, False])
+@pytest.mark.parametrize("ended", ["completed", "failed", "cancelled"])
+def test_a_task_run_that_has_ended_is_not_cancelled(system, ended, kept):
+    task, run_id = failed(system) if ended == "failed" else system.started()
+    if ended == "completed":
         assert system.execute()["status"] == "completed"
+    elif ended == "cancelled":
+        assert system.client.post(f"/company/runs/{run_id}/cancel").status_code == 200
+    assert system.ticket(run_id)["status"] == ended
     before = system.task(task["id"])
-    for kept in (True, False):
-        if not kept:
-            # Once its queue ticket is gone, its stored run says it has ended.
-            del system.queue.store._jobs[run_id]
-        cancelled = system.client.post(f"/company/runs/{run_id}/cancel")
-        assert cancelled.status_code == 409, cancelled.text
-        assert cancelled.json()["detail"] == "Company run has already ended"
-        assert system.task(task["id"]) == before
+    if not kept:
+        # Once its queue ticket is gone, its stored run says it has ended.
+        del system.queue.store._jobs[run_id]
+    cancelled = system.client.post(f"/company/runs/{run_id}/cancel")
+    assert cancelled.status_code == 409, cancelled.text
+    assert cancelled.json()["detail"] == "Company run has already ended"
+    assert system.task(task["id"]) == before
+
+
+def test_a_task_run_whose_response_was_regenerated_is_not_cancelled(system):
+    task, run_id = system.started()
+    assert system.execute()["status"] == "completed"
+    del system.queue.store._jobs[run_id]
+    # Its response was regenerated, so the stored run is marked as replaced and has ended.
+    table = system.db._get_table("runs")
+    with system.db.Session() as session, session.begin():
+        session.execute(table.update().where(table.c.run_id == run_id).values(status="REGENERATED"))
+    cancelled = system.client.post(f"/company/runs/{run_id}/cancel")
+    assert cancelled.status_code == 409, cancelled.text
+
+
+def ended_unsaved(system):
+    """A Task whose run completed and whose result was not saved: the server stopped in between.
+    Returns the Task and the run id."""
+    task, run_id = system.started()
+    assert system.execute()["status"] == "completed"
+    table = system.db._get_table("tasks")
+    saved = system.task(task["id"])
+    with system.db.Session() as session, session.begin():
+        session.execute(
+            table.update()
+            .where(table.c.id == task["id"])
+            .values(status="in_progress", result=None, transitions=saved["transitions"][:-1])
+        )
+    return task, run_id
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_cancelling_a_run_that_has_ended_saves_the_result_its_task_is_missing(system, kept):
+    task, run_id = ended_unsaved(system)
+    if not kept:
+        del system.queue.store._jobs[run_id]
+    cancelled = system.client.post(f"/company/runs/{run_id}/cancel")
+    assert cancelled.status_code == 409, cancelled.text
+    assert cancelled.json()["detail"] == "Company run has already ended"
+    saved = system.task(task["id"])
+    assert saved["status"] == "in_review" and saved["result"]["status"] == "COMPLETED"
+
+
+def test_cancelling_in_chat_a_task_whose_run_has_ended_saves_its_result_and_stops_nothing(system):
+    task, run_id = ended_unsaved(system)
+    reply = system.cancel_from_chat(task["id"])
+    assert reply.startswith("Cancelled 'Draft'") and run_id not in reply, reply
+    saved = system.task(task["id"])
+    assert saved["status"] == "cancelled" and saved["result"]["status"] == "COMPLETED"
+    assert [entry["target"] for entry in saved["transitions"][-2:]] == ["in_review", "cancelled"]
 
 
 def test_a_failed_task_stored_in_progress_is_still_listed_and_retried(system):

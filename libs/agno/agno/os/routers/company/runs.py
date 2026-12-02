@@ -25,6 +25,7 @@ from agno.company.execution import (
     _task_submission,
     _task_transport,
     _TaskRunConflict,
+    _TaskRunEnded,
     _TaskRunUnavailable,
 )
 from agno.company.manager import AsyncCompanyManager, CompanyManager
@@ -401,7 +402,8 @@ class _TaskStarter:
         """Cancel a Task's run through its executor's cancel route, for the HTTP API and the Super Agent alike.
 
         The caller must be allowed to run the executor. A run the queue no longer holds has its
-        Task result saved here; a live ticket saves its own when the queue settles it.
+        Task result saved here; a live ticket saves its own when the queue settles it. A run that
+        has already ended is not sent to the cancel route: its Task result is saved, and it is refused.
         """
         job, value = await self.run_task(run_id, caller.app)
         target = {"executor_type": job["component_type"], "executor_id": job["component_id"]}
@@ -415,6 +417,13 @@ class _TaskStarter:
         if run is not None and run["session_id"] not in task_sessions(value):
             raise _TaskRunConflict("Run identifier conflicts with another session")
         owner = _reservation_owner(value, run) if run is not None else job.get("user_id")
+        # A ticket is live while queued, running or paused; a stored run whose ticket is gone, while pending,
+        # running or paused.
+        if job["status"] not in {"pending", "queued", "running", "paused"}:
+            if run is not None:
+                queue = getattr(caller.app.state, "queue_worker", None)
+                await _reconcile_task_run(self.db, original_db, value, run, owner, worker=queue)
+            raise _TaskRunEnded("Company run has already ended")
         response = await _run_route(
             caller,
             path + f"/{quote(run_id, safe='')}/cancel",
@@ -811,15 +820,11 @@ def get_company_runs_router(os: Any) -> APIRouter:
             return await cancel_task_run(run_id, request)
         except _TaskRunUnavailable as exc:
             raise HTTPException(503, str(exc)) from exc
-        except _TaskRunConflict as exc:
+        except (_TaskRunConflict, _TaskRunEnded) as exc:
             raise HTTPException(409, str(exc)) from exc
 
     async def cancel_task_run(run_id: str, request: Request):
         get_scoped_user_id(request)
-        job, _ = await company_run(run_id, request)
-        # A queue ticket ends failed, and a run stored after its ticket is gone ends error.
-        if job["status"] in {"completed", "failed", "cancelled", "error"}:
-            raise HTTPException(409, "Company run has already ended")
         return await starter.cancel(run_id, _StartCaller.from_request(request))
 
     @router.get("/attention")

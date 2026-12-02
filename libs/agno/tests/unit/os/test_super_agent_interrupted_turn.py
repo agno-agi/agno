@@ -33,6 +33,7 @@ pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
 CUT = "from the person that got no reply (from AgentOS, not written by the person)"
 UNLISTED = "may exist and is not listed here"
 NOTHING_RECORDED = "No Task or background run is recorded as added, started, acted on or read by it."
+SAVED = "Tools with a call that returned before it was cut, whose results are not in this conversation: "
 MODES = ["queued", "sync", "async"]
 TURN_SCOPES = SCOPES + [f"teams:{MANAGER_TEAM_ID}:run"]
 
@@ -235,8 +236,21 @@ def test_the_note_names_the_task_the_cut_turn_added_and_does_not_add_it_again(ch
 def test_the_note_names_the_tools_whose_results_the_cut_turn_saved(chat):  # noqa: F811
     cut(chat, "List the Goals, then research", calls=[("list_company_goals", {})])
     note = say(chat, "Did that go through?")
-    assert "Tools whose results it saved before it was cut: list_company_goals." in note
+    assert SAVED + "list_company_goals." in note
     assert NOTHING_RECORDED in note and UNLISTED in note
+
+
+def test_the_note_does_not_name_a_tool_whose_call_failed_or_does_not_exist(chat):  # noqa: F811
+    calls = [("get_company_goal", {}), ("list_all_goals", {}), ("list_company_goals", {})]
+    cut(chat, "List the Goals, then research", calls=calls)
+    (run,) = stored(chat)
+    assert [(tool.tool_name, bool(tool.tool_call_error)) for tool in run.tools] == [
+        ("get_company_goal", True),
+        ("list_company_goals", False),
+    ]
+    note = say(chat, "Did that go through?")
+    assert SAVED + "list_company_goals." in note
+    assert "get_company_goal" not in note and "list_all_goals" not in note
 
 
 def test_work_started_in_the_tool_batch_the_worker_died_in_is_not_on_record(chat, monkeypatch):  # noqa: F811
