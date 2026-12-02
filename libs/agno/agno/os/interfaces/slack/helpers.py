@@ -14,6 +14,8 @@ DEFAULT_SUGGESTED_PROMPTS: List[Dict[str, str]] = [{"title": "Get started", "mes
 # Slack error codes a users.info or bots.info lookup fails with on every attempt: no users:read scope,
 # no such user, no such bot, or a token whose own user or workspace is deactivated
 _PERMANENT_LOOKUP_ERRORS = frozenset({"missing_scope", "user_not_found", "bot_not_found", "account_inactive"})
+# Slack's streaming_state of a message whose stream is still open
+_STREAMING = "in_progress"
 
 
 def slack_error_code(exc: BaseException) -> Optional[str]:
@@ -593,6 +595,57 @@ async def clear_status(async_client: Any, channel: str, thread_ts: str) -> None:
         await async_client.assistant_threads_setStatus(channel_id=channel, thread_ts=thread_ts, status="")
     except Exception:
         pass
+
+
+async def streaming_messages(async_client: Any, channel: str, thread_ts: str, oldest: str) -> List[Dict[str, Any]]:
+    """The thread's messages from ``oldest`` on whose stream is still open, as Slack stores them."""
+    messages: List[Dict[str, Any]] = []
+    cursor: Optional[str] = None
+    while True:
+        kwargs: Dict[str, Any] = {"channel": channel, "ts": thread_ts, "oldest": oldest, "inclusive": True}
+        if cursor:
+            kwargs["cursor"] = cursor
+        response = await async_client.conversations_replies(**kwargs)
+        messages += [m for m in response.get("messages") or [] if m.get("streaming_state") == _STREAMING]
+        cursor = (response.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            return messages
+
+
+def _open_cards(message: Dict[str, Any], suffix: str) -> List[Dict[str, Any]]:
+    # A plan block holds its cards; in the timeline each card is a block of its own
+    cards: List[Dict[str, Any]] = []
+    for block in message.get("blocks") or []:
+        if block.get("type") == "plan":
+            cards += block.get("tasks") or []
+        elif block.get("type") == "task_card":
+            cards.append(block)
+    return [
+        {
+            "type": "task_update",
+            "id": card["task_id"],
+            "title": f"{card.get('title', '')}: {suffix}",
+            "status": "complete",
+        }
+        for card in cards
+        if card.get("status") == "in_progress"
+    ]
+
+
+async def stop_streams(async_client: Any, channel: str, messages: List[Dict[str, Any]], suffix: str) -> None:
+    # For streamed messages no run here writes to, such as those of a process that died mid-reply
+    for message in messages:
+        # Open cards would show as failed in a stopped message, so they close as complete here
+        chunks = _open_cards(message, suffix)
+        # A refused chunk leaves the message streaming, so a bare stop follows it
+        attempts = [chunks, None] if chunks else [None]
+        for attempt in attempts:
+            try:
+                await async_client.chat_stopStream(channel=channel, ts=message["ts"], chunks=attempt)
+                break
+            except Exception:
+                # Slack ended it already, e.g. at its 10-minute cutoff
+                pass
 
 
 async def set_title(async_client: Any, channel: str, thread_ts: str, text: str) -> None:

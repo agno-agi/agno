@@ -55,7 +55,12 @@ from agno.os.interfaces.slack.security import can_act
 from agno.os.interfaces.slack.state import StreamState
 from agno.os.interfaces.slack.stream import SlackStream, StreamStopped
 from agno.os.interfaces.slack.types import tool_args, tool_name, truncate
-from agno.os.job_queue import acontinue_via_queue, araise_if_ticket_owns_continue, get_active_queue_worker
+from agno.os.job_queue import (
+    WORKER_LOST_REPLY,
+    acontinue_via_queue,
+    araise_if_ticket_owns_continue,
+    get_active_queue_worker,
+)
 from agno.os.services.runs import cancel_component_run
 from agno.os.utils import (
     acomplete_continue_stream,
@@ -70,7 +75,7 @@ from agno.run.background import (
     map_background_stream_to_run_events,
     terminal_run_event_from_run_output,
 )
-from agno.run.base import RunStatus
+from agno.run.base import RunErrorCause, RunStatus
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_error
 from agno.workflow import RemoteWorkflow, Workflow
@@ -106,6 +111,9 @@ _TICKET_SETTLED_SECONDS = 10.0
 
 # Stands for the stored run of a ticket a worker has not settled yet
 _UNSETTLED_RUN = SimpleNamespace(status=RunStatus.running)
+
+# The causes of a run AgentOS failed because the server running it stopped
+_SERVER_STOPPED = frozenset({RunErrorCause.worker_lost.value, RunErrorCause.worker_shutdown.value})
 
 # A stored run in one of these states answered its message, or is answering it elsewhere
 _HANDLED_STATUSES = frozenset({RunStatus.completed.value, RunStatus.cancelled.value, RunStatus.running.value})
@@ -668,7 +676,13 @@ async def post_response(
     status = response.status
     if status == RunStatus.error:
         log_error(f"Error processing message: {response.content}")
-        await _reply(client, ctx, event_context, f"{_ERROR_MESSAGE} Please try again later.", metadata)
+        cause = getattr(response, "error_cause", None)
+        # A run cut by a stopped server says so, as its stored run does; its content may be the draft it was cut in
+        if getattr(cause, "value", cause) in _SERVER_STOPPED:
+            message = WORKER_LOST_REPLY
+        else:
+            message = f"{_ERROR_MESSAGE} Please try again later."
+        await _reply(client, ctx, event_context, message, metadata)
         ctx.runs.record_reply(metadata)
         return False
     if status == RunStatus.cancelled:

@@ -15,6 +15,7 @@ from agno.os.interfaces.slack.helpers import (
     run_error_reply,
     send_slack_message_async,
     should_respond,
+    stop_streams,
     strip_bot_mention,
     task_id,
     upload_response_media_async,
@@ -201,6 +202,19 @@ class TestSendSlackMessageAsync:
             assert call.kwargs["mrkdwn"] is False
             assert call.kwargs["parse"] == "none"
             assert call.kwargs["link_names"] is False
+
+
+class TestStopStreams:
+    @pytest.mark.asyncio
+    async def test_refused_chunks_fall_back_to_a_bare_stop(self):
+        client = AsyncMock()
+        client.chat_stopStream = AsyncMock(side_effect=[RuntimeError("invalid_chunks"), {"ok": True}])
+        card = {"type": "task_card", "task_id": "tc1", "title": "lookup", "status": "in_progress"}
+        await stop_streams(client, "C123", [{"ts": "100.2", "blocks": [card]}], "continued below")
+        assert [call.kwargs["chunks"] for call in client.chat_stopStream.call_args_list] == [
+            [{"type": "task_update", "id": "tc1", "title": "lookup: continued below", "status": "complete"}],
+            None,
+        ]
 
 
 class TestUploadResponseMediaAsync:
