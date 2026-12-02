@@ -59,7 +59,7 @@ class _StartCaller:
     authorization_enabled: bool
     require_accept: Callable[[str], Awaitable[None]]
     # The conversation that asked for the run, recorded on its Task attempt.
-    requested_from: Optional[Dict[str, str]] = None
+    requested_from: Optional[Dict[str, Any]] = None
 
     @classmethod
     def from_request(cls, request: Request) -> "_StartCaller":
@@ -82,7 +82,7 @@ class _StartCaller:
         app: Any,
         authority: Any,
         user_id: Optional[str],
-        requested_from: Optional[Dict[str, str]] = None,
+        requested_from: Optional[Dict[str, Any]] = None,
     ) -> "_StartCaller":
         """A caller acting through a run's authority instead of an HTTP request, as a Super Agent tool does."""
         from dataclasses import replace
