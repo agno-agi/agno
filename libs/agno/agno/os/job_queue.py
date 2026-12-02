@@ -2634,12 +2634,10 @@ class QueueWorker:
         job_id, attempt = job["id"], job["attempt"]
         job_type = job.get("job_type", "run")
         payload = job.get("payload") or {}
-        # The route that accepted this leg says whether it was the run route. Set for every job, so
-        # a worker that runs one job after another never keeps the last one's answer.
+        # The worker runs outside the request that accepted the job, so the run route marks its payloads
         from agno.run.background import RUN_ROUTE_PAYLOAD_KEY, turn_from_run_route
 
-        accepted = payload.get("continue") if isinstance(payload.get("continue"), dict) else payload
-        turn_from_run_route.set(accepted.get(RUN_ROUTE_PAYLOAD_KEY) is True)
+        turn_from_run_route.set(payload.get(RUN_ROUTE_PAYLOAD_KEY) is True)
         component_for_stamp: Any = await self._aresolve_job_component(
             job
         )  # runtime dispatch on component_type; the executor body predates the typed resolver
