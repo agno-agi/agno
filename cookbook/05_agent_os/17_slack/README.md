@@ -460,6 +460,8 @@ app = agent_os.get_app()
 
 - Starting a Task ends the turn with a receipt in the thread. The Task runs in
   its own session on the durable queue.
+- A message sent after a Stop waits until the stopped turn ends its current
+  step; its sender gets a private notice saying so.
 - When the Task has a result (in review, done, or cancelled, or its run ended in
   an error), the result is posted once into the thread that started it, with its
   recorded evidence count. The posted message carries the Task and attempt in

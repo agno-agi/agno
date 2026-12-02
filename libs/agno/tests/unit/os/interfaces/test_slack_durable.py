@@ -485,6 +485,51 @@ class TestStop:
                 turn.cancel()
             await asyncio.gather(first_turn, waiting_turn, return_exceptions=True)
 
+    @pytest.mark.asyncio
+    async def test_stop_on_its_message_says_stopped_and_a_turn_sent_after_is_told_it_waits(self, durable):
+        release = asyncio.Event()
+
+        async def lookup() -> str:
+            """Look something up."""
+            await release.wait()
+            return "found"
+
+        call = {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+        harness = durable(tools=[lookup], tool_call=call)
+        await harness.worker.start()
+        first = harness.event_context(ts="100.1")
+        first_turn = asyncio.create_task(run_event(first, harness.client, harness.ctx))
+        waiting_client = make_client()
+        harness.ctx.web = lambda: waiting_client
+
+        async def until(condition: Any) -> None:
+            while not condition():
+                await asyncio.sleep(0.01)
+
+        try:
+            await asyncio.wait_for(until(lambda: first.streaming_message_ts), 5)
+            await stop_runs(harness.ctx, harness.client, "U123", "C123", "100.1", list(first.streaming_message_ts))
+            assert STOPPED_TEXT in stream_text(harness.client)
+            # The tool runs on until its step ends, and the turn holds the session until then
+            assert (await harness.ticket(first.run_id))["status"] == "running"
+
+            waiting = harness.event_context(ts="100.2", thread_ts="100.1")
+            waiting_turn = asyncio.create_task(run_event(waiting, waiting_client, harness.ctx))
+            await harness.wait_for_ticket(waiting.run_id, "queued")
+            await asyncio.wait_for(until(lambda: waiting_client.chat_postEphemeral.call_args_list), 5)
+            notice = waiting_client.chat_postEphemeral.call_args.kwargs
+            assert (notice["user"], notice["thread_ts"]) == ("U123", "100.1")
+            assert "stopped reply ends at its next step" in notice["text"]
+
+            release.set()
+            await asyncio.wait_for(waiting_turn, 10)
+            assert (await harness.ticket(first.run_id))["status"] == "cancelled"
+            assert "final answer" in stream_text(waiting_client)
+        finally:
+            release.set()
+            first_turn.cancel()
+            await asyncio.gather(first_turn, return_exceptions=True)
+
 
 class TestFallback:
     @pytest.mark.asyncio

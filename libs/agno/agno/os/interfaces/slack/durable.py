@@ -12,7 +12,7 @@ from agno.os.job_queue import (
     payload_is_queueable,
     resolve_queue_scope,
 )
-from agno.run.cancel import get_cancellation_manager
+from agno.run.cancel import ais_cancelled, get_cancellation_manager
 from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
 from agno.utils.log import log_warning
 
@@ -153,6 +153,20 @@ async def cancel_reaches(run_id: str) -> bool:
     ticket = await worker.store.get_job(run_id)
     # A waiting ticket is cancelled in the queue's store, which every replica shares
     return ticket is None or ticket.get("status") != "running" or ticket.get("locked_by") == worker.worker_id
+
+
+async def waits_behind_stop(run_id: str) -> bool:
+    """Whether a turn's ticket waits behind a run told to stop, which holds the session until its next step."""
+    worker = get_active_queue_worker()
+    lookup = getattr(worker.store, "session_blocker", None) if worker is not None else None
+    if lookup is None:
+        return False
+    try:
+        blocker = await lookup(run_id)
+    except Exception:
+        # Unread, the turn still waits its turn; only the notice is left out
+        return False
+    return blocker is not None and await ais_cancelled(blocker)
 
 
 def reply_mark(run_id: str, attempt: int) -> Dict[str, Any]:
