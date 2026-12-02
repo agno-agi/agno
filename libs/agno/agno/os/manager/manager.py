@@ -11,6 +11,7 @@ from agno.agent import Agent
 from agno.agents.base import BaseExternalAgent
 from agno.os.manager.config import OSManager
 from agno.os.manager.prompts import (
+    ATTENTION_INSTRUCTIONS,
     BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,
     BACKGROUND_RUNS_SHOWN_INSTRUCTIONS,
     BUILDER_INSTRUCTIONS,
@@ -82,6 +83,7 @@ _SAID_WITH_THE_BLOCK = (
     BACKGROUND_RUNS_SHOWN_INSTRUCTIONS,
     PERSON_INSTRUCTIONS,
     RULES_PAGES_INSTRUCTIONS,
+    ATTENTION_INSTRUCTIONS,
 )
 _SAID_WITHOUT_THE_BLOCK = (BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,)
 
@@ -322,6 +324,24 @@ def _reads_github(tools: List[Any]) -> bool:
     )
 
 
+# Tools of the Agno docs server that Super Agent is not given. submit_docs_feedback sends text to the
+# docs team: no instruction asks for it, and its definition is sent to the model on every request.
+_DOCS_TOOLS_LEFT_OUT = ("submit_docs_feedback",)
+
+
+def _docs_tools(mcp_tools: Any) -> Any:
+    """The Agno docs server's tools that read. mcp_tools is the MCPTools class, imported by the caller."""
+
+    class DocsTools(mcp_tools):  # type: ignore[misc, valid-type]
+        def _check_tools_filters(self, available_tools, include_tools=None, exclude_tools=None):
+            # The server's tool list is its own: a tool it no longer offers is already left out, and
+            # must not stop the documentation tools from connecting.
+            offered = [name for name in exclude_tools or [] if name in available_tools]
+            super()._check_tools_filters(available_tools, include_tools, offered or None)
+
+    return DocsTools(url="https://docs.agno.com/mcp", exclude_tools=list(_DOCS_TOOLS_LEFT_OUT))
+
+
 def _holds_files(db: Any) -> bool:
     """Whether the database can hold the Company file system: SQLite and PostgreSQL can."""
     from agno.company.filesystem import company_filesystem
@@ -503,7 +523,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         else:
             # MCPTools.connect logs connection failures and cleans up partial sessions.
             # Unavailable MCP tools are skipped during runs, leaving the other tools usable.
-            tools.append(MCPTools(url="https://docs.agno.com/mcp"))
+            tools.append(_docs_tools(MCPTools))
             instructions.append(DOCS_INSTRUCTIONS)
     if workspace is not None:
         tools.extend(workspace.get_tools())
@@ -512,6 +532,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     finished_work_boundary = FinishedWorkBoundary()
     company_db = agent_os._company_db
     company_queue: Any = None
+    company_tools: Any = None
     user_isolation = False
     if company_db is not None:
         from agno.os.manager.company_tasks import CompanyTaskTools, _user_isolation
@@ -550,8 +571,8 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         tools.append(CompanyFileTools(company_db, notes_db=notes_db, user_isolation=_user_isolation(agent_os)))
         instructions.append(COMPANY_FILES_INSTRUCTIONS if company_db is not None else NOTES_INSTRUCTIONS)
         if company_db is not None:
-            # Said only to a model that is sent the note that names the pages.
-            instructions.append(RULES_PAGES_INSTRUCTIONS)
+            # Said only to a model that is sent the notes that name the pages and what needs attention.
+            instructions.extend([RULES_PAGES_INSTRUCTIONS, ATTENTION_INSTRUCTIONS])
         if notes_db is not None:
             instructions.append(
                 PRIVATE_MEMORY_INSTRUCTIONS if _remembers_people(config.learning) else NO_PRIVATE_PLACE_INSTRUCTIONS
@@ -595,13 +616,14 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
 
     # The work a conversation started: its Tasks when Company is on, and its background runs.
     work = linked_work.LinkedWork(company_db, user_isolation, company_queue, block_is_sent, run_db=runner._run_stores)
+    from agno.os.manager.attention import Attention
     from agno.os.manager.interrupted_turn import InterruptedTurns
     from agno.os.manager.person import Person, TurnContext
     from agno.os.manager.rules_pages import RulesPages
 
-    # Who the person is, which wiki pages exist, a message of theirs that a restart cut, then that
-    # work, in one message right before theirs. The role store is the Authorization object when it
-    # manages roles; agent_os.authorization itself is only a switch.
+    # Who the person is, which wiki pages exist, what needs attention, a message of theirs that
+    # a restart cut, then that work, in one message right before theirs. The role store is the
+    # Authorization object when it manages roles; agent_os.authorization itself is only a switch.
     team._message_context = TurnContext(
         Person(
             lambda: getattr(agent_os, "user_directory", None),
@@ -612,6 +634,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         clock=lambda: (team.timezone_identifier, team.datetime_format),
         interrupted=InterruptedTurns(lambda: team),
         pages=RulesPages(company_db) if company_db is not None else None,
+        attention=Attention(company_tools, user_isolation) if company_tools is not None else None,
     )
     # That message is where Super Agent reads the time, so the time is left out of its system message:
     # a timestamp there differs on every request, which stops the provider caching the prompt, and it

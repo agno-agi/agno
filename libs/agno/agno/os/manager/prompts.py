@@ -254,6 +254,13 @@ names when there is no such page. A page it names for the first time later in a 
 read it before the next such step. When the line is missing, look for the rules yourself.
 """
 
+ATTENTION_INSTRUCTIONS = """\
+Needs attention: what needs the person's attention comes right before each message under "Needs
+attention", from AgentOS. Asked what needs the person, their attention or a decision, answer from that
+line, and look things up only for detail it does not give or when the line is missing. Never bring it up
+unasked.
+"""
+
 NOTES_INSTRUCTIONS = """\
 Notes: notes/ is your folder of files that last between conversations. Use list_company_files,
 search_company_files, read_company_file, write_company_file and delete_company_file with paths like
