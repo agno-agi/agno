@@ -977,8 +977,9 @@ class CompanyTools(Toolkit):
             executor_type: Suggested executor kind; null leaves selection to acceptance.
             executor_id: Suggested executor ID; null leaves selection to acceptance.
             brief: Task brief. A brief the person dictated is saved in their words. Otherwise write it for the
-                executor: the outcome, the deliverable, how it is checked and any restrictions the person gave.
-                Null leaves it unspecified.
+                executor: the outcome, the deliverable, how it is checked and any restrictions the person gave
+                on the work. Whether and when the Task is accepted or started is never written here: the
+                executor reads the brief only once the Task has been started. Null leaves it unspecified.
             context: What the run is given beside the brief; null attaches nothing. CONTEXT_KINDS
             project_id: The Project this Task is part of: check list_company_projects for the one it
                 serves. Null only when none fits, which puts the Task in the Default Project, the place
@@ -1348,8 +1349,9 @@ class CompanyTools(Toolkit):
             executor_type: Suggested executor kind; null leaves selection to acceptance.
             executor_id: Suggested executor ID; null leaves selection to acceptance.
             brief: Task brief. A brief the person dictated is saved in their words. Otherwise write it for the
-                executor: the outcome, the deliverable, how it is checked and any restrictions the person gave.
-                Null leaves it unspecified.
+                executor: the outcome, the deliverable, how it is checked and any restrictions the person gave
+                on the work. Whether and when the Task is accepted or started is never written here: the
+                executor reads the brief only once the Task has been started. Null leaves it unspecified.
             context: What the run is given beside the brief; null attaches nothing. CONTEXT_KINDS
             project_id: The Project this Task is part of: check list_company_projects for the one it
                 serves. Null only when none fits, which puts the Task in the Default Project, the place

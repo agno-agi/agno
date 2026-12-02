@@ -6,8 +6,10 @@ import pytest
 from pydantic import BaseModel
 
 from agno.agent import Agent
+from agno.agent._default_tools import create_knowledge_search_tool
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.reader.csv_reader import CSVReader
+from agno.knowledge.types import KnowledgeFilter
 from agno.models.anthropic.claude import Claude
 from agno.models.google.gemini import Gemini
 from agno.models.openai.chat import OpenAIChat
@@ -95,6 +97,39 @@ async def knowledge_base(setup_csv_files):
     return knowledge
 
 
+@pytest.fixture
+async def tagged_knowledge_base(setup_csv_files, tmp_path):
+    """Each CSV under its own region, so a filter has something to exclude."""
+    knowledge = Knowledge(vector_db=LanceDb(table_name="test_vectors", uri=str(tmp_path / "lancedb")))
+    csv_dir = Path(setup_csv_files) / "csvs"
+    reader = CSVReader(chunk=False)
+    await knowledge.ainsert(
+        path=str(csv_dir / "sales.csv"), reader=reader, metadata={"data_type": "sales", "region": "north_america"}
+    )
+    await knowledge.ainsert(
+        path=str(csv_dir / "employees.csv"), reader=reader, metadata={"data_type": "employees", "region": "europe"}
+    )
+    return knowledge
+
+
+@pytest.mark.skipif(not os.environ.get("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set")
+@pytest.mark.parametrize(
+    "region, expected, excluded",
+    [("north_america", "Laptop", "John Smith"), ("europe", "John Smith", "Laptop")],
+)
+async def test_agentic_filters_exclude_nonmatching_documents(tagged_knowledge_base, region, expected, excluded):
+    """The filters a model passes to the search tool reach the vector search."""
+    agent = Agent(knowledge=tagged_knowledge_base, enable_agentic_knowledge_filters=True)
+    tool = create_knowledge_search_tool(agent, enable_agentic_filters=True, async_mode=True)
+
+    result = await tool.entrypoint(
+        query="revenue, products and employees", filters=[KnowledgeFilter(key="region", value=region)]
+    )
+
+    assert expected in result
+    assert excluded not in result
+
+
 @pytest.mark.flaky(reruns=2)
 @pytest.mark.skipif(not os.environ.get("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set")
 async def test_agentic_filtering_openai(knowledge_base):
@@ -108,9 +143,9 @@ async def test_agentic_filtering_openai(knowledge_base):
     for tool in response.tools:
         # Tool name may be search_knowledge_base or search_knowledge_base_with_filters
         if "search_knowledge_base" in tool.tool_name:
-            # Filters may be passed as "filters" key or model may pass them differently
             if "filters" in tool.tool_args:
                 filters = tool.tool_args["filters"]
+                assert filters, "Expected the model to pass filters"
                 # Extract filter values for validation
                 filter_dict = {}
                 for f in filters:
@@ -149,8 +184,8 @@ async def test_agentic_filtering_openai_with_output_schema(knowledge_base):
     for tool in response.tools:
         # Tool name may be search_knowledge_base or search_knowledge_base_with_filters
         if "search_knowledge_base" in tool.tool_name:
-            # Filters may be passed as "filters" key or model may pass them differently
-            if "filters" in tool.tool_args:
+            # Strict tools keep filters nullable, so the model may search without them
+            if tool.tool_args.get("filters"):
                 filters = tool.tool_args["filters"]
                 # Extract filter values for validation
                 filter_dict = {}
@@ -185,9 +220,9 @@ async def test_agentic_filtering_gemini(knowledge_base):
     for tool in response.tools:
         # Tool name may be search_knowledge_base or search_knowledge_base_with_filters
         if "search_knowledge_base" in tool.tool_name:
-            # Filters may be passed as "filters" key or model may pass them differently
             if "filters" in tool.tool_args:
                 filters = tool.tool_args["filters"]
+                assert filters, "Expected the model to pass filters"
                 # Extract filter values for validation
                 filter_dict = {}
                 for f in filters:
@@ -204,7 +239,7 @@ async def test_agentic_filtering_gemini(knowledge_base):
 
 @pytest.mark.skipif(not os.environ.get("ANTHROPIC_API_KEY"), reason="ANTHROPIC_API_KEY not set")
 async def test_agentic_filtering_claude(knowledge_base):
-    agent = Agent(model=Claude("claude-sonnet-4-5"), knowledge=knowledge_base, enable_agentic_knowledge_filters=True)
+    agent = Agent(model=Claude("claude-sonnet-5-5"), knowledge=knowledge_base, enable_agentic_knowledge_filters=True)
     response = await agent.arun(
         "Tell me about revenue performance and top selling products in the region north_america and data_type sales",
         markdown=True,
@@ -214,9 +249,9 @@ async def test_agentic_filtering_claude(knowledge_base):
     for tool in response.tools:
         # Tool name may be search_knowledge_base or search_knowledge_base_with_filters
         if "search_knowledge_base" in tool.tool_name:
-            # Filters may be passed as "filters" key or model may pass them differently
             if "filters" in tool.tool_args:
                 filters = tool.tool_args["filters"]
+                assert filters, "Expected the model to pass filters"
                 # Extract filter values for validation
                 filter_dict = {}
                 for f in filters:
