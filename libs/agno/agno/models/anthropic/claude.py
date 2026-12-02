@@ -2,7 +2,7 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import asdict, dataclass
 from os import getenv
-from typing import Any, Callable, Dict, List, Literal, NoReturn, Optional, Type, Union
+from typing import Any, Callable, Dict, List, Literal, NoReturn, Optional, Tuple, Type, Union
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -71,6 +71,16 @@ except ImportError as e:
     raise ImportError(
         "`anthropic` not installed or missing beta components. Please install with `pip install anthropic`"
     ) from e
+
+
+# The SDK switched from httpx to httpx2 in 1.0.
+try:
+    import httpx2
+except ImportError:  # httpx2 is optional with older SDKs
+    import httpx as httpx2  # type: ignore[no-redef]
+
+_SyncHttpClient = Union[httpx.Client, httpx2.Client]
+_AsyncHttpClient = Union[httpx.AsyncClient, httpx2.AsyncClient]
 
 
 class SystemPromptBlock(BaseModel):
@@ -175,7 +185,8 @@ class Claude(Model):
     auth_token: Optional[str] = None
     default_headers: Optional[Dict[str, Any]] = None
     timeout: Optional[float] = None
-    http_client: Optional[Union[httpx.Client, httpx.AsyncClient]] = None
+    # A single client, or (sync, async) when the same model serves both execution modes.
+    http_client: Optional[Union[_SyncHttpClient, _AsyncHttpClient, Tuple[_SyncHttpClient, _AsyncHttpClient]]] = None
     client_params: Optional[Dict[str, Any]] = None
 
     client: Optional[AnthropicClient] = None

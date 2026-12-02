@@ -108,3 +108,22 @@ model = Claude(
 - `"medium"` - Balanced approach with moderate savings
 - `"high"` - Default, high capability for complex reasoning
 - `"max"` - Absolute maximum capability (Opus 4.6 only)
+
+## Use custom HTTP clients for sync and async calls
+
+Pass a pair in `(sync, async)` order to use the same proxy for both execution modes on one Claude model.
+The Anthropic SDK exports client classes that match its installed HTTP library.
+
+```python
+from anthropic import DefaultAsyncHttpxClient, DefaultHttpxClient
+from agno.agent import Agent
+from agno.models.anthropic import Claude
+
+
+async def run_with_proxy(proxy_url: str):
+    with DefaultHttpxClient(proxy=proxy_url) as sync_client:
+        async with DefaultAsyncHttpxClient(proxy=proxy_url) as async_client:
+            agent = Agent(model=Claude(http_client=(sync_client, async_client)))
+            agent.run("Summarize the sync job.")
+            await agent.arun("Summarize the async job.")
+```

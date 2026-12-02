@@ -1008,10 +1008,22 @@ def resolve_http_client(
 ) -> Optional[Any]:
     """Return the HTTP client to hand the Anthropic SDK, or None to let it build its own.
 
-    A client of the wrong flavour is dropped with a warning instead of being passed on,
-    where it would raise TypeError at client construction and take every request with it.
+    A (sync, async) pair selects the transport for the requested mode and rejects an
+    invalid entry. An incompatible single client is dropped with a warning so the SDK
+    can use its default.
     """
     expected = sdk_http_client_type(is_async)
+
+    if isinstance(http_client, tuple):
+        if len(http_client) != 2:
+            raise ValueError("http_client must contain exactly two clients in (sync, async) order")
+        index = 1 if is_async else 0
+        selected = http_client[index]
+        if not isinstance(selected, expected):
+            raise TypeError(
+                f"http_client[{index}] must be an instance of {expected.__module__}.{expected.__qualname__}"
+            )
+        return selected
 
     if http_client is not None:
         if isinstance(http_client, expected):
