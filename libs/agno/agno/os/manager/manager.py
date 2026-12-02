@@ -342,6 +342,41 @@ def _docs_tools(mcp_tools: Any) -> Any:
     return DocsTools(url="https://docs.agno.com/mcp", exclude_tools=list(_DOCS_TOOLS_LEFT_OUT))
 
 
+def _platform_reports(agentos_tools: Any, db: Any) -> Any:
+    """Super Agent's platform reports. agentos_tools is the AgentOSTools class, imported by the caller.
+
+    Each report reads the whole platform and asks for administrator authority, so a run whose caller does
+    not have it is not offered them. The tools are gathered again when a paused run continues, so this
+    holds there too.
+    """
+
+    class PlatformReports(agentos_tools):  # type: ignore[misc, valid-type]
+        def get_functions(self):
+            return super().get_functions() if _caller_administers() else {}
+
+        def get_async_functions(self):
+            return super().get_async_functions() if _caller_administers() else {}
+
+    return PlatformReports(db=db, include_tools=["get_run_activity", "list_schedules"], add_instructions=False)
+
+
+def _caller_administers() -> bool:
+    """Whether the caller of this run holds administrator authority. With no caller authority nothing is checked."""
+    authority = _caller_authorization()
+    if authority is None:
+        return True
+    try:
+        authority.require("agent_os", "admin")
+    except PermissionError:
+        return False
+    except Exception as exc:
+        from agno.utils.log import log_warning
+
+        log_warning(f"Platform reports unavailable for this run: {exc}")
+        return False
+    return True
+
+
 def _holds_files(db: Any) -> bool:
     """Whether the database can hold the Company file system: SQLite and PostgreSQL can."""
     from agno.company.filesystem import company_filesystem
@@ -499,7 +534,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     tools: List[Any] = [
         *config.tools,
         runner,
-        AgentOSTools(db=db, include_tools=["get_run_activity", "list_schedules"], add_instructions=False),
+        _platform_reports(AgentOSTools, db),
         ScheduleControlTools(agent_os),
         _diagnostics_tool(agent_os, config.required_env),
     ]

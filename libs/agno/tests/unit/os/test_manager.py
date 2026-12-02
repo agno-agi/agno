@@ -1368,10 +1368,11 @@ async def test_slack_super_agent_without_users_answers(db, authorization):
     [
         # A Slack user not in users= runs with no roles under authorization
         (True, "run_agent", {"agent_id": "restricted", "message": "x"}, "Permission required: agents:restricted:run"),
-        (True, "get_run_activity", {}, "Permission required: agent_os:admin"),
+        # It reads the whole platform, so a caller without agent_os:admin is not offered it
+        (True, "get_run_activity", {}, "Error: The requested tool does not exist or is not available."),
         # The default role decides instead
         ("default_role", "run_agent", {"agent_id": "restricted", "message": "x"}, None),
-        ("default_role", "get_run_activity", {}, "Permission required: agent_os:admin"),
+        ("default_role", "get_run_activity", {}, "Error: The requested tool does not exist or is not available."),
         # With authorization off nothing is checked
         (False, "run_agent", {"agent_id": "restricted", "message": "x"}, None),
         (False, "get_run_activity", {}, None),
