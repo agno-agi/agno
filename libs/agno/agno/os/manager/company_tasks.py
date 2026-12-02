@@ -1123,7 +1123,7 @@ class CompanyTaskTools(Toolkit):
         """
         from fastapi import HTTPException
 
-        from agno.company.execution import _TaskRunConflict, _TaskRunUnavailable
+        from agno.company.execution import _TaskRunConflict, _TaskRunEnded, _TaskRunUnavailable
 
         run_id = value.get("job_id")
         if value["status"] != "in_progress" or not run_id:
@@ -1137,6 +1137,9 @@ class CompanyTaskTools(Toolkit):
                 # Nothing is queued or stored for this run, so nothing is going.
                 return None, None
             return None, str(exc.detail)
+        except _TaskRunEnded:
+            # The run has already ended, so nothing is going.
+            return None, None
         except (_TaskRunConflict, _TaskRunUnavailable, PermissionError) as exc:
             return None, str(exc)
         if response.status_code >= 300:
