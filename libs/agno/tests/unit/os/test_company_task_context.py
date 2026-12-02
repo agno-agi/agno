@@ -114,6 +114,32 @@ def test_no_executors_input_carries_a_page_unless_one_is_attached(system, execut
     assert "glossary" not in json.dumps(payload) and "standing aim" not in json.dumps(payload)
 
 
+def test_a_started_task_is_not_held_by_a_line_in_its_brief_about_waiting_to_start(system):
+    ids = seed(system)
+    # A brief written when the person said "don't start it yet": the line is about the start, not the work
+    held = {**system.db.get_task(ids["task"]), "brief": "Write the notes. Do not start until asked."}
+
+    payload = json.loads(asyncio.run(_task_input(system.manager, held, accepted_execution=True)))
+
+    told = payload["execution_context"]["instructions"]
+    assert payload["brief"] == "Write the notes. Do not start until asked."
+    assert "This Task has been started: a line in the brief about waiting until someone starts the Task is met." in told
+    # A Task that is read and not executed is given no such line
+    assert "execution_context" not in json.loads(asyncio.run(_task_input(system.manager, held)))
+
+
+def test_super_agent_is_told_the_brief_does_not_say_when_a_task_starts():
+    from agno.os.manager.company_tasks import CompanyTaskTools
+    from agno.tools.company import CompanyTools
+
+    said = " ".join((CompanyTaskTools.aadd_company_task.__doc__ or "").split())
+    assert "any restrictions the person gave on the work" in said
+    assert "Whether and when the Task starts is never written here: start says that" in said
+    for propose in (CompanyTools.propose_company_task, CompanyTools.apropose_company_task):
+        said = " ".join((propose.__doc__ or "").split())
+        assert "Whether and when the Task is accepted or started is never written here" in said
+
+
 def test_mini_agent_is_told_what_the_message_holds_and_to_leave_a_handoff():
     assert "the company wiki" not in TASK_INSTRUCTIONS
     assert "under context, what whoever coordinates" in TASK_INSTRUCTIONS

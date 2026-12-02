@@ -11038,7 +11038,7 @@ class PostgresDb(BaseDb):
         from agno.db.schemas.tasks import MOVABLE_TASK_STATUSES, validate_task_fields
         from agno.db.sql.company import lock_child, require_move
 
-        validate_task_fields(fields)
+        validate_task_fields(fields, goal_id=goal_id)
         table = self._get_table(table_type="tasks")
         if table is None:
             return None
