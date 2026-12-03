@@ -83,8 +83,8 @@ MOVED_TOOLS = {
 CONFIRMED_TOOL = "confirm_company_details"
 # Pauses for the person too. What it asks for and what it saves are asserted after the confirmation.
 OBJECTIVE_TOOL = "update_goal_objective"
-# test_company_file_tree.py checks the confirmed page save, and notes/, which asks for no Company permission.
-FILE_TREE_TOOLS = {"save_company_page", "delete_company_file"}
+# test_company_file_tree.py checks the confirmed page save.
+FILE_TREE_TOOLS = {"save_company_page"}
 # Async only. test_company_task_tools.py checks the two run tools with the Task start route's grants,
 # test_company_decision_tools.py checks the three decision tools, test_company_chat_acceptance.py
 # checks adding work a person asked for, and test_company_task_reassign_cancel.py checks giving a Task

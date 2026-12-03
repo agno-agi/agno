@@ -103,7 +103,7 @@ TASK_COMPANY_TOOLS = [
 ]
 
 # The file tools a Task run holds: read the tree, write under its own Goal and in its own Task folder.
-# Confirmed page saves and notes/ belong to a person's chat.
+# Confirmed page saves belong to a person's chat.
 TASK_FILE_TOOLS = ["list_company_files", "read_company_file", "search_company_files", "write_company_file"]
 
 

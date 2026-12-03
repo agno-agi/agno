@@ -1,3 +1,27 @@
+# Notes leave the Company file tree; a new company starts with its rules page — December 3, 2026
+
+Branch: `feat/super-agent-memory`. The tree is `wiki/`, `goals/` and `tasks/`. A new company
+starts with `wiki/rules.md`, with nothing in it, and its text is sent to Super Agent before
+each message once it holds a rule.
+
+### 16_company_file_tree.py
+
+**Status:** PASS
+
+**Description:** Run once with `.venv/bin/python cookbook/05_agent_os/30_company/16_company_file_tree.py`
+and this branch's `agno` on the path. No model call. The script starts AgentOS, reads the empty
+`wiki/rules.md`, saves a first rule and a second through `save_company_page`, and prints the
+rules as Super Agent's instructions hold them. It no longer writes, reads or deletes a note.
+
+**Result:** Exit 0 and all assertions passed. The new company's rules page was empty at version 1
+and nothing was said of rules for it. After two saves the rules read `Company rules (wiki/rules.md):`
+with each line marked `>`. The top folders were `wiki/`, `goals/` and `tasks/`, on the tools and on
+the File System page. The script calls the tools directly, so it does not show the confirmation
+pause. Run again after the rules moved from the message before the person's into Super Agent's
+instructions: the same output, under the heading "In Super Agent's instructions:".
+
+---
+
 # Company creates no placeholder files — December 3, 2026
 
 Branch: `refactor/company-no-placeholder-files`, on top of `fix/super-agent-rules-one-page`.

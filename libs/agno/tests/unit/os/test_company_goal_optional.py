@@ -457,7 +457,7 @@ def test_a_routine_is_refused_outside_its_goal(open_system, tmp_path):
             with pytest.raises(ValueError, match="Task and Project must belong to the same Goal"):
                 manager.intake(source_id=source["id"], run_id="run", proposal=proposal("a"), project_id=project["id"])
         with pytest.raises(PermissionError, match="restricted to its configured Goal"):
-            manager.write_wiki(goal_id=None, path="priorities.md", content="# Changed\n", expected_version=0)
+            manager.write_wiki(goal_id=None, path="rules.md", content="# Changed\n", expected_version=0)
 
         # Inside its Goal it proposes a Project, and a Task with no Project lands in the Default
         # Project tagged with the Routine's Goal.

@@ -36,7 +36,7 @@ CONTEXT_NOTE = (
 
 _AREA = {"wiki": "wiki", "goal": "goals", "file": "tasks"}
 _SHAPE = {
-    "wiki": "a page under wiki/, such as wiki/priorities.md",
+    "wiki": "a page under wiki/, such as wiki/rules.md",
     "goal": "a page of a Goal, such as goals/<goal-id>/status.md",
     "file": "a file a Task wrote, such as tasks/<task-id>/report.md",
 }
