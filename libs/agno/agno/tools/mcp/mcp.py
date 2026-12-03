@@ -163,12 +163,28 @@ def _is_fastmcp_client(session: Any) -> bool:
     return isinstance(session, Client)
 
 
+def _wrap_elicitation_handler(handler: Callable[..., Any]) -> Callable[..., Any]:
+    """Adapt a sync or async elicitation handler to the async one fastmcp calls."""
+    if inspect.iscoroutinefunction(handler):
+        return handler
+
+    async def _handler(message: str, response_type: Any, params: Any, context: Any) -> Any:
+        # A sync handler may block on user input, so it runs off the event loop.
+        result = await asyncio.to_thread(handler, message, response_type, params, context)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
+
+    return _handler
+
+
 def _build_fastmcp_client(
     transport: str,
     params: dict,
     server_params: Any,
     timeout_seconds: float,
     protocol_mode: str,
+    elicitation_handler: Optional[Callable[..., Any]] = None,
 ) -> Any:
     """Build a ``fastmcp.Client`` for one connection.
 
@@ -236,7 +252,12 @@ def _build_fastmcp_client(
         timeout = timeout.total_seconds()
     client_timeout = min(timeout_seconds, float(timeout)) if timeout is not None else float(timeout_seconds)
 
-    return Client(fastmcp_transport, timeout=client_timeout, mode=protocol_mode)
+    return Client(
+        fastmcp_transport,
+        timeout=client_timeout,
+        mode=protocol_mode,
+        elicitation_handler=elicitation_handler,
+    )
 
 
 class MCPTools(Toolkit):
@@ -269,6 +290,7 @@ class MCPTools(Toolkit):
         headers: Optional[dict[str, Any]] = None,
         header_provider: Optional[Callable[..., dict[str, Any]]] = None,
         protocol_mode: Literal["legacy", "auto"] = "legacy",
+        elicitation_handler: Optional[Callable[..., Any]] = None,
         **kwargs,
     ):
         """
@@ -305,7 +327,13 @@ class MCPTools(Toolkit):
                 keeps the session-based era (<= 2025-11-25), where the connection is
                 long-lived and liveness checks work. "auto" negotiates the newest era both
                 sides support; the 2026-07-28 era is sessionless, so a server that gates on
-                initialize, keeps per-session state, or elicits mid-tool needs "legacy".
+                initialize, keeps per-session state, or pushes elicitation/create during an
+                open call needs "legacy". Elicitation through InputRequiredResult works on "auto".
+            elicitation_handler: Optional sync or async function that answers a server's
+                request for user input, called as ``handler(message, response_type, params,
+                context)``. Return the data to accept, or a ``fastmcp.client.elicitation.ElicitResult``
+                to decline or cancel. On "legacy" the handler runs inside the open tool call,
+                so it must answer within ``timeout_seconds``. Not supported with ``session``.
         """
         # Extract these before super().__init__() to bypass early validation
         # (tools aren't available until build_tools() is called)
@@ -349,6 +377,16 @@ class MCPTools(Toolkit):
         self.refresh_connection = refresh_connection
         self.tool_name_prefix = tool_name_prefix
         self.protocol_mode = protocol_mode
+
+        if elicitation_handler is not None and session is not None:
+            raise ValueError(
+                "elicitation_handler is not supported with a caller-supplied session. "
+                "Set the elicitation callback on that session instead."
+            )
+        self.elicitation_handler = elicitation_handler
+        self._elicitation_callback = (
+            _wrap_elicitation_handler(elicitation_handler) if elicitation_handler is not None else None
+        )
 
         if session is None and server_params is None:
             if transport == "sse" and url is None:
@@ -608,6 +646,7 @@ class MCPTools(Toolkit):
             self.server_params,
             self.timeout_seconds,
             self.protocol_mode,
+            self._elicitation_callback,
         )
         async with client as session:
             yield session
@@ -687,6 +726,7 @@ class MCPTools(Toolkit):
                 self.server_params,
                 self.timeout_seconds,
                 self.protocol_mode,
+                self._elicitation_callback,
             )
             session = await context.__aenter__()
 
@@ -849,6 +889,7 @@ class MCPTools(Toolkit):
             self.server_params,
             self.timeout_seconds,
             self.protocol_mode,
+            self._elicitation_callback,
         )
         self.session = await self._session_context.__aenter__()  # type: ignore[attr-defined]
         self._active_contexts.append(self._session_context)
