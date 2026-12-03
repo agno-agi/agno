@@ -29,7 +29,7 @@ from agno.media import Audio
 from agno.models.base import Model
 from agno.models.fallback import acall_model_stream_with_fallback, call_model_stream_with_fallback
 from agno.models.message import Message
-from agno.models.response import ModelResponse, ModelResponseEvent
+from agno.models.response import ModelResponse, ModelResponseEvent, merge_tool_executions
 from agno.reasoning.step import NextAction, ReasoningStep, ReasoningSteps
 from agno.run import RunContext
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, Followups, RunEvent, RunOutput, RunOutputEvent
@@ -980,21 +980,9 @@ def update_run_response(
     if model_response.provider_data is not None:
         run_response.model_provider_data = model_response.provider_data
 
-    # Update the run_response tools with the model response tool_executions.
-    # Dedupe by tool_call_id: with checkpoint="tool-batch" the per-batch callback
-    # already wrote tools into run_response, so naive extend would duplicate
-    # every execution. Replace existing entries (in place, preserving order)
-    # and append only genuinely new ones.
+    # A mid-run checkpoint may already have written these executions onto the run.
     if model_response.tool_executions is not None:
-        if run_response.tools is None:
-            run_response.tools = list(model_response.tool_executions)
-        else:
-            existing_by_id = {t.tool_call_id: i for i, t in enumerate(run_response.tools) if t.tool_call_id}
-            for tool in model_response.tool_executions:
-                if tool.tool_call_id and tool.tool_call_id in existing_by_id:
-                    run_response.tools[existing_by_id[tool.tool_call_id]] = tool
-                else:
-                    run_response.tools.append(tool)
+        run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
 
         # For Reasoning/Thinking/Knowledge Tools update reasoning_content in RunOutput
         for tool_call in model_response.tool_executions:

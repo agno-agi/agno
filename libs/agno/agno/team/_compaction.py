@@ -31,7 +31,7 @@ from agno.metrics import RunMetrics
 from agno.models.message import Message
 from agno.run.team import TeamRunOutput
 from agno.session import TeamSession
-from agno.session._utils import resolve_run_index
+from agno.session._utils import continue_history_session, resolve_run_index
 from agno.team.mode import TeamMode
 from agno.utils.log import log_warning
 from agno.utils.message import copy_history_message
@@ -114,6 +114,7 @@ def history_for_run(
     Without compaction this is the history a Team has always read: ``num_history_runs`` and
     ``num_history_messages`` of the leader's messages, with no fold and no window.
     """
+    session = continue_history_session(session, run_response)
     return _conversation.history_for_run(
         team, session, run_response, _fetch(team, session), own_message_ids=partial(_own_message_ids, team, session)
     )

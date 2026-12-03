@@ -907,3 +907,25 @@ async def test_a_repeated_claim_racing_a_restore_never_fails_the_computer(comput
     monkeypatch.setattr(server, "_lifecycle", racing)
     assert await transfer.arestore(replacement, reference) == {"turn": 1}
     assert raced and not server._marked(server._FAILED)
+
+
+@pytest.mark.asyncio
+async def test_files_too_big_to_save_are_reported_as_the_files_and_not_as_a_failure(computer, tmp_path):
+    """The limit is met inside the computer. The host must learn it is the files, so the turn keeps its answer."""
+    from agno.sandbox.checkpoint import CheckpointArchive, CheckpointContentError, CheckpointLimits
+
+    handle = await computer.sandbox.acreate("s")
+    computer.workspace.mkdir(parents=True, exist_ok=True)
+    (computer.workspace / "big.bin").write_bytes(os.urandom(400_000))
+    transfer = AgentCoreCheckpointTransfer(
+        computer.sandbox,
+        FileCheckpointStore(tmp_path / "store"),
+        archive=CheckpointArchive(CheckpointLimits(max_bytes=100_000)),
+    )
+    with pytest.raises(CheckpointContentError) as caught:
+        await transfer.acapture(handle, state={})
+    assert "over the limit of" in str(caught.value) and "that can be saved" in str(caught.value)
+    assert "refused" not in str(caught.value) and "Traceback" not in str(caught.value)
+    # Other refusals are not turned into this one.
+    (computer.workspace / "big.bin").unlink()
+    assert await transfer.acapture(handle, state={})

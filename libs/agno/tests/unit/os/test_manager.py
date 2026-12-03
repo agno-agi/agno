@@ -474,6 +474,7 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
         "run_workflow",
         "start_background_run",
         "check_background_run",
+        "stop_background_run",
     }
     assert isinstance(agentos, AgentOSTools) and set(agentos.functions) == {"get_run_activity", "list_schedules"}
     assert set(schedule_control.functions) == {"pause_schedule", "resume_schedule", "delete_schedule"}
@@ -496,6 +497,10 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
             "move_company_task",
             "start_company_task",
             "message_company_task",
+            "reassign_company_task",
+            "confirm_reassign_company_task",
+            "cancel_company_task",
+            "restore_company_task",
             "get_company_task_status",
             "approve_company_project",
             "accept_company_task",
@@ -1363,10 +1368,11 @@ async def test_slack_super_agent_without_users_answers(db, authorization):
     [
         # A Slack user not in users= runs with no roles under authorization
         (True, "run_agent", {"agent_id": "restricted", "message": "x"}, "Permission required: agents:restricted:run"),
-        (True, "get_run_activity", {}, "Permission required: agent_os:admin"),
+        # It reads the whole platform, so a caller without agent_os:admin is not offered it
+        (True, "get_run_activity", {}, "Error: The requested tool does not exist or is not available."),
         # The default role decides instead
         ("default_role", "run_agent", {"agent_id": "restricted", "message": "x"}, None),
-        ("default_role", "get_run_activity", {}, "Permission required: agent_os:admin"),
+        ("default_role", "get_run_activity", {}, "Error: The requested tool does not exist or is not available."),
         # With authorization off nothing is checked
         (False, "run_agent", {"agent_id": "restricted", "message": "x"}, None),
         (False, "get_run_activity", {}, None),
@@ -1578,6 +1584,32 @@ def test_manager_model_is_buildable_without_leaking_privileged_tools(db, declare
     output = asyncio.run(restored.arun("Hello")) if use_async else restored.run("Hello")
     assert output.content == "local answer"
     assert not restored.tools
+
+
+def test_docs_mcp_leaves_out_the_feedback_tool_and_connects_when_the_server_drops_it(db):
+    from agno.tools.mcp import MCPTools
+
+    os = AgentOS(db=db, manager=OSManager(model=OfflineModel()), telemetry=False)
+    docs = next(tool for tool in os.manager.tools if isinstance(tool, MCPTools))
+    # It sends text to the docs team, no instruction asks for it, and every tool definition is sent to
+    # the model on each request.
+    assert docs.exclude_tools == ["submit_docs_feedback"] and docs.include_tools is None
+    docs._check_tools_filters(
+        available_tools=["search_docs", "query_docs_filesystem", "submit_docs_feedback"],
+        include_tools=docs.include_tools,
+        exclude_tools=docs.exclude_tools,
+    )
+    # A server that no longer offers the tool still connects: the tool is already left out.
+    docs._check_tools_filters(
+        available_tools=["search_docs", "query_docs_filesystem"],
+        include_tools=docs.include_tools,
+        exclude_tools=docs.exclude_tools,
+    )
+    # A plain MCPTools refuses a name the server does not offer.
+    with pytest.raises(ValueError, match="Excluded tool"):
+        MCPTools(url="https://docs.agno.com/mcp", exclude_tools=["submit_docs_feedback"])._check_tools_filters(
+            available_tools=["search_docs"], exclude_tools=["submit_docs_feedback"]
+        )
 
 
 @pytest.mark.parametrize("enabled", [None, False, True])
@@ -2471,12 +2503,17 @@ def test_super_agent_is_told_to_read_the_company_rules_before_it_records_or_appr
     # The usual page is named, and a company that keeps its rules elsewhere is still read.
     assert "wiki/how-we-work.md, or list wiki/ when there is no such page" in rule
     # A rule is not stretched, and one about who does the work does not overrule the executor the person named.
-    assert "A rule covers only what it says: never stretch it to other work or another case." in rule
+    assert "A rule covers the case it was plainly written for." in rule
+    assert "When it is unclear whether it covers this case, it does not: do what was asked, add no step or" in rule
+    assert "asked whether a rule stops it, say none does" in rule
     assert "a rule about who does, approves or reviews work never holds or refuses a step" in rule
     assert "applies when the person names none: the executor the person names does the work" in rule
     assert "say so once and ask, then do what the person says, and never reroute or split the work yourself" in rule
     # A rule that names an approver or reviewer is said, and does not hold the step.
-    assert "do what the person here asked and say once that the rule asks for that person's approval or review" in rule
+    # It is said when the step it names is at hand, which for work that sends is before the send.
+    assert "speaks at the step it names, such as sending, publishing, completing or approving" in rule
+    assert "when the person asks for that step, or the work asked for takes it, do what the person here asked" in rule
+    assert "Never add it to a Task's brief, or say it for work that does not take that step yet." in rule
     assert "hold that step" not in rule and "only from the person the rule names" not in rule
     # Work that leaves no record does not pay for the read.
     assert "An answer, draft or summary that leaves no record needs no read." in rule
@@ -2488,6 +2525,9 @@ def test_super_agent_asks_before_work_that_pushes_whatever_starts_it():
     said = " ".join(MANAGER_INSTRUCTIONS.split())
     assert "or work that sends, publishes, pushes or spends, say what it involves and ask first" in said
     assert "That holds for a run and a background run as for a Task." in said
+    # One ask: where a tool pauses for the person's confirmation, nothing is asked in words as well.
+    assert "A tool that pauses for the person's confirmation is that ask" in said
+    assert "with no question in words" in said
     # The wiki exists only with Company, so the rules are not mentioned without it.
     assert "wiki" not in MANAGER_INSTRUCTIONS
 
@@ -2513,6 +2553,37 @@ def test_super_agent_is_told_earlier_turns_are_stored_and_can_search_them(db):
     assert EARLIER_TURNS_INSTRUCTIONS.startswith("Earlier turns: {window} in front of you.")
     # A finished-work report only reads, and this tool only reads.
     assert "search_chat_history" in read_only
+
+
+@pytest.mark.parametrize("reports", [True, False])
+def test_super_agent_says_work_will_be_reported_only_where_reports_are_on(db, reports):
+    from agno.os.manager.prompts import (
+        COMPANY_INSTRUCTIONS,
+        FINISHED_WORK_ON_ASKING_INSTRUCTIONS,
+        FINISHED_WORK_REPORTS_INSTRUCTIONS,
+        MANAGER_INSTRUCTIONS,
+    )
+
+    os = AgentOS(db=db, manager=OSManager(model=OfflineModel(), report_finished_work=reports), telemetry=False)
+    assert (FINISHED_WORK_REPORTS_INSTRUCTIONS in os.manager.instructions.base) is reports
+    assert FINISHED_WORK_ON_ASKING_INSTRUCTIONS in os.manager.instructions.base
+    told = " ".join(FINISHED_WORK_REPORTS_INSTRUCTIONS.split())
+    assert "When the person asks to be told, say only that it will be reported here." in told
+    assert "say only that its result will be here when they next ask" in " ".join(
+        FINISHED_WORK_ON_ASKING_INSTRUCTIONS.split()
+    )
+    said = " ".join(MANAGER_INSTRUCTIONS.split())
+    assert "You cannot act later" not in said and "Never say you cannot do something you do." in said
+    assert "or to message or remind a person later, say plainly that you cannot" in said
+    # A Routine exists only with Company, so it is offered only there.
+    assert "offer a Routine" not in said
+    company = " ".join(COMPANY_INSTRUCTIONS.split())
+    # The offer answers a request to remind or notify. Asked to set up a recurring job, it creates one.
+    assert "A recurring Goal job is a Routine, which you create. Asked instead to remind or notify people" in company
+    assert (
+        "offer a Routine, and say in the same sentence that it does the work on a schedule and messages nobody"
+        in company
+    )
 
 
 def test_super_agent_builds_a_named_component_without_asking_again():

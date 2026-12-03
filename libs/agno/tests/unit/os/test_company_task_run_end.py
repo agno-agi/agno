@@ -125,6 +125,10 @@ class System:
         context = RunContext(run_id="chat-run", session_id="chat-session", user_id="alice")
         return asyncio.run(CompanyTaskTools(self.os).astart_company_task(task_id, _agno_run_context=context))
 
+    def cancel_from_chat(self, task_id):
+        context = RunContext(run_id="chat-run", session_id="chat-session", user_id="alice")
+        return asyncio.run(CompanyTaskTools(self.os).acancel_company_task(task_id, _agno_run_context=context))
+
     def status_from_chat(self, task_id):
         context = RunContext(run_id="chat-run", session_id="chat-session", user_id="alice")
         tools = CompanyTaskTools(self.os)
@@ -199,6 +203,44 @@ def test_a_task_run_lost_twice_is_failed_and_the_task_waits_in_review(system):
     # It was executed twice, so the result does not say that it was never run again.
     assert "will not be executed again automatically" in saved["result"]["content"]
     assert "requeue" not in saved["result"]["content"] and "QueueConfig" not in saved["result"]["content"]
+
+
+def test_a_lost_task_run_is_stamped_with_the_cause_and_keeps_the_text_its_task_result_is_built_from(system):
+    from agno.run.base import RunErrorCause, RunStatus
+
+    task, run_id = system.started()
+    system.claim()
+    system.lose_worker(run_id)
+    system.claim()
+    system.lose_worker(run_id)
+    run = system.db.get_run(run_id)
+    assert (run.status, run.error_cause) == (RunStatus.error, RunErrorCause.worker_lost)
+    # The Task result can be rebuilt from the run's content, so both hold the same operator text.
+    result = system.task(task["id"])["result"]["content"]
+    assert run.content == result == system.ticket(run_id)["error"]
+    assert result.startswith("Worker lost and attempt budget exhausted")
+    assert result.endswith("Start the Task's next attempt to retry.")
+
+
+def test_a_task_run_cut_by_a_graceful_stop_is_stamped_and_keeps_the_text_its_task_result_is_built_from(
+    system, monkeypatch
+):
+    from agno.run.base import RunErrorCause, RunStatus
+    from tests.unit.os.test_queue_worker_lost_cause import stopped
+
+    async def never_answers(*args, **kwargs):
+        system.model.stalled = True
+        await asyncio.sleep(3600)
+
+    task, run_id = system.started()
+    system.model.stalled = False
+    monkeypatch.setattr(system.model, "ainvoke", never_answers)
+    system.queue.store._jobs[run_id]["max_attempts"] = 1
+    assert stopped(system, system.model) == run_id
+    run = system.db.get_run(run_id)
+    assert (run.status, run.error_cause) == (RunStatus.error, RunErrorCause.worker_shutdown)
+    assert run.content == system.ticket(run_id)["error"] == "interrupted by worker shutdown"
+    assert system.task(task["id"])["result"]["content"] == "interrupted by worker shutdown"
 
 
 def test_a_lost_run_that_is_not_a_task_still_names_the_queue_setting_and_the_requeue(system):
@@ -335,6 +377,74 @@ def test_a_task_whose_run_was_cancelled_waits_in_review(system):
     assert saved["transitions"][-1]["reason"].startswith("Run cancelled")
     assert _task_words(saved).startswith("started, its run was cancelled, waiting for a person")
     assert system.start_from_chat(task["id"]).startswith("Queued 'Draft'")
+
+
+@pytest.mark.parametrize("kept", [True, False])
+@pytest.mark.parametrize("ended", ["completed", "failed", "cancelled"])
+def test_a_task_run_that_has_ended_is_not_cancelled(system, ended, kept):
+    task, run_id = failed(system) if ended == "failed" else system.started()
+    if ended == "completed":
+        assert system.execute()["status"] == "completed"
+    elif ended == "cancelled":
+        assert system.client.post(f"/company/runs/{run_id}/cancel").status_code == 200
+    assert system.ticket(run_id)["status"] == ended
+    before = system.task(task["id"])
+    if not kept:
+        # Once its queue ticket is gone, its stored run says it has ended.
+        del system.queue.store._jobs[run_id]
+    cancelled = system.client.post(f"/company/runs/{run_id}/cancel")
+    assert cancelled.status_code == 409, cancelled.text
+    assert cancelled.json()["detail"] == "Company run has already ended"
+    assert system.task(task["id"]) == before
+
+
+def test_a_task_run_whose_response_was_regenerated_is_not_cancelled(system):
+    task, run_id = system.started()
+    assert system.execute()["status"] == "completed"
+    del system.queue.store._jobs[run_id]
+    # Its response was regenerated, so the stored run is marked as replaced and has ended.
+    table = system.db._get_table("runs")
+    with system.db.Session() as session, session.begin():
+        session.execute(table.update().where(table.c.run_id == run_id).values(status="REGENERATED"))
+    cancelled = system.client.post(f"/company/runs/{run_id}/cancel")
+    assert cancelled.status_code == 409, cancelled.text
+
+
+def ended_unsaved(system):
+    """A Task whose run completed and whose result was not saved: the server stopped in between.
+    Returns the Task and the run id."""
+    task, run_id = system.started()
+    assert system.execute()["status"] == "completed"
+    table = system.db._get_table("tasks")
+    saved = system.task(task["id"])
+    with system.db.Session() as session, session.begin():
+        session.execute(
+            table.update()
+            .where(table.c.id == task["id"])
+            .values(status="in_progress", result=None, transitions=saved["transitions"][:-1])
+        )
+    return task, run_id
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_cancelling_a_run_that_has_ended_saves_the_result_its_task_is_missing(system, kept):
+    task, run_id = ended_unsaved(system)
+    if not kept:
+        del system.queue.store._jobs[run_id]
+    cancelled = system.client.post(f"/company/runs/{run_id}/cancel")
+    assert cancelled.status_code == 409, cancelled.text
+    assert cancelled.json()["detail"] == "Company run has already ended"
+    saved = system.task(task["id"])
+    assert saved["status"] == "in_review" and saved["result"]["status"] == "COMPLETED"
+
+
+def test_cancelling_in_chat_a_task_whose_run_has_ended_saves_its_result_and_stops_nothing(system):
+    task, run_id = ended_unsaved(system)
+    reply = system.cancel_from_chat(task["id"])
+    assert reply.startswith("Cancelled 'Draft'") and run_id not in reply, reply
+    saved = system.task(task["id"])
+    assert saved["status"] == "cancelled" and saved["result"]["status"] == "COMPLETED"
+    assert [entry["target"] for entry in saved["transitions"][-2:]] == ["in_review", "cancelled"]
 
 
 def test_a_failed_task_stored_in_progress_is_still_listed_and_retried(system):

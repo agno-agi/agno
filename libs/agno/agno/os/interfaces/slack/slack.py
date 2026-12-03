@@ -15,6 +15,7 @@ from agno.workflow import RemoteWorkflow, Workflow
 
 if TYPE_CHECKING:
     from agno.os.interfaces.slack.company import TaskDelivery
+    from agno.os.interfaces.slack.delivery import ReplyDelivery
 
 # SlackContext fields that hold the interface's state rather than a Slack(...) setting
 _RUNTIME_FIELDS = {
@@ -134,6 +135,7 @@ class Slack(BaseInterface):
 
         self.ctx: SlackContext = self._build_context()
         self._task_delivery: Optional["TaskDelivery"] = None
+        self._reply_delivery: Optional["ReplyDelivery"] = None
 
     @property
     def company(self) -> Any:
@@ -192,12 +194,19 @@ class Slack(BaseInterface):
         if self.ctx.company is None or not self.ctx.company.deliver or self._task_delivery is not None:
             return
         from agno.os.interfaces.slack.company import TaskDelivery
+        from agno.os.interfaces.slack.delivery import ReplyDelivery
 
         self._task_delivery = TaskDelivery(self.ctx)
         await self._task_delivery.start()
+        # Only a durable queue runs a turn past the process that accepted it
+        queue = getattr(getattr(self.ctx.company, "agent_os", None), "queue", None)
+        if getattr(queue, "durable", False):
+            self._reply_delivery = ReplyDelivery(self.ctx)
+            await self._reply_delivery.start()
 
     async def aclose(self) -> None:
-        if self._task_delivery is not None:
-            await self._task_delivery.stop()
-            self._task_delivery = None
+        for delivery in (self._task_delivery, self._reply_delivery):
+            if delivery is not None:
+                await delivery.stop()
+        self._task_delivery = self._reply_delivery = None
         await aclose_runs(self.ctx)

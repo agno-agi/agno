@@ -67,7 +67,8 @@ first: see the names that changed with no alias, below.
 
 A Routine keeps the instructions saved in it. Where they name a Company tool by
 its 3.2.0 name, for example `read_product_source`, the migration writes the
-current name in its place.
+current name in its place. The line they start with,
+`Operate only on Product "<id>".`, becomes `Operate only on Goal "<id>".`
 
 If a 3.2 process starts after the migration, it creates its old tables again
 (`agno_company_products` and `agno_company_products_details`). The new version
@@ -627,6 +628,8 @@ cancelled run moves the Task to In review, where starting it again runs its next
 revision feedback field is accepted by this request. Each Task retains one session. GET on the same route returns ordinary session runs
 with `limit` and `page`. GET `/company/runs/{id}` reads an individual run and
 POST `/company/runs/{id}/cancel` uses the executor's existing cancellation route.
+The Company route returns 409 when the run has already ended, and saves the run's result on a Task still
+In progress without it; the executor's own cancel route still answers 200 for that run.
 
 Each Task response carries `last_run` (status, attempt, run id and times of its latest
 run) and `allowed_transitions` (each target, whether the move is allowed now, and why
@@ -843,6 +846,13 @@ the reason and starts the next attempt, in the Task's own session, in one call
 with no confirmation. It takes a Task in review and a Task whose last run failed
 or was cancelled, and it refuses a Task that is still running. Completing a Task
 stays with `review_company_task` and its confirmation.
+
+A person can also ask Super Agent to give a Task to another executor
+(`reassign_company_task`), cancel it (`cancel_company_task`) or bring a cancelled
+one back (`restore_company_task`). A run that is going is told to stop and ends at
+its next step. An executor that works in a sandbox, and a Task a Routine's policy
+accepted, pause for confirmation in `confirm_reassign_company_task`.
+`stop_background_run` stops a background run the conversation started.
 
 Review confirmations include `reviewed_run_id` from `get_company_task_status`.
 If another attempt runs while a confirmation is pending, that confirmation is
@@ -1713,7 +1723,7 @@ the deadline null after release on SQL and MongoDB storage.
 ### Sandboxed engineering executors
 
 [09_sandboxed_engineers.py](09_sandboxed_engineers.py) configures one reusable
-ClaudeAgent and one CodexAgent with `repository=Repository(...)`. Select either
+ClaudeAgent and one CodexAgent with `repositories=[Repository(...)]`. Select either
 with `--executor claude` or `--executor codex`. Both use the public
 `octocat/Hello-World` repository, Docker `network="isolated"`, and an explicit
 `checkpoints=FileCheckpointStore(...)`. `--config-only` makes no model calls.
