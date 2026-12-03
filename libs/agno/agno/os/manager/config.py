@@ -39,8 +39,8 @@ class OSManager:
             person's chat. One declared with ``user_scoped=True`` gives each person their own
             notes. Super Agent's tools for it are named with the prefix ``notes_``, and follow
             the FileSystem's ``read_only``, ``allow_delete`` and ``include_tools``.
-        knowledge: Knowledge base the manager can search.
         learning: Learning machine for remembering users across sessions.
+        knowledge: Knowledge base the manager can search.
         root: Directory or WorkspaceContextProvider for the manager to read.
             Default file exclusions apply. Extra exclusions are allowed; custom
             exemptions and allow_paths are not. Omit to disable source access.
@@ -75,8 +75,9 @@ class OSManager:
     name: str = MANAGER_TEAM_NAME
     model: Optional[Any] = None
     tools: List[Any] = field(default_factory=list)
-    knowledge: Optional[Any] = None
+    notes: Optional["FileSystem"] = None
     learning: Optional[Any] = None
+    knowledge: Optional[Any] = None
     root: Optional[Union[str, Path, Any]] = None
     access_docs: bool = True
     offload_tool_results: Optional[Union[bool, "ResultStore"]] = True
@@ -87,7 +88,6 @@ class OSManager:
     tool_call_limit: Optional[int] = 96
     member_tool_call_limit: Optional[int] = 96
     report_finished_work: bool = True
-    notes: Optional["FileSystem"] = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():

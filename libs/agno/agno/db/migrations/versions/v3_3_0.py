@@ -94,9 +94,8 @@ from before would look like an empty store. AgentOS starts, so the migration can
 
 Before 3.3.0 notes were stored in the AgentOS database, and this migration puts them under notes/ of
 the namespace ``company`` there. Super Agent no longer keeps its notes in the Company file system, so
-nothing reads that folder but the read-only notes routes, and AgentOS moves no note between
-databases. ``move_company_notes`` is kept for a deployment that wants the old notes in its Company
-database: it is called by hand.
+nothing reads that folder, and AgentOS moves no note between databases. ``move_company_notes`` is
+kept for a deployment that wants the old notes in its Company database: it is called by hand.
 """
 
 import asyncio

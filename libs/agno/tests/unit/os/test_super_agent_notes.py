@@ -115,17 +115,15 @@ def test_notes_must_be_a_filesystem(db):
         OSManager(model=ScriptedModel(), notes=FileSystem(db, namespace="shared-notes").tools())
 
 
-def test_notes_is_the_last_field_so_a_positional_call_means_what_it_meant(db, tmp_path):
+def test_the_first_settings_are_what_super_agent_works_with_then_what_it_remembers(db, tmp_path):
     from dataclasses import fields
 
     names = [field.name for field in fields(OSManager)]
-    assert names[:6] == ["name", "model", "tools", "knowledge", "learning", "root"]
-    assert names[-1] == "notes"
-    model, knowledge, learning = ScriptedModel(), object(), object()
-    config = OSManager("Ops", model, [], knowledge, learning, tmp_path)
+    assert names[:7] == ["name", "model", "tools", "notes", "learning", "knowledge", "root"]
+    model, notes, learning, knowledge = ScriptedModel(), FileSystem(db, namespace="shared-notes"), object(), object()
+    config = OSManager("Ops", model, [], notes, learning, knowledge, tmp_path)
     assert (config.name, config.model, config.tools) == ("Ops", model, [])
-    assert (config.knowledge, config.learning, config.root) == (knowledge, learning, tmp_path)
-    assert config.notes is None
+    assert (config.notes, config.learning, config.knowledge, config.root) == (notes, learning, knowledge, tmp_path)
 
 
 # ----------------------------------------------------------------- one notebook for everyone

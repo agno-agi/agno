@@ -4,7 +4,7 @@ import asyncio
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, cast
 from weakref import ref
 
 from agno.agent import Agent
@@ -132,12 +132,18 @@ class _ManagerInstructions:
     """Super Agent's instructions for one run: the fixed text, the company details, the company's
     rules and the components the caller can run."""
 
-    def __init__(self, base: List[str], runner: Any, company_db: Any = None):
+    def __init__(self, base: List[str], runner: Any, company_db: Any = None, template: Optional[str] = None):
         from agno.company.details import _company_instructions
         from agno.os.manager.company_rules import CompanyRules
 
         self.base = base
         self.runner = runner
+        # The instructions given as OSManager(instructions=...). They are the one part that is a
+        # template: {user_id} and the run's other variables are filled in. Every other part reaches
+        # the model as written, because the team itself substitutes nothing. The company's rules,
+        # its name and description and the components' descriptions are text people stored, and a
+        # brace or a dollar sign in them is not a variable.
+        self.template = template
         self.company: Any = _company_instructions(company_db, base) if company_db is not None else None
         # The text of wiki/rules.md, read for each run. It is in the instructions, so a run that is
         # continued after a confirmation still holds it.
@@ -146,9 +152,18 @@ class _ManagerInstructions:
         # describe the block are left out too.
         self.linked_work: Any = None
 
-    def _said(self, parts: List[str]) -> List[str]:
+    def _said(self, parts: List[str], run_context: Any = None) -> List[str]:
         from agno.run.background import turn_from_run_route
 
+        if self.template is not None:
+            from agno.team._messages import _format_message_with_state_variables
+
+            parts = [
+                _format_message_with_state_variables(cast(Any, None), part, run_context=run_context)
+                if part is self.template
+                else part
+                for part in parts
+            ]
         shown = self.linked_work is None or self.linked_work()
         left_out = list(_SAID_WITHOUT_THE_BLOCK if shown else _SAID_WITH_THE_BLOCK)
         # A report is promised only on a turn whose client reads the conversation's stored runs.
@@ -223,8 +238,8 @@ class _ManagerInstructions:
             from agno.utils.log import log_warning
 
             log_warning(f"Component catalog unavailable for this run: {exc}")
-            return self._said(base)
-        return self._said([*base, *self._catalog(rows, more)])
+            return self._said(base, run_context)
+        return self._said([*base, *self._catalog(rows, more)], run_context)
 
     async def __acall__(self, run_context: Any = None) -> List[str]:
         base = await self.company.__acall__(run_context) if self.company is not None else list(self.base)
@@ -249,8 +264,8 @@ class _ManagerInstructions:
             from agno.utils.log import log_warning
 
             log_warning(f"Component catalog unavailable for this run: {exc}")
-            return self._said(base)
-        return self._said([*base, *self._catalog(rows, more)])
+            return self._said(base, run_context)
+        return self._said([*base, *self._catalog(rows, more)], run_context)
 
 
 def _resolve_model(agent_os: "AgentOS", config: OSManager) -> Any:
@@ -701,7 +716,10 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         knowledge=config.knowledge,
         tools=tools,
         members=[builder],
-        instructions=_ManagerInstructions(instructions, runner, company_db),
+        instructions=_ManagerInstructions(instructions, runner, company_db, template=config.instructions or None),
+        # Nothing in the system message or the person's message is a template. The one template,
+        # OSManager(instructions=...), is filled in where the instructions are built.
+        resolve_in_context=False,
         # Super Agent can edit the platform, so a Company Routine never runs on it.
         pre_hooks=[_RoutineBoundary(routine=False), finished_work_boundary],
         tool_call_limit=config.tool_call_limit,

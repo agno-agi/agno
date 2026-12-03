@@ -45,16 +45,17 @@ def _rules(text: Optional[str]) -> Optional[str]:
     if not text or not text.strip():
         return None
     # splitlines ends a line at every character Python counts as a line boundary, so none of them
-    # starts an unmarked line.
-    lines = text.splitlines()
+    # starts an unmarked line. A line counts with its ending as the page holds it, so a Windows
+    # line ending is two characters and a page longer than the limit is always cut.
+    lines = text.splitlines(keepends=True)
     shown: List[str] = []
     used = 0
-    for line in lines:
-        size = len(line) + (1 if shown else 0)
-        if used + size > RULES_CHARS:
+    for kept in lines:
+        if used + len(kept) > RULES_CHARS:
             break
+        line = kept.splitlines()[0] if kept.splitlines() else ""
         shown.append(f"{RULES_MARK} {line}" if line else RULES_MARK)
-        used += size
+        used += len(kept)
     block = "\n".join([_RULES_HEADER, *shown])
     return f"{block}\n{_CONTINUE}" if len(shown) < len(lines) else block
 

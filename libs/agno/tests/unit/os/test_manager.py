@@ -2495,9 +2495,9 @@ def test_super_agent_is_told_how_the_company_rules_apply():
     from agno.os.manager.prompts import COMPANY_INSTRUCTIONS, RULES_INSTRUCTIONS
 
     rule = " ".join(next(part for part in COMPANY_INSTRUCTIONS.split("\n- ") if "company's rules" in part).split())
-    # The rules are one page. With nothing written there are none, and no other page is read to look for them.
-    assert "The company's rules are one wiki page, wiki/rules.md, and no other page holds rules." in rule
-    assert "With no rules written the company has none: do what was asked." in rule
+    assert rule.startswith("Follow the company's rules. Mention a rule only when it stops or changes what was asked.")
+    # That the rules are one page, and that a company with none written has none, is said once, with the rules.
+    assert "one wiki page" not in rule and "With no rules written" not in rule
     # The rules are in the instructions, so nothing here tells Super Agent to read the page.
     assert "Once in a conversation" not in rule and "read it" not in rule and "list wiki/" not in rule
     # The page is read only when the rules continue past what was sent or could not be read: before work
