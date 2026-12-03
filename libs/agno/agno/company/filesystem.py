@@ -264,8 +264,8 @@ def reserve_company_namespace(db: Any) -> None:
 def company_folder(db: Any, folder: str, max_folder_bytes: Optional[int] = None) -> FileSystem:
     """One folder of the Company file system, as a file system of its own.
 
-    Paths are inside the folder: ``brief.md`` in the folder ``goals/<goal-id>`` is the stored file
-    ``goals/<goal-id>/brief.md``. No path reaches a file outside the folder. The size limit of the
+    Paths are inside the folder: ``status.md`` in the folder ``goals/<goal-id>`` is the stored file
+    ``goals/<goal-id>/status.md``. No path reaches a file outside the folder. The size limit of the
     whole store holds, and ``max_folder_bytes`` adds a limit for the files of this folder.
     """
     whole = company_filesystem(db)

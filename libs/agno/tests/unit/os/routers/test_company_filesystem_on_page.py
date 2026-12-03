@@ -99,11 +99,7 @@ def test_the_company_filesystem_is_listed_and_read_with_the_company_read_scopes(
     goal = system.client.get(
         "/filesystem/entries", params={**by_id, "directory": f"goals/{ids['goal']}"}, headers=caller
     )
-    assert [entry["path"].rsplit("/", 1)[1] for entry in goal.json()["entries"]] == [
-        "brief.md",
-        "research.md",
-        "status.md",
-    ]
+    assert [entry["path"].rsplit("/", 1)[1] for entry in goal.json()["entries"]] == ["research.md"]
 
     # A file an agent wrote is read here by a caller who may read it on the Company routes.
     for path, content in (
@@ -672,7 +668,7 @@ def test_every_id_the_list_gives_opens_on_every_route(tmp_path):
     manager = CompanyManager(db)
     for goal_id in ("Docs Team", "team/growth", "launch"):
         manager.create(name=goal_id, id=goal_id)
-        manager.write_wiki(goal_id=goal_id, path="status.md", content=f"{goal_id} needle", expected_version=1)
+        manager.write_wiki(goal_id=goal_id, path="status.md", content=f"{goal_id} needle", expected_version=0)
     company_filesystem(db).write("notes/ideas.md", "a note needle")
     try:
         with TestClient(agent_os.get_app()) as client:
@@ -710,10 +706,7 @@ def test_every_id_the_list_gives_opens_on_every_route(tmp_path):
             ]
             for folder, goal_id in (("goals/Docs%20Team", "Docs Team"), ("goals/team%2fgrowth", "team/growth")):
                 pages = client.get("/filesystem/entries", params={"filesystem_id": "company", "directory": folder})
-                assert sorted(entry["path"] for entry in pages.json()["entries"]) == [
-                    f"{folder}/brief.md",
-                    f"{folder}/status.md",
-                ]
+                assert [entry["path"] for entry in pages.json()["entries"]] == [f"{folder}/status.md"]
                 page = client.get(
                     "/filesystem/content", params={"filesystem_id": "company", "path": f"{folder}/status.md"}
                 )

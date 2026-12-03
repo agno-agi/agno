@@ -124,7 +124,7 @@ def test_every_folder_name_a_listing_returns_is_accepted_back(system, use_async)
         assert found["folder"] == folder.rstrip("/")
     # One trailing slash names a folder. A file path, and a doubled slash, are still refused.
     for tool, arguments in (
-        ("read_company_file", {"path": "wiki/brief.md/"}),
+        ("read_company_file", {"path": "wiki/rules.md/"}),
         ("list_company_files", {"folder": "wiki//"}),
     ):
         with pytest.raises(Exception, match="trailing slashes are not allowed"):
@@ -137,13 +137,20 @@ def test_the_tree_lists_its_folders_and_shows_each_goal_by_id_and_name(system):
     assert call(files, "list_company_files")["folders"] == ["wiki/", "goals/", "tasks/", "notes/"]
     goals = call(files, "list_company_files", folder="goals")["folders"]
     assert {"folder": f"goals/{ids['goal']}/", "name": "SDK"} in goals
+    # A new Goal's folder and a new wiki hold no file, and listing or reading one creates none.
+    goal_folder = f"goals/{ids['goal']}"
+    for _ in range(2):
+        assert call(files, "list_company_files", folder=goal_folder)["files"] == []
+        assert call(files, "list_company_files", folder="wiki")["files"] == []
+        for page in ("brief.md", "status.md"):
+            assert call(files, "read_company_file", path=f"{goal_folder}/{page}")["exists"] is False
+        for page in ("rules.md", "brief.md", "status.md"):
+            assert call(files, "read_company_file", path=f"wiki/{page}")["exists"] is False
+    assert company_filesystem(system.db).list() == []
     # No wiki folder is shown inside a Goal.
-    listed = call(files, "list_company_files", folder=f"goals/{ids['goal']}")["files"]
-    assert [row["path"] for row in listed] == [f"goals/{ids['goal']}/{page}" for page in ("brief.md", "status.md")]
-    assert [row["path"] for row in call(files, "list_company_files", folder="wiki")["files"]] == [
-        "wiki/brief.md",
-        "wiki/status.md",
-    ]
+    call(files, "write_company_file", path=f"{goal_folder}/research.md", content="Found", expected_version=0)
+    listed = call(files, "list_company_files", folder=goal_folder)["files"]
+    assert [row["path"] for row in listed] == [f"{goal_folder}/research.md"]
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -172,8 +179,11 @@ def test_super_agent_reads_the_whole_tree_and_holds_no_second_set_of_wiki_tools(
     files = tree(system.os)
     call(files, "write_company_file", path="notes/ideas.md", content="A note")
     call(files, "write_company_file", path=f"tasks/{ids['task']}/given.md", content="Material")
+    manager = CompanyManager(system.db, system.os.registry)
+    manager.write_wiki(goal_id=None, path="rules.md", content="1. Ask Dana first.\n", expected_version=0)
+    manager.write_wiki(goal_id=ids["goal"], path="status.md", content="On track.\n", expected_version=0)
     for path in (
-        "wiki/brief.md",
+        "wiki/rules.md",
         f"goals/{ids['goal']}/status.md",
         f"tasks/{ids['task']}/given.md",
         "notes/ideas.md",
@@ -232,7 +242,9 @@ def test_a_persons_chat_writes_everything_but_agreed_direction(system, use_async
         ("notes/ideas.md", None),
         (f"tasks/{ids['task']}/given.md", None),
         (f"goals/{ids['goal']}/research.md", 0),
-        (f"goals/{ids['goal']}/status.md", 1),
+        (f"goals/{ids['goal']}/status.md", 0),
+        # A Goal's objective is on its record. A page with this name is a page like any other.
+        (f"goals/{ids['goal']}/brief.md", 0),
     ]
     for path, version in written:
         saved = call(
@@ -241,8 +253,8 @@ def test_a_persons_chat_writes_everything_but_agreed_direction(system, use_async
         assert saved["path"] == path
         assert call(files, "read_company_file", person(), use_async, path=path)["content"] == "Written"
     before = pages(system, ids)
-    for path in ("wiki/priorities.md", "wiki/brief.md", f"goals/{ids['goal']}/brief.md"):
-        with pytest.raises(PermissionError, match="only a person changes them"):
+    for path in ("wiki/priorities.md", "wiki/rules.md"):
+        with pytest.raises(PermissionError, match="only a person changes it"):
             call(files, "write_company_file", person(), use_async, path=path, content="Mine now", expected_version=1)
     with pytest.raises(LookupError, match="Task not found"):
         call(files, "write_company_file", person(), use_async, path="tasks/no-such-task/x.md", content="x")
@@ -262,9 +274,8 @@ def test_a_persons_chat_writes_everything_but_agreed_direction(system, use_async
 REFUSED_IN_A_TASK_RUN = [
     "goals/{other}/research.md",
     "goals/{other}/status.md",
-    "goals/{goal}/brief.md",
     "wiki/priorities.md",
-    "wiki/brief.md",
+    "wiki/rules.md",
     "tasks/{stray}/report.md",
     "notes/ideas.md",
 ]
@@ -277,7 +288,7 @@ def test_a_task_run_cannot_write_outside_its_goal_and_its_task(system, path, use
     # Both the tools Mini Agent holds and the full toolkit a named executor could hold refuse.
     for files in (file_tools(system), tree(system.os)):
         before = pages(system, ids)
-        with pytest.raises(PermissionError, match="own Goal|only a person changes them"):
+        with pytest.raises(PermissionError, match="own Goal|only a person changes it"):
             call(
                 files,
                 "write_company_file",
@@ -332,7 +343,7 @@ def test_mini_agent_writes_its_task_files_through_a_real_task_run(system):
     )
     report, findings, wiki, other, save = saved["result"]["content"].split("\n")
     assert json.loads(report)["version"] == 1 and json.loads(findings)["version"] == 1
-    assert "only a person changes them" in wiki and "own Goal" in other
+    assert "only a person changes it" in wiki and "own Goal" in other
     assert "does not exist or is not available" in save
     stored = pages(system, ids)
     assert stored[f"tasks/{ids['task']}/report.md"] == "The report"
@@ -360,7 +371,7 @@ def test_a_task_started_without_wiki_write_fills_its_folder_and_writes_no_goal_p
             ),
             (
                 "write_company_file",
-                {"path": f"goals/{ids['goal']}/status.md", "content": "Done", "expected_version": 1},
+                {"path": f"goals/{ids['goal']}/status.md", "content": "Done", "expected_version": 0},
             ),
         ],
         scopes=starter,
@@ -371,7 +382,7 @@ def test_a_task_started_without_wiki_write_fills_its_folder_and_writes_no_goal_p
         assert "Permission required: wiki:write" in refused, refused
     stored = pages(system, ids)
     assert stored[f"tasks/{ids['task']}/report.md"] == "The report"
-    assert (ids["goal"], "findings.md") not in stored and "Done" not in stored[(ids["goal"], "status.md")]
+    assert (ids["goal"], "findings.md") not in stored and (ids["goal"], "status.md") not in stored
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -409,12 +420,21 @@ def test_a_routine_run_writes_no_file_through_the_file_tools(system, use_async):
     ]
     before = pages(system, ids)
     for path in refused:
-        with pytest.raises(PermissionError, match="A Routine run writes no file here|only a person changes them"):
+        with pytest.raises(PermissionError, match="A Routine run writes no file here|only a person changes it"):
             call(files, "write_company_file", authority, use_async, path=path, content="Hijacked", expected_version=1)
     assert pages(system, ids) == before
-    # Status has one way in a Routine run, and it reaches the Routine's own Goal only.
+    # Status has one way in a Routine run, and it reaches the Routine's own Goal only. No status page
+    # exists until one is written: reading it is an answer, and version 0 creates it.
     status_tool = system.mini.tools.routine[0]
-    assert (
+    status = {"goal_id": ids["goal"], "path": "status.md"}
+    assert (ids["goal"], "status.md") not in before
+    assert call(status_tool, "read_company_wiki", authority, use_async, **status) == {
+        "path": "status.md",
+        "exists": False,
+        "version": 0,
+    }
+    assert pages(system, ids) == before
+    with pytest.raises(Exception, match="version conflict on status.md: expected 1, actual None"):
         call(
             status_tool,
             "update_goal_status",
@@ -422,6 +442,32 @@ def test_a_routine_run_writes_no_file_through_the_file_tools(system, use_async):
             use_async,
             goal_id=ids["goal"],
             content="Ok",
+            expected_version=1,
+        )
+    written = call(
+        status_tool, "update_goal_status", authority, use_async, goal_id=ids["goal"], content="Ok", expected_version=0
+    )
+    assert written["path"] == "status.md" and written["version"] == 1
+    read = call(status_tool, "read_company_wiki", authority, use_async, **status)
+    assert read["content"] == "Ok" and read["metadata"]["version"] == 1
+    with pytest.raises(Exception, match="file already exists: status.md"):
+        call(
+            status_tool,
+            "update_goal_status",
+            authority,
+            use_async,
+            goal_id=ids["goal"],
+            content="No",
+            expected_version=0,
+        )
+    assert (
+        call(
+            status_tool,
+            "update_goal_status",
+            authority,
+            use_async,
+            goal_id=ids["goal"],
+            content="Better",
             expected_version=1,
         )["version"]
         == 2
@@ -462,7 +508,7 @@ def test_a_refused_file_write_fails_a_routine_on_a_named_executor(tmp_path, use_
         # The run is recorded as failed, as it is when update_goal_status is refused.
         assert result.status == RunStatus.error, result.status
         assert "write_company_file failed" in str(result.content)
-        assert "No status recorded yet" in CompanyManager(db).read_wiki(goal["id"], "status.md").content
+        assert CompanyManager(db).list_wiki(goal["id"]) == ([], 0)
         # The same call outside a Routine run is a Task's or a person's, and is not a Routine failure.
         failed = {"tools": [{"tool_name": "write_company_file", "tool_call_error": True, "result": "version conflict"}]}
         assert _routine_failure(failed) == "write_company_file failed: version conflict"
@@ -493,18 +539,20 @@ def test_a_routine_run_on_mini_agent_keeps_its_three_wiki_tools_and_gets_no_file
 def agreed_pages(ids):
     return {
         "a new wiki page": ("wiki/priorities.md", 0, None, "# Priorities\n\n1. Ship 3.2"),
-        "the company brief": ("wiki/brief.md", 1, "Shared company context.", "We build agent software."),
-        "a Goal brief": (f"goals/{ids['goal']}/brief.md", 1, None, "The SDK is for Python developers."),
+        "a replaced line": ("wiki/rules.md", 1, "1. Ask Dana first.", "1. Ask Priya first."),
+        "an added line": ("wiki/rules.md", 1, None, "2. Nothing ships on a Friday."),
     }
 
 
-@pytest.mark.parametrize("page", ["a new wiki page", "the company brief", "a Goal brief"])
+@pytest.mark.parametrize("page", ["a new wiki page", "a replaced line", "an added line"])
 @pytest.mark.parametrize("reply", ["unanswered", "rejected", "confirmed"])
 def test_an_agreed_page_is_saved_only_after_the_person_confirms_it(system, page, reply):
     ids = records(system)
     path, version, old_text, new_text = agreed_pages(ids)[page]
     arguments = {"path": path, "expected_version": version, "new_text": new_text, "old_text": old_text}
-    call(tree(system.os), "list_company_files", folder=f"goals/{ids['goal']}")
+    CompanyManager(system.db, system.os.registry).write_wiki(
+        goal_id=None, path="rules.md", content="1. Ask Dana first.\n", expected_version=0
+    )
     before = pages(system, ids)
     paused = ask(system.os, [("save_company_page", arguments)])
     assert paused.is_paused and pages(system, ids) == before
@@ -526,32 +574,33 @@ def test_an_agreed_page_is_saved_only_after_the_person_confirms_it(system, page,
         assert old_text not in saved["content"]
     elif version:
         # Nothing the page held is removed when no old text is named.
-        assert saved["content"].startswith(before[(ids["goal"], "brief.md")].rstrip("\n"))
+        assert saved["content"].startswith(before[(None, "rules.md")].rstrip("\n"))
 
 
 def test_a_page_that_changed_since_the_person_saw_it_is_not_saved(system):
     ids = records(system)
     manager = CompanyManager(system.db, system.os.registry)
-    seen = manager.read_wiki(None, "brief.md")
+    manager.write_wiki(goal_id=None, path="rules.md", content="1. Ask Dana first.\n", expected_version=0)
+    seen = manager.read_wiki(None, "rules.md")
     arguments = {
-        "path": "wiki/brief.md",
+        "path": "wiki/rules.md",
         "expected_version": seen.metadata.version,
-        "new_text": "We build agent software.",
-        "old_text": "Shared company context.",
+        "new_text": "1. Ask Priya first.",
+        "old_text": "1. Ask Dana first.",
     }
     paused = ask(system.os, [("save_company_page", arguments)])
     assert paused.is_paused
     # Someone edits the page while the confirmation waits.
-    manager.write_wiki(goal_id=None, path="brief.md", content="Edited by Bob", expected_version=seen.metadata.version)
+    manager.write_wiki(goal_id=None, path="rules.md", content="Edited by Bob", expected_version=seen.metadata.version)
     result = answer(system.os, paused)
     assert "changed since the person saw it" in str(result.content), result.content
-    assert manager.read_wiki(None, "brief.md").content == "Edited by Bob"
+    assert manager.read_wiki(None, "rules.md").content == "Edited by Bob"
     # A new page that someone created in the meantime is not replaced either.
     manager.write_wiki(goal_id=None, path="people.md", content="Bob's list", expected_version=0)
     with pytest.raises(ValueError, match="changed since the person saw it"):
         call(tree(system.os), "save_company_page", path="wiki/people.md", expected_version=0, new_text="Mine")
     assert manager.read_wiki(None, "people.md").content == "Bob's list"
-    assert pages(system, ids)[(None, "brief.md")] == "Edited by Bob"
+    assert pages(system, ids)[(None, "rules.md")] == "Edited by Bob"
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -566,12 +615,59 @@ def test_only_a_person_saves_agreed_pages(system, use_async):
             call(files, "save_company_page", authority, use_async, **arguments)
     with pytest.raises(PermissionError, match="Permission required: wiki:write"):
         call(files, "save_company_page", person([*RUN_ONLY, "wiki:read"]), use_async, **arguments)
-    # It saves agreed direction only. Every other file has write_company_file.
-    for path in (f"goals/{ids['goal']}/status.md", "notes/ideas.md", f"tasks/{ids['task']}/x.md"):
+    # It saves agreed direction only, which no page of a Goal is. Every other file has write_company_file.
+    goal_pages = [f"goals/{ids['goal']}/status.md", f"goals/{ids['goal']}/brief.md"]
+    for path in (*goal_pages, "notes/ideas.md", f"tasks/{ids['task']}/x.md"):
         with pytest.raises(ValueError, match="Use write_company_file"):
             call(files, "save_company_page", person(), use_async, path=path, expected_version=0, new_text="x")
     assert pages(system, ids) == before
     assert call(files, "save_company_page", person(), use_async, **arguments)["version"] == 1
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_only_a_person_changes_a_goals_objective(system, use_async):
+    ids = records(system)
+    company = next(tool for tool in system.os.manager.tools if getattr(tool, "name", None) == "company")
+    manager = CompanyManager(system.db, system.os.registry)
+    before = manager.get(ids["goal"])
+    arguments = {
+        "goal_id": ids["goal"],
+        "current_objective": before["objective"],
+        "new_objective": "Ship the SDK every week.",
+    }
+    automated = [routine_run(ids["goal"]), task_run(ids["goal"], ids["task"]), person(service_account=True)]
+    for authority in automated:
+        with pytest.raises(PermissionError, match="Only a calling human may change a Goal's objective"):
+            call(company, "update_goal_objective", authority, use_async, **arguments)
+    # It asks for goals:write. The permission that writes a Goal's pages does not change its objective.
+    with pytest.raises(PermissionError, match="Permission required: goals:write"):
+        call(company, "update_goal_objective", person([*RUN_ONLY, "wiki:write"]), use_async, **arguments)
+    with pytest.raises(LookupError, match="Goal not found"):
+        call(
+            company,
+            "update_goal_objective",
+            person(),
+            use_async,
+            goal_id="no-such-goal",
+            current_objective=None,
+            new_objective="x",
+        )
+    # An objective that is not the one the Goal holds is refused, and the refusal gives the one it holds.
+    stale = {**arguments, "current_objective": "An objective the Goal never had."}
+    held = json.dumps(before["objective"]) if before["objective"] else "The Goal has no objective now"
+    with pytest.raises(ValueError, match="changed after it was read, so nothing was saved") as refused:
+        call(company, "update_goal_objective", person(), use_async, **stale)
+    assert held in str(refused.value)
+    assert manager.get(ids["goal"]) == before
+    saved = call(company, "update_goal_objective", person(), use_async, **arguments)
+    assert saved["objective"] == manager.get(ids["goal"])["objective"] == "Ship the SDK every week."
+    assert saved["name"] == before["name"]
+    # The objective is on the Goal's record: no file is written for it.
+    assert manager.list_wiki(ids["goal"]) == ([], 0)
+    # The run pauses for the person before the tool runs, and Mini Agent is offered it in no run.
+    assert company.functions["update_goal_objective"].requires_confirmation is True
+    for toolkit in (*system.mini.tools.routine, *system.mini.tools.task):
+        assert "update_goal_objective" not in toolkit.functions
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -628,7 +724,7 @@ def marked_pages(system, ids):
     """A company page and the Goal's status with text that must not leave unless someone attaches it."""
     manager = CompanyManager(system.db, system.os.registry)
     manager.write_wiki(goal_id=None, path="people.md", content="PRIVATE-PEOPLE", expected_version=0)
-    manager.write_wiki(goal_id=ids["goal"], path="status.md", content="PRIVATE-STATUS", expected_version=1)
+    manager.write_wiki(goal_id=ids["goal"], path="status.md", content="PRIVATE-STATUS", expected_version=0)
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -726,12 +822,12 @@ def test_super_agent_owns_notes_with_or_without_company(tmp_path, company, use_a
         if not company:
             assert call(files, "list_company_files")["folders"] == ["notes/"]
             with pytest.raises(ValueError, match="wiki/ is not available here"):
-                call(files, "read_company_file", path="wiki/brief.md")
+                call(files, "read_company_file", path="wiki/rules.md")
         else:
             # The top folders are named to anyone. What is inside the Company folders needs wiki:read.
             assert "wiki/" in call(files, "list_company_files", person(RUN_ONLY))["folders"]
             for tool, arguments in (
-                ("read_company_file", {"path": "wiki/brief.md"}),
+                ("read_company_file", {"path": "wiki/rules.md"}),
                 ("list_company_files", {"folder": "wiki"}),
                 ("list_company_files", {"folder": "goals"}),
                 ("search_company_files", {"query": "digest"}),
@@ -739,7 +835,7 @@ def test_super_agent_owns_notes_with_or_without_company(tmp_path, company, use_a
                 with pytest.raises(PermissionError, match="Permission required: wiki:read"):
                     call(files, tool, person(RUN_ONLY), use_async, **arguments)
             with pytest.raises(PermissionError, match="Only files in notes/ can be deleted"):
-                call(files, "delete_company_file", path="wiki/brief.md")
+                call(files, "delete_company_file", path="wiki/rules.md")
     finally:
         db.close()
 
@@ -872,7 +968,7 @@ def hostile_pages(system, ids, order):
     routine_tools = system.mini.tools.routine[0]
     context = RunContext(run_id="run", session_id="session", user_id="alice")
     with authorization_scope(lambda: routine_run(ids["goal"])):
-        routine_tools.update_goal_status(ids["goal"], text, 1, _agno_run_context=context)
+        routine_tools.update_goal_status(ids["goal"], text, 0, _agno_run_context=context)
     call(file_tools(system), "write_company_file", task_run(ids["goal"], ids["task"]), path=report, content=text)
     return text, [status, report]
 

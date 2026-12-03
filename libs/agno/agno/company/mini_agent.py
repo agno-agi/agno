@@ -67,8 +67,8 @@ Task briefs:
 
 Sources and status:
 - List a Goal's Sources before reading them, and use only the operations each Source supports.
-- Read status.md before updating it. On a conflict, read again and keep the other edit. Change
-  existing text; do not add pages.
+- Read status.md before updating it; version 0 creates it. On a conflict, read again and keep the
+  other edit. Change existing text; do not add other pages.
 
 If nothing changed, report a quiet check and propose nothing.
 """
@@ -86,7 +86,7 @@ When the message holds review_feedback, a reviewer sent the last attempt back: a
   execution_context holds this Task's id, and list_company_tasks shows the Goal id it belongs to.
 - Read files with list_company_files, search_company_files and read_company_file. Write working files
   and what you produce in tasks/<this Task's id>/, and findings the Goal should keep under
-  goals/<its id>/. Each context item names its file or Task. wiki/ and brief.md are not yours to write.
+  goals/<its id>/. Each context item names its file or Task. wiki/ is not yours to write.
 - When the next Task will need what you learned, write it to tasks/<this Task's id>/handoff.md.
 - A person or a policy reviews this Task. Leave proposing, accepting, reviewing and completing to them.
 - End with the deliverable, how it was checked, the components you ran, and what is left undone.
@@ -290,7 +290,7 @@ def _build_mini_agent(agent_os: Any, model: Any, tool_call_limit: Optional[int])
                 decision_tools=False,
                 interfaces=agent_os.interfaces,
                 # A Routine proposes a Task with intake_goal_source.
-                exclude_tools=["propose_company_task"],
+                exclude_tools=["propose_company_task", "update_goal_objective"],
             )
         ],
         task=[
