@@ -10,8 +10,8 @@ Every folder is stored in the Company file system: one store in the Company
 database, with each file at its path in the tree. Nothing in it is isolated by user.
 
 A new company starts with one page, wiki/rules.md, with nothing in it. It holds the
-company's rules, and its text is sent to Super Agent before each message, so Super
-Agent follows the rules without reading a page. Every other wiki page is reference.
+company's rules, and its text is part of Super Agent's instructions on every run, so
+Super Agent follows the rules without reading a page. Every other wiki page is reference.
 No page is created with a Goal: a folder holds what was written in it. A Goal's
 objective is a field of the Goal, not a file.
 
@@ -19,7 +19,7 @@ Super Agent's notes are not in this tree. They are a FileSystem given as
 OSManager(notes=...): see 29_manager/manager_with_resources.py.
 
 This script makes the tool calls Super Agent would make in a chat: it saves the first
-rule and adds a second, prints what Super Agent is sent before each message, changes a
+rule and adds a second, prints the rules as Super Agent's instructions hold them, changes a
 Goal's objective, writes a Goal page and a Task file, reads the Task file back through
 the API, and then prints what a Task's input holds: the brief and the evidence for every
 executor, and a page only once it is attached to the Task. In a chat, save_company_page
@@ -40,7 +40,7 @@ from agno.company.execution import _task_input
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, CompanyConfig, OSManager
-from agno.os.manager.rules_pages import RulesPages
+from agno.os.manager.company_rules import CompanyRules
 from agno.registry._reserved import MINI_AGENT_ID
 from agno.run import RunContext
 from fastapi.testclient import TestClient
@@ -94,10 +94,10 @@ if __name__ == "__main__":
             function = getattr(files, tool)
             return json.loads(function(**arguments, _agno_run_context=context))
 
-        # An empty rules page means the company has no rules: Super Agent is sent nothing.
+        # An empty rules page means the company has no rules: the instructions say nothing of rules.
         rules = call("read_company_file", path="wiki/rules.md")
         assert (rules["content"], rules["version"]) == ("", 1)
-        assert RulesPages(db).read(context) is None
+        assert CompanyRules(db).read(context) is None
         # Chat step: "Remember that every release needs a changelog entry."
         # The first rule is the whole page.
         call(
@@ -115,9 +115,9 @@ if __name__ == "__main__":
             expected_version=rules["version"],
             new_text="- The 3.2 release comes before other work.",
         )
-        # The rules are sent to Super Agent before each message, each line marked.
-        print("Sent before each message:")
-        print(RulesPages(db).read(context))
+        # The rules are part of Super Agent's instructions on every run, each line marked.
+        print("In Super Agent's instructions:")
+        print(CompanyRules(db).read(context))
         # A page that changed since the version the person saw is refused.
         try:
             call(

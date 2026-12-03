@@ -346,13 +346,22 @@ A Goal is addressed by ID, and listing `goals/` shows each name beside its ID.
 Pages in `wiki/` and `goals/` are Markdown; `tasks/` takes any text file.
 
 **The rules page.** `wiki/rules.md` holds the company's rules, one to a line. Its
-text is sent to Super Agent before each message, each line marked `>`, so Super
-Agent follows the rules without reading a page. The first 5,000 characters are
-sent, ending at the end of a line. A longer page is saved whole, and Super Agent
-is told the rules continue and reads the page for the rest before a step that
-needs them. A page that is missing, empty or only whitespace means the company
-has no rules, and nothing is sent. Every other wiki page is reference: it is
-named to Super Agent and read when a request is about it.
+text is part of Super Agent's instructions on every run, each line marked `>`, so
+Super Agent follows the rules without reading a page, and still holds them when a
+run is continued after a confirmation. The first 5,000 characters are included,
+ending at the end of a line. A longer page is saved whole, and Super Agent is
+told the rules continue and reads the page for the rest before a step that needs
+them. A page that is missing, empty or only whitespace means the company has no
+rules, and nothing is said of rules. Every other wiki page is reference: Super
+Agent lists `wiki/` when a request is about a page, and before it saves one.
+
+- When the page cannot be read, Super Agent is told so and reads `wiki/rules.md`
+  before a step that needs the rules. A caller without `wiki:read` is not shown
+  the rules, and Super Agent is told not to state or guess them.
+- With `OpenAIResponses` and a reasoning model, the instructions are sent on a
+  conversation's first run only. A rules page that someone else changes during a
+  conversation is seen from the next conversation. A rule Super Agent saves in
+  the conversation is already in it.
 
 A new company starts with `wiki/rules.md`, with nothing in it, so the page is
 there to open and write. It is created once. A company that already exists gets

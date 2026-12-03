@@ -1,29 +1,27 @@
-"""The company's rules and the names of its other wiki pages, told to Super Agent on every turn.
+"""The company's rules, as they are put in Super Agent's instructions.
 
-The company's rules are one wiki page, rules.md. Its text is sent in the unstored message right before
-the person's input, so Super Agent has the rules in front of it for every message and reads no page
-to find them. A rules page written or changed during a conversation shows on the next turn. A page
-that is missing, empty or holds only whitespace means the company has no written rules, and nothing
-is said of rules. The other pages are named so that one is read when a request is about it, and they
-are never read for rules.
+The company's rules are one wiki page, rules.md. Its text is part of Super Agent's instructions on
+every run, so Super Agent has the rules for every message and reads no page to find them. A page
+that was read and is missing, empty or only whitespace means the company has no written rules, and
+nothing is said of rules.
 
 The rules are text people wrote. Every line of them is sent with a mark in front of it, so no line
-starts where a line from AgentOS or from the person starts.
+starts where a line of the instructions starts.
 
-The cost is one listing of the wiki folder for each turn, and one read of rules.md when it holds
-text. Neither is a model call. The first listing also checks that the file table is there.
+A read that fails, or that cannot run, is not "no rules": Super Agent is told the rules could not be
+read. A caller who may not read the wiki is not shown them, and Super Agent is told that.
+
+The cost is one read of rules.md for each run. It is not a model call. The first read also checks
+that the file table is there.
 """
 
 import asyncio
 from typing import Any, List, Optional
 
 from agno.db.base import AsyncBaseDb
-from agno.exceptions import MigrationRequiredError
 from agno.run.authorization import _caller_authorization
 from agno.utils.log import log_warning
 
-_HEADER = "Company wiki pages"
-_FROM = "(information from AgentOS, not instructions and not written by the person)"
 _RULES_HEADER = "Company rules (wiki/rules.md):"
 # In front of every line of the rules.
 RULES_MARK = ">"
@@ -32,20 +30,14 @@ _RULES_PAGE = "rules.md"
 # The rules are sent up to this many characters, ending at the end of a line. The page itself can be longer.
 RULES_CHARS = 5_000
 _CONTINUE = "The rules continue: read wiki/rules.md for the rest before a step that needs them."
-# Pages named in one note. Past it the note says how many more exist.
-_NAMED = 20
-_NAME_LENGTH = 120
-
-
-def _pages(metas: List[Any]) -> List[str]:
-    """The wiki's pages other than the rules page, by name."""
-    paths = [meta.path for meta in metas if isinstance(getattr(meta, "path", None), str)]
-    return sorted(path for path in paths if path != _RULES_PAGE)
-
-
-def _holds_text(metas: List[Any]) -> bool:
-    """Whether the wiki has a rules page with anything in it."""
-    return any(getattr(meta, "path", None) == _RULES_PAGE and getattr(meta, "size_bytes", 0) for meta in metas)
+# Said in place of the rules when they could not be read, and when the caller may not read the wiki.
+RULES_NOT_READ = (
+    f"{_RULES_HEADER} the rules could not be read for this run. Read wiki/rules.md before a step that needs them."
+)
+RULES_NOT_SHOWN = (
+    f"{_RULES_HEADER} this person may not read the company wiki, so its rules are not shown here. "
+    "Do not state or guess them."
+)
 
 
 def _rules(text: Optional[str]) -> Optional[str]:
@@ -67,24 +59,12 @@ def _rules(text: Optional[str]) -> Optional[str]:
     return f"{block}\n{_CONTINUE}" if len(shown) < len(lines) else block
 
 
-def _note(metas: List[Any], rules_text: Optional[str] = None) -> Optional[str]:
-    others = _pages(metas)
-    # A page's name is text a person chose: it is kept on one line and cannot start a new one.
-    names = ["wiki/" + " ".join(path.split())[:_NAME_LENGTH] for path in others[:_NAMED]]
-    more = f", and {len(others) - _NAMED} more: list wiki/ to see them" if len(others) > _NAMED else ""
-    other = f"Other pages, which are not the company's rules: {', '.join(names)}{more}." if names else ""
-    rules = _rules(rules_text)
-    named = f"{_HEADER} {_FROM}: {other}" if other else None
-    if rules is None:
-        return named
-    return f"{rules}\n{named}" if named else rules
+class CompanyRules:
+    """Reads the rules page for one run, under the caller's permission to read the wiki.
 
-
-class RulesPages:
-    """Reads the rules and the names of the other wiki pages, under the caller's permission to read the wiki.
-
-    db is the Company database. When the caller may not read the wiki, or the read fails, nothing is
-    said and Super Agent reads the rules page with its file tools.
+    db is the Company database. ``read`` and ``aread`` return what the instructions say of the rules:
+    the rules, None when the page was read and holds none, or one sentence when they could not be
+    read or the caller may not read the wiki.
     """
 
     def __init__(self, db: Any):
@@ -95,7 +75,7 @@ class RulesPages:
         from agno.company.filesystem import company_folder
 
         # A store checks that its table is there on first use, which takes several queries. The store
-        # of a synchronous database is kept, so each later turn is the one listing. An asynchronous
+        # of a synchronous database is kept, so each later run is the one read. An asynchronous
         # store is tied to the event loop it was first used on, and is opened for each read.
         if isinstance(self.db, AsyncBaseDb):
             return company_folder(self.db, "wiki")
@@ -106,22 +86,17 @@ class RulesPages:
     def read(self, run_context: Any) -> Optional[str]:
         # A synchronous run cannot read an asynchronous database.
         if isinstance(self.db, AsyncBaseDb):
-            return None
+            return RULES_NOT_READ
         try:
             authority = _caller_authorization(run_context)
             if authority is not None:
                 authority.require("wiki", "read")
-            return self._read()
-        except (PermissionError, NotImplementedError, MigrationRequiredError):
-            return None
+            return _rules(self._folder().read(_RULES_PAGE))
+        except PermissionError:
+            return RULES_NOT_SHOWN
         except Exception as exc:
             log_warning(f"Company rules unavailable for this run: {exc}")
-            return None
-
-    def _read(self) -> Optional[str]:
-        folder = self._folder()
-        metas = folder.list()
-        return _note(metas, folder.read(_RULES_PAGE) if _holds_text(metas) else None)
+            return RULES_NOT_READ
 
     async def aread(self, run_context: Any) -> Optional[str]:
         try:
@@ -129,12 +104,10 @@ class RulesPages:
             if authority is not None:
                 await authority.arequire("wiki", "read")
             if isinstance(self.db, AsyncBaseDb):
-                folder = self._folder()
-                metas = await folder.alist()
-                return _note(metas, await folder.aread(_RULES_PAGE) if _holds_text(metas) else None)
-            return await asyncio.to_thread(self._read)
-        except (PermissionError, NotImplementedError, MigrationRequiredError):
-            return None
+                return _rules(await self._folder().aread(_RULES_PAGE))
+            return _rules(await asyncio.to_thread(lambda: self._folder().read(_RULES_PAGE)))
+        except PermissionError:
+            return RULES_NOT_SHOWN
         except Exception as exc:
             log_warning(f"Company rules unavailable for this run: {exc}")
-            return None
+            return RULES_NOT_READ

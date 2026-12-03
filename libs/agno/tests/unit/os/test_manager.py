@@ -2492,20 +2492,21 @@ def test_instruction_sections_follow_the_attached_tools(db, company_enabled, acc
 
 
 def test_super_agent_is_told_how_the_company_rules_apply():
-    from agno.os.manager.prompts import COMPANY_INSTRUCTIONS, RULES_READ_INSTRUCTIONS
+    from agno.os.manager.prompts import COMPANY_INSTRUCTIONS, RULES_INSTRUCTIONS
 
     rule = " ".join(next(part for part in COMPANY_INSTRUCTIONS.split("\n- ") if "company's rules" in part).split())
     # The rules are one page. With nothing written there are none, and no other page is read to look for them.
     assert "The company's rules are one wiki page, wiki/rules.md, and no other page holds rules." in rule
     assert "With no rules written the company has none: do what was asked." in rule
-    # The rules come with each message, so nothing here tells Super Agent to read the page.
+    # The rules are in the instructions, so nothing here tells Super Agent to read the page.
     assert "Once in a conversation" not in rule and "read it" not in rule and "list wiki/" not in rule
-    # A model that is not sent the rules reads the page once, before work is recorded or changed, before
-    # a build is handed to Platform Builder, which cannot read the wiki, and before a "may I" is answered.
-    read = " ".join(RULES_READ_INSTRUCTIONS.split())
-    assert "once in a conversation, before you first record or change work" in read
-    assert "hand Platform Builder an agent, team, workflow or schedule to create or change, start a run" in read
-    assert "or answer whether something may be done, is ready or is allowed, read wiki/rules.md" in read
+    # The page is read only when the rules continue past what was sent or could not be read: before work
+    # is recorded or changed, before a build is handed to Platform Builder, which cannot read the wiki,
+    # and before a "may I" is answered.
+    read = " ".join(RULES_INSTRUCTIONS.split())
+    assert "says the rules continue, or that they could not be read, read wiki/rules.md before you record or" in read
+    assert "change work, hand Platform Builder something to create or change, start a run that sends" in read
+    assert "or answer whether something may be done, is ready or is allowed" in read
     # A rule is not stretched, and one about who does the work does not overrule the executor the person named.
     assert "A rule covers the case it was plainly written for." in rule
     assert "When it is unclear whether it covers this case, it does not: do what was asked, add no step or" in rule
@@ -2519,8 +2520,9 @@ def test_super_agent_is_told_how_the_company_rules_apply():
     assert "when the person asks for that step, or the work asked for takes it, do what the person here asked" in rule
     assert "Never add it to a Task's brief, or say it for work that does not take that step yet." in rule
     assert "hold that step" not in rule and "only from the person the rule names" not in rule
-    # Work that leaves no record does not pay for the read.
-    assert "An answer, draft or summary that leaves no record needs no read." in read
+    # With no rules written, nothing is read.
+    assert "With no such section the company has no written rules: do what was asked." in read
+    assert "Never list wiki/ or read a page to find rules." in read
 
 
 def test_super_agent_asks_before_work_that_pushes_whatever_starts_it():

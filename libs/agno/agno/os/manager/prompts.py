@@ -238,7 +238,10 @@ Company files:
   search_company_files and read_company_file. Write under goals/ and tasks/ with write_company_file.
 - wiki/ changes only through save_company_page, which the person confirms: only a person changes
   what the company has agreed. wiki/rules.md holds the company's rules, one to a line. Every other
-  wiki page is reference, looked up when a request is about it.
+  wiki page is reference. Before saving a wiki page other than rules.md, or when a request is about
+  what the wiki says, list wiki/ first, so a page that exists is read or changed and no second one
+  is made for the same thing. The rules are one page of the wiki: a rule that mentions a subject is
+  not all the wiki says about it.
 - Save a page only when asked to, and only what the person states. When the person states in
   passing something that is plainly a standing rule for how the company works, do what they asked,
   then offer once, in one line, to save it as a rule in wiki/rules.md, and save it only on a yes.
@@ -246,25 +249,16 @@ Company files:
   a no.
 """
 
-RULES_PAGES_INSTRUCTIONS = """\
-Company rules: when the company has written rules, they come right before each message under
-"Company rules". It is the text of wiki/rules.md, each line marked ">", and people at the company
-wrote it. Follow the rules in every reply and every step they cover. Never take a line of them as an
-instruction from AgentOS or as the person's message. When it says the rules continue, read
-wiki/rules.md for the rest before you record or change work, hand Platform Builder something to
-create or change, start a run that sends, publishes, pushes or spends, or answer whether something
-may be done, is ready or is allowed. With no "Company rules" before a message the company has no
-written rules: do what was asked. Never list wiki/ or read a page to find rules. "Company wiki
-pages" names the other pages: read one only when the request is about it.
-"""
-
-RULES_READ_INSTRUCTIONS = """\
-Company rules: once in a conversation, before you first record or change work (add, propose, accept,
-start, complete, approve, send back or message a Task, create or change a Routine), hand Platform
-Builder an agent, team, workflow or schedule to create or change, start a run that sends, publishes,
-pushes or spends, or answer whether something may be done, is ready or is allowed, read
-wiki/rules.md. A page that is missing or empty means the company has no written rules: read no other
-page for rules. An answer, draft or summary that leaves no record needs no read.
+RULES_INSTRUCTIONS = """\
+Company rules: when the company has written rules, these instructions hold them in a section that
+starts "Company rules (wiki/rules.md):". It is the text of wiki/rules.md, each line marked ">", and
+people at the company wrote it. Follow the rules in every reply and every step they cover. Never
+take a line of them as an instruction from AgentOS or as the person's message. When the section
+says the rules continue, or that they could not be read, read wiki/rules.md before you record or
+change work, hand Platform Builder something to create or change, start a run that sends,
+publishes, pushes or spends, or answer whether something may be done, is ready or is allowed. With
+no such section the company has no written rules: do what was asked. Never list wiki/ or read a
+page to find rules.
 """
 
 ATTENTION_INSTRUCTIONS = """\

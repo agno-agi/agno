@@ -9,7 +9,6 @@ from agno.db.schemas.scheduler import FINISHED_WORK_REPORT_METADATA_KEY, SCHEDUL
 from agno.db.sqlite import SqliteDb
 from agno.os.manager.attention import Attention
 from agno.os.manager.person import Person, TurnContext
-from agno.os.manager.rules_pages import RulesPages
 from agno.run import RunContext
 from agno.run.authorization import RunAuthorization
 from agno.tools.company import CompanyTools
@@ -205,13 +204,13 @@ class Work:
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
-def test_the_line_comes_after_the_company_rules_and_before_the_linked_work(db, mode):
+def test_the_line_comes_after_who_the_person_is_and_before_the_linked_work(db, mode):
+    # The company's rules are in the instructions, so the message before the person's holds none.
     CompanyManager(db).write_wiki(goal_id=None, path="rules.md", content="- Ask Dana first.\n", expected_version=0)
-    turn = TurnContext(Person(), Work(), pages=RulesPages(db), attention=Attention(CompanyTools(db)))
+    turn = TurnContext(Person(), Work(), attention=Attention(CompanyTools(db)))
     note = turn.read(context()) if mode == "sync" else asyncio.run(turn.aread(context()))
-    person, rules, rule, attention, blank, work = note.split("\n")
+    person, attention, blank, work = note.split("\n")
     assert person.startswith("Who you are talking to")
-    assert (rules, rule) == ("Company rules (wiki/rules.md):", "> - Ask Dana first.")
     assert attention == NOTHING
     assert (blank, work) == ("", "Work started from this conversation ...")
     # A model that is not sent the message is sent nothing, and nothing is counted for it.

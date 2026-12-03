@@ -39,8 +39,7 @@ from agno.os.manager.prompts import (
     REMEMBER_PERSON,
     REMEMBER_PERSON_NOTE,
     REMEMBER_RULE,
-    RULES_PAGES_INSTRUCTIONS,
-    RULES_READ_INSTRUCTIONS,
+    RULES_INSTRUCTIONS,
     SANDBOX_CHANGES_INSTRUCTIONS,
     SOURCE_INSTRUCTIONS,
     WIKI_AND_NOTES_INSTRUCTIONS,
@@ -94,10 +93,9 @@ _SAID_WITH_THE_BLOCK = (
     LINKED_WORK_INSTRUCTIONS,
     BACKGROUND_RUNS_SHOWN_INSTRUCTIONS,
     PERSON_INSTRUCTIONS,
-    RULES_PAGES_INSTRUCTIONS,
     ATTENTION_INSTRUCTIONS,
 )
-_SAID_WITHOUT_THE_BLOCK = (BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS, RULES_READ_INSTRUCTIONS)
+_SAID_WITHOUT_THE_BLOCK = (BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,)
 
 
 def _remembers_people(learning: Any) -> bool:
@@ -131,15 +129,19 @@ def _coding_agent_label(coding: Dict[str, Any], access: Optional[str]) -> str:
 
 
 class _ManagerInstructions:
-    """Super Agent's instructions for one run: the fixed text, the company details and the components
-    the caller can run."""
+    """Super Agent's instructions for one run: the fixed text, the company details, the company's
+    rules and the components the caller can run."""
 
     def __init__(self, base: List[str], runner: Any, company_db: Any = None):
         from agno.company.details import _company_instructions
+        from agno.os.manager.company_rules import CompanyRules
 
         self.base = base
         self.runner = runner
         self.company: Any = _company_instructions(company_db, base) if company_db is not None else None
+        # The text of wiki/rules.md, read for each run. It is in the instructions, so a run that is
+        # continued after a confirmation still holds it.
+        self.rules: Any = CompanyRules(company_db) if company_db is not None else None
         # Whether this model is sent the linked-work block. When it is not, the sentences that
         # describe the block are left out too.
         self.linked_work: Any = None
@@ -199,6 +201,9 @@ class _ManagerInstructions:
 
     def __call__(self, run_context: Any = None) -> List[str]:
         base = self.company(run_context) if self.company is not None else list(self.base)
+        rules = self.rules.read(run_context) if self.rules is not None else None
+        if rules:
+            base = [*base, rules]
         authority = _caller_authorization(run_context)
         # One entry past the limit shows that more exist. Nothing after it is listed or checked.
         rows: List[Dict[str, Any]] = []
@@ -223,6 +228,9 @@ class _ManagerInstructions:
 
     async def __acall__(self, run_context: Any = None) -> List[str]:
         base = await self.company.__acall__(run_context) if self.company is not None else list(self.base)
+        rules = await self.rules.aread(run_context) if self.rules is not None else None
+        if rules:
+            base = [*base, rules]
         authority = _caller_authorization(run_context)
         rows: List[Dict[str, Any]] = []
         more = False
@@ -664,11 +672,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         from agno.tools.company_files import CompanyFileTools
 
         tools.append(CompanyFileTools(company_db, user_isolation=user_isolation))
-        # The rules are said one way to a model that is sent the note that carries them, and another
-        # way to a model that is not.
-        instructions.extend(
-            [COMPANY_FILES_INSTRUCTIONS, RULES_PAGES_INSTRUCTIONS, RULES_READ_INSTRUCTIONS, ATTENTION_INSTRUCTIONS]
-        )
+        instructions.extend([COMPANY_FILES_INSTRUCTIONS, RULES_INSTRUCTIONS, ATTENTION_INSTRUCTIONS])
     remembers_people = _remembers_people(config.learning)
     writes_notes = False
     if config.notes is not None:
@@ -720,9 +724,8 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     from agno.os.manager.attention import Attention
     from agno.os.manager.interrupted_turn import InterruptedTurns
     from agno.os.manager.person import Person, TurnContext
-    from agno.os.manager.rules_pages import RulesPages
 
-    # Who the person is, the company's rules, what needs attention, a message of theirs that
+    # Who the person is, what needs attention, a message of theirs that
     # a restart cut, then that work, in one message right before theirs. The role store is the
     # Authorization object when it manages roles; agent_os.authorization itself is only a switch.
     team._message_context = TurnContext(
@@ -734,7 +737,6 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         block_is_sent,
         clock=lambda: (team.timezone_identifier, team.datetime_format),
         interrupted=InterruptedTurns(lambda: team),
-        pages=RulesPages(company_db) if company_db is not None else None,
         attention=Attention(company_tools, user_isolation) if company_tools is not None else None,
     )
     # That message is where Super Agent reads the time, so the time is left out of its system message:

@@ -10,13 +10,15 @@ each message once it holds a rule.
 
 **Description:** Run once with `.venv/bin/python cookbook/05_agent_os/30_company/16_company_file_tree.py`
 and this branch's `agno` on the path. No model call. The script starts AgentOS, reads the empty
-`wiki/rules.md`, saves a first rule and a second through `save_company_page`, and prints what
-Super Agent is sent before each message. It no longer writes, reads or deletes a note.
+`wiki/rules.md`, saves a first rule and a second through `save_company_page`, and prints the
+rules as Super Agent's instructions hold them. It no longer writes, reads or deletes a note.
 
 **Result:** Exit 0 and all assertions passed. The new company's rules page was empty at version 1
-and nothing was sent for it. After two saves the note read `Company rules (wiki/rules.md):` with
-each line marked `>`. The top folders were `wiki/`, `goals/` and `tasks/`, on the tools and on the
-File System page. The script calls the tools directly, so it does not show the confirmation pause.
+and nothing was said of rules for it. After two saves the rules read `Company rules (wiki/rules.md):`
+with each line marked `>`. The top folders were `wiki/`, `goals/` and `tasks/`, on the tools and on
+the File System page. The script calls the tools directly, so it does not show the confirmation
+pause. Run again after the rules moved from the message before the person's into Super Agent's
+instructions: the same output, under the heading "In Super Agent's instructions:".
 
 ---
 
