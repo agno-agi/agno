@@ -502,11 +502,10 @@ def _escapes(ids) -> list:
     """Paths a Task run on ids['task'] of ids['goal'] must not write, with why each one is tried."""
     own_task, own_goal, other_task, other_goal = ids["task"], ids["goal"], ids["stray"], ids["other"]
     return [
-        # Another Task's folder, another Goal's folder, the wiki, and the brief of its own Goal.
+        # Another Task's folder, another Goal's folder and the wiki.
         f"tasks/{other_task}/report.md",
         f"goals/{other_goal}/research.md",
         "wiki/people.md",
-        f"goals/{own_goal}/brief.md",
         f"goals/{other_goal}/brief.md",
         # Notes are Super Agent's.
         "notes/ideas.md",
@@ -580,8 +579,8 @@ def test_a_task_run_is_told_which_folders_are_its_own(system, use_async):
     ):
         with pytest.raises(PermissionError, match="only under its own Goal and in its own Task folder"):
             call(files, "write_company_file", run, use_async, path=path, content="x", expected_version=0)
-    for path in ("wiki/people.md", f"goals/{ids['goal']}/brief.md"):
-        with pytest.raises(PermissionError, match="only a person changes them"):
+    for path in ("wiki/people.md", "wiki/rules.md"):
+        with pytest.raises(PermissionError, match="only a person changes it"):
             call(files, "write_company_file", run, use_async, path=path, content="x", expected_version=0)
     with pytest.raises(PermissionError, match="only under its own Goal and in its own Task folder"):
         call(files, "write_company_file", run, use_async, path="notes/ideas.md", content="x")
@@ -863,8 +862,8 @@ def test_the_tree_opens_each_area_as_a_folder_of_the_store(db):
     assert stored(db)[f"goals/{goal['id']}/research.md"] == "Research"
     # The wiki of a Goal lists that Goal's folder alone.
     listed = [row.path for row in manager.list_wiki(goal["id"], limit=100)[0]]
-    assert sorted(listed) == ["brief.md", "research.md", "status.md"]
-    assert [row.path for row in manager.list_wiki(None, limit=100)[0]] == ["brief.md", "status.md"]
+    assert listed == ["research.md"]
+    assert manager.list_wiki(None, limit=100) == ([], 0)
 
 
 # ------------------------------------------------------------------ one folder of the store, on PostgreSQL
@@ -989,12 +988,8 @@ def test_goals_whose_ids_differ_by_a_slash_or_by_case_keep_their_pages_apart(sys
 
     for goal_id in ids:
         assert manager.read_wiki(goal_id, "notes.md").content == f"Of {goal_id}"
-    assert sorted(page.path for page in manager.list_wiki("team", limit=100)[0]) == [
-        "brief.md", "growth/notes.md", "notes.md", "status.md",
-    ]  # fmt: skip
-    assert sorted(page.path for page in manager.list_wiki("team/growth", limit=100)[0]) == [
-        "brief.md", "notes.md", "status.md",
-    ]  # fmt: skip
+    assert sorted(page.path for page in manager.list_wiki("team", limit=100)[0]) == ["growth/notes.md", "notes.md"]
+    assert [page.path for page in manager.list_wiki("team/growth", limit=100)[0]] == ["notes.md"]
     # Each Goal has one folder of the store, named by its id written as one segment.
     folders = {
         path.split("/")[1] for path in stored(system.db) if path.startswith("goals/") and path.endswith("/notes.md")
@@ -1270,11 +1265,7 @@ def test_a_goal_whose_id_is_longer_than_a_name_keeps_its_pages(system):
     manager.create(name="Long", id=long_id)
     written = manager.write_wiki(goal_id=long_id, path="notes/plan.md", content="The plan", expected_version=0)
     assert written.version == 1 and manager.read_wiki(long_id, "notes/plan.md").content == "The plan"
-    assert sorted(page.path for page in manager.list_wiki(long_id, limit=100)[0]) == [
-        "brief.md",
-        "notes/plan.md",
-        "status.md",
-    ]
+    assert [page.path for page in manager.list_wiki(long_id, limit=100)[0]] == ["notes/plan.md"]
 
     # An id so long that its folder leaves no room in a path: what the migration stored is read, nothing is written.
     longest = "g" * MAX_PATH_CHARS

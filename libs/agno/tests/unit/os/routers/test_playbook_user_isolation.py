@@ -65,11 +65,13 @@ def test_wiki_shared_reads_writes_and_versions(client):
     url = "/company/goals/" + goal["id"] + "/wiki"
     listing = client.get(url, headers=headers("bob", ["wiki:read"]))
     assert listing.status_code == 200, listing.text
-    assert {row["path"] for row in listing.json()["data"]} == {"brief.md", "status.md"}
-    assert listing.json()["meta"]["total_count"] == 2
+    # A new Goal has no page. Its objective is on its record, and its status page is created by the first write.
+    assert listing.json()["data"] == [] and listing.json()["meta"]["total_count"] == 0
+    assert client.get("/company/goals/" + goal["id"], headers=headers("bob")).json()["objective"] == "Build"
     assert client.get(url, headers=headers("bob", ["goals:read"])).status_code == 403
-    page = client.get(url + "/status.md", headers=headers("bob")).json()
-    body = {"content": "Updated", "expected_version": page["metadata"]["version"]}
+    for page in ("status.md", "brief.md"):
+        assert client.get(url + "/" + page, headers=headers("bob")).status_code == 404
+    body = {"content": "Updated", "expected_version": 0}
     # Writes need wiki:write, not Goal ownership; the version check still serializes them.
     assert client.put(url + "/status.md", json=body, headers=headers("bob", ["wiki:read"])).status_code == 403
     assert client.put(url + "/status.md", json=body, headers=headers("bob")).status_code == 200
@@ -77,7 +79,7 @@ def test_wiki_shared_reads_writes_and_versions(client):
     assert client.get(url + "/status.md", headers=headers("bob")).json()["content"] == "Updated"
     assert (
         client.put(
-            url + "/brief.md", json={"content": "Human brief", "expected_version": 1}, headers=headers("alice")
+            url + "/brief.md", json={"content": "Human brief", "expected_version": 0}, headers=headers("alice")
         ).status_code
         == 200
     )
@@ -106,9 +108,10 @@ def test_wiki_shared_reads_writes_and_versions(client):
 def test_company_namespace_and_decision_identity(client):
     assert client.get("/company/wiki", headers=headers("reader")).status_code == 200
     # Company pages are shared: members with wiki:write edit them, as admins do.
-    body = {"content": "shared", "expected_version": 1}
+    assert client.get("/company/wiki", headers=headers("reader")).json()["data"] == []
+    body = {"content": "shared", "expected_version": 0}
     assert client.put("/company/wiki/status.md", json=body, headers=headers("alice")).status_code == 200
-    body = {"content": "admin edit", "expected_version": 2}
+    body = {"content": "admin edit", "expected_version": 1}
     assert (
         client.put("/company/wiki/status.md", json=body, headers=headers("admin", ["agent_os:admin"])).status_code
         == 200

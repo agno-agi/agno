@@ -298,9 +298,10 @@ def test_the_input_of_a_task_carries_no_page_with_or_without_a_goal(system):
         for executor in ({}, {"executor_type": "agent", "executor_id": "miniagent"}):
             assert set(json.loads(asyncio.run(_task_input(manager, {**task, **executor})))) == {"brief", "evidence"}
     # A page reaches a run only when it is attached, for a Task with no Goal as for any other.
-    attached = manager.change_task_context(loose["id"], add=[{"kind": "wiki", "ref": "wiki/brief.md"}])
+    manager.write_wiki(goal_id=None, path="rules.md", content="1. Ask Dana first.\n", expected_version=0)
+    attached = manager.change_task_context(loose["id"], add=[{"kind": "wiki", "ref": "wiki/rules.md"}])
     items = json.loads(asyncio.run(_task_input(manager, attached)))["context"]["items"]
-    assert [(item["kind"], item["ref"], item["sent"]) for item in items] == [("wiki", "wiki/brief.md", "full")]
+    assert [(item["kind"], item["ref"], item["sent"]) for item in items] == [("wiki", "wiki/rules.md", "full")]
 
 
 def test_the_api_takes_a_project_and_a_task_with_no_goal(system):

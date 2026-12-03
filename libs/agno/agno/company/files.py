@@ -77,8 +77,8 @@ class _Location:
 
     @property
     def agreed(self) -> bool:
-        """Agreed direction: the company wiki and a Goal's brief. A person confirms each change."""
-        return self.area == "wiki" or (self.area == "goals" and self.path == "brief.md")
+        """Agreed direction: the company wiki. A person confirms each change."""
+        return self.area == "wiki"
 
 
 def _locate(path: str, *, folder: bool = False) -> _Location:

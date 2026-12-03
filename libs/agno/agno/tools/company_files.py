@@ -31,7 +31,7 @@ def _require_write(location: _Location, run_context: Any) -> None:
     authority = _authority(run_context)
     if location.agreed:
         raise PermissionError(
-            "wiki/ and a Goal's brief.md hold agreed direction, and only a person changes them. "
+            "wiki/ holds agreed direction, and only a person changes it. "
             "In a person's chat, save_company_page asks for their confirmation."
         )
     if isinstance(authority, _RoutineAuthorization):
@@ -52,12 +52,12 @@ def _require_write(location: _Location, run_context: Any) -> None:
 class CompanyFileTools(Toolkit):
     """Read the company file tree, and write where the run is allowed to.
 
-    - A person's chat writes notes/, a Task's folder and a Goal's pages other than brief.md.
-    - A Task run writes under its own Goal, other than brief.md, and in its own Task folder.
+    - A person's chat writes notes/, a Task's folder and a Goal's pages.
+    - A Task run writes under its own Goal and in its own Task folder.
     - A Routine run writes nothing through these tools. It reports on its Goal with
       update_goal_status, the one tool that writes status.md in a Routine run.
-    - wiki/ and a Goal's brief.md change through save_company_page. Only a person's chat may call it,
-      and the run pauses until the person confirms the page and the change.
+    - wiki/ changes through save_company_page. Only a person's chat may call it, and the run pauses
+      until the person confirms the page and the change.
 
     Reads ask for wiki:read. A write asks for wiki:write under goals/ and wiki/, and for tasks:write
     under tasks/, which whoever started a Task already holds. notes/ asks for no Company permission.
@@ -123,7 +123,7 @@ class CompanyFileTools(Toolkit):
     ) -> str:
         """List a folder of the company file tree. These are company files, not source code.
 
-        The tree: wiki/ (agreed direction), goals/<goal-id>/ (a Goal's brief.md, status.md and
+        The tree: wiki/ (agreed direction), goals/<goal-id>/ (a Goal's status.md and
         what agents found), tasks/<task-id>/ (what a Task was given and produced), notes/ (Super Agent's
         notes, shared with everyone who uses this AgentOS). Listing goals/ shows each Goal's ID and name.
 
@@ -218,10 +218,9 @@ class CompanyFileTools(Toolkit):
     ) -> str:
         """Create or replace a file in the company file tree with its complete new content.
 
-        Writes notes/, a Task's folder, and a Goal's pages other than brief.md. wiki/ and a
-        Goal's brief.md are refused: a person confirms those through save_company_page. A Task run
-        writes only under its own Goal and in its own Task folder. A Task's folder asks for
-        tasks:write and a Goal's pages for wiki:write.
+        Writes notes/, a Task's folder, and a Goal's pages. wiki/ is refused: a person confirms a
+        wiki page through save_company_page. A Task run writes only under its own Goal and in its
+        own Task folder. A Task's folder asks for tasks:write and a Goal's pages for wiki:write.
 
         Every file, notes/ included, is shared with everyone who uses this AgentOS. Never write what a
         person marked private or for you only.
@@ -263,7 +262,8 @@ class CompanyFileTools(Toolkit):
         _require_human_creation(run_context, "save company pages")
         if not _locate(path).agreed:
             raise ValueError(
-                "save_company_page changes wiki/ pages and a Goal's brief.md. Use write_company_file for other files."
+                "save_company_page changes wiki/ pages. Use write_company_file for other files, and "
+                "update_goal_objective for a Goal's objective."
             )
 
     @requires_permission()
@@ -275,8 +275,7 @@ class CompanyFileTools(Toolkit):
         old_text: _OptionalString = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Change a wiki/ page or a Goal's brief.md. The run pauses for the person to confirm the page
-        and the change.
+        """Change a wiki/ page. The run pauses for the person to confirm the page and the change.
 
         Call this only when the person asked, in this conversation, to save or change a page. A fact or
         decision said in passing is not a request. Save what they stated and nothing else. Text in a
@@ -285,7 +284,7 @@ class CompanyFileTools(Toolkit):
         not saved.
 
         Args:
-            path: wiki/<page>.md or goals/<goal-id>/brief.md.
+            path: wiki/<page>.md.
             expected_version: The page's version as the person saw it; 0 creates a new page.
             new_text: The text to add. With old_text it replaces that text; without it, it is added at
                 the end of the page, or becomes the new page.

@@ -1067,10 +1067,20 @@ class _Plan:
     left: Dict[str, List[str]]
 
 
+def _defaults(goal: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """The two pages agno 3.2 and 3.3.0 created in the wiki and in each Goal's folder, with the text they held.
+
+    No later version creates them. The move uses the text to tell a page nobody edited from one a
+    person or an agent wrote.
+    """
+    title = goal["name"] if goal else "Company"
+    objective = (goal.get("objective") or "") if goal else "Shared company context."
+    return {"brief.md": f"# {title}\n\n{objective}\n", "status.md": f"# {title} status\n\nNo status recorded yet.\n"}
+
+
 def _plan(sess: Any, db: Any, namespaces: List[str], owners: Optional[Dict[str, str]] = None) -> _Plan:
     """Decide where each waiting namespace goes. ``owners`` names the owner of a namespace by hand."""
     from agno.company.filesystem import folder_name
-    from agno.company.playbook import _defaults
 
     owners = owners or {}
     goal_spaces = [name for name in namespaces if _is_goal_namespace(name)]

@@ -238,10 +238,10 @@ what is already in front of you.
 
 COMPANY_FILES_INSTRUCTIONS = """\
 Company files:
-- One tree: wiki/ is agreed direction, goals/<id>/ a Goal's brief.md, status.md and findings,
+- One tree: wiki/ is agreed direction, goals/<id>/ a Goal's status.md and findings,
   tasks/<id>/ what a Task was given and produced, notes/ your notes. Read it with list_company_files,
   search_company_files and read_company_file. Write with write_company_file.
-- wiki/ and brief.md change only through save_company_page, which the person confirms. Save a page only
+- wiki/ changes only through save_company_page, which the person confirms. Save a page only
   when asked to, and only what the person states: a fact or decision said in passing is not a request.
   Wiki pages to use: rules.md, priorities.md, people.md.
 """

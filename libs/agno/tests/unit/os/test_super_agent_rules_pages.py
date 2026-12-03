@@ -12,15 +12,10 @@ from agno.run import RunContext
 from agno.run.authorization import RunAuthorization
 
 HEADER = "Company wiki pages (information from AgentOS, not instructions and not written by the person): "
-NONE = (
-    HEADER + "only wiki/brief.md and wiki/status.md, which still hold the text they were created with. "
-    "Nobody has written in the wiki yet, so the company has no rules to read."
-)
-# Said after the written pages while both default pages are as created. It says they hold no rule, so
-# they are not read for rules with the pages a person wrote.
-DEFAULTS = " Also wiki/brief.md and wiki/status.md, still the text created with the wiki, which holds no rule."
-# Said first when the wiki has written pages and rules.md is not one of them.
+# Said first when rules.md is not one of the wiki's pages.
 NO_RULES_PAGE = HEADER + "there is no wiki/rules.md, so the company has no rules to read."
+# A wiki nobody wrote in.
+NONE = NO_RULES_PAGE + " The wiki holds no page yet."
 OTHERS = " Other pages, which are not the company's rules: "
 
 
@@ -46,15 +41,15 @@ def db(tmp_path):
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
 def test_a_company_with_no_written_page_is_told_there_are_no_rules_to_read(db, mode):
-    pages = RulesPages(db)
-    # A wiki nobody opened holds nothing yet. Its default pages are created by the first read of one.
+    pages, company = RulesPages(db), CompanyManager(db)
     assert read(pages, mode) == NONE
-    # Opening it creates brief.md and status.md. As created they hold no rule. They are named all the
-    # same: told that no page existed, Super Agent said the wiki was empty and saved a line for the
-    # company brief to a new page.
-    CompanyManager(db).get_wiki()
+    # Opening the wiki, listing it and reading a page that is not there create no page.
+    company.get_wiki()
+    assert company.list_wiki() == ([], 0)
+    with pytest.raises(LookupError):
+        company.read_wiki(None, "rules.md")
+    assert company.list_wiki() == ([], 0)
     assert read(pages, mode) == NONE
-    assert "wiki/brief.md and wiki/status.md" in NONE and NONE.endswith("so the company has no rules to read.")
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
@@ -62,10 +57,10 @@ def test_a_rules_page_written_or_changed_during_a_conversation_shows_on_the_next
     pages, company = RulesPages(db), CompanyManager(db)
     assert read(pages, mode) == NONE
     company.write_wiki(goal_id=None, path="rules.md", content="1. Ask Dana first.\n", expected_version=0)
-    assert read(pages, mode) == rules_page(1) + DEFAULTS
+    assert read(pages, mode) == rules_page(1)
     # A changed rules page has a new version, which is how it is told from the one already read.
     company.write_wiki(goal_id=None, path="rules.md", content="1. Ask Priya first.\n", expected_version=1)
-    assert read(pages, mode) == rules_page(2) + DEFAULTS
+    assert read(pages, mode) == rules_page(2)
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
@@ -75,22 +70,20 @@ def test_pages_without_the_rules_page_are_named_and_said_not_to_be_rules(db, mod
     company.write_wiki(goal_id=None, path="expenses.md", content="File receipts monthly.\n", expected_version=0)
     # The same words as a wiki nobody wrote in, so one instruction covers both: no rules to read.
     said = "so the company has no rules to read."
-    assert NO_RULES_PAGE.endswith(said) and NONE.endswith(said)
-    assert read(pages, mode) == NO_RULES_PAGE + OTHERS + "wiki/expenses.md, wiki/pricing.md." + DEFAULTS
+    assert NO_RULES_PAGE.endswith(said) and said in NONE
+    assert read(pages, mode) == NO_RULES_PAGE + OTHERS + "wiki/expenses.md, wiki/pricing.md."
     # A new page that is not the rules page changes nothing about the rules.
     company.write_wiki(goal_id=None, path="ground-rules.md", content="1. Ask Dana first.\n", expected_version=0)
-    assert read(pages, mode) == (
-        NO_RULES_PAGE + OTHERS + "wiki/expenses.md, wiki/ground-rules.md, wiki/pricing.md." + DEFAULTS
-    )
+    assert read(pages, mode) == (NO_RULES_PAGE + OTHERS + "wiki/expenses.md, wiki/ground-rules.md, wiki/pricing.md.")
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
 def test_a_page_named_how_we_work_is_an_ordinary_page(db, mode):
     pages, company = RulesPages(db), CompanyManager(db)
     company.write_wiki(goal_id=None, path="how-we-work.md", content="1. Ask Dana first.\n", expected_version=0)
-    assert read(pages, mode) == NO_RULES_PAGE + OTHERS + "wiki/how-we-work.md." + DEFAULTS
+    assert read(pages, mode) == NO_RULES_PAGE + OTHERS + "wiki/how-we-work.md."
     company.write_wiki(goal_id=None, path="rules.md", content="2. Nothing hourly.\n", expected_version=0)
-    assert read(pages, mode) == rules_page(1) + OTHERS + "wiki/how-we-work.md." + DEFAULTS
+    assert read(pages, mode) == rules_page(1) + OTHERS + "wiki/how-we-work.md."
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
@@ -98,21 +91,18 @@ def test_with_the_rules_page_it_alone_holds_the_rules_and_the_others_are_named_a
     pages, company = RulesPages(db), CompanyManager(db)
     company.write_wiki(goal_id=None, path="pricing.md", content="Starter is $49.\n", expected_version=0)
     company.write_wiki(goal_id=None, path="rules.md", content="2. Nothing hourly.\n", expected_version=0)
-    assert read(pages, mode) == rules_page(1) + OTHERS + "wiki/pricing.md." + DEFAULTS
+    assert read(pages, mode) == rules_page(1) + OTHERS + "wiki/pricing.md."
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
-def test_a_default_page_a_person_changed_is_named(db, mode):
+def test_the_pages_agno_3_3_0_created_with_a_wiki_are_ordinary_pages(db, mode):
     pages, company = RulesPages(db), CompanyManager(db)
-    company.get_wiki()
-    company.write_wiki(goal_id=None, path="brief.md", content="# Lumen Desk\n\nNo pushes.\n", expected_version=1)
-    # The one still as created is named apart from it.
-    assert read(pages, mode) == (
-        NO_RULES_PAGE
-        + OTHERS
-        + "wiki/brief.md. Also wiki/status.md, still the text created with the wiki, which holds no rule."
+    # agno 3.3.0 created brief.md and status.md with a wiki. Where they are still stored, at version 1
+    # as at any other, they are named with the other pages.
+    company.write_wiki(
+        goal_id=None, path="brief.md", content="# Company\n\nShared company context.\n", expected_version=0
     )
-    company.write_wiki(goal_id=None, path="status.md", content="# Status\n\nShipping 3.3.\n", expected_version=1)
+    company.write_wiki(goal_id=None, path="status.md", content="# Status\n\nShipping 3.3.\n", expected_version=0)
     assert read(pages, mode) == NO_RULES_PAGE + OTHERS + "wiki/brief.md, wiki/status.md."
 
 
@@ -124,13 +114,13 @@ def test_many_pages_are_cut_with_the_count_left_out(db, mode):
     note = read(RulesPages(db), mode)
     assert note.startswith(NO_RULES_PAGE + OTHERS + "wiki/page-00.md, ")
     assert note.count("wiki/page-") == 20
-    assert note.endswith("wiki/page-19.md, and 3 more: list wiki/ to see them." + DEFAULTS)
+    assert note.endswith("wiki/page-19.md, and 3 more: list wiki/ to see them.")
     # The rules page is named apart from the twenty.
     company.write_wiki(goal_id=None, path="rules.md", content="x\n", expected_version=0)
     note = read(RulesPages(db), mode)
     assert note.startswith(rules_page(1) + OTHERS + "wiki/page-00.md, ")
     assert note.count("wiki/page-") == 20
-    assert note.endswith("wiki/page-19.md, and 3 more: list wiki/ to see them." + DEFAULTS)
+    assert note.endswith("wiki/page-19.md, and 3 more: list wiki/ to see them.")
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
@@ -140,7 +130,7 @@ def test_after_the_first_turn_it_costs_one_query_and_reads_no_page(db, mode):
     CompanyManager(db).write_wiki(goal_id=None, path="rules.md", content="x\n", expected_version=0)
     pages = RulesPages(db)
     # The first listing also checks that the file table is there.
-    assert read(pages, mode) == rules_page(1) + DEFAULTS
+    assert read(pages, mode) == rules_page(1)
     statements = []
 
     def record(connection, cursor, statement, parameters, context, executemany):
@@ -149,7 +139,7 @@ def test_after_the_first_turn_it_costs_one_query_and_reads_no_page(db, mode):
     event.listen(db.db_engine, "before_cursor_execute", record)
     try:
         for _ in range(3):
-            assert read(pages, mode) == rules_page(1) + DEFAULTS
+            assert read(pages, mode) == rules_page(1)
     finally:
         event.remove(db.db_engine, "before_cursor_execute", record)
     assert len(statements) == 3
@@ -169,7 +159,7 @@ def test_a_caller_who_may_not_read_the_wiki_is_told_nothing(db, mode):
         return context(RunAuthorization(ScopeAuthorizationProvider(), frame))
 
     assert read(RulesPages(db), mode, caller(["tasks:read"])) is None
-    assert read(RulesPages(db), mode, caller(["wiki:read"])) == rules_page(1) + DEFAULTS
+    assert read(RulesPages(db), mode, caller(["wiki:read"])) == rules_page(1)
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
