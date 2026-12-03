@@ -54,8 +54,8 @@ def test_word_boundary_retreat_within_overlap_does_not_emit_char_shifted_duplica
     chunks = strategy.chunk(doc)
 
     assert chunks[0].content == "intro paragraph about the project."
-    assert not chunks[1].content.startswith("ntro paragraph")
-    assert len(chunks) < 10
+    assert chunks[1].content.startswith(" xxx")
+    assert chunks[-1].content.endswith("ending notes here.")
 
 
 def test_minimal_word_boundary_retreat_within_overlap():
@@ -66,7 +66,17 @@ def test_minimal_word_boundary_retreat_within_overlap():
     chunks = strategy.chunk(doc)
     contents = [c.content for c in chunks]
 
-    assert "lo" not in contents
-    assert "o" not in contents
-    assert "".join(contents[:1]) == "hello"
-    assert any(c.startswith(" xxxxxxxxx") for c in contents)
+    assert contents[:2] == ["hello", " xxxxxxxxx"]
+
+
+def test_word_boundary_retreat_past_overlap_does_not_emit_contained_chunk():
+    """A boundary more than overlap past start must not emit the previous chunk's tail again."""
+    content = ("word " * 50) + ("y" * 3000)
+    strategy = FixedSizeChunking(chunk_size=1000, overlap=200)
+    doc = Document(name="long_intro", content=content)
+
+    chunks = strategy.chunk(doc)
+
+    assert len(chunks[0].content) == 249
+    assert chunks[1].content.startswith(" yyy")
+    assert len(chunks) == 5
