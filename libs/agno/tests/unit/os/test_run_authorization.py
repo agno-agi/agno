@@ -617,14 +617,15 @@ def _leader_permission_os(tmp_path, scopes, identity="jwt", tool="read_file", ar
 @pytest.mark.parametrize("identity", ["jwt", "managed", "pat"])
 @pytest.mark.parametrize("allowed", [False, True])
 @pytest.mark.parametrize(
-    "tool,args,grant,marker",
+    "tool,args,grant,marker,refusal",
     [
-        ("read_file", {"path": "example.py"}, "filesystem:read", "READABLE_SOURCE_SENTINEL"),
-        ("run_diagnostics", {}, "config:read", "checks"),
-        ("get_run_activity", {}, "agent_os:admin", "window_days"),
+        ("read_file", {"path": "example.py"}, "filesystem:read", "READABLE_SOURCE_SENTINEL", None),
+        ("run_diagnostics", {}, "config:read", "checks", None),
+        # It reads the whole platform, so a caller without the grant is not offered it
+        ("get_run_activity", {}, "agent_os:admin", "window_days", "The requested tool does not exist"),
     ],
 )
-def test_leader_action_grants(tmp_path, identity, allowed, tool, args, grant, marker):
+def test_leader_action_grants(tmp_path, identity, allowed, tool, args, grant, marker, refusal):
     scopes = [f"teams:{MANAGER_TEAM_ID}:run"]
     if allowed:
         scopes.append(grant)
@@ -636,7 +637,7 @@ def test_leader_action_grants(tmp_path, identity, allowed, tool, args, grant, ma
         assert "Permission required:" not in content, content
         assert marker in content, content
     else:
-        assert "Permission required: " + grant in content, content
+        assert (refusal or "Permission required: " + grant) in content, content
         assert marker not in content, content
 
 
