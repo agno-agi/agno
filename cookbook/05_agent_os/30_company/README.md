@@ -67,7 +67,8 @@ first: see the names that changed with no alias, below.
 
 A Routine keeps the instructions saved in it. Where they name a Company tool by
 its 3.2.0 name, for example `read_product_source`, the migration writes the
-current name in its place.
+current name in its place. The line they start with,
+`Operate only on Product "<id>".`, becomes `Operate only on Goal "<id>".`
 
 If a 3.2 process starts after the migration, it creates its old tables again
 (`agno_company_products` and `agno_company_products_details`). The new version
@@ -340,7 +341,7 @@ tasks/<task-id>/        what one Task was given and what it produced
 notes/                  Super Agent's own notes
 ```
 
-`priorities.md`, `people.md` and `how-we-work.md` are the names Super Agent uses
+`rules.md`, `priorities.md` and `people.md` are the names Super Agent uses
 in `wiki/`. Each is created when there is something to put in it. A Goal is
 addressed by ID, and listing `goals/` shows each name beside its ID. Pages in
 `wiki/` and `goals/` are Markdown; `tasks/` and `notes/` take any text file.
@@ -627,6 +628,8 @@ cancelled run moves the Task to In review, where starting it again runs its next
 revision feedback field is accepted by this request. Each Task retains one session. GET on the same route returns ordinary session runs
 with `limit` and `page`. GET `/company/runs/{id}` reads an individual run and
 POST `/company/runs/{id}/cancel` uses the executor's existing cancellation route.
+The Company route returns 409 when the run has already ended, and saves the run's result on a Task still
+In progress without it; the executor's own cancel route still answers 200 for that run.
 
 Each Task response carries `last_run` (status, attempt, run id and times of its latest
 run) and `allowed_transitions` (each target, whether the move is allowed now, and why

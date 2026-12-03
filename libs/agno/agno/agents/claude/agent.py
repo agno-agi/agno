@@ -112,6 +112,13 @@ _CLAUDE_LIMITS = {
 _EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # AssistantMessage.error values that fail the same way on every attempt.
 _PERMANENT_ASSISTANT_ERRORS = {"authentication_failed", "billing_error", "invalid_request"}
+# Claude Code settings for every run. A run ends when Claude Code ends its turn, and nothing calls
+# Claude Code again when background work finishes. With the first setting Claude Code has no
+# background option on its Bash and subagent tools, and a command that reaches its time limit is
+# stopped. With the second Claude Code may give one foreground command a time limit of up to two
+# hours; its own maximum is ten minutes. A run in a sandbox is still bounded by the sandbox's
+# execution_timeout, which covers the whole turn.
+_FOREGROUND_ENV = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_MAX_TIMEOUT_MS": "7200000"}
 
 
 class ClaudeResultError(RuntimeError):
@@ -180,6 +187,10 @@ class ClaudeAgent(BaseExternalAgent):
 
     The Claude Agent SDK runs Claude Code as a subprocess. Tool execution is handled
     internally by the SDK. tools selects built-in tools; allowed_tools pre-approves calls.
+
+    A run ends when Claude Code ends its turn, so Claude Code runs every command and subagent in
+    the foreground and the run waits for it. Claude Code may give one command a time limit of up
+    to two hours. A run in a sandbox is still bounded by the sandbox's execution_timeout.
 
     Args:
         name: Display name for this agent.
@@ -533,6 +544,16 @@ class ClaudeAgent(BaseExternalAgent):
                 **{name: "" for name in self._subscription_blocked_env},
                 **subscription,
             }
+        # A variable set in the agent's options or in this process's environment keeps its value.
+        # An empty value is one Claude Code does not use, so it counts as not set.
+        env = dict(opts.get("env") or {})
+        for name, value in _FOREGROUND_ENV.items():
+            preset = env[name] if name in env else os.environ.get(name)
+            if not preset:
+                env[name] = value
+            elif preset != value:
+                log_debug(f"ClaudeAgent keeps {name}={preset}; its own setting would be {value}")
+        opts["env"] = env
         partial = opts.get("include_partial_messages", False)
         if (partial and not streaming) or ("include_partial_messages" in self.options_kwargs and partial != streaming):
             raise ValueError("ClaudeAgent manages include_partial_messages; use run/arun(stream=...).")

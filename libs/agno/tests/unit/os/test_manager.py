@@ -1368,10 +1368,11 @@ async def test_slack_super_agent_without_users_answers(db, authorization):
     [
         # A Slack user not in users= runs with no roles under authorization
         (True, "run_agent", {"agent_id": "restricted", "message": "x"}, "Permission required: agents:restricted:run"),
-        (True, "get_run_activity", {}, "Permission required: agent_os:admin"),
+        # It reads the whole platform, so a caller without agent_os:admin is not offered it
+        (True, "get_run_activity", {}, "Error: The requested tool does not exist or is not available."),
         # The default role decides instead
         ("default_role", "run_agent", {"agent_id": "restricted", "message": "x"}, None),
-        ("default_role", "get_run_activity", {}, "Permission required: agent_os:admin"),
+        ("default_role", "get_run_activity", {}, "Error: The requested tool does not exist or is not available."),
         # With authorization off nothing is checked
         (False, "run_agent", {"agent_id": "restricted", "message": "x"}, None),
         (False, "get_run_activity", {}, None),
@@ -2498,9 +2499,11 @@ def test_super_agent_is_told_to_read_the_company_rules_before_it_records_or_appr
     # The rules are read before a build too: Platform Builder cannot read the wiki, so a rule about
     # what may be built holds only when Super Agent read it before handing the build over.
     assert "hand Platform Builder an agent, team, workflow or schedule to create or change, start a run" in rule
-    assert "or answer whether something may be done, is ready or is allowed, read them" in rule
-    # The usual page is named, and a company that keeps its rules elsewhere is still read.
-    assert "wiki/how-we-work.md, or list wiki/ when there is no such page" in rule
+    assert "or answer whether something may be done, is ready or is allowed, read it" in rule
+    # The rules are one page. Without it there are none, and no other page is read to look for them.
+    assert "The company's rules are one wiki page." in rule and "read it: wiki/rules.md." in rule
+    assert "With no such page the company has no written rules: read no other page for rules and do" in rule
+    assert "list wiki/" not in rule
     # A rule is not stretched, and one about who does the work does not overrule the executor the person named.
     assert "A rule covers the case it was plainly written for." in rule
     assert "When it is unclear whether it covers this case, it does not: do what was asked, add no step or" in rule

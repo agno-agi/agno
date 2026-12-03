@@ -24,6 +24,8 @@ In the database that holds the schedules (SQLite, PostgreSQL or MongoDB):
 - ``payload.metadata.product_id`` of a Routine becomes ``goal_id``.
 - A Company tool that ``payload.message`` of a Routine names by its 3.2.0 name gets its current name,
   for example ``read_product_source`` becomes ``read_goal_source``.
+- The line ``Operate only on Product "<id>".`` that ``payload.message`` of a Routine starts with becomes
+  ``Operate only on Goal "<id>".``
 - ``work_scope.product_ids`` in a Routine's auto-accept policy becomes ``goal_ids``.
 - A Routine whose executor is ``company-manager-internal``, the agent that ran Routines before 3.2,
   gets Mini Agent as its executor. It keeps its cron, its enabled state and its run history.
@@ -144,6 +146,8 @@ TOOLS_3_2_0 = {
     "update_product_status": "update_goal_status",
 }
 _TOOL_3_2_0 = re.compile(r"\b(" + "|".join(TOOLS_3_2_0) + r")\b")
+# The line a Routine's saved message starts with, naming the Goal it operates on. 3.2.0 named it a Product.
+_GOAL_LINE_3_2_0 = re.compile(r'\AOperate only on Product (?=")')
 
 
 class CompanyGoalsMigrationError(RuntimeError):
@@ -690,6 +694,7 @@ def _goal_routine(schedule: Dict[str, Any]) -> Dict[str, Any]:
     payload = schedule.get("payload")
     if isinstance(payload, dict) and isinstance(payload.get("message"), str):
         message = _TOOL_3_2_0.sub(lambda found: TOOLS_3_2_0[found.group()], payload["message"])
+        message = _GOAL_LINE_3_2_0.sub("Operate only on Goal ", message)
         if message != payload["message"]:
             payload = changes["payload"] = {**payload, "message": message}
     if isinstance(payload, dict) and isinstance(payload.get("metadata"), dict):
