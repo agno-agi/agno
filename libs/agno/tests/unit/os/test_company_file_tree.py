@@ -630,7 +630,11 @@ def test_only_a_person_changes_a_goals_objective(system, use_async):
     company = next(tool for tool in system.os.manager.tools if getattr(tool, "name", None) == "company")
     manager = CompanyManager(system.db, system.os.registry)
     before = manager.get(ids["goal"])
-    arguments = {"goal_id": ids["goal"], "objective": "Ship the SDK every week."}
+    arguments = {
+        "goal_id": ids["goal"],
+        "current_objective": before["objective"],
+        "new_objective": "Ship the SDK every week.",
+    }
     automated = [routine_run(ids["goal"]), task_run(ids["goal"], ids["task"]), person(service_account=True)]
     for authority in automated:
         with pytest.raises(PermissionError, match="Only a calling human may change a Goal's objective"):
@@ -639,7 +643,21 @@ def test_only_a_person_changes_a_goals_objective(system, use_async):
     with pytest.raises(PermissionError, match="Permission required: goals:write"):
         call(company, "update_goal_objective", person([*RUN_ONLY, "wiki:write"]), use_async, **arguments)
     with pytest.raises(LookupError, match="Goal not found"):
-        call(company, "update_goal_objective", person(), use_async, goal_id="no-such-goal", objective="x")
+        call(
+            company,
+            "update_goal_objective",
+            person(),
+            use_async,
+            goal_id="no-such-goal",
+            current_objective=None,
+            new_objective="x",
+        )
+    # An objective that is not the one the Goal holds is refused, and the refusal gives the one it holds.
+    stale = {**arguments, "current_objective": "An objective the Goal never had."}
+    held = json.dumps(before["objective"]) if before["objective"] else "The Goal has no objective now"
+    with pytest.raises(ValueError, match="changed after it was read, so nothing was saved") as refused:
+        call(company, "update_goal_objective", person(), use_async, **stale)
+    assert held in str(refused.value)
     assert manager.get(ids["goal"]) == before
     saved = call(company, "update_goal_objective", person(), use_async, **arguments)
     assert saved["objective"] == manager.get(ids["goal"])["objective"] == "Ship the SDK every week."

@@ -51,16 +51,8 @@ if __name__ == "__main__":
         )
         super_agent = agent_os.manager
         assert super_agent is not None
-        files = next(
-            tool
-            for tool in super_agent.tools
-            if getattr(tool, "name", None) == "company_files"
-        )
-        company = next(
-            tool
-            for tool in super_agent.tools
-            if getattr(tool, "name", None) == "company"
-        )
+        files = next(tool for tool in super_agent.tools if getattr(tool, "name", None) == "company_files")
+        company = next(tool for tool in super_agent.tools if getattr(tool, "name", None) == "company")
         # Agreed direction and a Goal's objective are the person's to confirm; every
         # other write does not pause.
         assert files.functions["save_company_page"].requires_confirmation
@@ -116,14 +108,30 @@ if __name__ == "__main__":
         else:
             raise AssertionError("A stale save replaced the page")
         # Chat step: "The docs are for Python developers. Make that the Goal's objective."
-        # The objective is on the Goal's record, and no file is written for it.
+        # The objective is on the Goal's record, and no file is written for it. The call names the
+        # objective that was read, so the person confirms a change from one text to another, and an
+        # objective that changed in the meantime is not overwritten.
+        read = manager.get(goal["id"])["objective"]
         changed = json.loads(
             company.update_goal_objective(
                 goal_id=goal["id"],
-                objective="Help Python developers ship with the SDK.",
+                current_objective=read,
+                new_objective="Help Python developers ship with the SDK.",
                 _agno_run_context=context,
             )
         )
+        try:
+            company.update_goal_objective(
+                goal_id=goal["id"],
+                current_objective=read,
+                new_objective="A change against the objective read earlier.",
+                _agno_run_context=context,
+            )
+        except ValueError as exc:
+            assert "changed after it was read" in str(exc)
+            print("Stale objective change refused")
+        else:
+            raise AssertionError("A stale change replaced the objective")
         assert changed["objective"] == manager.get(goal["id"])["objective"]
         assert call("list_company_files", folder=goal_folder)["files"] == []
         print("Goal objective:", changed["objective"])
@@ -186,12 +194,8 @@ if __name__ == "__main__":
         # filesystem:read and wiki:read read it, and tasks/ needs tasks:read too.
         listed = client.get("/filesystem/namespaces").json()["namespaces"]
         company = next(entry for entry in listed if entry["company"])
-        print(
-            "On the File System page:", company["namespace"], "with id", company["id"]
-        )
-        top = client.get(
-            "/filesystem/entries", params={"filesystem_id": company["id"]}
-        ).json()
+        print("On the File System page:", company["namespace"], "with id", company["id"])
+        top = client.get("/filesystem/entries", params={"filesystem_id": company["id"]}).json()
         print("Under it:", [entry["path"] + "/" for entry in top["entries"]])
         assert [entry["path"] for entry in top["entries"]] == [
             "goals",
@@ -226,9 +230,7 @@ if __name__ == "__main__":
         )
         payload = json.loads(asyncio.run(_task_input(manager, attached)))
         items = payload["context"]["items"]
-        print(
-            "With the page attached:", [(item["ref"], item["sent"]) for item in items]
-        )
+        print("With the page attached:", [(item["ref"], item["sent"]) for item in items])
         assert [item["ref"] for item in items] == ["wiki/priorities.md"]
         text = json.dumps(payload)
         assert "3.2 release" in text and "changelog current" in text

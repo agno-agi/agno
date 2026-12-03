@@ -21,6 +21,37 @@ The script calls the tools directly, so it does not show the pause.
 
 ---
 
+### 16_company_file_tree.py (an objective that changed is not overwritten)
+
+**Status:** PASS
+
+**Description:** Run once more after `update_goal_objective` began to take the objective
+that was read (`current_objective`) beside the new one (`new_objective`). The script
+changes the objective, then tries a second change against the objective it read first.
+
+**Result:** Exit 0 and all assertions passed. The second change was refused as changed
+after it was read, and the objective kept the first change.
+
+---
+
+### Live request: the objective is edited while the confirmation is open
+
+**Status:** PASS
+
+**Description:** `gpt-6.1-sol`, a new empty PostgreSQL database, this branch's `agno` on
+the path. A Goal with the objective "Ship the SDK."; in chat, "add every Friday to the
+objective"; while the confirmation was open the objective was changed over the API to
+"Ship the SDK with updated docs."; the chat request was then approved.
+
+**Result:** Before the fix the same steps, run as a unit test on both paths, left "Ship
+the SDK every Friday." and lost the docs edit. With the fix the confirmation showed the
+change from "Ship the SDK." to "Ship the SDK every Friday.", the approval wrote nothing,
+and Super Agent told the person the objective now says "Ship the SDK with updated docs."
+and asked whether to add Friday to that. On a yes it showed a new confirmation from the
+current text and the Goal ended as "Ship the SDK with updated docs every Friday."
+
+---
+
 ### 04_manage_playbook.py
 
 **Status:** PASS

@@ -310,13 +310,14 @@ def test_a_goals_objective_changes_on_its_record_only_after_the_person_confirms(
     os, ids = platform
     company = CompanyManager(os.db)
     scopes = OBJECTIVE_REPLIES[reply]
-    arguments = {"goal_id": ids["goal"], "objective": "Ship the SDK every week."}
+    # The Goal has no objective yet, which the call says with null.
+    arguments = {"goal_id": ids["goal"], "current_objective": None, "new_objective": "Ship the SDK every week."}
     before = company.get(ids["goal"])
     assert before["objective"] is None
 
     paused = run_tool(os, ids, OBJECTIVE_TOOL, arguments, scopes, use_async)
 
-    # The confirmation shows the Goal and the complete new objective, and nothing has changed.
+    # The confirmation shows the Goal, the objective read and the complete new one, and nothing has changed.
     assert paused.is_paused and len(paused.requirements) == 1
     shown = paused.requirements[0].tool_execution
     assert (shown.tool_name, shown.tool_args) == (OBJECTIVE_TOOL, arguments)
@@ -339,6 +340,99 @@ def test_a_goals_objective_changes_on_its_record_only_after_the_person_confirms(
         assert "Permission required: goals:write" in str(result.content), result.content
     # The objective is a field of the Goal. No file holds it.
     assert company.list_wiki(ids["goal"]) == ([], 0)
+
+
+def _confirm(os, paused, use_async):
+    paused.requirements[0].confirm()
+    with authorization_scope(lambda: authority([*RUN_ONLY, "goals:write"])):
+        if use_async:
+            return asyncio.run(os.manager.acontinue_run(run_response=paused, user_id="alice"))
+        return os.manager.continue_run(run_response=paused, user_id="alice")
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_an_objective_changed_while_the_confirmation_was_open_is_not_overwritten(platform, use_async):
+    os, ids = platform
+    company = CompanyManager(os.db)
+    scopes = [*RUN_ONLY, "goals:write"]
+    company.update(ids["goal"], objective="Ship the SDK.")
+    arguments = {
+        "goal_id": ids["goal"],
+        "current_objective": "Ship the SDK.",
+        "new_objective": "Ship the SDK every Friday.",
+    }
+
+    paused = run_tool(os, ids, OBJECTIVE_TOOL, arguments, scopes, use_async)
+
+    # The person is shown a change from one text to another.
+    assert paused.is_paused and paused.requirements[0].tool_execution.tool_args == arguments
+    # Someone changes the objective through the API while the confirmation is open.
+    company.update(ids["goal"], objective="Ship the SDK with updated docs.")
+    edited = company.get(ids["goal"])
+    result = _confirm(os, paused, use_async)
+
+    # Nothing is written, and the answer gives the objective the Goal holds now.
+    assert company.get(ids["goal"]) == edited
+    answer = str(result.content)
+    assert "changed after it was read, so nothing was saved" in answer, answer
+    assert '"Ship the SDK with updated docs."' in answer and "ask whether they still want the change" in answer
+
+    # Asked again with the objective as it is now, the change is saved and keeps the other edit.
+    again = {
+        **arguments,
+        "current_objective": edited["objective"],
+        "new_objective": "Ship the SDK with updated docs every Friday.",
+    }
+    os.manager.model = OneToolModel(OBJECTIVE_TOOL, again)
+    with authorization_scope(lambda: authority(scopes)):
+        if use_async:
+            paused = asyncio.run(os.manager.arun("Execute", user_id="alice", session_id=f"again-{use_async}"))
+        else:
+            paused = os.manager.run("Execute", user_id="alice", session_id=f"again-{use_async}")
+    _confirm(os, paused, use_async)
+    assert company.get(ids["goal"])["objective"] == "Ship the SDK with updated docs every Friday."
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    "stored, read",
+    [
+        ("Ship the SDK.", "Ship the SDK."),
+        # Spacing is not compared: a line break the model dropped does not refuse the change.
+        ("Ship the SDK.\n", "Ship  the SDK."),
+        # A Goal with no objective is read as null or as empty text.
+        (None, None),
+        (None, ""),
+    ],
+)
+def test_an_objective_nobody_changed_in_between_is_saved(platform, use_async, stored, read):
+    os, ids = platform
+    company = CompanyManager(os.db)
+    if stored is not None:
+        company.update(ids["goal"], objective=stored)
+    arguments = {"goal_id": ids["goal"], "current_objective": read, "new_objective": "Ship the SDK every Friday."}
+
+    paused = run_tool(os, ids, OBJECTIVE_TOOL, arguments, [*RUN_ONLY, "goals:write"], use_async)
+    assert paused.is_paused and company.get(ids["goal"])["objective"] == stored
+    result = _confirm(os, paused, use_async)
+
+    assert company.get(ids["goal"])["objective"] == "Ship the SDK every Friday."
+    assert json.loads(str(result.content))["objective"] == "Ship the SDK every Friday."
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_an_objective_removed_while_the_confirmation_was_open_is_said_to_be_gone(platform, use_async):
+    os, ids = platform
+    company = CompanyManager(os.db)
+    company.update(ids["goal"], objective="Ship the SDK.")
+    arguments = {"goal_id": ids["goal"], "current_objective": "Ship the SDK.", "new_objective": "Ship weekly."}
+
+    paused = run_tool(os, ids, OBJECTIVE_TOOL, arguments, [*RUN_ONLY, "goals:write"], use_async)
+    company.update(ids["goal"], objective=None)
+    result = _confirm(os, paused, use_async)
+
+    assert company.get(ids["goal"])["objective"] is None
+    assert "The Goal has no objective now." in str(result.content), result.content
 
 
 ROUTINE_WRITE = ["goals:write", "schedules:write", "routines:write"]

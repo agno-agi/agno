@@ -1,7 +1,7 @@
 """Synchronous and asynchronous management of Company Goals."""
 
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from uuid import uuid4
 
 from agno.company.summary import _serialized_summary
@@ -28,6 +28,19 @@ def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[
 def _same_text(sent: Optional[str], stored: Optional[str]) -> bool:
     """Whether two texts have the same words. No text and empty text are the same, and spacing is not compared."""
     return (sent or "").split() == (stored or "").split()
+
+
+# Tells an update that names no expected objective from one that expects a Goal with no objective.
+_ANY_OBJECTIVE = cast(Optional[str], object())
+
+
+class ObjectiveChanged(ValueError):
+    """A Goal no longer holds the objective the caller read. Nothing was written."""
+
+    def __init__(self, current: Optional[str]):
+        super().__init__("The Goal's objective changed after it was read")
+        # The objective the Goal holds now.
+        self.current = current
 
 
 # Why a Routine's schedule is off when its Goal is archived. The scheduler writes the same reason
@@ -377,9 +390,27 @@ class CompanyManager:
         counts = self.db.get_goal_counts([row["id"] for row in rows])
         return [{**row, "counts": counts[row["id"]]} for row in rows], total
 
-    def update(self, goal_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
-        """Update name, objective or metadata on an active Goal; linked Routine ids are kept."""
+    def update(
+        self,
+        goal_id: str,
+        user_id: Optional[str] = None,
+        expected_objective: Optional[str] = _ANY_OBJECTIVE,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Update name, objective or metadata on an active Goal; linked Routine ids are kept.
+
+        expected_objective is the objective the caller read. With it the Goal is written only while it
+        still holds that text; otherwise ObjectiveChanged is raised with the text it holds now. The
+        Goal is read, compared and then written: an edit that lands between the comparison and the
+        write is not seen.
+        """
         validate_goal_fields(fields)
+        if expected_objective is not _ANY_OBJECTIVE:
+            current = self.db.get_goal(goal_id, user_id=user_id)
+            if current is None:
+                return None
+            if not _same_text(expected_objective, current.get("objective")):
+                raise ObjectiveChanged(current.get("objective"))
         return self.db.update_goal(goal_id, user_id=user_id, **_without_routine_links(fields))
 
     def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
@@ -1494,9 +1525,27 @@ class AsyncCompanyManager:
         counts = await self.db.get_goal_counts([row["id"] for row in rows])
         return [{**row, "counts": counts[row["id"]]} for row in rows], total
 
-    async def update(self, goal_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
-        """Update name, objective or metadata on an active Goal; linked Routine ids are kept."""
+    async def update(
+        self,
+        goal_id: str,
+        user_id: Optional[str] = None,
+        expected_objective: Optional[str] = _ANY_OBJECTIVE,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Update name, objective or metadata on an active Goal; linked Routine ids are kept.
+
+        expected_objective is the objective the caller read. With it the Goal is written only while it
+        still holds that text; otherwise ObjectiveChanged is raised with the text it holds now. The
+        Goal is read, compared and then written: an edit that lands between the comparison and the
+        write is not seen.
+        """
         validate_goal_fields(fields)
+        if expected_objective is not _ANY_OBJECTIVE:
+            current = await self.db.get_goal(goal_id, user_id=user_id)
+            if current is None:
+                return None
+            if not _same_text(expected_objective, current.get("objective")):
+                raise ObjectiveChanged(current.get("objective"))
         return await self.db.update_goal(goal_id, user_id=user_id, **_without_routine_links(fields))
 
     async def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
