@@ -966,16 +966,14 @@ class CompanyManager:
     def get_wiki(self, goal_id: Optional[str] = None):
         """Return a Goal or company wiki; reads are company-wide.
 
-        Default pages are created atomically on first access and never reset.
+        Opening one creates no page: a folder holds what a person or an agent wrote in it.
         """
-        from agno.company.playbook import _seed, _wiki
+        from agno.company.playbook import _wiki
 
         goal = self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        provider = _wiki(self.db, goal)
-        _seed(provider, goal)
-        return provider
+        return _wiki(self.db, goal)
 
     def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
@@ -987,12 +985,12 @@ class CompanyManager:
 
     def read_wiki(self, goal_id: Optional[str], path: str):
         """Read a Markdown page and its filesystem version."""
-        from agno.company.playbook import _page_path
+        from agno.company.playbook import PageNotFound, _page_path
 
         provider = self.get_wiki(goal_id)
         result = provider.backend.filesystem.read_with_meta(_page_path(path))
         if result is None:
-            raise LookupError("Wiki page not found")
+            raise PageNotFound("Wiki page not found")
         return result
 
     def write_wiki(
@@ -2093,16 +2091,14 @@ class AsyncCompanyManager:
     async def get_wiki(self, goal_id: Optional[str] = None):
         """Return a Goal or company wiki; reads are company-wide.
 
-        Default pages are created atomically on first access and never reset.
+        Opening one creates no page: a folder holds what a person or an agent wrote in it.
         """
-        from agno.company.playbook import _aseed, _wiki
+        from agno.company.playbook import _wiki
 
         goal = await self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        provider = _wiki(self.db, goal)
-        await _aseed(provider, goal)
-        return provider
+        return _wiki(self.db, goal)
 
     async def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
@@ -2114,12 +2110,12 @@ class AsyncCompanyManager:
 
     async def read_wiki(self, goal_id: Optional[str], path: str):
         """Read a Markdown page and its filesystem version."""
-        from agno.company.playbook import _page_path
+        from agno.company.playbook import PageNotFound, _page_path
 
         provider = await self.get_wiki(goal_id)
         result = await provider.backend.filesystem.aread_with_meta(_page_path(path))
         if result is None:
-            raise LookupError("Wiki page not found")
+            raise PageNotFound("Wiki page not found")
         return result
 
     async def write_wiki(

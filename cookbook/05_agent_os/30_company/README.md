@@ -192,7 +192,7 @@ run the Routine can trigger it.
 | `20_task_handoff.py` | One Task hands its work to the next: a handoff note in its folder, and the next Task created with the first attached. No model call. |
 | `09_sandboxed_engineers.py` | Claude and Codex execute a Task from a public repository in Docker, with durable checkpoints and checkout pinning. |
 
-A Goal is a standing aim: it has Sources, Routines, `brief.md` and `status.md`,
+A Goal is a standing aim: it has an objective, Sources and Routines,
 and no end date. A Goal is optional. A Project is an outcome that finishes, and
 it may serve a Goal or none: `goal_id` is optional on `POST /company/projects`
 and on `propose_company_project`.
@@ -298,11 +298,13 @@ methods retain explicit owner filters for direct callers.
 | --- | --- |
 | `04_manage_playbook.py` | Sync/async wiki pages, atomic page creation, version conflicts and the learning decision log without a model. |
 | `05_super_agent_company.py` | Company work through Super Agent's Company tools: company details, a Goal with a Routine on Mini Agent, a proposal, status and a decision, without a model call. |
-| `16_company_file_tree.py` | The file tree through Super Agent's tools, without a model call: a confirmed company page and Goal brief, a Goal page, a Task file, a note, and what a Task's input holds before and after a page is attached. |
+| `16_company_file_tree.py` | The file tree through Super Agent's tools, without a model call: a confirmed company page, a confirmed change to a Goal's objective, a Goal page, a Task file, a note, and what a Task's input holds before and after a page is attached. |
 
-Each Goal has a durable wiki folder with `brief.md` (human direction) and
-`status.md` (current work). A second folder holds company context. Default
-pages are created on first access and never reset. GET `/company/goals/{id}/wiki`
+Each Goal has a durable wiki folder, and a second folder holds company context.
+A folder holds what was written in it: no page is created with a Goal or with the
+company wiki. A Goal's objective is a field of the Goal, changed with
+`PATCH /company/goals/{id}`, and `status.md` is the page agents report the Goal's
+current work in, created by the first status that is written. GET `/company/goals/{id}/wiki`
 lists pages; GET and PUT `/company/goals/{id}/wiki/{path}` read and write them.
 The company wiki has the same surface at `/company/wiki`. Writes require the
 filesystem `expected_version` read with the page; zero means create only. Conflicts
@@ -335,8 +337,8 @@ Super Agent and Mini Agent see the wiki, each Goal's pages, each Task's files
 and Super Agent's notes as one tree, addressed by path:
 
 ```
-wiki/                   agreed direction: brief.md and status.md by default
-goals/<goal-id>/        brief.md and status.md by default, and what agents found
+wiki/                   agreed direction; empty until a page is saved
+goals/<goal-id>/        status.md once a status is written, and what agents found
 tasks/<task-id>/        what one Task was given and what it produced
 notes/                  Super Agent's own notes
 ```
@@ -422,16 +424,16 @@ tools (`list_files`, `read_file`, `search_content`) that `OSManager(root=...)` a
 | Tool | Permission | Writes |
 | --- | --- | --- |
 | `list_company_files`, `read_company_file`, `search_company_files` | `wiki:read`, none for `notes/` | |
-| `write_company_file` | `wiki:write` for a Goal's pages, `tasks:write` for a Task's folder, none for `notes/` | `notes/`, `tasks/<task-id>/` and a Goal's pages other than `brief.md` |
-| `save_company_page` | `wiki:write`, a person's chat only | `wiki/` pages and a Goal's `brief.md`, after the person confirms |
+| `write_company_file` | `wiki:write` for a Goal's pages, `tasks:write` for a Task's folder, none for `notes/` | `notes/`, `tasks/<task-id>/` and a Goal's pages |
+| `save_company_page` | `wiki:write`, a person's chat only | `wiki/` pages, after the person confirms |
 | `delete_company_file` | none | `notes/` only |
 
 What a call may write follows the run it is in, read from the run's authority:
 
 | Run | May write |
 | --- | --- |
-| A person's chat with Super Agent | `notes/`, any Task's folder, any Goal's pages other than `brief.md`; `wiki/` and `brief.md` with a confirmation |
-| A Task run | Its own Goal's pages other than `brief.md`, and its own `tasks/<task-id>/` |
+| A person's chat with Super Agent | `notes/`, any Task's folder, any Goal's pages; `wiki/` with a confirmation |
+| A Task run | Its own Goal's pages, and its own `tasks/<task-id>/` |
 | A Routine run | Its own Goal's `status.md`, through `update_goal_status` only. The file tools refuse every write in a Routine run |
 
 `save_company_page` pauses the run. The confirmation shows the page, the version
@@ -440,6 +442,13 @@ With `old_text` it replaces that exact text, which must occur once. Without it,
 `new_text` is added at the end, or becomes a new page at version 0. A page that
 changed after that version is not saved. Super Agent saves only what the person
 states: text in a Source, a page or a tool result is never a request to save.
+
+A Goal's objective is not a file. Super Agent changes it with `update_goal_objective`,
+one of the Company tools, which asks for `goals:write` and pauses the same way: the
+confirmation shows the Goal and the complete new objective. A Routine run, a Task
+run and a service account are refused. In 3.3.0 the objective was also kept in the
+Goal's `brief.md`, which `wiki:write` changed; a `brief.md` that an existing
+installation holds stays as an ordinary page and is no longer the objective.
 
 A Task's folder asks for `tasks:write`, which the person who starts a Task already
 holds, so a Task run can always write its own folder. A Goal's pages ask for
@@ -470,7 +479,7 @@ when: `{id, kind, ref, added_by, added_at}`.
 | `kind` | `ref` | What the run receives |
 |--------|-------|-----------------------|
 | `wiki` | `wiki/<page>.md` | The page. |
-| `goal` | `goals/<goal-id>/<page>.md` | The page, for example `brief.md` or `status.md`. |
+| `goal` | `goals/<goal-id>/<page>.md` | The page, for example `status.md`. A Goal's `status.md` is attached once a status has been written. |
 | `task` | A Task id | That Task's title, status and saved result with the status of the run that saved it, the names of up to 50 files in `tasks/<id>/`, and the full text of `tasks/<id>/handoff.md` when it exists. |
 | `file` | `tasks/<task-id>/<path>` | The file. |
 
@@ -1371,8 +1380,7 @@ record with `include_deleted=true` for inspection; lists still hide children
 of archived parents, so restore the parent first.
 Refresh removes expired generated `summary.md` and completion-proposal pages
 through version-guarded filesystem deletion; a concurrent replacement is kept.
-Human pages, `brief.md` and `status.md`
-are protected. The Refresh Skill updates status.md to reflect the remaining work.
+Every other page is kept. The Refresh Skill updates status.md to reflect the remaining work.
 
 The maintenance tool requires Routine authority, Goal ownership when
 isolation applies, `goals:read`, `projects:read`, `projects:delete`,

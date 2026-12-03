@@ -3,7 +3,7 @@
 Super Agent and Mini Agent share one tree:
 
     wiki/                   agreed direction; a person confirms each change
-    goals/<goal-id>/  brief.md (confirmed), status.md and what agents found
+    goals/<goal-id>/        status.md and what agents found
     tasks/<task-id>/        what one Task was given and what it produced
     notes/                  Super Agent's own notes
 
@@ -11,12 +11,15 @@ Every folder is stored in the Company file system: one store in the Company
 database, with each file at its path in the tree. notes/ is shared by everyone who
 talks to Super Agent, including when user isolation is on.
 
+No page is created with the company or with a Goal: a folder holds what was written
+in it. A Goal's objective is a field of the Goal, not a file.
+
 This script makes the tool calls Super Agent would make in a chat: it saves a company
-page, writes a Goal page, a note and a Task file, reads the Task file and the note
-back through the API, and then prints what a Task's input holds: the brief and the
-evidence for every executor, and a page only once it is attached to the Task. In a chat,
-save_company_page pauses until the person confirms the page and the change; here the
-script is that person.
+page and changes it, changes a Goal's objective, writes a Goal page, a note and a Task
+file, reads the Task file and the note back through the API, and then prints what a
+Task's input holds: the brief and the evidence for every executor, and a page only once
+it is attached to the Task. In a chat, save_company_page and update_goal_objective pause
+until the person confirms the change; here the script is that person.
 
 Prerequisites: Install agno, sqlalchemy, openai and fastapi.
 Run: .venvs/demo/bin/python cookbook/05_agent_os/30_company/16_company_file_tree.py
@@ -53,8 +56,15 @@ if __name__ == "__main__":
             for tool in super_agent.tools
             if getattr(tool, "name", None) == "company_files"
         )
-        # Agreed direction is the person's to confirm; every other write does not pause.
+        company = next(
+            tool
+            for tool in super_agent.tools
+            if getattr(tool, "name", None) == "company"
+        )
+        # Agreed direction and a Goal's objective are the person's to confirm; every
+        # other write does not pause.
         assert files.functions["save_company_page"].requires_confirmation
+        assert company.functions["update_goal_objective"].requires_confirmation
         assert not files.functions["write_company_file"].requires_confirmation
 
         manager = CompanyManager(db)
@@ -83,34 +93,47 @@ if __name__ == "__main__":
             expected_version=0,
             new_text="# Priorities\n\n1. Ship the 3.2 release.",
         )
-        # Chat step: "The docs are for Python developers. Put that in the Goal brief."
-        brief = call("read_company_file", path=goal_folder + "/brief.md")
+        # Chat step: "Add that the docs come second."
+        # A change names the version the person saw, and is added at the end of the page.
+        priorities = call("read_company_file", path="wiki/priorities.md")
         call(
             "save_company_page",
-            path=goal_folder + "/brief.md",
-            expected_version=brief["version"],
-            new_text="The docs are written for Python developers.",
+            path="wiki/priorities.md",
+            expected_version=priorities["version"],
+            new_text="2. Keep the changelog current.",
         )
-        # A save names the version the person saw. A page that changed since is refused.
+        # A page that changed since the version the person saw is refused.
         try:
             call(
                 "save_company_page",
-                path=goal_folder + "/brief.md",
-                expected_version=brief["version"],
+                path="wiki/priorities.md",
+                expected_version=priorities["version"],
                 new_text="A change against the old version.",
             )
         except ValueError as exc:
             assert "changed since the person saw it" in str(exc)
             print("Stale save refused")
         else:
-            raise AssertionError("A stale save replaced the brief")
+            raise AssertionError("A stale save replaced the page")
+        # Chat step: "The docs are for Python developers. Make that the Goal's objective."
+        # The objective is on the Goal's record, and no file is written for it.
+        changed = json.loads(
+            company.update_goal_objective(
+                goal_id=goal["id"],
+                objective="Help Python developers ship with the SDK.",
+                _agno_run_context=context,
+            )
+        )
+        assert changed["objective"] == manager.get(goal["id"])["objective"]
+        assert call("list_company_files", folder=goal_folder)["files"] == []
+        print("Goal objective:", changed["objective"])
         # Agreed direction never changes through the plain write tool.
         try:
             call(
                 "write_company_file",
                 path="wiki/priorities.md",
                 content="Replaced without the person",
-                expected_version=1,
+                expected_version=2,
             )
         except PermissionError:
             print("Unconfirmed wiki write refused")
@@ -208,7 +231,8 @@ if __name__ == "__main__":
         )
         assert [item["ref"] for item in items] == ["wiki/priorities.md"]
         text = json.dumps(payload)
-        assert "3.2 release" in text and "Python developers" not in text
+        assert "3.2 release" in text and "changelog current" in text
+        assert "Python developers" not in text
         assert "most exits" not in text and "Sessions load faster" not in text
         assert "docs search" not in text
 
