@@ -18,9 +18,9 @@ def test_formatter_resolves_positional_values(template, args, kwargs, expected):
     assert SafeFormatter().format(template, *args, **kwargs) == expected
 
 
-def test_missing_positional_argument_raises_index_error():
-    with pytest.raises(IndexError):
-        SafeFormatter().format("{1}", "only one")
+def test_missing_positional_argument_retains_existing_fallback():
+    assert SafeFormatter().format("{0} {1}", "only one") == "only one 1"
+    assert SafeFormatter().format("Use {0} here", name="x") == "Use 0 here"
 
 
 def test_missing_named_argument_retains_existing_fallback():
