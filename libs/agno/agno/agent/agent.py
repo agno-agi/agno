@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -34,14 +34,18 @@ from agno.agent import (
     _utils,
 )
 from agno.agent.followup import FollowupConfig, resolve_followup_settings
+from agno.compaction._setup import disable_compaction_without_records
+from agno.compaction.compaction import Compaction
 from agno.compression.manager import CompressionManager
 from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, UserMemory
 from agno.eval.base import BaseEval
 from agno.filters import FilterExpr
 from agno.guardrails import BaseGuardrail
 from agno.knowledge.protocol import KnowledgeProtocol
+from agno.registry._reserved import RESERVED_MANAGER_IDS, _reserved_manager_id_message
 
 if TYPE_CHECKING:
+    from agno.compaction.types import CompactionResult
     from agno.fs import FileSystem
     from agno.learn.machine import LearningMachine
     from agno.tools.component import ComponentTool
@@ -55,7 +59,9 @@ from agno.models.fallback import FallbackConfig
 from agno.models.message import Message
 
 if TYPE_CHECKING:
+    from agno.agents.base import BaseExternalAgent
     from agno.offload.store import ResultStore
+    from agno.sandbox import Sandbox
 from agno.registry.registry import Registry
 from agno.run import RunContext, RunStatus
 from agno.run.agent import (
@@ -148,9 +154,9 @@ class Agent:
 
     # --- Checkpointing ---
     # When to persist run state to the database.
-    #   "runs"  — default, write only at terminal states (today's behavior)
-    #   "tool-batch" — write after each model turn (post-gather barrier)
-    #   "tools" — reserved for 3.0; raises NotImplementedError in 2.x
+    #   "runs" - default, write only at terminal states
+    #   "tool-batch" - also write the run and session state after each tool batch. A run that dies is not resumed.
+    #   "tools" - reserved for 3.0; raises NotImplementedError in 2.x
     # None during construction means "fall back to OS-level setting, else 'runs'".
     checkpoint: Optional[Literal["runs", "tool-batch", "tools"]] = None
 
@@ -219,6 +225,8 @@ class Agent:
     # --- Default tools ---
     # Add a tool that allows the Model to read the chat history.
     read_chat_history: bool = False
+    # Add a tool that allows the Model to search the chat history for literal text.
+    search_chat_history: bool = False
     # Add a tool that allows the Model to search the knowledge base (aka Agentic RAG)
     # Added only if knowledge is provided.
     search_knowledge: bool = True
@@ -363,6 +371,13 @@ class Agent:
     # Metadata stored with this agent
     metadata: Optional[Dict[str, Any]] = None
 
+    # --- Compaction ---
+    # Keep a long session inside the context window: when the conversation
+    # crosses a threshold, older messages are archived and replaced by a
+    # summary. True uses the defaults; a Compaction sets the thresholds, what
+    # is kept verbatim, and whether the agent can search the archive.
+    compaction: Optional[Union[bool, "Compaction"]] = None
+
     # --- Context Compression ---
     # If True, compress tool call results to save context
     compress_tool_results: bool = False
@@ -395,6 +410,9 @@ class Agent:
     # Custom cache key function for knowledge callable factory
     callable_knowledge_cache_key: Optional[Callable[..., Optional[str]]] = None
 
+    # Keep this agent out of the registry while allowing it to run.
+    _registry_excluded: bool = field(default=False, init=False, repr=False, compare=False)
+
     def __init__(
         self,
         *,
@@ -425,6 +443,7 @@ class Agent:
         enable_session_summaries: bool = False,
         add_session_summary_to_context: Optional[bool] = None,
         session_summary_manager: Optional[SessionSummaryManager] = None,
+        compaction: Optional[Union[bool, Compaction]] = None,
         compress_tool_results: bool = False,
         compression_manager: Optional[CompressionManager] = None,
         offload_tool_results: Optional[Union[bool, "ResultStore"]] = None,
@@ -453,6 +472,7 @@ class Agent:
         reasoning_model: Optional[Union[Model, str]] = None,
         reasoning_agent: Optional[Agent] = None,
         read_chat_history: bool = False,
+        search_chat_history: bool = False,
         search_knowledge: bool = True,
         add_search_knowledge_instructions: bool = True,
         update_knowledge: bool = False,
@@ -506,7 +526,13 @@ class Agent:
         cache_callables: bool = True,
         callable_tools_cache_key: Optional[Callable[..., Optional[str]]] = None,
         callable_knowledge_cache_key: Optional[Callable[..., Optional[str]]] = None,
+        sandbox: Optional["Sandbox"] = None,
     ):
+        if sandbox is not None:
+            raise NotImplementedError(
+                "Agent(sandbox=...) is not supported yet. Use ClaudeAgent(sandbox=...) or "
+                "CodexAgent(sandbox=...) to run a coding harness inside a sandbox."
+            )
         self.model = model  # type: ignore[assignment]
         if fallback_config is not None:
             if fallback_models:
@@ -554,6 +580,9 @@ class Agent:
 
         self.add_session_summary_to_context = add_session_summary_to_context
 
+        # Compaction settings
+        self.compaction = compaction
+
         # Context compression settings
         self.compress_tool_results = compress_tool_results
         self.compression_manager = compression_manager
@@ -595,7 +624,8 @@ class Agent:
 
         self.metadata = metadata
 
-        # Component metadata (set by get_agents during DB loading)
+        # Component metadata: the stored version and stage, set when loaded from the db.
+        # None on an agent defined in code.
         self._version: Optional[int] = None
         self._stage: Optional[str] = None
 
@@ -625,6 +655,7 @@ class Agent:
         self.reasoning_agent = reasoning_agent
 
         self.read_chat_history = read_chat_history
+        self.search_chat_history = search_chat_history
         self.search_knowledge = search_knowledge
         self.add_search_knowledge_instructions = add_search_knowledge_instructions
         self.update_knowledge = update_knowledge
@@ -720,6 +751,7 @@ class Agent:
         self._callable_knowledge_cache: Dict[str, Any] = {}
 
         _init.get_models(self)
+        disable_compaction_without_records(self)
 
     # ---------------------------------------------------------------
     # Properties
@@ -1100,6 +1132,23 @@ class Agent:
 
     async def asave_session(self, session: Union[AgentSession, TeamSession, WorkflowSession]) -> None:
         return await _session.asave_session(self, session=session)
+
+    def compact(self, session_id: Optional[str] = None, user_id: Optional[str] = None) -> "CompactionResult":
+        """Compact this session's history now, without waiting for the size trigger.
+
+        For folding at a moment you choose - the end of a topic, before a long task - rather
+        than when the context happens to cross a threshold.
+
+        Returns a CompactionResult carrying a status and a human-readable message. A fold can
+        legitimately decline: if the span is too small to pay for the summary replacing it,
+        compacting would leave the context bigger, so it is reported rather than performed.
+        Check ``result.compacted``, or show ``result.message``. ``result.metrics`` carries the
+        summarizer's token usage under ``compaction_model``, or None when no summary was made.
+        """
+        return _messages.compact_session(self, session_id=session_id, user_id=user_id)
+
+    async def acompact(self, session_id: Optional[str] = None, user_id: Optional[str] = None) -> "CompactionResult":
+        return await _messages.acompact_session(self, session_id=session_id, user_id=user_id)
 
     def rename(self, name: str, session_id: Optional[str] = None) -> None:
         return _session.rename(self, name=name, session_id=session_id)
@@ -1823,13 +1872,16 @@ def get_agent_by_id(
     user_id: Optional[str] = None,
     strict: bool = False,
     published_only: bool = True,
-) -> Optional["Agent"]:
+) -> Optional[Union["Agent", "BaseExternalAgent"]]:
     """
     Get an Agent by id from the database (new entities/configs schema).
 
     Resolution order:
     - if label is provided: load that labeled version
     - else: load component.current_version
+
+    A config stored by an external adapter (its ``sdk`` key names the adapter,
+    e.g. ClaudeAgent or CodexAgent) rebuilds that adapter instead of an Agent.
 
     Args:
         db: Database handle.
@@ -1841,13 +1893,17 @@ def get_agent_by_id(
             ComponentRehydrationError; None strictly means the agent was not found.
 
     Returns:
-        Agent instance or None.
+        Agent or external agent instance, or None.
 
     Raises:
-        ComponentRehydrationError: If strict and a registry reference cannot be resolved.
+        ComponentRehydrationError: If the ID is reserved for OS Manager, or if strict
+            and a registry reference cannot be resolved.
     """
     from agno.exceptions import ComponentRehydrationError
     from agno.utils.log import log_error
+
+    if id in RESERVED_MANAGER_IDS:
+        raise ComponentRehydrationError(_reserved_manager_id_message(id))
 
     try:
         # Only resolve the agent if owned by this user, unowned (shared), or published.
@@ -1873,8 +1929,18 @@ def get_agent_by_id(
         if cfg is None:
             raise ValueError(f"Invalid config found for agent {id}")
 
+        from agno.agents._storage import external_agent_from_config, is_external_agent_config
+
+        if is_external_agent_config(cfg):
+            external_agent = external_agent_from_config(cfg, id=id, db=db, registry=registry, strict=strict)
+            external_agent._version = row.get("version")
+            external_agent._stage = row.get("stage")
+            return external_agent
+
         agent = Agent.from_dict(cfg, registry=registry, strict=strict)
         agent.id = id
+        agent._version = row.get("version")
+        agent._stage = row.get("stage")
         # Only fall back to the caller-provided db if the config didn't
         # reconstruct one, matching Agent.load.
         if agent.db is None:
@@ -1909,11 +1975,13 @@ def get_agents(
     registry: Optional["Registry"] = None,
     exclude_component_ids: Optional[Set[str]] = None,
     user_id: Optional[str] = None,
-) -> List["Agent"]:
+) -> List[Union["Agent", "BaseExternalAgent"]]:
     """
     Get all agents from the database.
 
-    Sets _version and _stage on each agent from the component metadata.
+    Sets _version and _stage on each agent from the component metadata. A
+    config stored by an external adapter rebuilds that adapter (see
+    ``get_agent_by_id``).
 
     Args:
         db: Database to load agents from
@@ -1921,9 +1989,16 @@ def get_agents(
         exclude_component_ids: Component IDs to exclude from results.
         user_id: If set, only load agents owned by this user, unowned (shared), or published.
     """
+    from agno.agents._storage import (
+        external_agent_from_config,
+        is_external_agent_config,
+        unavailable_external_agent,
+    )
+    from agno.exceptions import ComponentRehydrationError
     from agno.utils.log import log_error
 
-    agents: List[Agent] = []
+    exclude_component_ids = set(exclude_component_ids or ()) | RESERVED_MANAGER_IDS
+    agents: List[Union[Agent, BaseExternalAgent]] = []
     try:
         # The DB default page is one small page and the catalog can exceed it
         # (other users' published components compete for the same slots), so
@@ -1970,8 +2045,19 @@ def get_agents(
                             agent_config["id"] = component_id
                         # Lenient on purpose: listings must show degraded
                         # components so they stay visible and fixable.
-                        agent = Agent.from_dict(agent_config, registry=registry, strict=False)
-                        agent.id = component_id
+                        agent: Union[Agent, BaseExternalAgent]
+                        if is_external_agent_config(agent_config):
+                            try:
+                                agent = external_agent_from_config(
+                                    agent_config, id=component_id, db=db, registry=registry, strict=False
+                                )
+                            except ComponentRehydrationError as e:
+                                # Still listed, as a stand-in that reports why it cannot run.
+                                log_error(f"Agent {component_id} cannot be rebuilt from its config: {e}")
+                                agent = unavailable_external_agent(agent_config, component_id, db, str(e))
+                        else:
+                            agent = Agent.from_dict(agent_config, registry=registry, strict=False)
+                            agent.id = component_id
                         agent._version = component.get("current_version")
                         agent._stage = config.get("stage")
                         agents.append(agent)

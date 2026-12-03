@@ -28,6 +28,15 @@ except ImportError as e:
     raise ImportError("`openai` not installed. Please install using `pip install openai -U`") from e
 
 
+def _collapse_type_lists(tool_dict: Dict[str, Any]) -> None:
+    # A strict tool keeps a list like ["integer", "null"]: its first type alone would make the parameter non-null.
+    if tool_dict.get("strict"):
+        return
+    for prop in tool_dict.get("parameters", {}).get("properties", {}).values():
+        if isinstance(prop.get("type", ""), list):
+            prop["type"] = prop["type"][0]
+
+
 @dataclass
 class OpenAIResponses(Model):
     """
@@ -183,7 +192,9 @@ class OpenAIResponses(Model):
 
     def _set_reasoning_request_param(self, base_params: Dict[str, Any]) -> Dict[str, Any]:
         """Set the reasoning request parameter."""
-        base_params["reasoning"] = self.reasoning or {}
+        # A copy: the writes below are derived from this request, and landing them in
+        # `self.reasoning` would make them permanent state and mutate the caller's own dict.
+        base_params["reasoning"] = dict(self.reasoning or {})
 
         if self.reasoning_effort is not None:
             base_params["reasoning"]["effort"] = self.reasoning_effort
@@ -596,6 +607,10 @@ class OpenAIResponses(Model):
             time.sleep(1)
         return vector_store.id
 
+    def _format_function(self, function: Function) -> Dict[str, Any]:
+        # Strict mode requires every parameter; without a null option the model must invent a value for an optional one.
+        return {**super()._format_function(function), "parameters": function.parameters_with_nullable_optionals()}
+
     def _format_tool_params(
         self, messages: List[Message], tools: Optional[List[Union[Function, Dict[str, Any]]]] = None
     ) -> List[Dict[str, Any]]:
@@ -604,18 +619,19 @@ class OpenAIResponses(Model):
         if tools:
             for _tool in tools:
                 if isinstance(_tool, Function):
-                    _tool_dict = _tool.to_dict()
+                    _tool_dict = self._format_function(_tool)
                     _tool_dict["type"] = "function"
-                    for prop in _tool_dict.get("parameters", {}).get("properties", {}).values():
-                        if isinstance(prop.get("type", ""), list):
-                            prop["type"] = prop["type"][0]
+                    # The Responses API treats a function sent without "strict" as strict: every
+                    # optional parameter becomes required, so the model has to write a value for
+                    # an argument it was told to leave out. A tool is strict only when it says so.
+                    _tool_dict.setdefault("strict", False)
+                    _collapse_type_lists(_tool_dict)
                     formatted_tools.append(_tool_dict)
                 elif _tool.get("type") == "function":
                     _tool_dict = _tool.get("function", {})
                     _tool_dict["type"] = "function"
-                    for prop in _tool_dict.get("parameters", {}).get("properties", {}).values():
-                        if isinstance(prop.get("type", ""), list):
-                            prop["type"] = prop["type"][0]
+                    _tool_dict.setdefault("strict", False)
+                    _collapse_type_lists(_tool_dict)
                     formatted_tools.append(_tool_dict)
                 else:
                     formatted_tools.append(_tool)
@@ -712,7 +728,12 @@ class OpenAIResponses(Model):
         fc_id_to_call_id = self._build_fc_id_to_call_id_map(messages)
 
         for message in messages_to_format:
-            # Without a response to chain from, replay reasoning before the assistant's text or function calls.
+            # Without a response to chain from, replay reasoning before the assistant's text or
+            # function calls. The chain is absent when the model is configured without it, and
+            # also when it was severed at request time - compaction drops response_id from the
+            # assistant copies it sends, so a fold leaves a reasoning model's function_call with
+            # no server-held reasoning item. Either way the item has to travel with the call, or
+            # the API rejects the pair outright.
             replayed_reasoning = False
             if (
                 previous_response_id is None
@@ -732,15 +753,18 @@ class OpenAIResponses(Model):
                 }
                 message_dict = {k: v for k, v in message_dict.items() if v is not None}
 
-                # Ignore non-string message content
-                # because we assume that the images/audio are already added to the message
                 if message.images is not None and len(message.images) > 0:
-                    # Ignore non-string message content
-                    # because we assume that the images/audio are already added to the message
-                    if isinstance(message.content, str):
-                        message_dict["content"] = [{"type": "input_text", "text": message.content}]
-                        if message.images is not None:
-                            message_dict["content"].extend(images_to_message(images=message.images))
+                    # A non-empty content list is sent as written: its parts are taken to hold the images already.
+                    # Content that is a string, None or an empty list gets the images attached here.
+                    if isinstance(message.content, str) or not message.content:
+                        parts: List[Dict[str, Any]] = []
+                        # A message with no text gets no text part
+                        if isinstance(message.content, str):
+                            parts.append({"type": "input_text", "text": message.content})
+                        parts.extend(images_to_message(images=message.images))
+                        # Images that could not be read leave no parts, and an empty content list is not sent
+                        if parts:
+                            message_dict["content"] = parts
 
                 if message.audio is not None and len(message.audio) > 0:
                     log_warning("Audio input is currently unsupported.")
@@ -812,6 +836,10 @@ class OpenAIResponses(Model):
         output_schema: Optional[Union[Dict, Type[BaseModel]]] = None,
     ) -> int:
         try:
+            # A count covers the whole context. Stored response ids make formatting keep only what
+            # follows the last response - right for a request that chains on it, but this call
+            # carries no previous_response_id, so the input would come out empty.
+            messages = self._without_response_ids(messages)
             formatted_input = self._format_messages(messages, compress_tool_results=True, tools=tools)
             formatted_tools = self._format_tool_params(messages, tools) if tools is not None else None
 
@@ -834,6 +862,10 @@ class OpenAIResponses(Model):
     ) -> int:
         """Async version of count_tokens using the async client."""
         try:
+            # A count covers the whole context. Stored response ids make formatting keep only what
+            # follows the last response - right for a request that chains on it, but this call
+            # carries no previous_response_id, so the input would come out empty.
+            messages = self._without_response_ids(messages)
             formatted_input = self._format_messages(messages, compress_tool_results=True, tools=tools)
             formatted_tools = self._format_tool_params(messages, tools) if tools else None
 
@@ -1547,5 +1579,7 @@ class OpenAIResponses(Model):
 
         if output_tokens_details := response_usage.output_tokens_details:
             metrics.reasoning_tokens = output_tokens_details.reasoning_tokens
+
+        metrics.cost = getattr(response_usage, "cost", None)
 
         return metrics
