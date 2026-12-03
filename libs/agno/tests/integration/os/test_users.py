@@ -7,6 +7,7 @@ provisioning creates a directory row from token claims.
 """
 
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 import jwt
 import pytest
@@ -245,6 +246,81 @@ def test_users_api_crud_and_role_merge():
     assert enabled["status"] == "active" and users.is_disabled("bob") is False
     assert client.delete("/users/bob", headers=_auth("alice")).json()["deleted"] is True
     assert client.get("/users/bob", headers=_auth("alice")).status_code == 404
+
+
+@pytest.mark.parametrize("user_id", ["https://id.example/users/bob", "https://id.example/users/bob/roles/viewer"])
+def test_users_and_roles_api_with_url_subject(user_id):
+    """Encoded slashes must reach the handlers as part of the subject, including /roles suffixes."""
+    roles = _roles()
+    roles.set_role_scopes("admin", ["agent_os:admin"])
+    roles.set_role_scopes("viewer", ["agents:*:read"])
+    roles.set_role("alice", "admin")
+    users = UserDirectory(db_url=_db_url())
+    client = TestClient(_os(roles, users).get_app())
+    admin = _auth("alice")
+    user_path = f"/users/{quote(user_id, safe='')}"
+    role_path = f"/authz/subjects/{quote(user_id, safe='')}/roles"
+
+    assert client.post("/users", headers=admin, json={"id": user_id}).status_code == 200
+    updated = client.patch(user_path, headers=admin, json={"name": "Bob"})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["id"] == user_id
+    assert users.get(user_id)["name"] == "Bob"
+
+    assigned = client.post(role_path, headers=admin, json={"role": "viewer"})
+    assert assigned.status_code == 200, assigned.text
+    assert assigned.json() == {"subject": user_id, "role": "viewer"}
+    assert roles.roles_of(user_id) == ["viewer"]
+    assert client.get(role_path, headers=admin).json() == assigned.json()
+    assert client.get(user_path, headers=admin).json()["role_slug"] == "viewer"
+
+    # Allowing slashes must preserve the admin gate on both management surfaces.
+    assert client.patch(user_path, headers=_auth("bob"), json={"name": "No"}).status_code == 403
+    assert client.post(role_path, headers=_auth("bob"), json={"role": "admin"}).status_code == 403
+    assert client.delete(f"{role_path}/viewer", headers=_auth("bob")).status_code == 403
+    assert client.delete(user_path, headers=_auth("bob")).status_code == 403
+
+    revoked = client.delete(f"{role_path}/viewer", headers=admin)
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json() == {"subject": user_id, "role": None}
+    assert roles.roles_of(user_id) == []
+    assert client.post(role_path, headers=admin, json={"role": "viewer"}).status_code == 200
+    disabled = client.patch(user_path, headers=admin, json={"disabled": True})
+    assert disabled.status_code == 200, disabled.text
+    assert users.is_disabled(user_id)
+    deleted = client.delete(user_path, headers=admin)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json() == {"id": user_id, "deleted": True}
+    assert users.get(user_id) is None
+    assert roles.roles_of(user_id) == []
+    assert client.get(user_path, headers=admin).status_code == 404
+    assert client.get("/users/metrics", headers=admin).status_code == 200
+
+
+def test_legacy_oauth_url_user_is_manageable_but_cannot_gain_a_role():
+    """Legacy OAuth directory rows remain editable; routing must not bypass reserved-principal checks."""
+    user_id = "__oauth__:https://claude.ai/oauth/mcp-oauth-client-metadata"
+    roles = _roles()
+    roles.set_role_scopes("admin", ["agent_os:admin"])
+    roles.set_role_scopes("viewer", ["agents:*:read"])
+    roles.set_role("alice", "admin")
+    users = UserDirectory(db_url=_db_url())
+    users.upsert(user_id)
+    client = TestClient(_os(roles, users).get_app())
+    admin = _auth("alice")
+    user_path = f"/users/{quote(user_id, safe='')}"
+    role_path = f"/authz/subjects/{quote(user_id, safe='')}/roles"
+
+    updated = client.patch(user_path, headers=admin, json={"name": "Claude"})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["id"] == user_id
+    assert client.get(user_path, headers=admin).json()["name"] == "Claude"
+    assigned = client.post(role_path, headers=admin, json={"role": "viewer"})
+    assert assigned.status_code == 400, assigned.text
+    assert "reserved server principal" in assigned.json()["detail"]
+    assert roles.roles_of(user_id) == []
+    assert client.delete(user_path, headers=admin).json()["deleted"] is True
+    assert client.patch(user_path, headers=admin, json={"name": "Claude"}).status_code == 422
 
 
 def test_user_metrics_api_with_a_role_store():
