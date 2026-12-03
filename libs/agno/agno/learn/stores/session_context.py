@@ -41,7 +41,7 @@ from agno.utils.log import (
     set_log_level_to_debug,
     set_log_level_to_info,
 )
-from agno.utils.message import get_conversation_text
+from agno.utils.message import escape_stored_content, get_conversation_text
 
 if TYPE_CHECKING:
     from agno.metrics import RunMetrics
@@ -210,6 +210,9 @@ class SessionContextStore(LearningStore):
 
         if not context_text:
             return ""
+
+        # Stored session context is data: escape region syntax before splicing.
+        context_text = escape_stored_content(context_text)
 
         return dedent(f"""\
             <session_context>

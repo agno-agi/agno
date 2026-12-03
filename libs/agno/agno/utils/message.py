@@ -404,7 +404,7 @@ def escape_stored_content(content: str) -> str:
     region tags, a value containing ``</memories_from_previous_interactions>``
     closes the region and can forge an ``<instructions>`` block that carries
     system authority. Escape the opening angle bracket of anything that looks
-    like a tag so the value stays inside its region; ordinary Markdown and JSON
-    pass through unchanged.
+    like a tag so the value stays inside its region. Ordinary text passes
+    through; only a ``<`` that starts something tag-like is escaped.
     """
     return _TAG_OPEN.sub(lambda match: f"&lt;{match.group(1)}", content)
