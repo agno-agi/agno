@@ -105,8 +105,13 @@ async def test_a_cancelled_call_stops_a_run_that_is_not_stored():
     assert work.outcome == "cancelled"
 
 
-async def test_the_servers_own_budget_stops_a_stored_run():
+async def test_the_servers_own_budget_stops_a_stored_run(monkeypatch):
     work = _Work()
+
+    async def cancel_component_run(target, run_id, auth_token=None):
+        pass
+
+    monkeypatch.setattr(mcp_mod.run_service, "cancel_component_run", cancel_component_run)
     stopping = mcp_mod._stop_run_with_the_call.set(True)
     try:
         await _cancel_the_call(work, _Component(db=object()))
@@ -139,6 +144,29 @@ async def test_the_servers_own_budget_cancels_a_sandbox_run_by_its_id(monkeypatc
 
     assert cancelled == [(component, "run-in-a-sandbox")]
     assert work.outcome == "finished", "the task must not be cancelled: that only detaches it from the sandbox"
+
+
+async def test_the_servers_own_budget_cancels_by_id_before_the_task(monkeypatch):
+    """A team or workflow can run a sandbox turn among its members or steps. That turn stops only when
+    it sees the cancel intent, which the cancel by id records for every member, so the intent comes
+    before the task is cancelled."""
+    work = _Work()
+    component = _Component(db=object())
+    seen = []
+
+    async def cancel_component_run(target, run_id, auth_token=None):
+        seen.append((run_id, work.outcome))
+
+    monkeypatch.setattr(mcp_mod.run_service, "cancel_component_run", cancel_component_run)
+    stopping = mcp_mod._stop_run_with_the_call.set(True)
+    try:
+        await _cancel_the_call(work, component, run_id="team-run")
+    finally:
+        mcp_mod._stop_run_with_the_call.reset(stopping)
+    await _runs_end()
+
+    assert seen == [("team-run", None)], "the cancel by id must come while the run is still going"
+    assert work.outcome == "cancelled"
 
 
 async def test_a_run_reports_no_progress_once_its_call_has_ended():
@@ -291,3 +319,71 @@ async def test_run_tool_descriptions_say_what_happens_to_a_call_cut_short():
     async with Client(build_mcp_server(unstored)) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
     assert "cuts the call short" not in tools["run_agent"].description
+
+
+# ==================== Finding the run ====================
+
+
+async def test_workflow_progress_names_the_run_and_session(monkeypatch):
+    """A workflow's first progress message carries the ids to find it with if the call ends early."""
+    from agno.run.workflow import WorkflowCompletedEvent, WorkflowRunOutput
+    from agno.workflow.step import Step
+    from agno.workflow.workflow import Workflow
+
+    workflow = Workflow(
+        id="demo-wf", name="Demo WF", steps=[Step(agent=Agent(id="step-agent", telemetry=False))], db=InMemoryDb()
+    )
+    given = {}
+
+    async def fake_arun(message, **kwargs):
+        given.update(kwargs)
+        output = WorkflowRunOutput(
+            run_id=kwargs["run_id"], session_id=kwargs["session_id"], content="done", status=RunStatus.completed
+        )
+        yield WorkflowCompletedEvent(
+            run_id=output.run_id, session_id=output.session_id, content="done", run_output=output
+        )
+
+    workflow.arun = fake_arun  # type: ignore[method-assign]
+
+    async def resolve(os, kind, component_id, **kwargs):
+        return workflow
+
+    monkeypatch.setattr(mcp_mod, "_resolve_run_component", resolve)
+    os = AgentOS(workflows=[workflow], mcp_server=True, telemetry=False)
+    messages = []
+
+    async def on_progress(progress, total, message):
+        messages.append(message)
+
+    async with Client(build_mcp_server(os)) as client:
+        await client.call_tool(
+            "run_workflow", {"workflow_id": "demo-wf", "message": "go"}, progress_handler=on_progress
+        )
+
+    assert given["run_id"], "the run tool must choose the workflow's run id"
+    assert messages[0] == f"Workflow started: run_id {given['run_id']}, session_id {given['session_id']}"
+
+
+async def _run_agent_description(os: AgentOS) -> str:
+    async with Client(build_mcp_server(os)) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+    return tools["run_agent"].description or ""
+
+
+async def test_run_tool_description_names_recovery_when_each_component_stores_its_runs():
+    """Without an AgentOS database, a component with its own still stores its runs, so they go on."""
+    own_db = Agent(id="own-db", name="Own DB", db=InMemoryDb(), telemetry=False)
+
+    description = await _run_agent_description(AgentOS(agents=[own_db], mcp_server=True, telemetry=False))
+
+    assert "the run goes on and its result is stored" in description
+
+
+async def test_run_tool_description_promises_nothing_when_a_component_stores_no_runs():
+    own_db = Agent(id="own-db", name="Own DB", db=InMemoryDb(), telemetry=False)
+    no_db = Agent(id="no-db", name="No DB", telemetry=False)
+
+    description = await _run_agent_description(AgentOS(agents=[own_db, no_db], mcp_server=True, telemetry=False))
+
+    assert "the run goes on" not in description

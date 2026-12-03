@@ -1174,6 +1174,18 @@ def _run_is_stored(component: Any) -> bool:
     return not isinstance(component, BaseRemote) and getattr(component, "db", None) is not None
 
 
+def _every_run_is_stored(os: "AgentOS") -> bool:
+    """True when every local component stores its runs: through the AgentOS database or its own."""
+    if os.db is not None:
+        return True
+    local = [
+        component
+        for component in [*(os.agents or []), *(os.teams or []), *(os.workflows or [])]
+        if not isinstance(component, BaseRemote)
+    ]
+    return bool(local) and all(_run_is_stored(component) for component in local)
+
+
 def _cut_short_note(enabled_tags: set, stored: bool) -> str:
     """What a run tool's description says about a call that ends before its run; empty when runs are not stored."""
     if not stored:
@@ -1204,6 +1216,19 @@ async def _cancel_run_by_id(component: Any, run_id: str) -> None:
         logger.warning("Could not cancel run %s after its MCP call ran out of time", run_id, exc_info=True)
 
 
+async def _stop_the_run(component: Any, run_id: Optional[str], task: "asyncio.Future[Any]") -> None:
+    """Stop a run whose call ran out of the server's own time budget.
+
+    The cancel by id comes first: it reaches the runs of a team's members and a workflow's steps,
+    so a sandbox turn among them sees the intent and stops instead of detaching. Then the task is
+    cancelled, unless the run itself is a sandbox turn, whose task only watches the computer.
+    """
+    if run_id is not None and not isinstance(component, BaseRemote):
+        await _cancel_run_by_id(component, run_id)
+    if run_id is None or getattr(component, "sandbox", None) is None:
+        task.cancel()
+
+
 async def _outlive_the_call(work: Any, component: Any, run_id: Optional[str]) -> Any:
     """Await a run so that the end of the call does not decide the end of the run.
 
@@ -1215,11 +1240,10 @@ async def _outlive_the_call(work: Any, component: Any, run_id: Optional[str]) ->
       what cancel_run is for.
     - The run is not stored: nobody could read the answer, so it is cancelled with the call.
     - The call ran out of the server's own time budget (the plain-HTTP tool runner): the run is
-      stopped. Cancelling its task ends a model call at once, and the run stores itself as
-      cancelled. A turn in a sandbox is the exception: its task only watches the computer, and
-      cancelling the task would leave the turn working there with the run stored as running for
-      ever. That run is cancelled by its id, which retires the computer and stores the run as
-      cancelled.
+      stopped. It is cancelled by its id, which reaches the runs of its members or steps and
+      retires any computer they work on, and then its task is cancelled, which ends a model call
+      at once. A turn in a sandbox keeps its task: the task only watches the computer, and
+      cancelling it would leave the turn working there with the run stored as running for ever.
 
     The run has a task of its own, so cancelling the call's task cannot reach into it.
     """
@@ -1239,10 +1263,7 @@ async def _outlive_the_call(work: Any, component: Any, run_id: Optional[str]) ->
         call["ended"] = True
         _keep_until_done(task)
         if _stop_run_with_the_call.get():
-            if run_id is not None and getattr(component, "sandbox", None) is not None:
-                _keep_until_done(asyncio.ensure_future(_cancel_run_by_id(component, run_id)))
-            else:
-                task.cancel()
+            _keep_until_done(asyncio.ensure_future(_stop_the_run(component, run_id, task)))
         elif not _run_is_stored(component):
             task.cancel()
         raise
@@ -1325,7 +1346,8 @@ async def _run_workflow(
                 stream=True,
                 stream_events=True,
             )
-            return await _consume_workflow_stream(ctx, workflow, stream, total_steps, user_id)
+            started = f"Workflow started: run_id {run_id}, session_id {session_id}"
+            return await _consume_workflow_stream(ctx, workflow, stream, total_steps, user_id, started=started)
 
     return await _outlive_the_call(run(), workflow, run_id)
 
@@ -1347,6 +1369,7 @@ async def _consume_workflow_stream(
     stream: Any,
     total_steps: Optional[float],
     user_id: Optional[str],
+    started: str = "Workflow started",
 ) -> WorkflowRunOutput:
     """Drive a streaming workflow run and return its final output.
 
@@ -1368,7 +1391,7 @@ async def _consume_workflow_stream(
     run_id: Optional[str] = None
     session_id: Optional[str] = None
     ticks = 0.0
-    await _report_progress(ctx, 0.0, "Workflow started")
+    await _report_progress(ctx, 0.0, started)
     async for item in stream:
         if isinstance(item, WorkflowRunOutput):
             final = item
@@ -2746,7 +2769,7 @@ def build_mcp_server(
     # Decorator used to register the built-in tools. Honors ``mcp_config`` scoping;
     # behaves exactly like ``mcp.tool`` when no config (or default config) is provided.
     register_builtin_tool = _builtin_tool_registrar(
-        mcp, enabled_tags, run_tool_note=_cut_short_note(enabled_tags, stored=os.db is not None)
+        mcp, enabled_tags, run_tool_note=_cut_short_note(enabled_tags, stored=_every_run_is_stored(os))
     )
 
     # How the run tools serialize their results ("trimmed" keeps the frontend model's
