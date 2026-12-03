@@ -2,7 +2,7 @@
 
 Super Agent and Mini Agent share one tree:
 
-    wiki/                   what the company has agreed; a person confirms each change
+    wiki/                   the company's rules, in rules.md; a person confirms each change
     goals/<goal-id>/        status.md and what agents found
     tasks/<task-id>/        what one Task was given and what it produced
 
@@ -11,7 +11,7 @@ database, with each file at its path in the tree. Nothing in it is isolated by u
 
 A new company starts with one page, wiki/rules.md, with nothing in it. It holds the
 company's rules, and its text is part of Super Agent's instructions on every run, so
-Super Agent follows the rules without reading a page. Every other wiki page is reference.
+Super Agent follows the rules without reading a page.
 No page is created with a Goal: a folder holds what was written in it. A Goal's
 objective is a field of the Goal, not a file.
 

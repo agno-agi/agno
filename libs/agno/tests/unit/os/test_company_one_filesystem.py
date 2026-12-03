@@ -405,7 +405,7 @@ def test_a_task_run_is_told_which_folders_are_its_own(system, use_async):
         with pytest.raises(PermissionError, match="only under its own Goal and in its own Task folder"):
             call(files, "write_company_file", run, use_async, path=path, content="x", expected_version=0)
     for path in ("wiki/pricing.md", "wiki/rules.md"):
-        with pytest.raises(PermissionError, match="only a person changes it"):
+        with pytest.raises(PermissionError, match="Only a person changes a wiki page"):
             call(files, "write_company_file", run, use_async, path=path, content="x", expected_version=0)
     # The folder Agno 3.3.0 kept notes in is no part of the tree, for a Task run or for a person.
     for authority in (run, person()):

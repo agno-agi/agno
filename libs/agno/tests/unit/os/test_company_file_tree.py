@@ -260,7 +260,7 @@ def test_a_persons_chat_writes_everything_but_the_wiki(system, use_async):
         assert call(files, "read_company_file", person(), use_async, path=path)["content"] == "Written"
     before = pages(system, ids)
     for path in ("wiki/pricing.md", "wiki/rules.md"):
-        with pytest.raises(PermissionError, match="only a person changes it"):
+        with pytest.raises(PermissionError, match="Only a person changes a wiki page"):
             call(files, "write_company_file", person(), use_async, path=path, content="Mine now", expected_version=1)
     with pytest.raises(LookupError, match="Task not found"):
         call(files, "write_company_file", person(), use_async, path="tasks/no-such-task/x.md", content="x")
@@ -293,7 +293,7 @@ def test_a_task_run_cannot_write_outside_its_goal_and_its_task(system, path, use
     # Both the tools Mini Agent holds and the full toolkit a named executor could hold refuse.
     for files in (file_tools(system), tree(system.os)):
         before = pages(system, ids)
-        with pytest.raises(PermissionError, match="own Goal|only a person changes it"):
+        with pytest.raises(PermissionError, match="own Goal|Only a person changes a wiki page"):
             call(
                 files,
                 "write_company_file",
@@ -348,7 +348,7 @@ def test_mini_agent_writes_its_task_files_through_a_real_task_run(system):
     )
     report, findings, wiki, other, save = saved["result"]["content"].split("\n")
     assert json.loads(report)["version"] == 1 and json.loads(findings)["version"] == 1
-    assert "only a person changes it" in wiki and "own Goal" in other
+    assert "Only a person changes a wiki page" in wiki and "own Goal" in other
     assert "does not exist or is not available" in save
     stored = pages(system, ids)
     assert stored[f"tasks/{ids['task']}/report.md"] == "The report"
@@ -424,7 +424,9 @@ def test_a_routine_run_writes_no_file_through_the_file_tools(system, use_async):
     ]
     before = pages(system, ids)
     for path in refused:
-        with pytest.raises(PermissionError, match="A Routine run writes no file here|only a person changes it"):
+        with pytest.raises(
+            PermissionError, match="A Routine run writes no file here|Only a person changes a wiki page"
+        ):
             call(files, "write_company_file", authority, use_async, path=path, content="Hijacked", expected_version=1)
     assert pages(system, ids) == before
     # Status has one way in a Routine run, and it reaches the Routine's own Goal only. No status page

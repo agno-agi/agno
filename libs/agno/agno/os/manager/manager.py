@@ -42,7 +42,7 @@ from agno.os.manager.prompts import (
     RULES_INSTRUCTIONS,
     SANDBOX_CHANGES_INSTRUCTIONS,
     SOURCE_INSTRUCTIONS,
-    WIKI_AND_NOTES_INSTRUCTIONS,
+    NOTES_AND_RULES_INSTRUCTIONS,
 )
 from agno.registry._reserved import BUILDER_ID, RESERVED_MANAGER_IDS, RESERVED_MEMBER_IDS, _listed
 from agno.run.authorization import _caller_authorization, requires_permission
@@ -438,7 +438,7 @@ def _notes_instructions(notes: Any, writes: bool, company: bool, remembers_peopl
     )
     said = [text]
     if company:
-        said.append(WIKI_AND_NOTES_INSTRUCTIONS)
+        said.append(NOTES_AND_RULES_INSTRUCTIONS)
     if shared and writes:
         said.append(PRIVATE_MEMORY_INSTRUCTIONS if remembers_people else NO_PRIVATE_PLACE_INSTRUCTIONS)
     return said

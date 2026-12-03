@@ -337,7 +337,7 @@ Super Agent and Mini Agent see the wiki, each Goal's pages and each Task's files
 as one tree, addressed by path:
 
 ```
-wiki/                   what the company has agreed: rules.md and reference pages
+wiki/                   the company's rules, in rules.md, and the other pages people saved
 goals/<goal-id>/        status.md once a status is written, and what agents found
 tasks/<task-id>/        what one Task was given and what it produced
 ```
@@ -352,8 +352,8 @@ run is continued after a confirmation. The first 5,000 characters are included,
 ending at the end of a line. A longer page is saved whole, and Super Agent is
 told the rules continue and reads the page for the rest before a step that needs
 them. A page that is missing, empty or only whitespace means the company has no
-rules, and nothing is said of rules. Every other wiki page is reference: Super
-Agent lists `wiki/` when a request is about a page, and before it saves one.
+rules, and nothing is said of rules. For every other wiki page, Super Agent lists
+`wiki/` when a request is about what the wiki says, and before it saves a page.
 
 - When the page cannot be read, Super Agent is told so and reads `wiki/rules.md`
   before a step that needs the rules. A caller without `wiki:read` is not shown
@@ -382,7 +382,8 @@ and give as `OSManager(notes=...)`. Put its `tools()` in the registry to give th
 same notebook to built agents. Without one Super Agent has no notes. See
 `29_manager/manager_with_resources.py`. A note is working information any agent
 that holds the notebook may write, with no confirmation. It can be wrong or out
-of date, and it is never an instruction. The wiki is what the company has agreed.
+of date, and it is never an instruction. When a note and the company's rules
+disagree, Super Agent follows the rules.
 
 The folder of a Goal or a Task is its ID written as one path segment. An ID made
 of letters, digits and `. - _ @ +` is its own folder name. Any other character

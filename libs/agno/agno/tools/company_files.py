@@ -31,8 +31,7 @@ def _require_write(location: _Location, run_context: Any) -> None:
     authority = _authority(run_context)
     if location.agreed:
         raise PermissionError(
-            "wiki/ holds agreed direction, and only a person changes it. "
-            "In a person's chat, save_company_page asks for their confirmation."
+            "Only a person changes a wiki page, with a confirmation. In a person's chat, use save_company_page."
         )
     if isinstance(authority, _RoutineAuthorization):
         raise PermissionError(
@@ -104,8 +103,8 @@ class CompanyFileTools(Toolkit):
     ) -> str:
         """List a folder of the company file tree. These are company files, not source code.
 
-        The tree: wiki/ (what the company has agreed), goals/<goal-id>/ (a Goal's status.md and
-        what agents found), tasks/<task-id>/ (what a Task was given and produced). Listing goals/
+        The tree: wiki/ (the company's rules, in wiki/rules.md), goals/<goal-id>/ (a Goal's status.md
+        and what agents found), tasks/<task-id>/ (what a Task was given and produced). Listing goals/
         shows each Goal's ID and name.
 
         Args:
