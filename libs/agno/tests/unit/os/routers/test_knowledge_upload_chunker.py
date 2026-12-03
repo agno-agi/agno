@@ -337,6 +337,42 @@ async def test_url_upload_chunker_resolves_default_reader_without_mutating_share
     assert shared_reader.chunking_strategy is original_strategy
 
 
+@pytest.mark.asyncio
+async def test_url_and_file_upload_chunker_resolves_a_default_reader_per_source(monkeypatch):
+    pytest.importorskip("bs4")
+    knowledge = Knowledge(name="docs")
+    website_reader = knowledge.website_reader
+    text_reader = knowledge.text_reader
+    loaded: List[Any] = []
+
+    async def _capture_url(loaded_content: Content, *args: Any, **kwargs: Any) -> None:
+        loaded.append(("url", loaded_content.reader))
+
+    async def _capture_file(loaded_content: Content, *args: Any, **kwargs: Any) -> None:
+        loaded.append(("file", loaded_content.reader))
+
+    monkeypatch.setattr(knowledge, "_aload_from_url", _capture_url)
+    monkeypatch.setattr(knowledge, "_aload_from_content", _capture_file)
+    content = Content(
+        id="c-url-and-file",
+        name="mixed",
+        content_hash="hash-url-and-file",
+        url="https://example.invalid/guide",
+        file_data=FileData(content=b"hello", type="text/plain", filename="a.txt"),
+    )
+
+    await process_content(knowledge, content, None, "FixedSizeChunker", 256, 0)
+
+    assert [source for source, _ in loaded] == ["url", "file"]
+    url_reader, file_reader = loaded[0][1], loaded[1][1]
+    assert type(url_reader) is type(website_reader)
+    assert type(file_reader) is type(text_reader)
+    assert url_reader.chunking_strategy.chunk_size == 256
+    assert file_reader.chunking_strategy.chunk_size == 256
+    assert url_reader is not website_reader
+    assert file_reader is not text_reader
+
+
 def test_http_upload_url_with_semantic_chunker_without_reader_id_completes(tmp_path, monkeypatch):
     pytest.importorskip("chonkie")
 
