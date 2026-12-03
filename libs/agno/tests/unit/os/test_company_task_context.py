@@ -337,7 +337,9 @@ def test_a_task_is_created_with_its_context_through_the_api(system):
         ({"kind": "goal", "ref": "wiki/glossary.md"}, 422, "A goal reference names a page of a Goal"),
         # A wiki reference is a path under wiki/, so this names no page there.
         ({"kind": "wiki", "ref": "notes/ideas.md"}, 422, "wiki/notes/ideas.md does not exist"),
-        ({"kind": "file", "ref": "notes/ideas.md"}, 422, "A file reference names a file a Task wrote"),
+        ({"kind": "file", "ref": "wiki/glossary.md"}, 422, "A file reference names a file a Task wrote"),
+        # The tree has no notes/ folder.
+        ({"kind": "file", "ref": "notes/ideas.md"}, 422, "is outside the company files"),
         ({"kind": "notes", "ref": "notes/ideas.md"}, 422, "Input should be"),
     ],
 )

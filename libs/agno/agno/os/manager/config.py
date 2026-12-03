@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:
     from agno.compaction import Compaction
+    from agno.fs import FileSystem
     from agno.offload import ResultStore
 
 from agno.registry._reserved import MANAGER_TEAM_ID
@@ -22,17 +23,22 @@ class OSManager:
     and delegated work. Ordinary agents retain their existing tool permissions.
     Direct Python calls and bound interfaces are trusted application entry points.
 
-    Super Agent keeps its own files in ``notes/``, stored in the AgentOS database. ``notes/`` is one
-    folder shared by everyone who talks to Super Agent, including when user isolation is on, so
-    anyone who can chat with Super Agent can read what it noted in another person's chat. With
-    Company on, the same tools read and write the company wiki, each Goal's pages and each
-    Task's files, which are stored in the Company database.
+    With Company on, Super Agent reads and writes the company file tree: the wiki, each Goal's
+    pages and each Task's files, which are stored in the Company database.
 
     Args:
         name: The manager team's display name.
         model: Model for the manager and Platform Builder. Uses the registry's first
             model if omitted. A model is required in one of these places.
         tools: Tools for the manager. These are not added to the registry.
+        notes: A FileSystem for Super Agent to keep notes in. Without one Super Agent has no
+            notes. Declare the FileSystem once and put its ``tools()`` in the registry to give
+            the same notebook to the agents Super Agent builds. One that leaves ``user_scoped``
+            unset is shared: one notebook for everyone, including when user isolation is on,
+            so anyone who can chat with Super Agent can read what it noted in another
+            person's chat. One declared with ``user_scoped=True`` gives each person their own
+            notes. Super Agent's tools for it are named with the prefix ``notes_``, and follow
+            the FileSystem's ``read_only``, ``allow_delete`` and ``include_tools``.
         knowledge: Knowledge base the manager can search.
         learning: Learning machine for remembering users across sessions.
         root: Directory or WorkspaceContextProvider for the manager to read.
@@ -69,6 +75,7 @@ class OSManager:
     name: str = MANAGER_TEAM_NAME
     model: Optional[Any] = None
     tools: List[Any] = field(default_factory=list)
+    notes: Optional["FileSystem"] = None
     knowledge: Optional[Any] = None
     learning: Optional[Any] = None
     root: Optional[Union[str, Path, Any]] = None
@@ -87,6 +94,11 @@ class OSManager:
             raise ValueError("OSManager.name must not be empty")
         if self.num_history_runs < 0:
             raise ValueError("OSManager.num_history_runs must not be negative")
+        if self.notes is not None:
+            from agno.fs import FileSystem
+
+            if not isinstance(self.notes, FileSystem):
+                raise TypeError("OSManager.notes must be a FileSystem")
 
         for name in ("tool_call_limit", "member_tool_call_limit"):
             value = getattr(self, name)

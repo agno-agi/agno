@@ -92,10 +92,11 @@ trust that stamp while ``company_files_pending`` finds a file to move. Until the
 Company file system refuses every use with ``MigrationRequiredError``: files left in the namespaces
 from before would look like an empty store. AgentOS starts, so the migration can be run through it.
 
-Notes were stored in the AgentOS database. For a deployment with a separate Company database,
-``move_company_notes`` moves them into the Company database. The migrate endpoints of AgentOS call
-it once both databases are migrated. Until it has run, notes/ is refused with
-``MigrationRequiredError``: notes left in the AgentOS database would look empty.
+Before 3.3.0 notes were stored in the AgentOS database, and this migration puts them under notes/ of
+the namespace ``company`` there. Super Agent no longer keeps its notes in the Company file system, so
+nothing reads that folder but the read-only notes routes, and AgentOS moves no note between
+databases. ``move_company_notes`` is kept for a deployment that wants the old notes in its Company
+database: it is called by hand.
 """
 
 import asyncio
@@ -110,8 +111,8 @@ from uuid import uuid4
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.migrations.utils import quote_db_identifier
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE, build_run_endpoint
-from agno.registry._reserved import FORMER_ROUTINE_EXECUTOR_ID, MINI_AGENT_ID
 from agno.db.utils import LEGACY_GOALS_TABLE_NAME
+from agno.registry._reserved import FORMER_ROUTINE_EXECUTOR_ID, MINI_AGENT_ID
 from agno.utils.log import log_info, log_warning
 
 try:
@@ -1669,7 +1670,7 @@ async def acompany_notes_to_move(source_db: Any, company_db: Any) -> bool:
 def move_company_notes(source_db: BaseDb, company_db: BaseDb) -> int:
     """Move notes/ from the AgentOS database to the Company database, for a deployment that keeps two.
 
-    Before 3.3.0 notes were stored in the AgentOS database. From 3.3.0 they are a folder of the
+    Before 3.3.0 notes were stored in the AgentOS database. Agno 3.3.0 kept them in notes/ of the
     Company file system, in the Company database. Each shared note is copied with its content,
     version and timestamps, and removed from the AgentOS database after the Company database is
     seen to hold it. Returns the number of notes moved.

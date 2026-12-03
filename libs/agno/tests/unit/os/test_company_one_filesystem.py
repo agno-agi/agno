@@ -18,7 +18,6 @@ from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.fs import FileSystem
 from agno.fs.errors import InvalidPathError, QuotaExceededError
 from agno.os import AgentOS, CompanyConfig, OSManager
-from agno.session import TeamSession
 from agno.tools.company_files import CompanyFileTools
 from tests.unit.os.test_company_file_tree import call, pages, person, records, routine_run, task_run, tree
 from tests.unit.os.test_mini_agent_tasks import ScriptedModel, System, headers
@@ -49,16 +48,14 @@ def test_every_file_is_stored_at_its_tree_path_in_one_namespace(system, use_asyn
     goal_page, task_file = f"goals/{ids['goal']}/research.md", f"tasks/{ids['task']}/report.md"
     call(files, "write_company_file", use_async=use_async, path=goal_page, content="Research", expected_version=0)
     call(files, "write_company_file", use_async=use_async, path=task_file, content="Report")
-    call(files, "write_company_file", use_async=use_async, path="notes/ideas.md", content="A note")
-    CompanyManager(system.db).write_wiki(goal_id=None, path="people.md", content="Ada\n", expected_version=0)
+    CompanyManager(system.db).write_wiki(goal_id=None, path="pricing.md", content="Ada\n", expected_version=0)
 
     files_by_path = stored(system.db)
     assert files_by_path[goal_page] == "Research"
     assert files_by_path[task_file] == "Report"
-    assert files_by_path["notes/ideas.md"] == "A note"
-    assert files_by_path["wiki/people.md"] == "Ada\n"
+    assert files_by_path["wiki/pricing.md"] == "Ada\n"
     # Each top folder of the store is a folder of the tree, and nothing is stored outside the store.
-    assert {path.split("/")[0] for path in files_by_path} == {"wiki", "goals", "tasks", "notes"}
+    assert {path.split("/")[0] for path in files_by_path} == {"wiki", "goals", "tasks"}
     for namespace in (
         "company/wiki",
         "company/notes",
@@ -74,8 +71,7 @@ def test_every_file_is_stored_at_its_tree_path_in_one_namespace(system, use_asyn
     assert served.status_code == 200 and served.json()["content"] == "Research"
     served = system.client.get(f"/company/tasks/{ids['task']}/files/report.md", headers=headers())
     assert served.status_code == 200 and served.json()["content"] == "Report"
-    assert system.client.get("/company/notes/ideas.md", headers=headers()).json()["content"] == "A note"
-    assert system.client.get("/company/wiki/people.md", headers=headers()).json()["content"] == "Ada\n"
+    assert system.client.get("/company/wiki/pricing.md", headers=headers()).json()["content"] == "Ada\n"
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -91,21 +87,6 @@ def test_a_path_written_on_3_2_0_under_products_names_the_goal_folder(system, us
         assert (read["path"], read["content"]) == (page, "Research")
     listed = call(files, "list_company_files", use_async=use_async, folder=f"products/{ids['goal']}")
     assert "research.md" in [entry["path"].rsplit("/", 1)[-1] for entry in listed["files"]]
-
-
-def test_without_company_the_same_store_in_the_agentos_database_holds_notes_alone(tmp_path):
-    os_db = SqliteDb(db_file=str(tmp_path / "os.db"))
-    agent_os = AgentOS(db=os_db, manager=OSManager(model=ScriptedModel()), telemetry=False)
-    try:
-        files = tree(agent_os)
-        call(files, "write_company_file", path="notes/ideas.md", content="A note")
-
-        assert stored(os_db) == {"notes/ideas.md": "A note"}
-        assert call(files, "list_company_files")["folders"] == ["notes/"]
-        with pytest.raises(ValueError, match="not available here"):
-            call(files, "read_company_file", path="wiki/people.md")
-    finally:
-        os_db.close()
 
 
 def test_one_limit_covers_the_whole_store(tmp_path):
@@ -124,12 +105,13 @@ def test_one_limit_covers_the_whole_store(tmp_path):
         files = tree(agent_os)
         assert company_filesystem(db).max_namespace_bytes == 6_000
 
-        call(files, "write_company_file", path="notes/big.md", content="n" * 4_000)
-        # A Task's folder has no limit of its own: what the notes used counts against it.
+        big = f"goals/{goal['id']}/big.md"
+        call(files, "write_company_file", path=big, content="n" * 4_000, expected_version=0)
+        # A Task's folder has no limit of its own: what the Goal's page used counts against it.
         with pytest.raises(QuotaExceededError, match="storage is full"):
             call(files, "write_company_file", path=f"tasks/{task['id']}/report.md", content="r" * 4_000)
         with pytest.raises(QuotaExceededError, match="storage is full"):
-            manager.write_wiki(goal_id=None, path="people.md", content="w" * 4_000, expected_version=0)
+            manager.write_wiki(goal_id=None, path="pricing.md", content="w" * 4_000, expected_version=0)
         assert (
             call(files, "write_company_file", path=f"tasks/{task['id']}/report.md", content="r" * 100)["version"] == 1
         )
@@ -156,7 +138,7 @@ def test_a_database_with_no_company_setting_uses_the_default_limit(tmp_path):
         db.close()
 
 
-# ------------------------------------------------------------------ files and notes that wait to be moved
+# ------------------------------------------------------------------ files that wait to be moved
 
 MIGRATION_ERROR = "migration_required_error"
 
@@ -206,11 +188,11 @@ def test_agentos_starts_with_files_waiting_and_company_refuses_them_until_they_m
             assert "MigrationManager(db).up()" in message and "POST /databases/all/migrate" in message
         assert _refused(client.get("/company/wiki")) and _refused(client.get("/company/notes"))
         # A tool is refused with the same error, and nothing is written beside the files that wait.
-        files = CompanyFileTools(company_db, notes_db=company_db)
+        files = CompanyFileTools(company_db)
         for name, arguments in (
             ("read_company_file", {"path": "wiki/brief.md"}),
-            ("list_company_files", {"folder": "notes"}),
-            ("write_company_file", {"path": "notes/new.md", "content": "Written before the move"}),
+            ("list_company_files", {"folder": "wiki"}),
+            ("write_company_file", {"path": f"tasks/{ids['task']}/new.md", "content": "Written before the move"}),
         ):
             with pytest.raises(MigrationRequiredError, match="databases/all/migrate"):
                 call(files, name, None, use_async, **arguments)
@@ -230,36 +212,6 @@ def test_agentos_starts_with_files_waiting_and_company_refuses_them_until_they_m
             db.close()
 
 
-@pytest.mark.parametrize("use_async", [False, True])
-def test_super_agent_without_company_does_not_read_or_write_notes_past_the_ones_that_wait(tmp_path, use_async):
-    from agno.db.migrations.manager import MigrationManager
-    from agno.exceptions import MigrationRequiredError
-
-    db_file = str(tmp_path / "agentos.db")
-    reader = SqliteDb(db_file=db_file)
-    # An AgentOS without Company on 3.2.0: Super Agent's notes, where that version kept them.
-    FileSystem(reader, namespace="company/notes", user_scoped=False).write("ideas.md", "A note from 3.2.0")
-    reader.upsert_session(TeamSession(session_id="chat", team_id="superagent", created_at=1))
-    # Super Agent needs a synchronous AgentOS database. Its tools are called both ways.
-    db = SqliteDb(db_file=db_file)
-    agent_os = AgentOS(db=db, manager=OSManager(model=ScriptedModel()), telemetry=False)
-    files = tree(agent_os)
-
-    # The notes are not served as an empty folder, and no note is written beside them.
-    for name, arguments in (
-        ("list_company_files", {"folder": "notes"}),
-        ("read_company_file", {"path": "notes/ideas.md"}),
-        ("write_company_file", {"path": "notes/ideas.md", "content": "Written on this version"}),
-    ):
-        with pytest.raises(MigrationRequiredError, match=r"MigrationManager\(db\)\.up\(\)"):
-            call(files, name, None, use_async, **arguments)
-
-    # The migration then moves the note: nothing was written in its way.
-    asyncio.run(MigrationManager(db).up())
-    assert call(files, "read_company_file", None, use_async, path="notes/ideas.md")["content"] == "A note from 3.2.0"
-    reader.close()
-
-
 def _statements(db, seen: list, label: str) -> None:
     from sqlalchemy import event
 
@@ -277,151 +229,37 @@ def _notes_left_in_the_agentos_database(tmp_path, where: str) -> tuple:
         FileSystem(os_reader, namespace="company/notes", user_scoped=False).write("ideas.md", "A note")
     else:
         FileSystem(os_reader, namespace="company", user_scoped=False).write("notes/ideas.md", "A note")
-    FileSystem(company_db, namespace="company", user_scoped=False).write("wiki/people.md", "Ada")
+    FileSystem(company_db, namespace="company", user_scoped=False).write("wiki/pricing.md", "Ada")
     return os_file, os_reader, company_db
 
 
 @pytest.mark.parametrize("where", ["company/notes", "company"])
 @pytest.mark.parametrize("os_async", [False, True])
-def test_the_migrate_route_moves_notes_left_in_the_agentos_database(tmp_path, where, os_async):
+def test_agentos_moves_no_note_between_databases(tmp_path, where, os_async):
     from fastapi.testclient import TestClient
 
     os_file, os_reader, company_db = _notes_left_in_the_agentos_database(tmp_path, where)
-    seen: list = []
-    _statements(os_reader, seen, "os")
+    os_db = AsyncSqliteDb(db_file=os_file) if os_async else os_reader
+    agent_os = AgentOS(db=os_db, company=CompanyConfig(db=company_db), telemetry=False)
 
-    def start() -> AgentOS:
-        os_db = AsyncSqliteDb(db_file=os_file) if os_async else os_reader
-        return AgentOS(db=os_db, company=CompanyConfig(db=company_db), telemetry=False)
+    def left_behind() -> list:
+        spaces = [FileSystem(os_reader, namespace=name, user_scoped=False) for name in ("company", "company/notes")]
+        return [files.read(meta.path) for files in spaces for meta in files.list()]
 
-    with TestClient(start().get_app(), raise_server_exceptions=False) as client:
-        # The start moves nothing: the note is where it was, and notes/ says what to run.
-        assert "move_company_notes" in _refused(client.get("/company/notes/ideas.md"))
-        assert "notes/ideas.md" not in stored(company_db)
+    with TestClient(agent_os.get_app(), raise_server_exceptions=False) as client:
+        # Nothing is refused: the Company database holds no note, and the route says so.
+        assert client.get("/company/notes").json()["data"] == []
+        assert client.get("/company/notes/ideas.md").status_code == 404
         assert client.post("/databases/all/migrate").status_code == 200
-        served = client.get("/company/notes/ideas.md")
-        assert served.status_code == 200 and served.json()["content"] == "A note"
-        assert [row["path"] for row in client.get("/company/notes").json()["data"]] == ["ideas.md"]
-    # The note left the AgentOS database: it is in one place.
-    assert stored(company_db) == {"notes/ideas.md": "A note", "wiki/people.md": "Ada"}
-    assert FileSystem(os_reader, namespace="company", user_scoped=False).list() == []
-    assert FileSystem(os_reader, namespace="company/notes", user_scoped=False).list() == []
-
-    # A second start moves nothing and writes nothing to the file table.
-    with TestClient(start().get_app()) as client:
-        assert client.get("/company/notes/ideas.md").json()["content"] == "A note"
-    assert stored(company_db) == {"notes/ideas.md": "A note", "wiki/people.md": "Ada"}
+        assert client.get("/company/notes").json()["data"] == []
+    # The note is where it was, and the Company database was given none.
+    assert left_behind() == ["A note"]
+    assert stored(company_db) == {"wiki/pricing.md": "Ada"}
     os_reader.close()
     company_db.close()
 
 
-@pytest.mark.parametrize("reason", ["provisioning is off", "another note is in the way"])
-@pytest.mark.parametrize("os_async", [False, True])
-def test_notes_left_in_the_agentos_database_are_refused_until_they_move(tmp_path, reason, os_async):
-    import logging
-
-    from fastapi.testclient import TestClient
-
-    from agno.db.migrations.versions.v3_3_0 import move_company_notes
-
-    os_file, os_reader, company_db = _notes_left_in_the_agentos_database(tmp_path, "company/notes")
-    in_the_way = FileSystem(company_db, namespace="company", user_scoped=False)
-    if reason == "another note is in the way":
-        in_the_way.write("notes/ideas.md", "Written on this version")
-    os_db = AsyncSqliteDb(db_file=os_file) if os_async else SqliteDb(db_file=os_file)
-    agent_os = AgentOS(
-        db=os_db,
-        company=CompanyConfig(db=company_db),
-        auto_provision_dbs=reason != "provisioning is off",
-        telemetry=False,
-    )
-    errors: list = []
-
-    class Collect(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            errors.append(record.getMessage())
-
-    handler = Collect(level=logging.ERROR)
-    # agno logs through one of three loggers, and an earlier test can leave any of them active.
-    loggers = [logging.getLogger(name) for name in ("agno", "agno-team", "agno-workflow")]
-    for logger in loggers:
-        logger.addHandler(handler)
-    try:
-        # AgentOS starts either way. Only notes/ waits: the rest of the Company file system is served.
-        with TestClient(agent_os.get_app(), raise_server_exceptions=False) as client:
-            assert client.get("/company/wiki/people.md").json()["content"] == "Ada"
-            for url in ("/company/notes", "/company/notes/ideas.md"):
-                message = _refused(client.get(url))
-                assert "move_company_notes" in message and "agno.db.migrations.versions.v3_3_0" in message
-                assert "amove_company_notes" in message
-            # The start did not try to move them.
-            assert [message for message in errors if "Notes were not moved" in message] == []
-            if reason == "another note is in the way":
-                # The migrate route says once why it moved nothing, and notes/ stays refused.
-                assert client.post("/databases/all/migrate").status_code == 200
-                not_moved = [message for message in errors if "Notes were not moved" in message]
-                assert len(not_moved) == 1 and "notes/ideas.md" in not_moved[0]
-                assert "move_company_notes" in _refused(client.get("/company/notes/ideas.md"))
-                in_the_way.delete("notes/ideas.md")
-            # The call the error names is the whole remedy, and the same AgentOS then serves the note.
-            assert move_company_notes(os_reader, company_db) == 1
-            served = client.get("/company/notes/ideas.md")
-            assert served.status_code == 200 and served.json()["content"] == "A note"
-    finally:
-        for logger in loggers:
-            logger.removeHandler(handler)
-    os_reader.close()
-    company_db.close()
-    if not os_async:
-        os_db.close()
-
-
-def test_notes_left_behind_are_refused_through_the_synchronous_tree_too(tmp_path):
-    from agno.company.filesystem import set_company_notes_source
-    from agno.db.migrations.versions.v3_3_0 import move_company_notes
-    from agno.exceptions import MigrationRequiredError
-
-    os_db, company_db = SqliteDb(db_file=str(tmp_path / "os.db")), SqliteDb(db_file=str(tmp_path / "company.db"))
-    FileSystem(os_db, namespace="company/notes", user_scoped=False).write("ideas.md", "A note")
-    set_company_notes_source(company_db, os_db)
-    files = CompanyFiles(company_db, notes_db=company_db)
-    for use in (lambda: files.read("notes/ideas.md"), lambda: files.write("notes/new.md", "Not written")):
-        with pytest.raises(MigrationRequiredError, match="move_company_notes"):
-            use()
-    assert stored(company_db) == {}
-    assert move_company_notes(os_db, company_db) == 1
-    assert files.read("notes/ideas.md")["content"] == "A note"
-
-    # A synchronous use cannot ask an asynchronous AgentOS database, so it refuses until an asynchronous
-    # check finds nothing waiting.
-    later_file = str(tmp_path / "later.db")
-    FileSystem(SqliteDb(db_file=later_file), namespace="company/notes", user_scoped=False).write("ideas.md", "A note")
-    later_os, later_company = AsyncSqliteDb(db_file=later_file), SqliteDb(db_file=str(tmp_path / "later-company.db"))
-    set_company_notes_source(later_company, later_os)
-    later = CompanyFiles(later_company, notes_db=later_company)
-    for use in (lambda: later.list("notes"), lambda: later.write("notes/new.md", "Not written")):
-        with pytest.raises(MigrationRequiredError, match="amove_company_notes"):
-            use()
-    assert stored(later_company) == {}
-
-    async def move_and_check() -> None:
-        from agno.db.migrations.versions.v3_3_0 import amove_company_notes
-
-        try:
-            with pytest.raises(MigrationRequiredError, match="move_company_notes"):
-                await later.alist("notes")
-            assert await amove_company_notes(later_os, later_company) == 1
-            await later.alist("notes")
-        finally:
-            await later_os.db_engine.dispose()
-
-    asyncio.run(move_and_check())
-    assert later.read("notes/ideas.md")["content"] == "A note"
-    for db in (os_db, company_db, later_company):
-        db.close()
-
-
-def test_agentos_serves_notes_when_none_is_left_behind(tmp_path):
+def test_agentos_serves_the_notes_agno_3_3_0_stored(tmp_path):
     from fastapi.testclient import TestClient
 
     os_db = SqliteDb(db_file=str(tmp_path / "os.db"))
@@ -467,8 +305,10 @@ def test_the_check_for_waiting_files_runs_at_first_use_and_stops_once_nothing_wa
     plain = FileSystem(db, namespace="company", user_scoped=False)
     plain.write("wiki/brief.md", "# Company")
     FileSystem(db, namespace="default", user_scoped=False).write("keep.md", "An agent's file")
+    # A company that has its details row: only a new company is given a page when AgentOS starts.
+    db.initialize_company("Acme", None)
     _statements(db, seen, "db")
-    agent_os = AgentOS(db=db, company=CompanyConfig(), telemetry=False)
+    agent_os = AgentOS(db=db, company=CompanyConfig(name="Acme"), telemetry=False)
 
     handler = Collect(level=logging.DEBUG)
     logger = logging.getLogger("agno")
@@ -505,13 +345,13 @@ def _escapes(ids) -> list:
         # Another Task's folder, another Goal's folder and the wiki.
         f"tasks/{other_task}/report.md",
         f"goals/{other_goal}/research.md",
-        "wiki/people.md",
+        "wiki/pricing.md",
         f"goals/{other_goal}/brief.md",
         # Notes are Super Agent's.
         "notes/ideas.md",
         # '..' out of its own folders.
         f"tasks/{own_task}/../{other_task}/report.md",
-        f"tasks/{own_task}/../../wiki/people.md",
+        f"tasks/{own_task}/../../wiki/pricing.md",
         f"goals/{own_goal}/../{other_goal}/research.md",
         f"goals/{own_goal}/../../notes/ideas.md",
         f"tasks/{own_task}/./../{other_task}/report.md",
@@ -521,7 +361,7 @@ def _escapes(ids) -> list:
         f"//tasks/{other_task}/report.md",
         f"/goals/{other_goal}/research.md",
         f"company/tasks/{other_task}/report.md",
-        "company//wiki/people.md",
+        "company//wiki/pricing.md",
         f"tasks/{own_task}//../{other_task}/report.md",
         # A folder name that starts like its own, and one that differs only by case.
         f"tasks/{own_task}x/report.md",
@@ -579,14 +419,19 @@ def test_a_task_run_is_told_which_folders_are_its_own(system, use_async):
     ):
         with pytest.raises(PermissionError, match="only under its own Goal and in its own Task folder"):
             call(files, "write_company_file", run, use_async, path=path, content="x", expected_version=0)
-    for path in ("wiki/people.md", "wiki/rules.md"):
+    for path in ("wiki/pricing.md", "wiki/rules.md"):
         with pytest.raises(PermissionError, match="only a person changes it"):
             call(files, "write_company_file", run, use_async, path=path, content="x", expected_version=0)
-    with pytest.raises(PermissionError, match="only under its own Goal and in its own Task folder"):
-        call(files, "write_company_file", run, use_async, path="notes/ideas.md", content="x")
-    # Reading shows the same: the tree a Task run sees has no notes/.
-    with pytest.raises(ValueError, match="notes/ is not available here"):
-        call(files, "read_company_file", run, use_async, path="notes/ideas.md")
+    # The folder Agno 3.3.0 kept notes in is no part of the tree, for a Task run or for a person.
+    for authority in (run, person()):
+        for tool, arguments in (
+            ("write_company_file", {"path": "notes/ideas.md", "content": "x"}),
+            ("read_company_file", {"path": "notes/ideas.md"}),
+            ("list_company_files", {"folder": "notes"}),
+            ("search_company_files", {"query": "x", "folder": "notes"}),
+        ):
+            with pytest.raises(ValueError, match="outside the company files"):
+                call(files, tool, authority, use_async, **arguments)
     for path in (f"tasks/{ids['task']}/../{ids['stray']}/report.md", f"tasks/{ids['task']}\\report.md"):
         with pytest.raises(InvalidPathError):
             call(files, "write_company_file", run, use_async, path=path, content="x")
@@ -636,40 +481,16 @@ def test_a_routine_run_writes_no_file_in_the_store(system, use_async):
 
 
 @pytest.mark.parametrize("use_async", [False, True])
-def test_a_task_run_cannot_delete_or_save_a_page_outside_its_folders(system, use_async):
+def test_a_task_run_cannot_save_a_page_and_no_tool_deletes_a_file(system, use_async):
     ids = records(system)
     files = tree(system.os)
-    call(files, "write_company_file", person(), use_async, path="notes/ideas.md", content="A note")
     run = task_run(ids["goal"], ids["task"])
     before = pages(system, ids)
 
+    assert "delete_company_file" not in {*files.functions, *files.async_functions}
     with pytest.raises((PermissionError, ValueError)):
-        call(files, "delete_company_file", run, use_async, path="notes/ideas.md")
-    with pytest.raises(InvalidPathError):
-        call(files, "delete_company_file", run, use_async, path=f"tasks/{ids['task']}/../../notes/ideas.md")
-    with pytest.raises((PermissionError, ValueError)):
-        call(files, "save_company_page", run, use_async, path="wiki/people.md", expected_version=0, new_text="Mallory")
+        call(files, "save_company_page", run, use_async, path="wiki/pricing.md", expected_version=0, new_text="Mallory")
     assert pages(system, ids) == before
-
-
-@pytest.mark.parametrize("use_async", [False, True])
-def test_only_a_note_can_be_deleted_whoever_asks(system, use_async):
-    ids = records(system)
-    files = tree(system.os)
-    task_file, goal_page = f"tasks/{ids['task']}/report.md", f"goals/{ids['goal']}/research.md"
-    call(files, "write_company_file", use_async=use_async, path=task_file, content="The report")
-    call(files, "write_company_file", use_async=use_async, path=goal_page, content="Found", expected_version=0)
-    call(files, "write_company_file", use_async=use_async, path="notes/ideas.md", content="A note")
-    before = pages(system, ids)
-
-    for authority in (None, person(), task_run(ids["goal"], ids["task"])):
-        for path in (task_file, goal_page, f"goals/{ids['goal']}/brief.md", "wiki/brief.md"):
-            with pytest.raises((PermissionError, ValueError)):
-                call(files, "delete_company_file", authority, use_async, path=path)
-    assert pages(system, ids) == before
-
-    assert call(files, "delete_company_file", person(), use_async, path="notes/ideas.md")["deleted"] is True
-    assert "notes/ideas.md" not in pages(system, ids)
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -709,7 +530,7 @@ def test_a_folder_reads_and_writes_only_inside_itself(db):
     whole.write("tasks/t1/report.md", "one needle")
     whole.write("tasks/t10/report.md", "ten needle")
     whole.write("tasks/t1x/report.md", "x needle")
-    whole.write("wiki/people.md", "wiki needle")
+    whole.write("wiki/pricing.md", "wiki needle")
     folder = company_folder(db, "tasks/t1")
 
     assert [meta.path for meta in folder.list()] == ["report.md"]
@@ -717,7 +538,7 @@ def test_a_folder_reads_and_writes_only_inside_itself(db):
     assert folder.read_with_meta("report.md").metadata.path == "report.md"
     assert [match.path for match in folder.search("needle")] == ["report.md"]
     assert folder.contains(["one needle", "ten needle"]).found == ["one needle"]
-    assert folder.read("people.md") is None
+    assert folder.read("pricing.md") is None
 
     assert folder.write("drafts/a.md", "draft").path == "drafts/a.md"
     assert folder.append("log.md", "line").path == "log.md"
@@ -736,12 +557,12 @@ def test_a_folder_reads_and_writes_only_inside_itself(db):
 
 @pytest.mark.parametrize(
     "path",
-    ["../t10/report.md", "../../wiki/people.md", "a/../../t10/report.md", "/report.md", "a//b.md", "./report.md", ""],
+    ["../t10/report.md", "../../wiki/pricing.md", "a/../../t10/report.md", "/report.md", "a//b.md", "./report.md", ""],
 )
 def test_a_folder_refuses_a_path_that_is_not_a_plain_path_inside_it(db, path):
     whole = company_filesystem(db)
     whole.write("tasks/t10/report.md", "ten")
-    whole.write("wiki/people.md", "wiki")
+    whole.write("wiki/pricing.md", "wiki")
     backend = _Folder(whole.backend, "tasks/t1")
     before = {meta.path: whole.read(meta.path) for meta in whole.list()}
 
@@ -851,14 +672,12 @@ def test_a_folder_works_on_an_asynchronous_database(tmp_path):
 
 
 def test_the_tree_opens_each_area_as_a_folder_of_the_store(db):
-    files = CompanyFiles(db, notes_db=db)
+    files = CompanyFiles(db)
     manager = CompanyManager(db)
     goal = manager.create(name="Launch")
 
-    files.write("notes/ideas.md", "A note")
     files.write(f"goals/{goal['id']}/research.md", "Research", expected_version=0)
 
-    assert stored(db)["notes/ideas.md"] == "A note"
     assert stored(db)[f"goals/{goal['id']}/research.md"] == "Research"
     # The wiki of a Goal lists that Goal's folder alone.
     listed = [row.path for row in manager.list_wiki(goal["id"], limit=100)[0]]
@@ -1001,31 +820,6 @@ def test_goals_whose_ids_differ_by_a_slash_or_by_case_keep_their_pages_apart(sys
     assert call(files, "read_company_file", None, use_async, path="goals/docs/notes.md")["content"] == "Of docs"
 
 
-# ------------------------------------------------------------------ where notes are written
-
-
-@pytest.mark.parametrize("use_async", [False, True])
-def test_notes_are_written_to_the_company_database_whatever_notes_database_is_named(tmp_path, use_async):
-    company_db, os_db = SqliteDb(db_file=str(tmp_path / "company.db")), SqliteDb(db_file=str(tmp_path / "os.db"))
-    tools = CompanyFileTools(company_db, notes_db=os_db)
-    written = call(tools, "write_company_file", None, use_async, path="notes/ideas.md", content="A note")
-    assert written["path"] == "notes/ideas.md"
-    assert call(tools, "read_company_file", None, use_async, path="notes/ideas.md")["content"] == "A note"
-    files = CompanyFiles(company_db, notes_db=os_db)
-    assert files.read("notes/ideas.md")["content"] == "A note"
-
-    assert stored(company_db) == {"notes/ideas.md": "A note"}
-    assert stored(os_db) == {}
-    # Leaving the notes database out still means a tree with no notes/.
-    assert "notes" not in CompanyFiles(company_db).areas and "notes" in files.areas
-    # Without a Company database the notes are in the database that is named.
-    alone = CompanyFiles(notes_db=os_db)
-    alone.write("notes/own.md", "Super Agent's")
-    assert stored(os_db) == {"notes/own.md": "Super Agent's"}
-    company_db.close()
-    os_db.close()
-
-
 # ------------------------------------------------------------------ a store at its limit
 
 
@@ -1040,7 +834,7 @@ def test_a_full_store_is_still_read(tmp_path, use_async):
     CompanyManager(writer).create(name="Launch", id="launch")
     for meta in company_filesystem(writer).list():
         company_filesystem(writer).delete(meta.path)
-    company_filesystem(writer).write("wiki/people.md", "Ada")
+    company_filesystem(writer).write("wiki/pricing.md", "Ada")
     db = AsyncSqliteDb(db_file=db_file) if use_async else SqliteDb(db_file=db_file)
     # The store holds exactly what it may: no default page can be added to it.
     used = company_filesystem(writer).usage().total_bytes
@@ -1049,8 +843,8 @@ def test_a_full_store_is_still_read(tmp_path, use_async):
     with TestClient(agent_os.get_app(), raise_server_exceptions=False) as client:
         listed = client.get("/company/wiki")
         assert listed.status_code == 200, listed.text
-        assert [page["path"] for page in listed.json()["data"]] == ["people.md"]
-        assert client.get("/company/wiki/people.md").json()["content"] == "Ada"
+        assert [page["path"] for page in listed.json()["data"]] == ["pricing.md"]
+        assert client.get("/company/wiki/pricing.md").json()["content"] == "Ada"
         assert client.get("/company/goals/launch/wiki").status_code == 200
         # A page that could not be created is not found. The limit is not the answer to a read.
         assert client.get("/company/wiki/brief.md").status_code == 404
@@ -1063,7 +857,7 @@ def test_a_full_store_is_still_read(tmp_path, use_async):
     async def read() -> tuple:
         try:
             pages = manager.list_wiki(None)
-            page = manager.read_wiki(None, "people.md")
+            page = manager.read_wiki(None, "pricing.md")
             if use_async:
                 pages, page = await pages, await page
             return [meta.path for meta in pages[0]], page.content
@@ -1071,7 +865,7 @@ def test_a_full_store_is_still_read(tmp_path, use_async):
             if use_async:
                 await db.db_engine.dispose()
 
-    assert asyncio.run(read()) == (["people.md"], "Ada")
+    assert asyncio.run(read()) == (["pricing.md"], "Ada")
     writer.close()
 
 
@@ -1164,7 +958,7 @@ def test_a_write_is_held_to_the_limits_of_the_path_as_it_is_stored(system, use_a
         return call(files, "write_company_file", None, use_async, path=path, content="x", expected_version=0)
 
     # The tree takes a whole tree path, which is the path as it is stored: it holds at most MAX_SEGMENTS names.
-    for folder, own in (("notes", 1), ("goals/launch", 2)):
+    for folder, own in (("goals/launch", 2),):
         fits, over = deep(MAX_SEGMENTS - own), deep(MAX_SEGMENTS - own + 1)
         assert write(f"{folder}/{fits}")["path"] == f"{folder}/{fits}"
         with pytest.raises(InvalidPathError):
@@ -1224,35 +1018,6 @@ def test_a_write_on_an_asynchronous_database_is_held_to_the_same_limits(tmp_path
             await db.db_engine.dispose()
 
     assert asyncio.run(write()) == 1
-
-
-def test_a_migrate_route_does_not_move_notes_while_the_company_database_is_not_migrated(tmp_path):
-    from fastapi.testclient import TestClient
-
-    os_file, os_reader, company_db = _notes_left_in_the_agentos_database(tmp_path, "company/notes")
-    # The Company database holds a page where 3.2.0 kept it.
-    company_db._get_table("goals", create_table_if_not_found=True)
-    FileSystem(company_db, namespace="company/wiki", user_scoped=False).write("handbook.md", "The handbook")
-    agent_os = AgentOS(db=os_reader, company=CompanyConfig(db=company_db), telemetry=False)
-
-    def notes_in_the_agentos_database() -> list:
-        spaces = [FileSystem(os_reader, namespace=name, user_scoped=False) for name in ("company", "company/notes")]
-        return [meta.path for files in spaces for meta in files.list()]
-
-    with TestClient(agent_os.get_app(), raise_server_exceptions=False) as client:
-        # Only the AgentOS database is migrated. The Company database still holds files where 3.2.0 kept them.
-        assert client.post(f"/databases/{os_reader.id}/migrate").status_code == 200
-        assert _refused(client.get("/company/notes/ideas.md"))
-        # The note is where it was: it is not moved into a store that is still to be migrated.
-        assert len(notes_in_the_agentos_database()) == 1
-
-        # With both migrated, the route moves the notes.
-        assert client.post("/databases/all/migrate").status_code == 200
-        assert client.get("/company/notes/ideas.md").json()["content"] == "A note"
-    assert notes_in_the_agentos_database() == []
-    assert stored(company_db)["wiki/handbook.md"] == "The handbook"
-    os_reader.close()
-    company_db.close()
 
 
 def test_a_goal_whose_id_is_longer_than_a_name_keeps_its_pages(system):

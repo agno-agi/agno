@@ -11,11 +11,11 @@ from agno.company.filesystem import company_filesystem
 from agno.company.manager import CompanyManager
 from agno.db.sqlite import SqliteDb
 from agno.fs import FileSystem
-from agno.os import AgentOS, CompanyConfig, OSManager
+from agno.os import AgentOS, CompanyConfig
 from agno.registry import Registry
 from tests.unit.db.test_v3_3_0_company_files_migration import used_by_company
 from tests.unit.os.test_company_file_tree import call, records, tree
-from tests.unit.os.test_mini_agent_tasks import ScriptedModel, System, headers
+from tests.unit.os.test_mini_agent_tasks import System, headers
 
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
 
@@ -45,14 +45,14 @@ def system(tmp_path):
 
 
 def written(system) -> dict:
-    """Company records, and one file in each folder of the tree, written as agents and people write them."""
+    """Company records, one file in each folder of the tree, and a note Agno 3.3.0 stored under notes/."""
     ids = records(system)
     files = tree(system.os)
     call(files, "write_company_file", path=f"tasks/{ids['task']}/report.md", content="The report needle")
     page = f"goals/{ids['goal']}/research.md"
     call(files, "write_company_file", path=page, content="Research needle", expected_version=0)
-    call(files, "write_company_file", path="notes/ideas.md", content="A note needle")
-    CompanyManager(system.db).write_wiki(goal_id=None, path="people.md", content="Ada needle\n", expected_version=0)
+    company_filesystem(system.db).write("notes/ideas.md", "A note needle")
+    CompanyManager(system.db).write_wiki(goal_id=None, path="pricing.md", content="Ada needle\n", expected_version=0)
     return ids
 
 
@@ -80,7 +80,7 @@ def test_the_company_filesystem_is_listed_and_read_with_the_company_read_scopes(
     assert listed.status_code == 200
     assert entry_of(listed.json()["namespaces"], "company") == COMPANY_ENTRY
 
-    # The tree is under the namespace: one entry, with the four folders in it.
+    # The tree is under the namespace: one entry, with its folders and the folder of stored notes in it.
     by_id = {"filesystem_id": "company"}
     top = system.client.get("/filesystem/entries", params=by_id, headers=caller)
     assert top.status_code == 200
@@ -106,14 +106,14 @@ def test_the_company_filesystem_is_listed_and_read_with_the_company_read_scopes(
         (f"tasks/{ids['task']}/report.md", "The report needle"),
         (f"goals/{ids['goal']}/research.md", "Research needle"),
         ("notes/ideas.md", "A note needle"),
-        ("wiki/people.md", "Ada needle\n"),
+        ("wiki/pricing.md", "Ada needle\n"),
     ):
         read = system.client.get("/filesystem/content", params={**by_id, "path": path}, headers=caller)
         assert read.status_code == 200, path
         assert read.json()["content"] == content
     search = system.client.get("/filesystem/search", params={**by_id, "query": "needle"}, headers=caller)
     assert sorted(entry["path"] for entry in search.json()["entries"]) == sorted(
-        [f"tasks/{ids['task']}/report.md", f"goals/{ids['goal']}/research.md", "notes/ideas.md", "wiki/people.md"]
+        [f"tasks/{ids['task']}/report.md", f"goals/{ids['goal']}/research.md", "notes/ideas.md", "wiki/pricing.md"]
     )
     rows = system.client.get("/filesystem/files", params={**by_id, "limit": 100}, headers=caller).json()["entries"]
     assert {row["filesystem_id"] for row in rows} == {"company"}
@@ -184,7 +184,7 @@ def test_an_agent_that_holds_the_company_filesystem_is_read_within_the_callers_c
     agent, report = {"agent_id": "writer"}, f"tasks/{ids['task']}/report.md"
     routes = (
         ("/filesystem/entries", {}),
-        ("/filesystem/content", {"path": "wiki/people.md"}),
+        ("/filesystem/content", {"path": "wiki/pricing.md"}),
         ("/filesystem/search", {"query": "needle"}),
         ("/filesystem/files", {}),
         ("/filesystem/files", {"query": "needle"}),
@@ -317,22 +317,6 @@ def test_the_company_filesystem_is_shared_under_user_isolation(tmp_path):
         system.db.close()
 
 
-def test_without_company_the_notes_store_is_not_listed(tmp_path):
-    db = SqliteDb(db_file=str(tmp_path / "os.db"))
-    agent_os = AgentOS(db=db, manager=OSManager(model=ScriptedModel()), telemetry=False)
-    try:
-        call(tree(agent_os), "write_company_file", path="notes/ideas.md", content="A note")
-        assert company_filesystem(db).read("notes/ideas.md") == "A note"
-        with TestClient(agent_os.get_app()) as client:
-            assert client.get("/config").json()["filesystem"]["namespaces"] == []
-            assert client.get("/filesystem/namespaces").json()["namespaces"] == []
-            by_id = client.get("/filesystem/content", params={"filesystem_id": "company", "path": "notes/ideas.md"})
-            assert by_id.status_code == 404
-            assert "A note" not in by_id.text
-    finally:
-        db.close()
-
-
 def test_a_database_that_cannot_hold_files_has_no_company_entry():
     from agno.db.in_memory import InMemoryDb
 
@@ -349,7 +333,7 @@ def test_the_company_store_declared_is_one_entry_and_an_agent_is_refused_it(tmp_
     )
     agent_os = AgentOS(db=db, agents=[reader], company=CompanyConfig(), filesystem=declared, telemetry=False)
     try:
-        company_filesystem(db).write("wiki/people.md", "Ada")
+        company_filesystem(db).write("wiki/pricing.md", "Ada")
         with TestClient(agent_os.get_app()) as client:
             for entries in (
                 client.get("/config").json()["filesystem"]["namespaces"],
@@ -358,7 +342,7 @@ def test_the_company_store_declared_is_one_entry_and_an_agent_is_refused_it(tmp_
                 assert [(e["id"], e["declared"], e["company"], e["agents"]) for e in entries] == [
                     ("company", True, True, [])
                 ]
-            read = client.get("/filesystem/content", params={"filesystem_id": "company", "path": "wiki/people.md"})
+            read = client.get("/filesystem/content", params={"filesystem_id": "company", "path": "wiki/pricing.md"})
             assert read.json()["content"] == "Ada"
             # The agent is refused the namespace, a read-only one too.
             assert client.get("/filesystem/entries", params={"agent_id": "reader"}).status_code == 400
@@ -497,27 +481,6 @@ def test_the_list_counts_the_partition_of_the_caller_and_every_partition_for_an_
         system.db.close()
 
 
-def test_notes_that_wait_to_be_moved_are_refused_and_not_counted_as_none(tmp_path):
-    os_db = SqliteDb(id="os-db", db_file=str(tmp_path / "os.db"))
-    company_db = SqliteDb(id="company-db", db_file=str(tmp_path / "company.db"))
-    FileSystem(os_db, namespace="company/notes", user_scoped=False).write("ideas.md", "A note")
-    agent_os = AgentOS(db=os_db, company=CompanyConfig(db=company_db), telemetry=False, auto_provision_dbs=False)
-    by_id = {"filesystem_id": "company"}
-    try:
-        with TestClient(agent_os.get_app(), raise_server_exceptions=False) as client:
-            entry = next(e for e in client.get("/filesystem/namespaces").json()["namespaces"] if e["company"])
-            assert not [key for key in COUNTS if key in entry]
-            refused = client.get("/filesystem/entries", params={**by_id, "directory": "notes"})
-            assert refused.status_code == 500 and refused.json()["error_id"] == "migration_required_error"
-            assert client.get("/filesystem/entries", params=by_id).status_code == 200
-            assert client.post("/databases/all/migrate").status_code == 200
-            read = client.get("/filesystem/content", params={**by_id, "path": "notes/ideas.md"})
-            assert read.json()["content"] == "A note"
-    finally:
-        os_db.close()
-        company_db.close()
-
-
 def test_the_list_sees_the_agents_the_browse_routes_see(tmp_path):
     catalog_db = SqliteDb(id="catalog-db", db_file=str(tmp_path / "catalog.db"))
     files_db = SqliteDb(id="files-db", db_file=str(tmp_path / "files.db"))
@@ -624,7 +587,7 @@ def test_the_company_id_with_an_agent_names_nothing(tmp_path):
     other = Agent(id="other", db=db, filesystem=FileSystem(db, namespace="other-notes"))
     agent_os = AgentOS(db=db, agents=[holder, other], company=CompanyConfig(), telemetry=False)
     try:
-        company_filesystem(db).write("wiki/people.md", "Ada")
+        company_filesystem(db).write("wiki/pricing.md", "Ada")
         with TestClient(agent_os.get_app()) as client:
 
             def opened(**params) -> tuple:
@@ -721,7 +684,7 @@ def test_while_company_files_wait_the_list_still_names_the_company_entry_and_oth
     handbook = FileSystem(db, namespace="handbook")
     handbook.write("style.md", "plain words")
     # A Company page where 3.2.0 kept it: the Company file system refuses every use until the migration moves it.
-    FileSystem(db, namespace="company/wiki", user_scoped=False).write("people.md", "Ada")
+    FileSystem(db, namespace="company/wiki", user_scoped=False).write("pricing.md", "Ada")
     agent_os = AgentOS(db=db, company=CompanyConfig(), filesystem=handbook, telemetry=False, auto_provision_dbs=False)
     try:
         with TestClient(agent_os.get_app(), raise_server_exceptions=False) as client:
@@ -749,7 +712,7 @@ def test_while_company_files_wait_the_list_still_names_the_company_entry_and_oth
             assert client.post("/databases/all/migrate").status_code == 200
             rows = client.get("/filesystem/files").json()["entries"]
             assert sorted((row["filesystem_id"], row["path"]) for row in rows) == [
-                ("company", "wiki/people.md"),
+                ("company", "wiki/pricing.md"),
                 ("handbook", "style.md"),
             ]
     finally:

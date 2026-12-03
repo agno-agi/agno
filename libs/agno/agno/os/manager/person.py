@@ -150,12 +150,13 @@ def _now(timezone_identifier: Optional[str] = None, datetime_format: Optional[st
 
 
 class TurnContext:
-    """What Super Agent is told right before each message: the time, who the person is, which company
-    wiki pages exist, what needs their attention, a message of theirs that a restart cut before it was
-    answered, then the work this conversation started. One unstored user message holds all of it.
+    """What Super Agent is told right before each message: the time, who the person is, the company's
+    rules and its other wiki pages, what needs their attention, a message of theirs that a restart cut
+    before it was answered, then the work this conversation started. One unstored user message holds
+    all of it.
 
     clock returns the Team's timezone identifier and datetime format, or is None to leave the time out.
-    pages reads the line on the company wiki's pages, or is None without Company.
+    pages reads the company's rules and the names of its other wiki pages, or is None without Company.
     attention reads the line on what needs the person's attention, or is None without Company.
     interrupted has read(run_context, session) and aread(...): the note about cut turns, or None.
     """

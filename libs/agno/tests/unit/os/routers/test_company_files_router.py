@@ -1,4 +1,4 @@
-"""Read routes over the Company file tree: a Task's files and the shared notes."""
+"""Read routes over a Task's files, and over the notes Agno 3.3.0 kept in the Company file system."""
 
 import asyncio
 import time
@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agno.company.files import LIST_ENTRIES, READ_CHARS, CompanyFiles
+from agno.company.filesystem import company_folder
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.fs import FileSystem
 from agno.fs._paths import MAX_PATH_CHARS, MAX_SEGMENT_CHARS, MAX_SEGMENTS
@@ -19,6 +20,20 @@ from agno.os.scopes import get_default_scope_mappings, get_required_scopes_for_r
 SECRET = "company-files-router-test-key-long-enough"
 OS_ID = "company-files-test"
 SCOPES = ["goals:write", "projects:write", "tasks:read", "tasks:write", "tasks:delete", "wiki:read"]
+
+
+class Tree:
+    """Writes the Company file tree, and the folder Agno 3.3.0 kept notes in, which Agno no longer writes."""
+
+    def __init__(self, db):
+        self.db = db
+        self.files = CompanyFiles(db)
+
+    def write(self, path, content, expected_version=None):
+        if path.startswith("notes/"):
+            meta = company_folder(self.db, "notes").write(path[len("notes/") :], content)
+            return {"path": path, "version": meta.version, "size_bytes": meta.size_bytes}
+        return self.files.write(path, content, expected_version)
 
 
 def headers(user, scopes=None):
@@ -51,7 +66,7 @@ def make(request, tmp_path):
                 }
             agent_os = AgentOS(id=OS_ID, db=db, company=CompanyConfig(), telemetry=False, **authorization)
             client = stack.enter_context(TestClient(agent_os.get_app()))
-            return client, CompanyFiles(writer, notes_db=writer)
+            return client, Tree(writer)
 
         yield build
 
@@ -306,7 +321,7 @@ def test_the_security_key_guards_the_file_routes(tmp_path):
     with TestClient(agent_os.get_app()) as client:
         key = {"Authorization": "Bearer key"}
         task_id = new_task(client, key)
-        files = CompanyFiles(db, notes_db=db)
+        files = Tree(db)
         files.write(f"tasks/{task_id}/report.md", "What the Task found.\n")
         files.write("notes/ideas.md", "An idea.\n")
         for url in [
@@ -491,7 +506,7 @@ def test_notes_come_from_the_company_database(tmp_path, os_async, company_async)
     primary = (AsyncSqliteDb if os_async else SqliteDb)(db_file=primary_file)
     company = (AsyncSqliteDb if company_async else SqliteDb)(db_file=company_file)
     primary_writer, company_writer = SqliteDb(db_file=primary_file), SqliteDb(db_file=company_file)
-    files = CompanyFiles(company_writer, notes_db=company_writer)
+    files = Tree(company_writer)
     agent_os = AgentOS(db=primary, company=CompanyConfig(db=company), telemetry=False)
     with TestClient(agent_os.get_app()) as client:
         task_id = new_task(client)

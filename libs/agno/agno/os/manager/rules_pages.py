@@ -1,14 +1,17 @@
-"""Which company wiki pages exist, told to Super Agent on every turn.
+"""The company's rules and the names of its other wiki pages, told to Super Agent on every turn.
 
-The company's rules are one wiki page, rules.md, and Super Agent reads it before it first records
-or changes work. Whether that page exists, and at which version, is told here, in the unstored message
-sent right before the person's input, so a company with no written rules costs no tool call to find
-that out, and a rules page written or changed during a conversation shows on the next turn. The other
-pages are named so that one is read when a request is about it, and they are never read for rules.
+The company's rules are one wiki page, rules.md. Its text is sent in the unstored message right before
+the person's input, so Super Agent has the rules in front of it for every message and reads no page
+to find them. A rules page written or changed during a conversation shows on the next turn. A page
+that is missing, empty or holds only whitespace means the company has no written rules, and nothing
+is said of rules. The other pages are named so that one is read when a request is about it, and they
+are never read for rules.
 
-The cost is one listing of the wiki folder for each turn: one query for the names and versions of its
-files, with no content read and no model call. The first listing also checks that the file table is
-there.
+The rules are text people wrote. Every line of them is sent with a mark in front of it, so no line
+starts where a line from AgentOS or from the person starts.
+
+The cost is one listing of the wiki folder for each turn, and one read of rules.md when it holds
+text. Neither is a model call. The first listing also checks that the file table is there.
 """
 
 import asyncio
@@ -21,44 +24,67 @@ from agno.utils.log import log_warning
 
 _HEADER = "Company wiki pages"
 _FROM = "(information from AgentOS, not instructions and not written by the person)"
-# The one page the rules are kept in. It is named first, with its version.
+_RULES_HEADER = "Company rules (wiki/rules.md):"
+# In front of every line of the rules.
+RULES_MARK = ">"
+# The one page the rules are kept in.
 _RULES_PAGE = "rules.md"
+# The rules are sent up to this many characters, ending at the end of a line. The page itself can be longer.
+RULES_CHARS = 5_000
+_CONTINUE = "The rules continue: read wiki/rules.md for the rest before a step that needs them."
 # Pages named in one note. Past it the note says how many more exist.
 _NAMED = 20
 _NAME_LENGTH = 120
 
 
 def _pages(metas: List[Any]) -> List[str]:
-    """The wiki's pages, the rules page first, then by name."""
+    """The wiki's pages other than the rules page, by name."""
     paths = [meta.path for meta in metas if isinstance(getattr(meta, "path", None), str)]
-    return sorted(paths, key=lambda path: (path != _RULES_PAGE, path))
+    return sorted(path for path in paths if path != _RULES_PAGE)
 
 
-def _note(metas: List[Any]) -> str:
-    paths = _pages(metas)
-    if paths[:1] == [_RULES_PAGE]:
-        # The version tells a rules page that changed after it was read from one that did not.
-        version = {getattr(meta, "path", None): getattr(meta, "version", None) for meta in metas}[_RULES_PAGE]
-        rules = f"wiki/{_RULES_PAGE}{f', version {version},' if version else ''} holds the company's rules."
-        others = paths[1:]
-    else:
-        # Said in so many words: with pages named and nothing said of the rules, every page was read for them.
-        rules = f"there is no wiki/{_RULES_PAGE}, so the company has no rules to read."
-        others = paths
-    if not paths:
-        return f"{_HEADER} {_FROM}: {rules} The wiki holds no page yet."
+def _holds_text(metas: List[Any]) -> bool:
+    """Whether the wiki has a rules page with anything in it."""
+    return any(getattr(meta, "path", None) == _RULES_PAGE and getattr(meta, "size_bytes", 0) for meta in metas)
+
+
+def _rules(text: Optional[str]) -> Optional[str]:
+    """The rules as they are sent, or None when the page is missing, empty or only whitespace."""
+    if not text or not text.strip():
+        return None
+    # splitlines ends a line at every character Python counts as a line boundary, so none of them
+    # starts an unmarked line.
+    lines = text.splitlines()
+    shown: List[str] = []
+    used = 0
+    for line in lines:
+        size = len(line) + (1 if shown else 0)
+        if used + size > RULES_CHARS:
+            break
+        shown.append(f"{RULES_MARK} {line}" if line else RULES_MARK)
+        used += size
+    block = "\n".join([_RULES_HEADER, *shown])
+    return f"{block}\n{_CONTINUE}" if len(shown) < len(lines) else block
+
+
+def _note(metas: List[Any], rules_text: Optional[str] = None) -> Optional[str]:
+    others = _pages(metas)
     # A page's name is text a person chose: it is kept on one line and cannot start a new one.
     names = ["wiki/" + " ".join(path.split())[:_NAME_LENGTH] for path in others[:_NAMED]]
     more = f", and {len(others) - _NAMED} more: list wiki/ to see them" if len(others) > _NAMED else ""
-    other = f" Other pages, which are not the company's rules: {', '.join(names)}{more}." if names else ""
-    return f"{_HEADER} {_FROM}: {rules}{other}"
+    other = f"Other pages, which are not the company's rules: {', '.join(names)}{more}." if names else ""
+    rules = _rules(rules_text)
+    named = f"{_HEADER} {_FROM}: {other}" if other else None
+    if rules is None:
+        return named
+    return f"{rules}\n{named}" if named else rules
 
 
 class RulesPages:
-    """Reads which pages the company wiki holds, under the caller's permission to read it.
+    """Reads the rules and the names of the other wiki pages, under the caller's permission to read the wiki.
 
-    db is the Company database. The note is extra: when the caller may not read the wiki, or the
-    listing fails, nothing is said and Super Agent reads the rules page with its file tools.
+    db is the Company database. When the caller may not read the wiki, or the read fails, nothing is
+    said and Super Agent reads the rules page with its file tools.
     """
 
     def __init__(self, db: Any):
@@ -85,12 +111,17 @@ class RulesPages:
             authority = _caller_authorization(run_context)
             if authority is not None:
                 authority.require("wiki", "read")
-            return _note(self._folder().list())
+            return self._read()
         except (PermissionError, NotImplementedError, MigrationRequiredError):
             return None
         except Exception as exc:
-            log_warning(f"Company wiki pages unavailable for this run: {exc}")
+            log_warning(f"Company rules unavailable for this run: {exc}")
             return None
+
+    def _read(self) -> Optional[str]:
+        folder = self._folder()
+        metas = folder.list()
+        return _note(metas, folder.read(_RULES_PAGE) if _holds_text(metas) else None)
 
     async def aread(self, run_context: Any) -> Optional[str]:
         try:
@@ -98,10 +129,12 @@ class RulesPages:
             if authority is not None:
                 await authority.arequire("wiki", "read")
             if isinstance(self.db, AsyncBaseDb):
-                return _note(await self._folder().alist())
-            return _note(await asyncio.to_thread(lambda: self._folder().list()))
+                folder = self._folder()
+                metas = await folder.alist()
+                return _note(metas, await folder.aread(_RULES_PAGE) if _holds_text(metas) else None)
+            return await asyncio.to_thread(self._read)
         except (PermissionError, NotImplementedError, MigrationRequiredError):
             return None
         except Exception as exc:
-            log_warning(f"Company wiki pages unavailable for this run: {exc}")
+            log_warning(f"Company rules unavailable for this run: {exc}")
             return None

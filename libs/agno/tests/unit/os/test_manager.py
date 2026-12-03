@@ -509,16 +509,17 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
             "turn_off_routine_auto_accept",
         }
         assert not {"list_company_wiki", "read_company_wiki", "update_goal_status"} & set(company.functions)
-    # notes/ comes with Super Agent. The wiki, Goals and Tasks join the tree with Company.
-    files = rest.pop(0)
-    assert files.name == "company_files"
-    assert set(files.functions) == {
-        "list_company_files",
-        "read_company_file",
-        "search_company_files",
-        "write_company_file",
-        "delete_company_file",
-    } | ({"save_company_page"} if company_enabled else set())
+    # The company file tree comes with Company. Without Company, and with no notes declared, there are no file tools.
+    if company_enabled:
+        files = rest.pop(0)
+        assert files.name == "company_files"
+        assert set(files.functions) == {
+            "list_company_files",
+            "read_company_file",
+            "search_company_files",
+            "write_company_file",
+            "save_company_page",
+        }
     assert rest == []
 
     names = set()
@@ -2490,20 +2491,21 @@ def test_instruction_sections_follow_the_attached_tools(db, company_enabled, acc
     assert not {MANAGER_INSTRUCTIONS, DOCS_INSTRUCTIONS, COMPANY_INSTRUCTIONS} & set(builder)
 
 
-def test_super_agent_is_told_to_read_the_company_rules_before_it_records_or_approves_work():
-    from agno.os.manager.prompts import COMPANY_INSTRUCTIONS
+def test_super_agent_is_told_how_the_company_rules_apply():
+    from agno.os.manager.prompts import COMPANY_INSTRUCTIONS, RULES_READ_INSTRUCTIONS
 
     rule = " ".join(next(part for part in COMPANY_INSTRUCTIONS.split("\n- ") if "company's rules" in part).split())
-    # Read once, before work is recorded or changed and before a "may I" is answered.
-    assert "Once in a conversation, before you first record or change work" in rule
-    # The rules are read before a build too: Platform Builder cannot read the wiki, so a rule about
-    # what may be built holds only when Super Agent read it before handing the build over.
-    assert "hand Platform Builder an agent, team, workflow or schedule to create or change, start a run" in rule
-    assert "or answer whether something may be done, is ready or is allowed, read it" in rule
-    # The rules are one page. Without it there are none, and no other page is read to look for them.
-    assert "The company's rules are one wiki page." in rule and "read it: wiki/rules.md." in rule
-    assert "With no such page the company has no written rules: read no other page for rules and do" in rule
-    assert "list wiki/" not in rule
+    # The rules are one page. With nothing written there are none, and no other page is read to look for them.
+    assert "The company's rules are one wiki page, wiki/rules.md, and no other page holds rules." in rule
+    assert "With no rules written the company has none: do what was asked." in rule
+    # The rules come with each message, so nothing here tells Super Agent to read the page.
+    assert "Once in a conversation" not in rule and "read it" not in rule and "list wiki/" not in rule
+    # A model that is not sent the rules reads the page once, before work is recorded or changed, before
+    # a build is handed to Platform Builder, which cannot read the wiki, and before a "may I" is answered.
+    read = " ".join(RULES_READ_INSTRUCTIONS.split())
+    assert "once in a conversation, before you first record or change work" in read
+    assert "hand Platform Builder an agent, team, workflow or schedule to create or change, start a run" in read
+    assert "or answer whether something may be done, is ready or is allowed, read wiki/rules.md" in read
     # A rule is not stretched, and one about who does the work does not overrule the executor the person named.
     assert "A rule covers the case it was plainly written for." in rule
     assert "When it is unclear whether it covers this case, it does not: do what was asked, add no step or" in rule

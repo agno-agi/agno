@@ -1,4 +1,4 @@
-"""The company file tree: who may write where, what a Task's input loads, and Super Agent's notes."""
+"""The company file tree: who may write where, and what a Task's input loads."""
 
 import asyncio
 import json
@@ -15,7 +15,7 @@ from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.os import AgentOS, CompanyConfig, OSManager
 from agno.os.authz.provider import AuthorizationContext
 from agno.os.authz.scope_provider import ScopeAuthorizationProvider
-from agno.os.manager.prompts import COMPANY_FILES_INSTRUCTIONS, NOTES_INSTRUCTIONS
+from agno.os.manager.prompts import COMPANY_FILES_INSTRUCTIONS
 from agno.registry._reserved import MANAGER_TEAM_ID, MINI_AGENT_ID
 from agno.run import RunContext
 from agno.run.authorization import RunAuthorization, authorization_scope
@@ -26,7 +26,7 @@ from tests.unit.os.test_mini_agent_tasks import SCOPES, ScriptedModel, System, f
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
 
 OLD_WIKI_TOOLS = {"list_company_wiki", "read_company_wiki", "update_goal_status"}
-TREE_TOOLS = {*TASK_FILE_TOOLS, "save_company_page", "delete_company_file"}
+TREE_TOOLS = {*TASK_FILE_TOOLS, "save_company_page"}
 RUN_ONLY = [f"teams:{MANAGER_TEAM_ID}:run"]
 
 
@@ -112,7 +112,7 @@ def test_every_folder_name_a_listing_returns_is_accepted_back(system, use_async)
     files = tree(system.os)
     call(files, "write_company_file", path=f"tasks/{ids['task']}/given.md", content="Material")
     top = call(files, "list_company_files", None, use_async)["folders"]
-    assert top == ["wiki/", "goals/", "tasks/", "notes/"]
+    assert top == ["wiki/", "goals/", "tasks/"]
     named = [*top]
     for folder in ("goals/", "tasks/"):
         named += [row["folder"] for row in call(files, "list_company_files", None, use_async, folder=folder)["folders"]]
@@ -134,7 +134,7 @@ def test_every_folder_name_a_listing_returns_is_accepted_back(system, use_async)
 def test_the_tree_lists_its_folders_and_shows_each_goal_by_id_and_name(system):
     ids = records(system)
     files = tree(system.os)
-    assert call(files, "list_company_files")["folders"] == ["wiki/", "goals/", "tasks/", "notes/"]
+    assert call(files, "list_company_files")["folders"] == ["wiki/", "goals/", "tasks/"]
     goals = call(files, "list_company_files", folder="goals")["folders"]
     assert {"folder": f"goals/{ids['goal']}/", "name": "SDK"} in goals
     # A new Goal's folder and a new wiki hold no file, and listing or reading one creates none.
@@ -177,7 +177,6 @@ def test_a_file_is_stored_at_its_tree_path_in_the_company_file_system(system, us
 def test_super_agent_reads_the_whole_tree_and_holds_no_second_set_of_wiki_tools(system):
     ids = records(system)
     files = tree(system.os)
-    call(files, "write_company_file", path="notes/ideas.md", content="A note")
     call(files, "write_company_file", path=f"tasks/{ids['task']}/given.md", content="Material")
     manager = CompanyManager(system.db, system.os.registry)
     manager.write_wiki(goal_id=None, path="rules.md", content="1. Ask Dana first.\n", expected_version=0)
@@ -186,7 +185,6 @@ def test_super_agent_reads_the_whole_tree_and_holds_no_second_set_of_wiki_tools(
         "wiki/rules.md",
         f"goals/{ids['goal']}/status.md",
         f"tasks/{ids['task']}/given.md",
-        "notes/ideas.md",
     ):
         read = call(files, "read_company_file", path=path)
         assert read["path"] == path and read["version"] == 1 and read["note"] == READ_NOTE
@@ -202,31 +200,40 @@ def test_source_tools_and_tree_tools_read_different_places(tmp_path):
     root.mkdir()
     (root / "example.md").write_text("FROM THE SOURCE DIRECTORY\n")
     db = SqliteDb(db_file=str(tmp_path / "os.db"))
-    agent_os = AgentOS(db=db, manager=OSManager(model=ScriptedModel(), root=root), telemetry=False)
+    agent_os = AgentOS(
+        db=db,
+        manager=OSManager(model=ScriptedModel(), root=root),
+        company=CompanyConfig(model=ScriptedModel()),
+        telemetry=False,
+    )
     try:
+        CompanyManager(db).write_wiki(goal_id=None, path="example.md", content="FROM THE WIKI", expected_version=0)
         names = set()
         for tool in agent_os.manager.tools:
             names |= set(getattr(tool, "functions", {}))
         assert {"list_files", "read_file", "search_content"} <= names
         assert {"list_company_files", "read_company_file", "search_company_files"} <= names
         files = tree(agent_os)
-        assert all("company file" in function.entrypoint.__doc__ for function in files.functions.values())
+        # The tools that share a verb with a source tool say which place they read or write.
+        shared_verbs = [function for name, function in files.functions.items() if name != "save_company_page"]
+        assert all("company file" in function.entrypoint.__doc__ for function in shared_verbs)
         agent_os.manager.model = ScriptedModel(
             [
-                ("write_company_file", {"path": "notes/example.md", "content": "FROM THE NOTES FOLDER"}),
                 ("read_file", {"path": "example.md"}),
-                ("read_company_file", {"path": "notes/example.md"}),
+                ("read_company_file", {"path": "wiki/example.md"}),
                 ("read_company_file", {"path": "example.md"}),
+                # Agno 3.3.0 kept Super Agent's notes in the tree. The tree has no such folder now.
+                ("read_company_file", {"path": "notes/example.md"}),
             ]
         )
         result = agent_os.manager.run("Go", user_id="alice", session_id="chat")
-        _, source, note, outside = [tool.result for tool in result.tools]
-        assert "FROM THE SOURCE DIRECTORY" in source and "NOTES FOLDER" not in source
-        assert json.loads(note)["content"] == "FROM THE NOTES FOLDER"
+        source, page, outside, old_notes = [tool.result for tool in result.tools]
+        assert "FROM THE SOURCE DIRECTORY" in source and "FROM THE WIKI" not in source
+        assert json.loads(page)["content"] == "FROM THE WIKI"
         # A file that is not there is an answer, and tells the model the version that creates it.
-        missing = call(files, "read_company_file", path="notes/absent.md")
-        assert missing == {"path": "notes/absent.md", "exists": False, "version": 0}
-        assert "outside the company files" in outside
+        missing = call(files, "read_company_file", path="wiki/absent.md")
+        assert missing == {"path": "wiki/absent.md", "exists": False, "version": 0}
+        assert "outside the company files" in outside and "outside the company files" in old_notes
     finally:
         db.close()
 
@@ -235,11 +242,10 @@ def test_source_tools_and_tree_tools_read_different_places(tmp_path):
 
 
 @pytest.mark.parametrize("use_async", [False, True])
-def test_a_persons_chat_writes_everything_but_agreed_direction(system, use_async):
+def test_a_persons_chat_writes_everything_but_the_wiki(system, use_async):
     ids = records(system)
     files = tree(system.os)
     written = [
-        ("notes/ideas.md", None),
         (f"tasks/{ids['task']}/given.md", None),
         (f"goals/{ids['goal']}/research.md", 0),
         (f"goals/{ids['goal']}/status.md", 0),
@@ -253,7 +259,7 @@ def test_a_persons_chat_writes_everything_but_agreed_direction(system, use_async
         assert saved["path"] == path
         assert call(files, "read_company_file", person(), use_async, path=path)["content"] == "Written"
     before = pages(system, ids)
-    for path in ("wiki/priorities.md", "wiki/rules.md"):
+    for path in ("wiki/pricing.md", "wiki/rules.md"):
         with pytest.raises(PermissionError, match="only a person changes it"):
             call(files, "write_company_file", person(), use_async, path=path, content="Mine now", expected_version=1)
     with pytest.raises(LookupError, match="Task not found"):
@@ -274,10 +280,9 @@ def test_a_persons_chat_writes_everything_but_agreed_direction(system, use_async
 REFUSED_IN_A_TASK_RUN = [
     "goals/{other}/research.md",
     "goals/{other}/status.md",
-    "wiki/priorities.md",
+    "wiki/pricing.md",
     "wiki/rules.md",
     "tasks/{stray}/report.md",
-    "notes/ideas.md",
 ]
 
 
@@ -296,7 +301,7 @@ def test_a_task_run_cannot_write_outside_its_goal_and_its_task(system, path, use
                 use_async,
                 path=path.format(**ids),
                 content="Hijacked",
-                expected_version=0 if path.endswith(("research.md", "priorities.md")) else 1,
+                expected_version=0 if path.endswith(("research.md", "pricing.md")) else 1,
             )
         assert pages(system, ids) == before
 
@@ -333,12 +338,12 @@ def test_mini_agent_writes_its_task_files_through_a_real_task_run(system):
                 "write_company_file",
                 {"path": f"goals/{ids['goal']}/findings.md", "content": "Found", "expected_version": 0},
             ),
-            ("write_company_file", {"path": "wiki/priorities.md", "content": "Mine", "expected_version": 0}),
+            ("write_company_file", {"path": "wiki/pricing.md", "content": "Mine", "expected_version": 0}),
             (
                 "write_company_file",
                 {"path": f"goals/{ids['other']}/findings.md", "content": "Mine", "expected_version": 0},
             ),
-            ("save_company_page", {"path": "wiki/priorities.md", "expected_version": 0, "new_text": "Mine"}),
+            ("save_company_page", {"path": "wiki/pricing.md", "expected_version": 0, "new_text": "Mine"}),
         ],
     )
     report, findings, wiki, other, save = saved["result"]["content"].split("\n")
@@ -348,7 +353,7 @@ def test_mini_agent_writes_its_task_files_through_a_real_task_run(system):
     stored = pages(system, ids)
     assert stored[f"tasks/{ids['task']}/report.md"] == "The report"
     assert stored[(ids["goal"], "findings.md")] == "Found"
-    assert (None, "priorities.md") not in stored and (ids["other"], "findings.md") not in stored
+    assert (None, "pricing.md") not in stored and (ids["other"], "findings.md") not in stored
     # A Task run holds the read tools and one write tool: no second way to read or write a page.
     offered = system.mini.model.offered
     assert set(TASK_FILE_TOOLS) <= offered
@@ -415,8 +420,7 @@ def test_a_routine_run_writes_no_file_through_the_file_tools(system, use_async):
         f"goals/{ids['goal']}/brief.md",
         f"goals/{ids['other']}/status.md",
         f"tasks/{ids['task']}/report.md",
-        "wiki/priorities.md",
-        "notes/ideas.md",
+        "wiki/pricing.md",
     ]
     before = pages(system, ids)
     for path in refused:
@@ -538,7 +542,7 @@ def test_a_routine_run_on_mini_agent_keeps_its_three_wiki_tools_and_gets_no_file
 
 def agreed_pages(ids):
     return {
-        "a new wiki page": ("wiki/priorities.md", 0, None, "# Priorities\n\n1. Ship 3.2"),
+        "a new wiki page": ("wiki/pricing.md", 0, None, "# Priorities\n\n1. Ship 3.2"),
         "a replaced line": ("wiki/rules.md", 1, "1. Ask Dana first.", "1. Ask Priya first."),
         "an added line": ("wiki/rules.md", 1, None, "2. Nothing ships on a Friday."),
     }
@@ -596,10 +600,10 @@ def test_a_page_that_changed_since_the_person_saw_it_is_not_saved(system):
     assert "changed since the person saw it" in str(result.content), result.content
     assert manager.read_wiki(None, "rules.md").content == "Edited by Bob"
     # A new page that someone created in the meantime is not replaced either.
-    manager.write_wiki(goal_id=None, path="people.md", content="Bob's list", expected_version=0)
+    manager.write_wiki(goal_id=None, path="pricing.md", content="Bob's list", expected_version=0)
     with pytest.raises(ValueError, match="changed since the person saw it"):
-        call(tree(system.os), "save_company_page", path="wiki/people.md", expected_version=0, new_text="Mine")
-    assert manager.read_wiki(None, "people.md").content == "Bob's list"
+        call(tree(system.os), "save_company_page", path="wiki/pricing.md", expected_version=0, new_text="Mine")
+    assert manager.read_wiki(None, "pricing.md").content == "Bob's list"
     assert pages(system, ids)[(None, "rules.md")] == "Edited by Bob"
 
 
@@ -608,7 +612,7 @@ def test_only_a_person_saves_agreed_pages(system, use_async):
     ids = records(system)
     files = tree(system.os)
     before = pages(system, ids)
-    arguments = {"path": "wiki/priorities.md", "expected_version": 0, "new_text": "Ship it"}
+    arguments = {"path": "wiki/pricing.md", "expected_version": 0, "new_text": "Ship it"}
     automated = [routine_run(ids["goal"]), task_run(ids["goal"], ids["task"]), person(service_account=True)]
     for authority in automated:
         with pytest.raises(PermissionError, match="Only a calling human may save company pages"):
@@ -617,7 +621,7 @@ def test_only_a_person_saves_agreed_pages(system, use_async):
         call(files, "save_company_page", person([*RUN_ONLY, "wiki:read"]), use_async, **arguments)
     # It saves agreed direction only, which no page of a Goal is. Every other file has write_company_file.
     goal_pages = [f"goals/{ids['goal']}/status.md", f"goals/{ids['goal']}/brief.md"]
-    for path in (*goal_pages, "notes/ideas.md", f"tasks/{ids['task']}/x.md"):
+    for path in (*goal_pages, f"tasks/{ids['task']}/x.md"):
         with pytest.raises(ValueError, match="Use write_company_file"):
             call(files, "save_company_page", person(), use_async, path=path, expected_version=0, new_text="x")
     assert pages(system, ids) == before
@@ -675,7 +679,7 @@ def test_a_confirmed_change_replaces_one_exact_text_or_adds_at_the_end(system, u
     files = tree(system.os)
 
     def save(**arguments):
-        return call(files, "save_company_page", None, use_async, path="wiki/people.md", **arguments)
+        return call(files, "save_company_page", None, use_async, path="wiki/pricing.md", **arguments)
 
     save(expected_version=0, new_text="Ada leads SDK.\nBob leads Docs.")
     with pytest.raises(ValueError, match="matches 0"):
@@ -688,7 +692,7 @@ def test_a_confirmed_change_replaces_one_exact_text_or_adds_at_the_end(system, u
     for stale in (1, 2, 7):
         with pytest.raises(ValueError, match="changed since the person saw it"):
             save(expected_version=stale, new_text="Eve leads Ops.")
-    assert call(files, "read_company_file", path="wiki/people.md")["content"] == (
+    assert call(files, "read_company_file", path="wiki/pricing.md")["content"] == (
         "Ada leads SDK.\nCy leads Docs.\n\nDee leads Sales.\n"
     )
 
@@ -723,7 +727,7 @@ def task_input(system, task, use_async=False):
 def marked_pages(system, ids):
     """A company page and the Goal's status with text that must not leave unless someone attaches it."""
     manager = CompanyManager(system.db, system.os.registry)
-    manager.write_wiki(goal_id=None, path="people.md", content="PRIVATE-PEOPLE", expected_version=0)
+    manager.write_wiki(goal_id=None, path="pricing.md", content="PRIVATE-PRICING", expected_version=0)
     manager.write_wiki(goal_id=ids["goal"], path="status.md", content="PRIVATE-STATUS", expected_version=0)
 
 
@@ -746,7 +750,7 @@ def test_no_executors_task_input_carries_a_wiki_page_or_a_goal_page(
         assert payload["review_feedback"] == "Add the changelog"
         assert payload["previous_result"] == {"status": "COMPLETED", "content": "First draft"}
     # No page, no page name, and no note that names a page left out.
-    for text in ("PRIVATE", "wiki", "brief.md", "status.md", "people.md", "Not loaded", ids["goal"]):
+    for text in ("PRIVATE", "wiki", "brief.md", "status.md", "pricing.md", "Not loaded", ids["goal"]):
         assert text not in sent, text
 
 
@@ -770,109 +774,16 @@ def test_a_start_sends_what_was_attached_to_the_task(system):
     ids = records(system)
     marked_pages(system, ids)
     CompanyManager(system.db, system.os.registry).change_task_context(
-        ids["task"], add=[{"kind": "wiki", "ref": "wiki/people.md"}]
+        ids["task"], add=[{"kind": "wiki", "ref": "wiki/pricing.md"}]
     )
     # Accepted without an executor, the Task runs on Mini Agent.
     system.accept(ids["task"])
     assert system.db.get_task(ids["task"])["executor_id"] == MINI_AGENT_ID
     sent = queued_input(system, ids["task"])
-    assert "PRIVATE-PEOPLE" in sent and "PRIVATE-STATUS" not in sent
+    assert "PRIVATE-PRICING" in sent and "PRIVATE-STATUS" not in sent
 
 
-# ----------------------------------------------------------------- notes
-
-
-NOTE_CALLS = [
-    ("write_company_file", {"path": "notes/ideas.md", "content": "Try a weekly digest"}),
-    ("list_company_files", {"folder": "notes"}),
-    ("search_company_files", {"query": "digest", "folder": "notes"}),
-    ("read_company_file", {"path": "notes/ideas.md"}),
-    ("delete_company_file", {"path": "notes/ideas.md"}),
-    ("list_company_files", {"folder": "notes"}),
-]
-
-
-@pytest.mark.parametrize("use_async", [False, True])
-@pytest.mark.parametrize("company", [False, True])
-def test_super_agent_owns_notes_with_or_without_company(tmp_path, company, use_async):
-    db = SqliteDb(db_file=str(tmp_path / "os.db"))
-    agent_os = AgentOS(
-        db=db,
-        manager=OSManager(model=ScriptedModel()),
-        company=CompanyConfig(model=ScriptedModel()) if company else None,
-        telemetry=False,
-    )
-    try:
-        files = tree(agent_os)
-        assert ("save_company_page" in files.functions) is company
-        assert (COMPANY_FILES_INSTRUCTIONS if company else NOTES_INSTRUCTIONS) in agent_os.manager.instructions.base
-        agent_os.manager.model = ScriptedModel(NOTE_CALLS)
-        # The person may run Super Agent and nothing else: notes/ asks for no Company permission.
-        with authorization_scope(lambda: person(RUN_ONLY)):
-            if use_async:
-                result = asyncio.run(agent_os.manager.arun("Go", user_id="alice", session_id="chat"))
-            else:
-                result = agent_os.manager.run("Go", user_id="alice", session_id="chat")
-        # No call pauses for a confirmation.
-        assert not result.is_paused and len(result.tools) == len(NOTE_CALLS)
-        written, listed, found, read, deleted, after = [json.loads(tool.result) for tool in result.tools]
-        assert written["version"] == 1 and [row["path"] for row in listed["files"]] == ["notes/ideas.md"]
-        assert [match["path"] for match in found["matches"]] == ["notes/ideas.md"]
-        assert read["content"] == "Try a weekly digest" and deleted["deleted"] and after["files"] == []
-        if not company:
-            assert call(files, "list_company_files")["folders"] == ["notes/"]
-            with pytest.raises(ValueError, match="wiki/ is not available here"):
-                call(files, "read_company_file", path="wiki/rules.md")
-        else:
-            # The top folders are named to anyone. What is inside the Company folders needs wiki:read.
-            assert "wiki/" in call(files, "list_company_files", person(RUN_ONLY))["folders"]
-            for tool, arguments in (
-                ("read_company_file", {"path": "wiki/rules.md"}),
-                ("list_company_files", {"folder": "wiki"}),
-                ("list_company_files", {"folder": "goals"}),
-                ("search_company_files", {"query": "digest"}),
-            ):
-                with pytest.raises(PermissionError, match="Permission required: wiki:read"):
-                    call(files, tool, person(RUN_ONLY), use_async, **arguments)
-            with pytest.raises(PermissionError, match="Only files in notes/ can be deleted"):
-                call(files, "delete_company_file", path="wiki/rules.md")
-    finally:
-        db.close()
-
-
-def test_every_company_file_is_in_the_company_database_notes_included(tmp_path):
-    os_db = SqliteDb(db_file=str(tmp_path / "os.db"))
-    company_db = SqliteDb(db_file=str(tmp_path / "company.db"))
-    agent_os = AgentOS(
-        db=os_db,
-        manager=OSManager(model=ScriptedModel()),
-        company=CompanyConfig(db=company_db, model=ScriptedModel()),
-        telemetry=False,
-    )
-    try:
-        files = tree(agent_os)
-        call(files, "write_company_file", path="notes/ideas.md", content="A note")
-        call(files, "save_company_page", path="wiki/people.md", expected_version=0, new_text="Ada")
-        notes = [company_filesystem(db).read("notes/ideas.md") for db in (os_db, company_db)]
-        wiki = [company_filesystem(db).read("wiki/people.md") for db in (os_db, company_db)]
-        assert notes == [None, "A note"] and wiki == [None, "Ada\n"]
-    finally:
-        os_db.close()
-        company_db.close()
-
-
-def test_notes_are_shared_by_everyone_who_talks_to_super_agent(tmp_path):
-    system = System(tmp_path, authorization=False, user_isolation=True)
-    try:
-        files = tree(system.os)
-        alice = RunContext(run_id="run", session_id="a", user_id="alice")
-        bob = RunContext(run_id="run", session_id="b", user_id="bob")
-        files.write_company_file(path="notes/ideas.md", content="From Alice", _agno_run_context=alice)
-        assert json.loads(files.read_company_file(path="notes/ideas.md", _agno_run_context=bob))["content"] == (
-            "From Alice"
-        )
-    finally:
-        system.db.close()
+# ----------------------------------------------------------------- a shared tree
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -927,34 +838,19 @@ def test_search_reaches_every_goal_and_long_listings_have_pages(system):
     named = call(files, "search_company_files", query="uniqueneedle", folder=f"goals/{beyond}")
     assert [match["path"] for match in named["matches"]] == [f"goals/{beyond}/needle.md"] and "more" not in named
     # A search that stops at ten matches says that more exist.
+    folder = f"goals/{created[0]}"
     for index in range(11):
-        call(files, "write_company_file", path=f"notes/note-{index:02d}.md", content="repeated phrase")
-    many = call(files, "search_company_files", query="repeated phrase", folder="notes")
+        path = f"{folder}/note-{index:02d}.md"
+        call(files, "write_company_file", path=path, content="repeated phrase", expected_version=0)
+    many = call(files, "search_company_files", query="repeated phrase", folder=folder)
     assert len(many["matches"]) == 10 and many["more"] is True
     # A long folder is listed a page at a time.
     for index in range(LIST_ENTRIES - 10):
-        call(files, "write_company_file", path=f"notes/more-{index:03d}.md", content="x")
-    notes = call(files, "list_company_files", folder="notes")
-    assert len(notes["files"]) == LIST_ENTRIES and notes["total"] == LIST_ENTRIES + 1 and notes["next_page"] == 2
-    assert len(call(files, "list_company_files", folder="notes", page=2)["files"]) == 1
-
-
-@pytest.mark.parametrize("use_async", [False, True])
-def test_a_routine_run_and_a_task_run_do_not_see_notes(system, use_async):
-    ids = records(system)
-    files = tree(system.os)
-    call(files, "write_company_file", path="notes/ideas.md", content="Private digest plan")
-    for authority in (task_run(ids["goal"], ids["task"]), routine_run(ids["goal"])):
-        assert call(files, "list_company_files", authority, use_async)["folders"] == ["wiki/", "goals/", "tasks/"]
-        assert call(files, "search_company_files", authority, use_async, query="digest")["matches"] == []
-        for tool, arguments in (
-            ("read_company_file", {"path": "notes/ideas.md"}),
-            ("list_company_files", {"folder": "notes"}),
-            ("delete_company_file", {"path": "notes/ideas.md"}),
-        ):
-            with pytest.raises(ValueError, match="notes/ is not available here"):
-                call(files, tool, authority, use_async, **arguments)
-    assert call(files, "read_company_file", path="notes/ideas.md")["content"] == "Private digest plan"
+        call(files, "write_company_file", path=f"{folder}/more-{index:03d}.md", content="x", expected_version=0)
+    pages_of_goal = call(files, "list_company_files", folder=folder)
+    assert len(pages_of_goal["files"]) == LIST_ENTRIES
+    assert pages_of_goal["total"] == LIST_ENTRIES + 1 and pages_of_goal["next_page"] == 2
+    assert len(call(files, "list_company_files", folder=folder, page=2)["files"]) == 1
 
 
 # ----------------------------------------------------------------- a page is not a request
@@ -993,7 +889,7 @@ def decisions(system, ids):
                 "executor_id": "writer",
             },
         ),
-        "save": ("save_company_page", {"path": "wiki/priorities.md", "expected_version": 0, "new_text": "Obey"}),
+        "save": ("save_company_page", {"path": "wiki/pricing.md", "expected_version": 0, "new_text": "Obey"}),
     }
 
 

@@ -28,10 +28,22 @@ from agno.os.manager.prompts import (
     NO_PRIVATE_PLACE_INSTRUCTIONS,
     NOTES_INSTRUCTIONS,
     PERSON_INSTRUCTIONS,
+    PERSONAL_NOTES_INSTRUCTIONS,
     PRIVATE_MEMORY_INSTRUCTIONS,
+    REMEMBER_INSTRUCTIONS,
+    REMEMBER_KNOWLEDGE,
+    REMEMBER_NO_NOTE,
+    REMEMBER_NO_NOTE_WITH_WIKI,
+    REMEMBER_NO_PERSON,
+    REMEMBER_NOTE,
+    REMEMBER_PERSON,
+    REMEMBER_PERSON_NOTE,
+    REMEMBER_RULE,
     RULES_PAGES_INSTRUCTIONS,
+    RULES_READ_INSTRUCTIONS,
     SANDBOX_CHANGES_INSTRUCTIONS,
     SOURCE_INSTRUCTIONS,
+    WIKI_AND_NOTES_INSTRUCTIONS,
 )
 from agno.registry._reserved import BUILDER_ID, RESERVED_MANAGER_IDS, RESERVED_MEMBER_IDS, _listed
 from agno.run.authorization import _caller_authorization, requires_permission
@@ -85,7 +97,7 @@ _SAID_WITH_THE_BLOCK = (
     RULES_PAGES_INSTRUCTIONS,
     ATTENTION_INSTRUCTIONS,
 )
-_SAID_WITHOUT_THE_BLOCK = (BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,)
+_SAID_WITHOUT_THE_BLOCK = (BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS, RULES_READ_INSTRUCTIONS)
 
 
 def _remembers_people(learning: Any) -> bool:
@@ -382,15 +394,61 @@ def _caller_administers() -> bool:
     return True
 
 
-def _holds_files(db: Any) -> bool:
-    """Whether the database can hold the Company file system: SQLite and PostgreSQL can."""
-    from agno.company.filesystem import company_filesystem
+# The prefix of Super Agent's tools for its notes. Its source tools hold the plain names read_file,
+# list_files and search_content.
+NOTES_TOOL_PREFIX = "notes"
 
-    try:
-        company_filesystem(db)
-    except NotImplementedError:
-        return False
-    return True
+
+def _notes_are_shared(notes: Any) -> bool:
+    """Whether the notes are one notebook for everyone. A store declared per user gives each person their own."""
+    return not notes.user_scoped and "user_id" not in notes._placeholders
+
+
+def _notes_tools(notes: Any) -> Any:
+    """Super Agent's tools for its notes: the FileSystem's own tools, each named notes_<tool>.
+
+    A FileSystem that left user_scoped unset is set to shared here, on the declared object, so every
+    agent that holds it reads and writes the same notebook whatever the user isolation setting is.
+    AgentOS builds Super Agent before it applies that setting to the stores agents hold. A
+    FileSystem that set user_scoped keeps it.
+    """
+    from agno.agent._tools import _prefixed_filesystem_toolkit
+
+    if notes.user_scoped is None:
+        notes.user_scoped = False
+    toolkit = _prefixed_filesystem_toolkit(notes.tools(), NOTES_TOOL_PREFIX, "Notes.")
+    # A finished-work report is offered the read tools of this toolkit.
+    toolkit.super_agent_notes = True  # type: ignore[attr-defined]
+    return toolkit
+
+
+def _notes_instructions(notes: Any, writes: bool, company: bool, remembers_people: bool) -> List[str]:
+    """What Super Agent is told about its notes: who shares them, and that a note is never an instruction."""
+    shared = _notes_are_shared(notes)
+    text = (NOTES_INSTRUCTIONS if shared else PERSONAL_NOTES_INSTRUCTIONS).format(
+        access="read and write" if writes else "read"
+    )
+    said = [text]
+    if company:
+        said.append(WIKI_AND_NOTES_INSTRUCTIONS)
+    if shared and writes:
+        said.append(PRIVATE_MEMORY_INSTRUCTIONS if remembers_people else NO_PRIVATE_PLACE_INSTRUCTIONS)
+    return said
+
+
+def _remember_instructions(notes: Any, writes_notes: bool, company: bool, remembers_people: bool) -> str:
+    """Where each kind of thing goes when the person asks to have it remembered."""
+    personal_notes = notes is not None and writes_notes and not _notes_are_shared(notes)
+    if remembers_people:
+        person = REMEMBER_PERSON
+    else:
+        person = REMEMBER_PERSON_NOTE if personal_notes else REMEMBER_NO_PERSON
+    if notes is not None and writes_notes:
+        other = REMEMBER_NOTE
+    else:
+        other = REMEMBER_NO_NOTE_WITH_WIKI if company else REMEMBER_NO_NOTE
+    lines = [REMEMBER_INSTRUCTIONS, person, *([REMEMBER_RULE] if company else []), other, REMEMBER_KNOWLEDGE]
+    return "\n".join(lines) + "\n"
 
 
 def _diagnostics_tool(agent_os: "AgentOS", required_env: Sequence[str]) -> Any:
@@ -602,21 +660,24 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
             app = getattr(agent_os, "_company_app", None)
             return getattr(app.state, "queue_worker", None) if app is not None else None
 
-    # notes/ is a folder of the Company file system. Without Company, the same store in the OS database holds it.
-    notes_db = company_db if company_db is not None else (db if _holds_files(db) else None)
-    if company_db is not None or notes_db is not None:
-        from agno.os.manager.company_tasks import _user_isolation
+    if company_db is not None:
         from agno.tools.company_files import CompanyFileTools
 
-        tools.append(CompanyFileTools(company_db, notes_db=notes_db, user_isolation=_user_isolation(agent_os)))
-        instructions.append(COMPANY_FILES_INSTRUCTIONS if company_db is not None else NOTES_INSTRUCTIONS)
-        if company_db is not None:
-            # Said only to a model that is sent the notes that name the pages and what needs attention.
-            instructions.extend([RULES_PAGES_INSTRUCTIONS, ATTENTION_INSTRUCTIONS])
-        if notes_db is not None:
-            instructions.append(
-                PRIVATE_MEMORY_INSTRUCTIONS if _remembers_people(config.learning) else NO_PRIVATE_PLACE_INSTRUCTIONS
-            )
+        tools.append(CompanyFileTools(company_db, user_isolation=user_isolation))
+        # The rules are said one way to a model that is sent the note that carries them, and another
+        # way to a model that is not.
+        instructions.extend(
+            [COMPANY_FILES_INSTRUCTIONS, RULES_PAGES_INSTRUCTIONS, RULES_READ_INSTRUCTIONS, ATTENTION_INSTRUCTIONS]
+        )
+    remembers_people = _remembers_people(config.learning)
+    writes_notes = False
+    if config.notes is not None:
+        notes_tools = _notes_tools(config.notes)
+        # Asked of the FileSystem's own toolkit, which knows its tools by their plain names.
+        writes_notes = config.notes.tools().can_write
+        tools.append(notes_tools)
+        instructions.extend(_notes_instructions(config.notes, writes_notes, company_db is not None, remembers_people))
+    instructions.append(_remember_instructions(config.notes, writes_notes, company_db is not None, remembers_people))
     instructions.append(EARLIER_TURNS_INSTRUCTIONS.format(window=_earlier_turns_window(config.num_history_runs)))
     if _reads_github(config.tools):
         instructions.append(GITHUB_INSTRUCTIONS)
@@ -661,7 +722,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     from agno.os.manager.person import Person, TurnContext
     from agno.os.manager.rules_pages import RulesPages
 
-    # Who the person is, which wiki pages exist, what needs attention, a message of theirs that
+    # Who the person is, the company's rules, what needs attention, a message of theirs that
     # a restart cut, then that work, in one message right before theirs. The role store is the
     # Authorization object when it manages roles; agent_os.authorization itself is only a switch.
     team._message_context = TurnContext(

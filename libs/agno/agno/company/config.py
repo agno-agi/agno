@@ -21,7 +21,7 @@ class CompanyConfig:
     cron_expr: str = "0 * * * *"
     name: str = "Company"
     description: Optional[str] = None
-    # The size limit of the Company file system: every file under wiki/, goals/, tasks/ and notes/.
+    # The size limit of the Company file system: every file under wiki/, goals/ and tasks/.
     max_filesystem_bytes: int = COMPANY_FILESYSTEM_BYTES
 
     def __init__(

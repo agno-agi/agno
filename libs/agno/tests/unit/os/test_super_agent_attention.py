@@ -205,11 +205,13 @@ class Work:
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
-def test_the_line_comes_after_the_wiki_pages_and_before_the_linked_work(db, mode):
+def test_the_line_comes_after_the_company_rules_and_before_the_linked_work(db, mode):
+    CompanyManager(db).write_wiki(goal_id=None, path="rules.md", content="- Ask Dana first.\n", expected_version=0)
     turn = TurnContext(Person(), Work(), pages=RulesPages(db), attention=Attention(CompanyTools(db)))
     note = turn.read(context()) if mode == "sync" else asyncio.run(turn.aread(context()))
-    person, pages, attention, blank, work = note.split("\n")
-    assert person.startswith("Who you are talking to") and pages.startswith("Company wiki pages")
+    person, rules, rule, attention, blank, work = note.split("\n")
+    assert person.startswith("Who you are talking to")
+    assert (rules, rule) == ("Company rules (wiki/rules.md):", "> - Ask Dana first.")
     assert attention == NOTHING
     assert (blank, work) == ("", "Work started from this conversation ...")
     # A model that is not sent the message is sent nothing, and nothing is counted for it.
