@@ -142,3 +142,20 @@ def test_learned_user_memory_renders_inside_its_region():
     assert "&lt;instructions>" in context
     assert "<instructions>" not in context
     assert context.count("</user_memory>") == 1
+
+
+@pytest.mark.asyncio
+async def test_async_builders_escape_stored_content_too():
+    agent = _agent()
+    agent.memory_manager = _MemoryManager(_forged("memories_from_previous_interactions"))
+    session = AgentSession(session_id="s1", agent_id="memory-agent")
+
+    assert (await agent.aget_system_message(session=session)).content == agent.get_system_message(
+        session=session
+    ).content
+
+    team = _team()
+    team.memory_manager = _MemoryManager(_forged("memories_from_previous_interactions"))
+    session = TeamSession(session_id="s1", team_id="memory-team")
+
+    assert (await team.aget_system_message(session=session)).content == team.get_system_message(session=session).content
