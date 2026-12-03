@@ -7467,12 +7467,13 @@ class AsyncSqliteDb(AsyncBaseDb):
         user_id: Optional[str] = None,
         expected_status: Optional[str] = None,
         moved_by: Optional[str] = None,
+        goal_id: Optional[str] = None,
         **fields: Any,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.tasks import MOVABLE_TASK_STATUSES, validate_task_fields
         from agno.db.sql.company import lock_child, require_move
 
-        validate_task_fields(fields)
+        validate_task_fields(fields, goal_id=goal_id)
         table = await self._get_table(table_type="tasks")
         if table is None:
             return None
@@ -7503,7 +7504,7 @@ class AsyncSqliteDb(AsyncBaseDb):
             )
             if current is not None and fields.get("project_id") is not None:
                 fields.update(
-                    await sess.run_sync(require_move, goals, projects, current, fields["project_id"], moved_by)
+                    await sess.run_sync(require_move, goals, projects, current, fields["project_id"], moved_by, goal_id)
                 )
             result = (
                 await sess.execute(stmt.values(**fields, updated_at=int(time.time())).returning(table))
@@ -7629,7 +7630,6 @@ class AsyncSqliteDb(AsyncBaseDb):
         job_id: str,
         result: Dict[str, Any],
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
-        checkout: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         from sqlalchemy import JSON, or_
 
@@ -7656,8 +7656,6 @@ class AsyncSqliteDb(AsyncBaseDb):
             if expected_transitions is not None and existing["transitions"] != expected_transitions:
                 return None
             fields: Dict[str, Any] = task_run_end_fields(existing, result)
-            if checkout is not None:
-                fields["metadata"] = {**(existing.get("metadata") or {}), "checkout": checkout}
             stmt = (
                 table.update()
                 .where(
@@ -7709,6 +7707,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
@@ -7757,7 +7756,9 @@ class AsyncSqliteDb(AsyncBaseDb):
                 return None
             if expected_job_id is not None and existing["job_id"] != expected_job_id:
                 return None
-            fields = task_transition_fields(existing, target, reason, accepted_by, executor_type, executor_id)
+            fields = task_transition_fields(
+                existing, target, reason, accepted_by, executor_type, executor_id, start_on_request=start_on_request
+            )
             if auto_accept is not None:
                 fields["transitions"][-1]["auto_accept"] = auto_accept
             else:

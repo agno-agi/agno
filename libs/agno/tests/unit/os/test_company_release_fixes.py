@@ -7,6 +7,7 @@ import pytest
 
 from agno.company.declarations import AutoAccept
 from agno.company.routines import _DECLARED, _policy_fingerprint
+from agno.db.schemas.tasks import task_sessions
 from agno.run.authorization import AUTHORIZATION_KEY
 from tests.unit.os.test_company_policy_path import (
     SCOPES,
@@ -615,12 +616,16 @@ def test_every_optional_argument_of_the_chat_tools_is_nullable_in_the_schema(sys
                     optional.setdefault(name, set()).add(parameter)
     assert optional == {
         "add_company_task": {"project_id", "goal_id", "executor_type", "executor_id", "context"},
-        "move_company_task": {"project_id"},
+        "move_company_task": {"project_id", "goal_id"},
         "message_company_task": {"context"},
+        "reassign_company_task": {"reason"},
+        "confirm_reassign_company_task": {"stops_run_id", "updated_at", "reason"},
+        "cancel_company_task": {"reason"},
         "approve_company_project": {"updated_at"},
         "accept_company_task": {"executor_type", "executor_id"},
         "review_company_task": {"executor_type", "executor_id"},
         "turn_on_routine_auto_accept": {"default_executor", "kept_policy"},
+        "get_company_task_status": {"offset", "run_id"},
     }
     for name, parameters in optional.items():
         for parameter in parameters:
@@ -851,7 +856,9 @@ def test_a_task_given_to_a_second_executor_does_not_carry_the_first_executors_at
     system.accept(task_id)
     mini = ChainingModel("resp_mini_1")
     saved = system.execute(task_id, model=mini)
-    assert (saved["executor_id"], saved["session_id"]) == ("miniagent", task["session_id"])
+    # Mini Agent works in a session of its own on the same Task, and the Task lists the writer's too.
+    assert saved["executor_id"] == "miniagent" and saved["session_id"] != task["session_id"]
+    assert task_sessions(saved) == [task["session_id"], saved["session_id"]]
     assert saved["result"]["content"] == "Answer from resp_mini_1"
     # Mini Agent is sent its own instructions and this attempt's brief, and nothing the writer said.
     assert [(role, history) for role, history, _ in mini.seen] == [("system", False), ("user", False)], mini.seen

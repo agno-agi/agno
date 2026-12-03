@@ -14,7 +14,8 @@ from agno.os.routers.session.session import get_session_router
 from agno.os.schema import AgentSessionDetailSchema, RunSchema, SessionSchema
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
-from agno.session import AgentSession
+from agno.run.team import TeamRunOutput
+from agno.session import AgentSession, TeamSession
 
 
 async def call_db(db, method, **kwargs):
@@ -86,6 +87,46 @@ async def test_sdk_in_list_detail_and_runs_preserves_stored_metadata(api, agent_
     assert stored.metadata == {"label": "keep"}
     assert stored.agent_data == agent_data
     assert stored.runs[0].metadata == {"request": "keep"}
+
+
+@pytest.mark.asyncio
+async def test_team_runs_return_their_metadata_in_the_list_and_the_single_run(api):
+    client, db = api
+    # The run AgentOS adds to a Super Agent conversation when work that conversation started has ended
+    report = {"agno_finished_work_report": {"kind": "task", "id": "task-1", "status": "completed"}}
+    session = TeamSession(session_id="s", team_id="superagent", created_at=100)
+    asked = TeamRunOutput(
+        run_id="asked", session_id="s", team_id="superagent", status=RunStatus.completed, content="ok", created_at=100
+    )
+    reported = TeamRunOutput(
+        run_id="reported",
+        session_id="s",
+        team_id="superagent",
+        status=RunStatus.completed,
+        metadata=report,
+        content="The Task finished.",
+        created_at=101,
+    )
+    await call_db(db, "upsert_session", session=session)
+    await call_db(db, "upsert_run", run=asked, session_id="s")
+    await call_db(db, "upsert_run", run=reported, session_id="s")
+    params = {"db_id": "test-db", "table": "agno_sessions", "type": "team"}
+
+    response = await client.get("/sessions/s/runs", params=params)
+    assert response.status_code == 200, response.text
+    listed = {run["run_id"]: run for run in response.json()}
+    assert listed["reported"]["metadata"] == report
+    # A run a person started has none, and the response leaves the field out
+    assert "metadata" not in listed["asked"]
+
+    response = await client.get("/sessions/s/runs/reported", params=params)
+    assert response.status_code == 200, response.text
+    assert response.json()["metadata"] == report
+
+    # Type auto-detection returns it too
+    response = await client.get("/sessions/s/runs", params={"db_id": "test-db"})
+    assert response.status_code == 200, response.text
+    assert {run["run_id"]: run.get("metadata") for run in response.json()} == {"asked": None, "reported": report}
 
 
 def test_sdk_identity_does_not_mutate_metadata_or_leak_to_member_runs():

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextvars import ContextVar
 from contextlib import suppress
 from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Union
 
@@ -47,6 +48,15 @@ TERMINAL_RUN_EVENT_TYPES = (
     TeamRunPausedEvent,
 )
 
+
+# Whether this turn was started through the AgentOS run route. A client of that route reads the
+# conversation's stored runs, so a finished-work report stored there reaches the person. A chat
+# interface (Slack, Telegram, WhatsApp, AG-UI, A2A, MCP) calls the component itself and shows only
+# its own replies.
+turn_from_run_route: ContextVar[bool] = ContextVar("agno_turn_from_run_route", default=False)
+# The same fact on a queued job's payload. A queue worker runs the turn outside the request that
+# accepted it, so the run route writes it here and the worker sets the marker from it.
+RUN_ROUTE_PAYLOAD_KEY = "from_run_route"
 
 # What AgentOS calls when work a conversation asked for ends. Each takes the conversation that asked,
 # what ended and the saved authority of whoever started it.
