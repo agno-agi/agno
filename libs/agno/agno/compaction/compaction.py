@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, List, Optional, Tuple, Union, cast
+from time import time
+from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, List, Optional, Tuple, Union, cast
 from uuid import uuid4
 
-from agno.compaction._cut import choose_boundary, is_offload_envelope
+from agno.compaction._cut import choose_boundary, is_offload_envelope, leading_system_count
 from agno.compaction._tokens import TokenCounter, count_request, estimate_tokens, is_async_callable
 from agno.compaction._view import build_view
 from agno.compaction.archive import CompactionArchive, render_message, render_messages, search_terms
@@ -20,6 +21,7 @@ from agno.compaction.prompts import (
     SUMMARY_CUT_NOTE_SEARCHABLE,
 )
 from agno.compaction.types import CompactionRecord, CompactionStats, CompactionStatus
+from agno.exceptions import ContextWindowExceededError, ModelProviderError
 from agno.models.base import Model
 from agno.models.message import Message
 from agno.models.utils import get_model
@@ -34,8 +36,9 @@ if TYPE_CHECKING:
 DEFAULT_TOKENIZER_MODEL_ID = "gpt-5.4"
 
 # Summarizing an enormous transcript in one call is unreliable and can itself
-# overflow. Trim what the summarizer reads, oldest first, to this budget - about
-# 100k tokens, so a fold at the default compact_at_tokens fits in one call.
+# overflow, so one summarizer call reads at most this many characters - about
+# 100k tokens. A larger fold is read in parts, oldest first. A text-heavy fold at
+# the default compact_at_tokens is larger than this, so it takes more than one call.
 DEFAULT_SUMMARIZE_CHAR_BUDGET = 400_000
 
 # Bounds on what one archive search can return. The result lands in the context window, so an
@@ -118,7 +121,7 @@ class Compaction:
     enforce_token_budget: bool = True
 
     # -- when to compact ------------------------------------------------
-    # Fold when the context reaches this many tokens. None folds only on agent.compact() or overflow.
+    # Fold when the context reaches this many tokens. None folds only on compact() or overflow.
     compact_at_tokens: Optional[int] = _COMPACT_AT_TOKENS_UNSET
     # How a request's tokens are counted, for compact_at_tokens and overflow recovery. Unset, a local
     # tiktoken estimate. Set one of these two to count differently:
@@ -625,6 +628,45 @@ class Compaction:
         )
         return fitted
 
+    def _summary_parts(self, messages: List[Message]) -> List[List[Message]]:
+        """The messages to fold, split oldest first into parts one summarizer call can read.
+
+        A fold larger than the summarizer's budget used to be read from its newest end only, so
+        the older part left the context without reaching any summary. Each part is summarized in
+        turn with the summary so far carried into the next, so every folded message is read once.
+        A single message larger than the budget is a part of its own.
+        """
+        parts: List[List[Message]] = []
+        size = 0
+        for message in messages:
+            length = len(render_message(message)) + 2  # + the block separator
+            if not parts or size + length > DEFAULT_SUMMARIZE_CHAR_BUDGET:
+                parts.append([])
+                size = 0
+            parts[-1].append(message)
+            size += length
+        return parts
+
+    @staticmethod
+    def _split_rejected_part(parts: List[List[Message]], index: int, error: Exception) -> bool:
+        """Split in two, in place, a part the summarizer rejected as too long. False when that cannot help.
+
+        A part is sized in characters and the summarizer's limit is in tokens. Text that is dense
+        in tokens - ids, hashes, some languages - can fit the character budget and still be more
+        than the summarizer reads. Giving up would leave a fold that fails the same way on every
+        run, so the part is halved and read again. A single message cannot be split, and any
+        other error is not about size.
+        """
+        if isinstance(error, ModelProviderError):
+            error = ModelProviderError.classify(error)
+        part = parts[index]
+        if len(part) < 2 or not isinstance(error, ContextWindowExceededError):
+            return False
+        middle = len(part) // 2
+        parts[index : index + 1] = [part[:middle], part[middle:]]
+        log_info(f"Compaction: the summarizer rejected {len(part)} messages as too long, so they are read in two parts")
+        return True
+
     def _summarize(
         self,
         messages: List[Message],
@@ -637,12 +679,33 @@ class Compaction:
             log_warning("No compaction model available")
             return None
         try:
-            response = model.response(messages=self._summary_messages(messages, previous, archived))
+            # Splitting renders every message, and a message that cannot be rendered must leave
+            # the history as it is, the same as a summarizer call that fails.
+            parts = self._summary_parts(messages)
         except Exception as e:
             log_error(f"Error compacting conversation: {e}")
             return None
-        self._accumulate(response, run_metrics)
-        return response.content
+        if len(parts) > 1:
+            log_info(
+                f"Compaction: the fold is more than one summarizer call reads, so it is read in {len(parts)} parts"
+            )
+        summary = previous
+        index = 0
+        while index < len(parts):
+            try:
+                response = model.response(messages=self._summary_messages(parts[index], summary, archived))
+            except Exception as e:
+                if self._split_rejected_part(parts, index, e):
+                    continue
+                log_error(f"Error compacting conversation: {e}")
+                return None
+            self._accumulate(response, run_metrics)
+            if not response.content:
+                # A part with no summary would drop what it held: leave the history as it is.
+                return None
+            summary = response.content
+            index += 1
+        return summary if parts else None
 
     async def _asummarize(
         self,
@@ -656,12 +719,33 @@ class Compaction:
             log_warning("No compaction model available")
             return None
         try:
-            response = await model.aresponse(messages=self._summary_messages(messages, previous, archived))
+            # Splitting renders every message, and a message that cannot be rendered must leave
+            # the history as it is, the same as a summarizer call that fails.
+            parts = self._summary_parts(messages)
         except Exception as e:
             log_error(f"Error compacting conversation: {e}")
             return None
-        self._accumulate(response, run_metrics)
-        return response.content
+        if len(parts) > 1:
+            log_info(
+                f"Compaction: the fold is more than one summarizer call reads, so it is read in {len(parts)} parts"
+            )
+        summary = previous
+        index = 0
+        while index < len(parts):
+            try:
+                response = await model.aresponse(messages=self._summary_messages(parts[index], summary, archived))
+            except Exception as e:
+                if self._split_rejected_part(parts, index, e):
+                    continue
+                log_error(f"Error compacting conversation: {e}")
+                return None
+            self._accumulate(response, run_metrics)
+            if not response.content:
+                # A part with no summary would drop what it held: leave the history as it is.
+                return None
+            summary = response.content
+            index += 1
+        return summary if parts else None
 
     def _summary_model(self) -> Optional[Model]:
         # __post_init__ resolved any string, so this is a Model or None.
@@ -691,16 +775,27 @@ class Compaction:
     # -- archive --------------------------------------------------------
 
     def archive_for(
-        self, session_id: str, db: Optional[Any] = None, user_id: Optional[str] = None
+        self,
+        session_id: str,
+        db: Optional[Any] = None,
+        user_id: Optional[str] = None,
+        message_ids: Optional[Union[Collection[str], Callable[[], Optional[Collection[str]]]]] = None,
+        run_id: Optional[str] = None,
+        owner_id: Optional[str] = None,
     ) -> Optional[CompactionArchive]:
         """The record store for one session, or None without a database.
 
         Fold records are kept whatever ``store_compacted_messages`` says - they are what makes a fold
         outlast the run that made it. It decides only whether the folded messages go in with them.
+
+        ``message_ids`` limits reads to the records anchored on those messages, for a session that
+        holds more than one conversation: a Team's and its members'. ``run_id`` adds the records
+        that run made. ``owner_id`` limits them to the records of that agent or team. See
+        :class:`CompactionArchive`.
         """
         if db is None:
             return None
-        return CompactionArchive(db, session_id, user_id)
+        return CompactionArchive(db, session_id, user_id, message_ids, run_id, owner_id)
 
     # -- applying -------------------------------------------------------
 
@@ -747,10 +842,11 @@ class Compaction:
         messages_compacted: int,
         tokens_before: Optional[int] = None,
         run_id: Optional[str] = None,
+        started_at: Optional[int] = None,
     ) -> CompactionRecord:
         from uuid import uuid4
 
-        return CompactionRecord(
+        record = CompactionRecord(
             id=uuid4().hex,
             run_id=run_id,
             messages_compacted=messages_compacted,
@@ -758,6 +854,12 @@ class Compaction:
             first_kept_message_id=first_kept_message_id,
             tokens_before=tokens_before,
         )
+        if started_at is not None:
+            # Stamped with when the fold started, before the summary was written: every reply
+            # already in the conversation is then older than the record, and the first reply made
+            # from the fold is newer. The view tells the two apart by this.
+            record.created_at = started_at
+        return record
 
     def measure(self, record: CompactionRecord, before: List[Message], after: List[Message]) -> None:
         """Record what this fold cost and saved.
@@ -821,6 +923,17 @@ class Compaction:
             if message.id == previous.first_kept_message_id:
                 return index
         return 0
+
+    @staticmethod
+    def _span_to_fold(messages: List[Message], already: int, boundary: int) -> List[Message]:
+        """The messages this fold summarizes and archives: from the previous cut to the new one.
+
+        Never the leading system messages. The list folded after a refused request is the one the
+        model call holds, which has them in front, and every view keeps them as they are in front
+        of the summary. Folded, the instructions would be summarized as if they were conversation
+        and stored where a search finds them.
+        """
+        return messages[max(already, leading_system_count(messages)) : boundary]
 
     def _worth_compacting(self, to_compact: List[Message], kept: List[Message]) -> bool:
         """Whether folding this span can pay for the summary that replaces it.
@@ -929,6 +1042,7 @@ class Compaction:
         user_id: Optional[str] = None,
         sent_messages: Optional[List[Message]] = None,
         overhead_tokens: Optional[int] = None,
+        owner_id: Optional[str] = None,
     ) -> Optional[CompactionRecord]:
         """Archive and summarize the head of ``messages``.
 
@@ -947,8 +1061,11 @@ class Compaction:
             return None
 
         already = self._resolved_boundary(messages, previous)
-        to_compact = messages[already:boundary]
+        to_compact = self._span_to_fold(messages, already, boundary)
+        if not to_compact:
+            return None
         archive = self.archive_for(session_id, db, user_id)
+        started_at = int(time())
 
         summary = self._summarize(
             to_compact,
@@ -961,8 +1078,15 @@ class Compaction:
         summary = self._fit_to_budget(summary, searchable=bool(self.search_compacted_messages and archive is not None))
 
         record = self.build_record(
-            messages, summary, messages[boundary].id, len(to_compact), tokens_before, run_id=run_id
+            messages,
+            summary,
+            messages[boundary].id,
+            len(to_compact),
+            tokens_before,
+            run_id=run_id,
+            started_at=started_at,
         )
+        record.owner_id = owner_id
         # Size the fold before persisting: the row is written once and never updated, so a
         # measurement taken afterwards would never reach it.
         prefix = context_prefix or []
@@ -995,6 +1119,7 @@ class Compaction:
         user_id: Optional[str] = None,
         sent_messages: Optional[List[Message]] = None,
         overhead_tokens: Optional[int] = None,
+        owner_id: Optional[str] = None,
     ) -> Optional[CompactionRecord]:
         # See the sync path: only the span the previous compaction did not
         # already cover is new.
@@ -1007,8 +1132,11 @@ class Compaction:
             return None
 
         already = self._resolved_boundary(messages, previous)
-        to_compact = messages[already:boundary]
+        to_compact = self._span_to_fold(messages, already, boundary)
+        if not to_compact:
+            return None
         archive = self.archive_for(session_id, db, user_id)
+        started_at = int(time())
 
         summary = await self._asummarize(
             to_compact,
@@ -1021,8 +1149,15 @@ class Compaction:
         summary = self._fit_to_budget(summary, searchable=bool(self.search_compacted_messages and archive is not None))
 
         record = self.build_record(
-            messages, summary, messages[boundary].id, len(to_compact), tokens_before, run_id=run_id
+            messages,
+            summary,
+            messages[boundary].id,
+            len(to_compact),
+            tokens_before,
+            run_id=run_id,
+            started_at=started_at,
         )
+        record.owner_id = owner_id
         # Size the fold before persisting: the row is written once and never updated, so a
         # measurement taken afterwards would never reach it.
         prefix = context_prefix or []
@@ -1043,19 +1178,35 @@ class Compaction:
 
     # -- tools ----------------------------------------------------------
 
-    def tools_for(self, session_id: str, db: Optional[Any] = None) -> Optional[List[Any]]:
-        """A tool letting the agent read back what this session compacted away.
+    def tools_for(
+        self,
+        session_id: str,
+        db: Optional[Any] = None,
+        message_ids: Optional[Union[Collection[str], Callable[[], Optional[Collection[str]]]]] = None,
+        run_id: Optional[str] = None,
+        offer_before_first_fold: bool = False,
+        owner_id: Optional[str] = None,
+    ) -> Optional[List[Any]]:
+        """A tool letting the agent or team leader read back what this session compacted away.
 
         Scoped to one session by construction - the session id is bound here, never taken from a
         model argument - so an agent can never search another conversation's history.
 
         Returns None until something has actually been archived: offering the tool over an empty
-        archive only invites a pointless lookup on the first turn.
+        archive only invites a pointless lookup on the first turn. ``offer_before_first_fold``
+        offers it anyway. A run's tools are built before the run folds, so without it the run that
+        makes the first fold is sent a summary that says to search and has nothing to search with.
+        A Team and a team member pass it. A standalone Agent does not yet, and has that gap.
+
+        ``message_ids`` limits the search to the folds anchored on those messages, so a Team and a
+        member sharing a session each search their own conversation. ``run_id`` is the run the
+        tool is built for, so that it also finds a fold that run makes. ``owner_id`` is the agent or
+        team searching: a fold that names its owner is found only by that owner.
         """
         if not (self.search_compacted_messages and self.store_compacted_messages):
             return None
-        archive = self.archive_for(session_id, db)
-        if archive is None or archive.latest() is None:
+        archive = self.archive_for(session_id, db, message_ids=message_ids, run_id=run_id, owner_id=owner_id)
+        if archive is None or not (offer_before_first_fold or archive.latest() is not None):
             return None
 
         def search_compacted_history(pattern: str, context_lines: int = 2) -> str:
@@ -1076,7 +1227,7 @@ class Compaction:
             blocks: List[str] = []
             used = 0
             for row in rows:
-                hits = _grep(row.get("archived_messages") or "", pattern, context_lines)
+                hits = grep_text(row.get("archived_messages") or "", pattern, context_lines)
                 if not hits:
                     continue
                 # The cap holds across folds too, not just within each one.
@@ -1102,7 +1253,13 @@ def _clip_line(line: str, match_start: Optional[int]) -> str:
     return ("..." if start > 0 else "") + line[start:end] + ("..." if end < len(line) else "")
 
 
-def _grep(text: str, pattern: str, context_lines: int = 2, max_matches: int = 20) -> str:
+def grep_text(
+    text: str,
+    pattern: str,
+    context_lines: int = 2,
+    max_matches: int = 20,
+    line_labels: Optional[List[str]] = None,
+) -> str:
     """Matching lines with surrounding context, numbered - the shape `grep -n -C` returns.
 
     The pattern is literal text, with "|" separating alternatives - never a regular expression. It
@@ -1112,50 +1269,86 @@ def _grep(text: str, pattern: str, context_lines: int = 2, max_matches: int = 20
 
     SQL prefilters which rows are worth scanning, so this only ever runs over candidates. Output is
     bounded - context lines, line length, and total size - since it goes into the context window.
+    When not everything fits, lines matching the rarest terms are kept, and context narrows before
+    a match is dropped.
+
+    ``line_labels``, one per line of ``text``, replaces the line numbers. A label is neither
+    searched nor clipped, so it always survives on the lines it names.
     """
     import re
 
     terms = search_terms(pattern)
     if not terms:
         return ""
-    compiled = re.compile("|".join(re.escape(term) for term in terms), re.IGNORECASE)
+    compiled_terms = [re.compile(re.escape(term), re.IGNORECASE) for term in terms]
     context_lines = max(0, min(context_lines, _SEARCH_MAX_CONTEXT_LINES))
 
     lines = text.split("\n")
-    hits = {}
+    if line_labels is not None and len(line_labels) != len(lines):
+        raise ValueError(f"line_labels has {len(line_labels)} labels for {len(lines)} lines")
+    # Line index -> {term index: where that term starts in the line}.
+    found: Dict[int, Dict[int, int]] = {}
     for i, line in enumerate(lines):
-        found = compiled.search(line)
-        if found:
-            hits[i] = found.start()
-    if not hits:
+        starts = {t: m.start() for t, compiled in enumerate(compiled_terms) if (m := compiled.search(line))}
+        if starts:
+            found[i] = starts
+    if not found:
         return ""
 
-    hit_indexes = sorted(hits)
-    truncated = len(hit_indexes) > max_matches
-    hit_indexes = hit_indexes[:max_matches]
+    lines_per_term: Dict[int, int] = {}
+    for starts in found.values():
+        for t in starts:
+            lines_per_term[t] = lines_per_term.get(t, 0) + 1
 
-    # Merge overlapping context windows so a dense run of matches reads as one block.
-    spans: List[List[int]] = []
-    for index in hit_indexes:
-        start, end = max(0, index - context_lines), min(len(lines), index + context_lines + 1)
-        if spans and start <= spans[-1][1]:
-            spans[-1][1] = max(spans[-1][1], end)
-        else:
-            spans.append([start, end])
+    def rarest(i: int) -> int:
+        return min(found[i], key=lambda t: lines_per_term[t])
 
-    rendered = ""
-    for span_start, span_end in spans:
-        block = "\n".join(f"{i + 1}: {_clip_line(lines[i], hits.get(i))}" for i in range(span_start, span_end))
-        candidate = block if not rendered else f"{rendered}\n--\n{block}"
-        if len(candidate) > _SEARCH_OUTPUT_CHARS:
-            truncated = True
+    hits = {i: found[i][rarest(i)] for i in found}
+    # A broad term the model ORed in must not use up the budget before the specific one it searched
+    # for, so when not everything fits the lines with the rarest terms win, the latest on a tie.
+    ranked = sorted(found, key=lambda i: (lines_per_term[rarest(i)], -i))
+    truncated = len(ranked) > max_matches
+    ranked = ranked[:max_matches]
+
+    def show(i: int) -> str:
+        prefix = f"{line_labels[i]} " if line_labels is not None else f"{i + 1}: "
+        return prefix + _clip_line(lines[i], hits.get(i))
+
+    def render(context: int) -> Tuple[str, bool]:
+        """The matches with ``context`` lines around each, and whether any did not fit."""
+        # The output budget goes to matches best first, each paying only for lines not shown yet.
+        included: Dict[int, str] = {}
+        used = 0
+        overflowed = False
+        for index in ranked:
+            window = range(max(0, index - context), min(len(lines), index + context + 1))
+            new = {i: show(i) for i in window if i not in included}
+            cost = sum(len(line) + 1 for line in new.values()) + len("--\n")
+            if used + cost > _SEARCH_OUTPUT_CHARS:
+                overflowed = True
+                continue
+            included.update(new)
+            used += cost
+        if not included:
+            return show(ranked[0])[:_SEARCH_OUTPUT_CHARS], True
+        # Print in text order; a gap between shown lines starts a new block.
+        out: List[str] = []
+        previous = None
+        for i in sorted(included):
+            if previous is not None and i > previous + 1:
+                out.append("--")
+            out.append(included[i])
+            previous = i
+        return "\n".join(out), overflowed
+
+    # A match is worth more than the context around it, so narrow the context before dropping one.
+    while True:
+        rendered, overflowed = render(context_lines)
+        if not overflowed or context_lines == 0:
             break
-        rendered = candidate
-    if not rendered:
-        # Even the first block is over the limit; return its start rather than nothing.
-        rendered = candidate[:_SEARCH_OUTPUT_CHARS]
-    if truncated:
-        rendered += "\n... more matches than fit; narrow the search."
+        context_lines //= 2
+    if truncated or overflowed:
+        rendered += "\n... more matches than fit, so the lines with the rarest terms are shown; narrow the search."
     return rendered
 
 

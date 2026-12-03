@@ -51,6 +51,7 @@ class SlackContext:
     approvers: Optional[List[str]] = None
     users: Optional[Dict[str, str]] = None
     default_role: Optional[str] = None
+    authorize_senders: bool = False
     company: Any = None
     lookup_cache: LookupCache = field(default_factory=LookupCache)
     bot_names: BotNameResolver = field(default_factory=BotNameResolver)
@@ -96,6 +97,7 @@ def build_context(
     approvers: Optional[List[str]] = None,
     users: Optional[Dict[str, str]] = None,
     default_role: Optional[str] = None,
+    authorize_senders: bool = False,
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
@@ -138,6 +140,7 @@ def build_context(
         approvers=approvers,
         users=users,
         default_role=default_role,
+        authorize_senders=authorize_senders,
     )
 
 
@@ -164,6 +167,10 @@ class EventContext:
     authority: Any = None
     streaming_message_ts: List[str] = field(default_factory=list)
     stopped: bool = False
+    # What ends the reply of a stopped run; None when Slack draws its own notice on the message that was stopped
+    stop_notice: Optional[str] = None
+    # The run is a durable queue ticket: a worker runs it, and this process only follows its events
+    queued: bool = False
 
 
 def new_event_context(body: Dict[str, Any], ctx: SlackContext) -> EventContext:
@@ -252,7 +259,7 @@ async def event_context_from_run(
             owner = (response.get("user") or {}).get("id")
         except Exception as e:
             log_warning(f"Failed to look up the Slack user of a run: {str(e)}")
-    if not owner and ctx.users is None and not ctx.resolve_user_identity:
+    if not owner and not ctx.resolve_user_identity and (ctx.users is None or ctx.authorize_senders):
         # Without identity resolution the run's user is the Slack id itself
         owner = user_id
     return EventContext(

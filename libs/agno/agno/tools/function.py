@@ -1,3 +1,4 @@
+import sys
 import types
 import weakref
 from collections import OrderedDict
@@ -7,8 +8,10 @@ from importlib.metadata import version
 from threading import RLock
 from typing import (
     Any,
+    Awaitable,
     Callable,
     Dict,
+    Iterator,
     List,
     Literal,
     Optional,
@@ -17,18 +20,22 @@ from typing import (
     Tuple,
     Type,
     TypeVar,
+    Union,
     get_args,
+    get_origin,
     get_type_hints,
 )
 
 from docstring_parser import parse
 from packaging.version import Version
 from pydantic import BaseModel, Field, field_validator, validate_call
+from pydantic.fields import FieldInfo
 
 from agno.exceptions import AgentRunException, RunCancelledException
 from agno.media import Audio, File, Image, Video
 from agno.run import RunContext
 from agno.tools.annotations import validate_tool_annotations
+from agno.utils.json_schema import is_origin_union_type
 from agno.utils.log import log_debug, log_exception, log_warning
 from agno.utils.schema import (
     AGNO_INJECTED_PARAMS,
@@ -1108,6 +1115,81 @@ class UserFeedbackQuestion:
         )
 
 
+def _params_left_out_as_none(entrypoint: Optional[Callable]) -> Iterator[Tuple[str, Any]]:
+    """Each parameter that is None when the model leaves it out, with its type as written.
+
+    That is a default of None (including `Field(default=None)`) or no default; leaving out
+    `max_results: Optional[int] = 5` means 5, so it does not qualify.
+    """
+    from inspect import signature
+
+    if entrypoint is None:
+        return
+    try:
+        hints = _declared_type_hints(entrypoint)
+        params = signature(entrypoint).parameters
+    except Exception:
+        return
+    for name, param in params.items():
+        default = param.default
+        if isinstance(default, FieldInfo):
+            if default.default_factory is not None:
+                continue
+            default = param.empty if default.is_required() else default.default
+        # Identity checks: a default whose __eq__ misbehaves (a numpy array) must not raise here.
+        if default is param.empty or default is None:
+            yield name, hints.get(name)
+
+
+def _add_null_branches(parameters: Dict[str, Any], entrypoint: Optional[Callable]) -> None:
+    """Give a null branch to each required property that the callable can leave as None."""
+    properties = parameters.get("properties")
+    required = parameters.get("required") or []
+    if not isinstance(properties, dict):
+        return
+    for name, hint in _params_left_out_as_none(entrypoint):
+        schema = properties.get(name)
+        if name not in required or not isinstance(schema, dict):
+            continue
+        if not _admits_none(hint) or _schema_accepts_null(schema):
+            continue
+        nullable: Dict[str, Any] = {
+            "anyOf": [{k: v for k, v in schema.items() if k != "description"}, {"type": "null"}]
+        }
+        if "description" in schema:
+            nullable["description"] = schema["description"]
+        properties[name] = nullable
+
+
+def _declared_type_hints(entrypoint: Callable) -> Dict[str, Any]:
+    """The parameter types as written.
+
+    Python 3.9 and 3.10 read `version: int = None` as `Optional[int]`, but pydantic validates it as `int`.
+    """
+    if sys.version_info >= (3, 11):
+        return get_type_hints(entrypoint)
+    from inspect import unwrap
+
+    # get_type_hints adds that Optional from the defaults it reads off `__code__`; this object has none.
+    annotations_only = types.SimpleNamespace(__annotations__=getattr(entrypoint, "__annotations__", {}))
+    return get_type_hints(annotations_only, globalns=getattr(unwrap(entrypoint), "__globals__", {}))
+
+
+def _admits_none(hint: Any) -> bool:
+    return hint is type(None) or (is_origin_union_type(get_origin(hint)) and type(None) in get_args(hint))
+
+
+def _schema_accepts_null(schema: Dict[str, Any]) -> bool:
+    schema_type = schema.get("type")
+    if schema_type == "null" or (isinstance(schema_type, list) and "null" in schema_type):
+        return True
+    return any(
+        isinstance(branch, dict) and _schema_accepts_null(branch)
+        for key in ("anyOf", "oneOf")
+        for branch in schema.get(key) or []
+    )
+
+
 # What Function.to_dict() writes and from_dict() reads back: the choices that
 # belong to the saved component, so a later registry edit must not rewrite them.
 SERIALIZED_FIELDS = (
@@ -1136,6 +1218,7 @@ RUNTIME_ONLY_FIELDS = (
     "skip_entrypoint_processing",
     "show_result",
     "stop_after_tool_call",
+    "prepare_confirmation",
     "pre_hook",
     "post_hook",
     "tool_hooks",
@@ -1269,6 +1352,11 @@ class Function(BaseModel):
 
     # If True, the function will require confirmation before execution
     requires_confirmation: Optional[bool] = None
+
+    # Resolve the arguments shown for confirmation before pausing. A string refuses the call.
+    prepare_confirmation: Optional[
+        Callable[[Dict[str, Any], Optional[RunContext]], Awaitable[Union[Dict[str, Any], str]]]
+    ] = Field(default=None, exclude=True, repr=False)
 
     # If True, the function will require user input before execution
     requires_user_input: Optional[bool] = None
@@ -1885,6 +1973,15 @@ class Function(BaseModel):
             and name not in FRAMEWORK_INJECTED_PARAMS
             and name not in AGNO_INJECTED_PARAMS
         ]
+
+    def parameters_with_nullable_optionals(self) -> Dict[str, Any]:
+        """A copy of the parameters where each required one that the function can leave as None also accepts null.
+
+        Strict mode requires every parameter, and this is how OpenAI expresses an optional one.
+        """
+        parameters = _copy_schema(self.parameters)
+        _add_null_branches(parameters, self.entrypoint)
+        return parameters
 
     @staticmethod
     def _get_run_context_identity(entrypoint_args: Dict[str, Any]) -> Optional[Dict[str, Any]]:

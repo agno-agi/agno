@@ -2188,11 +2188,13 @@ class BaseDb(ABC):
         user_id: Optional[str] = None,
         expected_status: Optional[str] = None,
         moved_by: Optional[str] = None,
+        goal_id: Optional[str] = None,
         **fields: Any,
     ) -> Optional[Dict[str, Any]]:
         """Update descriptive fields on an active Task within the owner scope.
 
-        moved_by is recorded on the Task's history when the update changes its Project.
+        moved_by is recorded on the Task's history when the update changes its Project. goal_id,
+        given with a project_id, files a Task that has no Goal under that Goal in the Default Project.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
 
@@ -2237,7 +2239,6 @@ class BaseDb(ABC):
         job_id: str,
         result: Dict[str, Any],
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
-        checkout: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Save a completed run's result and move its still-current Task to review."""
         raise NotImplementedError("Company execution not supported by this database")
@@ -2261,6 +2262,7 @@ class BaseDb(ABC):
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -2269,6 +2271,7 @@ class BaseDb(ABC):
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
         the transition applies only while the Task still holds them.
+        start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
 
@@ -4390,11 +4393,13 @@ class AsyncBaseDb(ABC):
         user_id: Optional[str] = None,
         expected_status: Optional[str] = None,
         moved_by: Optional[str] = None,
+        goal_id: Optional[str] = None,
         **fields: Any,
     ) -> Optional[Dict[str, Any]]:
         """Update descriptive fields on an active Task within the owner scope.
 
-        moved_by is recorded on the Task's history when the update changes its Project.
+        moved_by is recorded on the Task's history when the update changes its Project. goal_id,
+        given with a project_id, files a Task that has no Goal under that Goal in the Default Project.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
 
@@ -4441,7 +4446,6 @@ class AsyncBaseDb(ABC):
         job_id: str,
         result: Dict[str, Any],
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
-        checkout: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Save a completed run's result and move its still-current Task to review."""
         raise NotImplementedError("Company execution not supported by this database")
@@ -4465,6 +4469,7 @@ class AsyncBaseDb(ABC):
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -4473,6 +4478,7 @@ class AsyncBaseDb(ABC):
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
         the transition applies only while the Task still holds them.
+        start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
 

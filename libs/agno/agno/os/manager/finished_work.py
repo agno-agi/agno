@@ -56,6 +56,10 @@ _LOST_AFTER_SECONDS = 3600
 _REPORT_WAIT_SECONDS = 120.0
 _REPORT_POLL_SECONDS = 0.5
 
+# Max wait for an in-progress turn before reporting; past this, the next message shows the work.
+_TURN_WAIT_SECONDS = 900.0
+_TURN_POLL_SECONDS = 1.0
+
 # The newest stored runs of the conversation that are read to decide.
 _RUNS_READ = 30
 
@@ -66,6 +70,8 @@ READ_TOOLS = frozenset(
         # The work the report is about
         "check_background_run",
         "get_company_task_status",
+        # The checkout a sandbox saved when that work's run completed: a stored record, not the sandbox
+        "read_sandbox_changes",
         # Company records
         "list_company_goals",
         "get_company_goal",
@@ -88,10 +94,12 @@ READ_TOOLS = frozenset(
         "search_content",
         # The conversation's own history and results
         "get_chat_history",
+        "search_chat_history",
         "search_past_sessions",
         "read_past_session",
         "read_result",
         "search_result",
+        "search_compacted_history",
         "search_knowledge_base",
     }
 )
@@ -402,6 +410,11 @@ class FinishedWorkReports:
             return
         if requested_from.get("team_id") != manager.config.id:
             return
+        # A chat interface shows only its own replies, so the next turn is shown the work instead.
+        # Work started before the conversation recorded this is reported as before.
+        if requested_from.get("reports_shown") is False:
+            log_debug(f"No finished-work report for conversation {session_id}: its client does not show one")
+            return
         from agno.os.manager import linked_work
 
         # A finished-work report depends on the linked-work block to say what changed and to mark it reported.
@@ -409,32 +422,35 @@ class FinishedWorkReports:
         if not linked_work._delivers(manager.team.model):
             log_debug(f"No finished-work report for conversation {session_id}: its model is not sent the linked work")
             return
-        # A turn of the person going in the conversation when the work ends means no finished-work report, also
-        # when that turn ends a moment later: the person's next message shows what changed.
-        if await self._run_going(manager.team, session_id) == "turn":
-            log_debug(
-                f"No finished-work report for conversation {session_id}: a turn was going in it when the work ended"
-            )
-            return
-        # Work that ends together waits together, then one notice at a time decides: the first starts
-        # the finished-work report and the others find it stored.
-        await asyncio.sleep(SETTLE_SECONDS)
         turn = self._turns.get(session_id)
         if turn is None:
             turn = self._turns[session_id] = asyncio.Lock()
-        async with turn:
-            # A finished-work report that is going read the work before this piece ended, and has told the
-            # person it is still running. Wait for it to end. What it did show is then stored, and
-            # an end it did not show gets a finished-work report of its own.
-            waited = 0.0
-            while (going := await self._run_going(manager.team, session_id)) == "report":
-                if waited >= _REPORT_WAIT_SECONDS:
+        deadline = time.monotonic() + _TURN_WAIT_SECONDS
+        while True:
+            # A turn of the person going in the conversation is never interrupted, and the work is not
+            # dropped either: the finished-work report follows the turn. A turn that was shown the end
+            # in its linked-work block is taken to have told the person, and no report follows that one.
+            while await self._run_going(manager.team, session_id) == "turn":
+                if time.monotonic() >= deadline:
+                    log_debug(f"No finished-work report for conversation {session_id}: a turn is still going in it")
                     return
-                await asyncio.sleep(_REPORT_POLL_SECONDS)
-                waited += _REPORT_POLL_SECONDS
-            if going == "turn":
-                return
-            await self._start(agent_os, manager.team, requested_from, work, authority)
+                await asyncio.sleep(_TURN_POLL_SECONDS)
+            # Work that ends together waits together, then one notice at a time decides: the first starts
+            # the finished-work report and the others find it stored.
+            await asyncio.sleep(SETTLE_SECONDS)
+            async with turn:
+                # A finished-work report that is going read the work before this piece ended, and has told the
+                # person it is still running. Wait for it to end. What it did show is then stored, and
+                # an end it did not show gets a finished-work report of its own.
+                waited = 0.0
+                while (going := await self._run_going(manager.team, session_id)) == "report":
+                    if waited >= _REPORT_WAIT_SECONDS:
+                        return
+                    await asyncio.sleep(_REPORT_POLL_SECONDS)
+                    waited += _REPORT_POLL_SECONDS
+                # The person spoke while this notice waited: wait for that turn as well.
+                if going != "turn" and not await self._start(agent_os, manager.team, requested_from, work, authority):
+                    return
 
     async def _run_going(self, team: Any, session_id: str) -> Optional[str]:
         """What is going in the conversation: "turn", "report" when only finished-work reports are, or None.
@@ -481,12 +497,18 @@ class FinishedWorkReports:
         A run names the conversation that asked for it, and only the conversation's stored list says
         the conversation did. An end the conversation was already shown is not reported again: the
         entry holds the state last shown to the model, in a turn of the person or an earlier finished-work report.
+        A run this conversation stopped is not reported to it either: the person asked for that end here.
         """
         state = (session.get("session_data") or {}).get("session_state")
         listed = state.get(LINKED_WORK_KEY) if isinstance(state, dict) else None
         for entry in listed if isinstance(listed, list) else []:
             if isinstance(entry, dict) and entry.get("kind") == work.get("kind") and entry.get("id") == work.get("id"):
                 shown, status = str(entry.get("shown") or ""), str(work.get("status"))
+                stopped = entry.get("stopped")
+                if status == "CANCELLED" and (
+                    work.get("run_id") in stopped if isinstance(stopped, list) else bool(stopped)
+                ):
+                    return None
                 if work.get("kind") == "task":
                     # A Task's shown state ends with its latest run and how that run ended.
                     seen = shown.endswith(f":{work.get('run_id')}:{status}")
@@ -526,34 +548,35 @@ class FinishedWorkReports:
         requested_from: Dict[str, Any],
         work: Dict[str, Any],
         snapshot: Optional[Dict[str, Any]],
-    ) -> None:
+    ) -> bool:
+        """Start the finished-work report. True means a run is going in the conversation: look again after it."""
         from agno.os.utils import enter_run_route
 
         session_id = requested_from["session_id"]
         session, rows = await self._read(team.db, session_id)
         if session is None or session.get("team_id") != team.id:
-            return
+            return False
         entry = self._listed(session, work)
         if entry is None:
-            return
+            return False
         user_id = session.get("user_id")
         asked_by = requested_from.get("user_id")
         if asked_by is not None and asked_by != user_id:
-            return
+            return False
         # Only when the conversation is idle: a run stored as going, or one going in this process.
         if _busy(rows, time.time()) or await _going_here(session_id) is not None:
-            log_debug(f"No finished-work report for conversation {session_id}: a run is going in it")
-            return
+            log_debug(f"Finished-work report for conversation {session_id} waits: a run is going in it")
+            return True
         given, since = _given(rows)
         if given >= FINISHED_WORK_REPORT_LIMIT:
             log_debug(
                 f"No finished-work report for conversation {session_id}: {given} given since the person last spoke"
             )
-            return
+            return False
         authority, allowed = self._authority(agent_os, snapshot, user_id)
         if not allowed:
             log_debug(f"No finished-work report for conversation {session_id}: no saved authority of the person")
-            return
+            return False
         response = await enter_run_route(
             self._app,
             authority,
@@ -580,3 +603,4 @@ class FinishedWorkReports:
         )
         if response.status_code != 202:
             log_warning(f"Finished-work report for conversation {session_id} was not started: {response.text[:200]}")
+        return False

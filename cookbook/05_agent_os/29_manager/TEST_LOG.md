@@ -1,5 +1,20 @@
 # Test log
 
+## Compaction, 2026-11-28
+
+### manager_compaction.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/29_manager/manager_compaction.py` with `.venv/bin/python`,
+`gpt-5.6-luna` and a new SQLite database. Super Agent has `Compaction(compact_at_tokens=20_000, uncompacted_runs=1)`.
+It is told three facts, sent five pasted notes, then asked for the facts.
+
+**Result:** One compaction: 12 messages folded, 18387 -> 5173 tokens. The answer named the contact, the
+account number, the ship date and the depot correctly.
+
+---
+
 ## Finished-work reports, 2026-11-26
 
 ### manager_finished_work.py
@@ -30,6 +45,22 @@ Agent is asked to run a 20-second workflow in the background, then an unrelated 
 **Result:** The first turn took 4.1 seconds and called `start_background_run`; the reply said the
 run was pending. "What is 17 times 23?" was answered in 1.9 seconds with no tool call. The third
 turn called `check_background_run` once and said the Investigator finished, with its finding.
+
+---
+
+## Token scopes count beside roles by default, 2026-11-24
+
+### check_manager_permissions.py
+
+**Status:** PASS
+
+**Description:** `manager_user_access.py` now sets `trust_token_scopes=False`. Token scopes count
+beside managed roles unless that is set, and this example's point is that the role decides alone.
+Re-ran the in-process HTTP checker with a temporary development signing key and no model API key.
+
+**Result:** All seven checks pass, including "An unassigned user cannot discover Super Agent"
+(403) and "An admin token claim cannot grant Alice publishing access" (403). Without the setting
+the first of these returned 200, because the checker's tokens carry `agent_os:admin`. No model calls.
 
 ---
 

@@ -23,7 +23,7 @@ from agno.agents.base import BaseExternalAgent
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.utils import database_error_message
 from agno.eval.suite import EvalSuite
-from agno.exceptions import AgnoError, MigrationRequiredError, SessionBusyError
+from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SessionBusyError
 from agno.job_queue import QueueConfig
 from agno.knowledge.knowledge import Knowledge
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
@@ -251,10 +251,18 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
         agent_os._initialize_sync_databases()
         await agent_os._initialize_async_databases()
     await agent_os._acheck_sandbox_tables()
-    if agent_os._authz_role_store is not None:
-        await agent_os._authz_role_store._araise_if_former_manager_policies()
+    # Reports what each sandboxed agent's GitHub token reaches. Start-up does not wait for it.
+    access_check = asyncio.create_task(agent_os._alog_repository_access())
+    try:
+        if agent_os._authz_role_store is not None:
+            # Roles an async database deferred are stored first, so the policy check sees them too
+            await agent_os._authz_role_store._aapply_pending_setup()
+            await agent_os._authz_role_store._araise_if_former_manager_policies()
 
-    yield
+        yield
+    finally:
+        # Also when start-up fails before it finishes.
+        access_check.cancel()
 
     # Let in-flight cancel-persist tasks finish writing before the pool closes
     await _drain_cancel_persist_tasks()
@@ -503,9 +511,10 @@ class AgentOS:
             on_route_conflict: What to do when a route conflict is detected in case a custom base_app is provided.
             auto_provision_dbs: Whether to automatically provision databases
             authorization: The authorization setup. Prefer ``Authorization(...)`` -- one object for
-                verification, roles, the user directory, audit, and the admin API (see
-                ``agno.os.authz.Authorization``). ``True`` keeps today's scope RBAC from token
-                scopes, verifying with ``authorization_config`` or the JWT_* environment variables.
+                verification, roles, audit, and the admin API (see ``agno.os.authz.Authorization``).
+                ``True`` verifies with ``authorization_config`` or the JWT_* environment variables.
+                Either way a token's scopes decide, and when the OS database can hold roles
+                (SQLite or Postgres) the role store and ``/authz`` are on beside them.
             authorization_config: Deprecated. Move its fields onto ``Authorization(...)`` and pass
                 that as ``authorization=``. Still honoured with ``authorization=True`` so existing
                 deployments keep booting; logs a warning once at construction.
@@ -514,7 +523,8 @@ class AgentOS:
             user_directory: A credential-less user directory (roster + disabled kill switch), a
                 peer of authorization that works with or without it. ``True`` builds a UserDirectory
                 from the OS db with auto-provision on; pass a ``UserDirectory`` (from
-                ``agno.os.authz``) for control. Audit is not configured here: it lives on
+                ``agno.os.authz``) for control, such as ``UserDirectory(default_role=member)`` for
+                the role a new user gets. Audit is not configured here: it lives on
                 ``Authorization(audit=...)``, since a change trail without a verified identity has
                 no actor to record.
             cors_allowed_origins: List of allowed CORS origins. Empty or None uses the settings defaults.
@@ -711,6 +721,15 @@ class AgentOS:
             self._authz_provider = authorization.provider
             self._authz_issuer = authorization.issuer
             authorization = True
+        elif authorization:
+            # The bare switch gets the same role store and /authz API as the object, when the OS
+            # database can hold roles. Verification stays with authorization_config and the JWT_*
+            # environment variables. On any other database nothing is built and token scopes
+            # decide alone.
+            switch = _Authorization()._wire(self.db)
+            if switch.uses_roles:
+                self._authz_role_store = switch
+                self._authz_provider = switch.provider
 
         self.authorization = authorization
         self.authorization_config = authorization_config
@@ -730,6 +749,7 @@ class AgentOS:
         # the disabled kill-switch). ``user_directory=True`` is a shorthand: AgentOS builds the
         # UserDirectory on its own db, so callers avoid the manual wiring.
         self.user_directory = self._resolve_user_directory(user_directory)
+        self._apply_default_role()
         # The /users directory API is served whenever a directory is configured. It is admin-gated
         # whenever an auth middleware runs (so callers have a verified identity to gate on) and
         # open only on a no-auth OS, where every route is open. See _admin_api_routers, which
@@ -803,6 +823,13 @@ class AgentOS:
         # The Routine API's read and its PATCH handler, set when the Company routes are built.
         self._routine_api_read: Any = None
         self._routine_api_update: Any = None
+        self._routine_api_resume: Any = None
+        self._routine_api_live_runs: Any = None
+        self._routine_api_pause: Any = None
+        self._routine_api_delete: Any = None
+        self._schedule_api_disable: Any = None
+        self._schedule_api_enable: Any = None
+        self._schedule_api_delete: Any = None
         if self.company is not None:
             from agno.company.execution import _mount_executors
             from agno.company.mini_agent import _build_mini_agent
@@ -828,6 +855,7 @@ class AgentOS:
 
         self._manager: Optional["_Manager"] = None
         self._manager_app: Optional[Any] = None
+        self._schedule_app: Optional[FastAPI] = None
         if manager is not None and not isinstance(manager, (bool, OSManager)):
             raise TypeError("AgentOS.manager must be True, False, None, or OSManager")
         if manager:
@@ -1124,7 +1152,7 @@ class AgentOS:
             from agno.os.routers.company.tasks import get_tasks_router
 
             updated_routers.append(get_company_details_router(self))
-            updated_routers.append(get_goals_router(db=self._company_db, settings=self.settings))
+            updated_routers.append(get_goals_router(db=self._company_db, settings=self.settings, schedule_db=self.db))
             updated_routers.append(get_heartbeat_router(self))
             updated_routers.append(get_projects_router(db=self._company_db, settings=self.settings))
             updated_routers.append(
@@ -1217,12 +1245,13 @@ class AgentOS:
 
         # Interfaces sharing a bot token and the settings that decide whose Task it is deliver the same results,
         # so only the first posts them, also when get_app runs again
-        def delivery_key(interface: BaseInterface) -> Tuple[str, Optional[FrozenSet[Tuple[str, str]]], bool]:
+        def delivery_key(interface: BaseInterface) -> Tuple[str, Optional[FrozenSet[Tuple[str, str]]], bool, bool]:
             users = interface.ctx.users  # type: ignore[attr-defined]
             return (
                 interface.ctx.token,  # type: ignore[attr-defined]
                 None if users is None else frozenset(users.items()),
                 interface.ctx.resolve_user_identity,  # type: ignore[attr-defined]
+                interface.ctx.authorize_senders,  # type: ignore[attr-defined]
             )
 
         delivery_keys = {
@@ -1405,6 +1434,21 @@ class AgentOS:
             from agno.sandbox import _harness
 
             await _harness.acheck_tables(entry, create=self.auto_provision_dbs)
+
+    async def _alog_repository_access(self) -> None:
+        """Log, once, whether each sandboxed agent's GitHub token is accepted and can clone and push to the
+        repositories the agent has ready. Nothing fails because of the answer."""
+        try:
+            agents = self._sandboxed_agents()
+            if agents:
+                from agno.sandbox.repository import alog_access
+
+                await alog_access(agents)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            # A report only: its failure is logged, never left as an unretrieved task exception.
+            log_warning(f"Could not report what the sandboxes' GitHub tokens reach: {error}")
 
     @staticmethod
     def _nearest_postgres(db: Any, inherited_db: Any) -> Any:
@@ -2327,7 +2371,7 @@ class AgentOS:
             from agno.os.routers.company.tasks import get_tasks_router
 
             routers.append(get_company_details_router(self))
-            routers.append(get_goals_router(db=self._company_db, settings=self.settings))
+            routers.append(get_goals_router(db=self._company_db, settings=self.settings, schedule_db=self.db))
             routers.append(get_heartbeat_router(self))
             routers.append(get_projects_router(db=self._company_db, settings=self.settings))
             routers.append(get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry))
@@ -2389,14 +2433,18 @@ class AgentOS:
         # Install on both owned and caller-supplied apps, unless a typed handler
         # already handles this conflict. A catch-all Exception handler remains the
         # server-error fallback; it should not turn routine conflicts into errors.
-        if not any(error_type in fastapi_app.exception_handlers for error_type in (SessionBusyError, AgnoError)):
+        async def busy_handler(_: Request, exc: Exception) -> JSONResponse:
+            # Handle this expected conflict without the catch-all handler's re-raise,
+            # which makes Uvicorn close the connection serving the request.
+            status_code = getattr(exc, "status_code", 409)
+            log_warning(f"{type(exc).__name__}: {status_code} {exc}")
+            return JSONResponse(status_code=status_code, content=_error_body(str(exc), exc))
 
-            @fastapi_app.exception_handler(SessionBusyError)
-            async def session_busy_handler(_: Request, exc: SessionBusyError) -> JSONResponse:
-                # Handle this expected conflict without the catch-all handler's re-raise,
-                # which makes Uvicorn close the connection serving the request.
-                log_warning(f"{type(exc).__name__}: {exc.status_code} {exc}")
-                return JSONResponse(status_code=exc.status_code, content=_error_body(str(exc), exc))
+        # A busy session and a busy agent: a caller-supplied app has no catch-all handler to
+        # read their 409 from, so without these it answers 500.
+        for conflict in (SessionBusyError, AgentBusyError):
+            if not any(error_type in fastapi_app.exception_handlers for error_type in (conflict, AgnoError)):
+                fastapi_app.add_exception_handler(conflict, busy_handler)
 
         if not self._app_set:
 
@@ -2614,6 +2662,8 @@ class AgentOS:
         if self.base_app is not None:
             self._base_app_prepared = True
 
+        if self._manager is not None:
+            self._schedule_app = fastapi_app
         return fastapi_app
 
     def _get_service_account_verifier(self) -> Optional[Any]:
@@ -2853,17 +2903,21 @@ class AgentOS:
         middleware_kwargs["excluded_route_paths"] = excluded_route_paths
 
         class _AppAuthMiddleware(AuthMiddleware):
+            @staticmethod
+            def _route_scope_mappings(scope_mappings: Optional[Dict[str, List[str]]]) -> Dict[str, List[str]]:
+                return fastapi_app.state.scope_mappings
+
             def _set_scope_mappings(self, scope_mappings: Optional[Dict[str, List[str]]]) -> None:
-                self.scope_mappings = fastapi_app.state.scope_mappings
-                self.service_account_scope_mappings = self.scope_mappings
+                self.scope_mappings = self.service_account_scope_mappings = self._route_scope_mappings(scope_mappings)
 
         fastapi_app.add_middleware(_AppAuthMiddleware, **middleware_kwargs)
 
     def _admin_api_routers(self) -> List[Any]:
         """The admin-API routers to mount, so there is never a manual ``include_router``.
 
-        ``/authz`` (roles) mounts from an ``Authorization`` object's role store, so it always runs
-        under authorization and stays admin-gated. ``/users`` (directory) mounts from the top-level
+        ``/authz`` (roles) mounts from the role store, which exists whenever authorization is on
+        and the database can hold roles, so it always runs under authorization and stays
+        admin-gated. ``/users`` (directory) mounts from the top-level
         ``AgentOS(user_directory=...)``, with or without authorization: it is admin-gated when
         authorization is on, and open on a no-auth OS (where every route is open and the roster is
         already writable via auto-provision), passed through as ``auth_enabled``."""
@@ -2884,7 +2938,7 @@ class AgentOS:
                 # requires an admin. Keying this on ``self.authorization`` alone left the router open
                 # to every signed token when a JWT key came from the environment with
                 # authorization off: anonymous callers got 401, any token could disable anyone. The
-                # roles router stays gated: it exists only with an Authorization object.
+                # roles router stays gated: it exists only with authorization on.
                 routers.append(
                     get_users_router(
                         served_directory,
@@ -2983,6 +3037,22 @@ class AgentOS:
             )
         return user_directory._bind(self.db)
 
+    def _apply_default_role(self) -> None:
+        """Flag the role ``UserDirectory(default_role=...)`` names as the one a new user gets.
+
+        The role lives in the role store, so this is where the two settings meet. With
+        authorization off no role applies and the setting is ignored."""
+        directory = self.user_directory
+        role = directory.default_role if directory is not None else None
+        if role is None or not self.authorization:
+            return
+        if self._authz_role_store is None:
+            raise ValueError(
+                f"UserDirectory(default_role={role!r}) names a role, and this AgentOS has no role store: "
+                "roles need a SQLite or Postgres database, and an authorization_provider= decides without them."
+            )
+        self._authz_role_store._apply_directory_default(role)
+
     def _seed_user_directory(self, fastapi_app: FastAPI) -> None:
         """Seed the credential-less user directory onto ``app.state`` from
         ``AgentOS(user_directory=...)``.
@@ -3004,20 +3074,11 @@ class AgentOS:
         fastapi_app.state.user_email_claim = directory.email_claim if directory is not None else "email"
         fastapi_app.state.user_name_claim = directory.name_claim if directory is not None else "name"
         fastapi_app.state.user_directory_fail_closed = directory.fail_closed if directory is not None else False
-        # The managed role store comes only from the Authorization object (it wires roles as a
-        # provider, and hands the store over for provisioning and the /authz API). This is what the
-        # provisioning choke points read to grant the default role on first login, and the signal
-        # for whether managed roles / the /authz API are active.
+        # The managed role store comes from authorization (it wires roles as a provider, and hands
+        # the store over for provisioning and the /authz API). This is what the provisioning choke
+        # points read to grant the default role on first login, and the signal for whether managed
+        # roles / the /authz API are active. A directory with no role store is a pure roster.
         fastapi_app.state.role_store = self._authz_role_store
-        if fastapi_app.state.role_store is None and directory is not None:
-            # A directory with no role store is valid (a pure roster), but say so once at boot: no
-            # roles apply, provisioned users get none, and the /authz roles API is not mounted. This
-            # is the signal a UI uses to hide role management for this deployment.
-            log_info(
-                "The user directory is configured without managed roles. It works as a roster; roles "
-                "are not available and provisioned users get none. Define roles on Authorization(...) "
-                "to enable roles and the /authz API."
-            )
 
     def get_routes(self) -> List[Any]:
         """Retrieve all routes from the FastAPI app.
@@ -3593,6 +3654,7 @@ class AgentOS:
             namespace_config.agents.sort(key=lambda agent: agent.id)
 
         return FileSystemConfig(
+            enabled=bool(namespaces),
             namespaces=sorted(
                 namespaces.values(),
                 key=lambda namespace_config: (
@@ -3602,7 +3664,7 @@ class AgentOS:
                     namespace_config.id,
                     [agent.id for agent in namespace_config.agents],
                 ),
-            )
+            ),
         )
 
     def _get_knowledge_config(self) -> KnowledgeConfig:

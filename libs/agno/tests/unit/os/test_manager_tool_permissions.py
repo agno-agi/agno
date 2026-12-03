@@ -83,8 +83,9 @@ CONFIRMED_TOOL = "confirm_company_details"
 # test_company_file_tree.py checks the confirmed page save, and notes/, which asks for no Company permission.
 FILE_TREE_TOOLS = {"save_company_page", "delete_company_file"}
 # Async only. test_company_task_tools.py checks the two run tools with the Task start route's grants,
-# test_company_decision_tools.py checks the three decision tools, and test_company_chat_acceptance.py
-# checks adding work a person asked for.
+# test_company_decision_tools.py checks the three decision tools, test_company_chat_acceptance.py
+# checks adding work a person asked for, and test_company_task_reassign_cancel.py checks giving a Task
+# to another executor, cancelling it and bringing it back.
 TASK_RUN_TOOLS = {
     "add_company_task",
     "move_company_task",
@@ -94,9 +95,19 @@ TASK_RUN_TOOLS = {
     "approve_company_project",
     "accept_company_task",
     "review_company_task",
+    "reassign_company_task",
+    "confirm_reassign_company_task",
+    "cancel_company_task",
+    "restore_company_task",
     "turn_on_routine_auto_accept",
     "turn_off_routine_auto_accept",
 }
+
+
+# Async only. test_super_agent_schedule_control.py checks each with the permissions of the API route it uses.
+SCHEDULE_TOOLS = {"pause_schedule", "resume_schedule", "delete_schedule"}
+# They read the whole platform, so a caller without administrator authority is not offered them.
+PLATFORM_REPORTS = {"get_run_activity", "list_schedules"}
 
 
 class OneToolModel(Model):
@@ -106,8 +117,10 @@ class OneToolModel(Model):
         super().__init__(id="fixture", provider="test")
         self.tool = tool
         self.arguments = arguments
+        self.offered: set = set()
 
     def invoke(self, messages, **kwargs):
+        self.offered = {tool["function"]["name"] for tool in kwargs.get("tools") or []}
         if messages[-1].role != "tool":
             call = {
                 "id": "call",
@@ -204,7 +217,7 @@ def company_records(os):
 
 def test_matrix_covers_every_tool_super_agent_holds(platform):
     os, _ = platform
-    assert held_tools(os) == set(MOVED_TOOLS) | {CONFIRMED_TOOL} | TASK_RUN_TOOLS | FILE_TREE_TOOLS
+    assert held_tools(os) == set(MOVED_TOOLS) | {CONFIRMED_TOOL} | TASK_RUN_TOOLS | FILE_TREE_TOOLS | SCHEDULE_TOOLS
     assert [member.id for member in os.manager.members] == [BUILDER_ID]
     # The platform read tools left off Super Agent stay in the toolkit.
     left_off = set(AgentOSTools(db=os.db).functions) - held_tools(os)
@@ -221,7 +234,7 @@ def test_matrix_covers_every_tool_super_agent_holds(platform):
 
 
 @pytest.mark.parametrize("use_async", [False, True])
-@pytest.mark.parametrize("tool", sorted(MOVED_TOOLS))
+@pytest.mark.parametrize("tool", sorted(set(MOVED_TOOLS) - PLATFORM_REPORTS))
 def test_tool_is_refused_without_its_permission(platform, tool, use_async):
     os, ids = platform
     arguments, permission = MOVED_TOOLS[tool]
@@ -238,6 +251,27 @@ def test_tool_runs_with_its_permission(platform, tool, use_async):
     arguments, _ = MOVED_TOOLS[tool]
     result = run_tool(os, ids, tool, arguments, [*RUN_ONLY, "agent_os:admin"], use_async)
     assert "Permission required" not in str(result.content), result.content
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("admin", [False, True])
+def test_platform_reports_are_offered_only_to_an_administrator(platform, admin, use_async):
+    # A paused run gathers its tools again when it continues.
+    os, ids = platform
+    scopes = [*RUN_ONLY, "agent_os:admin"] if admin else RUN_ONLY
+    offered = PLATFORM_REPORTS if admin else set()
+    arguments = {"expected_updated_at": os.db.get_company()["updated_at"], "description": "Replaced"}
+    paused = run_tool(os, ids, CONFIRMED_TOOL, arguments, scopes, use_async)
+    assert paused.is_paused and os.manager.model.offered & PLATFORM_REPORTS == offered
+    for requirement in paused.requirements:
+        requirement.confirm()
+    os.manager.model.offered = set()
+    with authorization_scope(lambda: authority(scopes)):
+        if use_async:
+            asyncio.run(os.manager.acontinue_run(run_response=paused, user_id="alice"))
+        else:
+            os.manager.continue_run(run_response=paused, user_id="alice")
+    assert os.manager.model.offered & PLATFORM_REPORTS == offered
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -291,3 +325,25 @@ def test_routine_tool_is_refused_without_run_permission_on_mini_agent(platform, 
     result = run_tool(os, ids, "create_goal_routine", MINI_AGENT_ROUTINE, scopes, use_async)
     assert f"Permission required: agents:{MINI_AGENT_ID}:run" in str(result.content), result.content
     assert routine_names(os) == before
+
+
+def test_platform_reports_are_not_offered_when_authority_cannot_be_read(monkeypatch, tmp_path):
+    # A roles database read only asynchronously cannot answer the synchronous check. Each report asks that same
+    # check when called, an async report through its sync variant, so offered it would fail for every caller.
+    import agno.os.manager.manager as manager_module
+
+    class Unreadable:
+        enforce_tools = True
+
+        async def arequire(self, *args):
+            return None
+
+        def require(self, *args):
+            raise RuntimeError("the authorization database is async")
+
+    monkeypatch.setattr(manager_module, "_caller_authorization", lambda *args: Unreadable())
+    assert manager_module._caller_administers() is False
+    report = AgentOSTools(db=SqliteDb(db_file=str(tmp_path / "os.db")), include_tools=["get_run_activity"])
+    with authorization_scope(lambda: Unreadable()):
+        with pytest.raises(RuntimeError, match="async"):
+            asyncio.run(report.get_async_functions()["get_run_activity"].entrypoint(days=1))
