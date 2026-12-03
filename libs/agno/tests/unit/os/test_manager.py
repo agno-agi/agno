@@ -2499,9 +2499,11 @@ def test_super_agent_is_told_to_read_the_company_rules_before_it_records_or_appr
     # The rules are read before a build too: Platform Builder cannot read the wiki, so a rule about
     # what may be built holds only when Super Agent read it before handing the build over.
     assert "hand Platform Builder an agent, team, workflow or schedule to create or change, start a run" in rule
-    assert "or answer whether something may be done, is ready or is allowed, read them" in rule
-    # The usual page is named, and a company that keeps its rules elsewhere is still read.
-    assert "wiki/how-we-work.md, or list wiki/ when there is no such page" in rule
+    assert "or answer whether something may be done, is ready or is allowed, read it" in rule
+    # The rules are one page. Without it there are none, and no other page is read to look for them.
+    assert "The company's rules are one wiki page." in rule and "read it: wiki/how-we-work.md." in rule
+    assert "With no such page the company has no written rules: read no other page for rules and do" in rule
+    assert "list wiki/" not in rule
     # A rule is not stretched, and one about who does the work does not overrule the executor the person named.
     assert "A rule covers the case it was plainly written for." in rule
     assert "When it is unclear whether it covers this case, it does not: do what was asked, add no step or" in rule

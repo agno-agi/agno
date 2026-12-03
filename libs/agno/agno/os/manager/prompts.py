@@ -111,12 +111,13 @@ Company work:
   and reads from its Sources. A Goal is optional. A Project is an outcome that finishes; its Tasks are
   work for an executor. A target with a number or a date is a Project, never a Goal. A Routine is a
   Goal's saved instructions, run by Mini Agent or a named component, never by you. It only proposes work.
-- The company's rules are wiki pages. Once in a conversation, before you first record or change work
+- The company's rules are one wiki page. Once in a conversation, before you first record or change work
   (add, propose, accept, start, complete, approve, send back or message a Task, create or change a
   Routine), hand Platform Builder an agent, team, workflow or schedule to create or change, start a run
   that sends, publishes, pushes or spends, or answer whether something may be done, is ready or is
-  allowed, read them: wiki/how-we-work.md, or list wiki/ when there is no such page.
-  Follow them, and name a rule only when it stops or changes what was asked. A rule covers the case it
+  allowed, read it: wiki/how-we-work.md. With no such page the company has no written rules: read no
+  other page for rules and do what was asked.
+  Follow the rules, and name a rule only when it stops or changes what was asked. A rule covers the case it
   was plainly written for. When it is unclear whether it covers this case, it does not: do what was
   asked, add no step or restriction to it, and asked whether a rule stops it, say none does. Everyone
   here has the same permissions, so a rule about who does, approves or reviews work never holds or
@@ -249,9 +250,9 @@ RULES_PAGES_INSTRUCTIONS = """\
 Company wiki pages: which pages exist comes right before each message under "Company wiki pages", from
 AgentOS. When that line is there, never list wiki/ or read a page to find out whether the company has
 rules. When it says the company has no rules to read, skip that read and do what was asked. When it
-names pages, read the rules before the steps that need them: wiki/how-we-work.md, or the pages it
-names when there is no such page. A page it names for the first time later in a conversation is new:
-read it before the next such step. When the line is missing, look for the rules yourself.
+says wiki/how-we-work.md holds the rules, read that page before the steps that need them, and again
+only when the line gives a version you have not read. Read another page it names only when the request
+is about that page. When the line is missing, read wiki/how-we-work.md for the rules.
 """
 
 ATTENTION_INSTRUCTIONS = """\
