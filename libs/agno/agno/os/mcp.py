@@ -1552,6 +1552,12 @@ _TOOL_NAME_VALID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _EXPOSED_SESSION_SENTENCE = (
     "Pass the returned session_id back to continue the conversation; omit it to start a new one."
 )
+# Said in every run tool's description when continue_run is registered: a paused result reads like
+# an answer, and the description is what a client model has read before it calls.
+_PAUSED_SENTENCE = (
+    "A result that says the run is paused means the action it waits for has not been done yet: ask the "
+    "person, then call continue_run as the result describes."
+)
 
 
 def _safe_component_metadata(component: Any) -> "tuple[Optional[str], Optional[str]]":
@@ -1972,7 +1978,8 @@ def _register_exposed_components(
     taken.update(custom_tool_names or {})
 
     # When neither the default tools nor the lifecycle opt-in registers continue_run,
-    # the paused-result text points the caller at REST instead of a missing tool.
+    # the paused-result text points the caller at REST instead of a missing tool, and
+    # the tool descriptions do not name continue_run.
     continue_run_available = bool({"core", "lifecycle"} & enabled_tags)
     singulars = {"agents": "agent", "teams": "team", "workflows": "workflow"}
 
@@ -2057,6 +2064,8 @@ def _register_exposed_components(
         if not base_description.endswith((".", "!", "?")):
             base_description += "."
         description = f"{base_description} {_EXPOSED_SESSION_SENTENCE}"
+        if continue_run_available:
+            description = f"{description} {_PAUSED_SENTENCE}"
 
         if kind == "workflows":
             fn = _make_exposed_workflow_tool(os, component_id, result_mode, continue_run_available)
@@ -2732,10 +2741,7 @@ def build_mcp_server(
     @register_builtin_tool(
         name="run_agent",
         title="Run Agent",
-        description=(
-            "Run an agent with a message and get its response. If the result status is PAUSED, resolve "
-            "the returned requirements and call continue_run."
-        ),
+        description=f"Run an agent with a message and get its response. {_PAUSED_SENTENCE}",
         tags={"core"},
         annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
     )  # type: ignore
@@ -2760,10 +2766,7 @@ def build_mcp_server(
     @register_builtin_tool(
         name="run_team",
         title="Run Team",
-        description=(
-            "Run a team of agents with a message and get its response. If the result status is PAUSED, "
-            "resolve the returned requirements and call continue_run."
-        ),
+        description=f"Run a team of agents with a message and get its response. {_PAUSED_SENTENCE}",
         tags={"core"},
         annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
     )  # type: ignore
@@ -2790,8 +2793,7 @@ def build_mcp_server(
         title="Run Workflow",
         description=(
             "Run a workflow with an input message and get its result. Can be long-running: progress is "
-            "reported per step when the client supports it. If the result status is PAUSED, resolve the "
-            "returned requirements and call continue_run."
+            f"reported per step when the client supports it. {_PAUSED_SENTENCE}"
         ),
         tags={"core"},
         annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
