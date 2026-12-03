@@ -55,6 +55,8 @@ agent = Agent(
 
 # Example 2: Read only. No tool that creates, changes or deletes anything is registered,
 # whatever the token allows, and the agent is told how to read a pull request well.
+# It registers the core reading tools in GithubTools.read_only_tools. To add another reading
+# tool: GithubTools(read_only=True, include_tools=[*GithubTools.read_only_tools, "list_branches"]).
 agent_safe = Agent(
     instructions=["Use your tools to answer questions about the repo: agno-agi/agno"],
     tools=[GithubTools(read_only=True)],

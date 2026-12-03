@@ -118,10 +118,12 @@ def test_start_queues_one_attempt_and_records_the_conversation(system):
 
     job = asyncio.run(queue.store.get_job(run_id))
     assert job is not None and job["session_id"] == accepted["session_id"] != "coordinator-session"
+    # Called outside the run route, as a chat interface calls Super Agent
     assert job["payload"]["company_requested_from"] == {
         "session_id": "coordinator-session",
         "run_id": "coordinator-run",
         "team_id": "superagent",
+        "reports_shown": False,
     }
     started = db.get_task(accepted["id"])
     entry = started["transitions"][-1]
