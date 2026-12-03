@@ -447,8 +447,10 @@ A Goal's objective is not a file. Super Agent changes it with `update_goal_objec
 one of the Company tools, which asks for `goals:write` and pauses the same way: the
 confirmation shows the Goal, the objective that was read and the complete new
 objective. If the objective changed while the confirmation was open, nothing is
-saved and Super Agent is given the objective the Goal holds now. A Routine run, a Task
-run and a service account are refused. In 3.3.0 the objective was also kept in the
+saved and Super Agent is given the objective the Goal holds now, when the caller
+also holds `goals:read`. The comparison and the write are one database transaction,
+so of two approvals sent at the same moment one is saved and the other is refused.
+A Routine run, a Task run and a service account are refused. In 3.3.0 the objective was also kept in the
 Goal's `brief.md`, which `wiki:write` changed; a `brief.md` that an existing
 installation holds stays as an ordinary page and is no longer the objective.
 

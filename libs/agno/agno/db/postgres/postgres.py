@@ -60,6 +60,7 @@ from agno.db.schemas.authz import (
     AUTHZ_USERS,
 )
 from agno.db.schemas.evals import EvalFilterType, EvalRunRecord, EvalType
+from agno.db.schemas.goals import _UNSET_OBJECTIVE
 from agno.db.schemas.knowledge import KnowledgeRow
 from agno.db.schemas.mcp_oauth import (
     MCP_OAUTH_CLIENTS,
@@ -10609,7 +10610,13 @@ class PostgresDb(BaseDb):
             rows = sess.execute(stmt).fetchall()
             return [dict(row._mapping) for row in rows], total
 
-    def update_goal(self, goal_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
+    def update_goal(
+        self,
+        goal_id: str,
+        user_id: Optional[str] = None,
+        expected_objective: Optional[str] = _UNSET_OBJECTIVE,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.goals import goal_metadata, validate_goal_fields
         from agno.db.sql.company import update_goal_row
 
@@ -10620,7 +10627,7 @@ class PostgresDb(BaseDb):
         if table is None:
             return None
         with self.Session() as sess, sess.begin():
-            return update_goal_row(sess, table, goal_id, user_id, fields)
+            return update_goal_row(sess, table, goal_id, user_id, fields, expected_objective)
 
     def get_goal_counts(self, goal_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         from agno.db.sql.company import goal_counts

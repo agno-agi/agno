@@ -52,6 +52,36 @@ current text and the Goal ended as "Ship the SDK with updated docs every Friday.
 
 ---
 
+### 16_company_file_tree.py (the objective is compared and written in one transaction)
+
+**Status:** PASS
+
+**Description:** Run once more after the comparison moved into the database transaction
+that writes the objective.
+
+**Result:** Exit 0 and all assertions passed. The change against the objective read
+earlier was refused, as before.
+
+---
+
+### Live requests: two approvals at the same moment, and the earlier reproduction again
+
+**Status:** PASS
+
+**Description:** `gpt-6.1-sol`, a new empty PostgreSQL database per run, this branch's
+`agno` on the path. Two chat sessions each asked for a different addition to the same
+objective and each held an open confirmation; both approvals were sent at the same
+moment. Three rounds with Company on the synchronous database and three with Company on
+`AsyncPostgresDb`. Then the earlier reproduction, where the objective is changed over
+the API while one confirmation is open.
+
+**Result:** In all six rounds one approval saved its change and the other was answered
+that the objective had changed, with the text the first one saved; the Goal held the
+saved change. The reproduction behaved as before: nothing written on the stale approval,
+and "Ship the SDK with updated docs every Friday." after the person said yes again.
+
+---
+
 ### 04_manage_playbook.py
 
 **Status:** PASS
