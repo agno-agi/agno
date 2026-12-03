@@ -1555,8 +1555,8 @@ _EXPOSED_SESSION_SENTENCE = (
 # Said in every run tool's description when continue_run is registered: a paused result reads like
 # an answer, and the description is what a client model has read before it calls.
 _PAUSED_SENTENCE = (
-    "A result that says the run is paused means nothing has been done yet: ask the person, then call "
-    "continue_run as the result describes."
+    "A result that says the run is paused means the action it waits for has not been done yet: ask the "
+    "person, then call continue_run as the result describes."
 )
 
 

@@ -252,8 +252,8 @@ def paused_notice(run_output: AnyRunOutput, continue_run_available: bool = True)
     """The sentences that open a paused run's result.
 
     A client model reads the result's text, and a paused run's own words ("I'll create the
-    page with ...") read as finished work. So the text opens by saying that nothing has been
-    done, what the run waits for, and the continue_run call that answers it. Without the
+    page with ...") read as finished work. So the text opens by naming what the run waits for,
+    saying that it has not been done, and giving the continue_run call that answers it. Without the
     continue_run tool it names the REST API and the setting that registers the tool.
     """
     requirements = serialized_paused_requirements(run_output) or []
@@ -265,7 +265,11 @@ def paused_notice(run_output: AnyRunOutput, continue_run_available: bool = True)
             handles.append(f'{key} "{value}"')
     call = "continue_run with " + ", ".join(handles)
     if _only_tool_confirmations(requirements):
-        notice = f"Nothing has been done yet. This run is paused and waits for a yes or a no to: {waiting}."
+        # Scoped to the waiting calls: tools the run called before it paused may already have run.
+        notice = (
+            f"This run is paused and waits for a yes or a no to: {waiting}. "
+            f"{'That call has' if len(requirements) == 1 else 'Those calls have'} not been made yet."
+        )
         answer = (
             f"Ask the person. If they say yes, call {call} and this result's requirements with "
             '"confirmation": true on each. If they say no, send "confirmation": false.'
@@ -318,6 +322,10 @@ def build_run_tool_result(
 
     if result_mode == "full":
         structured = to_json_types(run_output.to_dict())
+        if getattr(run_output, "is_paused", False):
+            # The run's own payload stays as it is; the notice sits beside it for clients
+            # that show only the structured part.
+            structured = {"paused_notice": paused_notice(run_output, continue_run_available), **structured}
     else:
         content.extend(_media_blocks(run_output))
         # Pass the final text so structuredContent["content"] carries the same message

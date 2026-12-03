@@ -247,8 +247,8 @@ async def test_exposed_tool_description_says_a_paused_result_is_not_done():
     tool = await _tool_by_name(os, "chief")
     assert tool.description is not None
     assert tool.description.endswith(
-        "A result that says the run is paused means nothing has been done yet: ask the person, then call "
-        "continue_run as the result describes."
+        "A result that says the run is paused means the action it waits for has not been done yet: ask the "
+        "person, then call continue_run as the result describes."
     )
 
     without = AgentOS(agents=[_agent()], mcp=MCPConfig(default_tools=False, tools=[_agent()]))

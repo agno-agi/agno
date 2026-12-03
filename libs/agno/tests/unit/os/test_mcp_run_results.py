@@ -170,7 +170,7 @@ def _paused_for_a_yes(content="I'll create `wiki/plan.md` with: the plan.", **to
     )
 
 
-async def test_paused_result_opens_by_saying_nothing_is_done():
+async def test_paused_result_opens_with_the_notice():
     """A paused run's own words read as finished work, so the notice comes before them."""
     agent = _agent()
     _stub_arun_stream(agent, _paused_for_a_yes())
@@ -179,7 +179,7 @@ async def test_paused_result_opens_by_saying_nothing_is_done():
     result = await _call_run_agent(os)
 
     text = result.content[0].text
-    assert text.startswith("Nothing has been done yet.")
+    assert text.startswith("This run is paused and waits for a yes or a no to:")
     notice, own_words = text.split("\n\n", 1)
     assert own_words == "I'll create `wiki/plan.md` with: the plan."
     # What waits for the yes, and the call that gives it.
@@ -198,7 +198,7 @@ async def test_paused_result_without_the_runs_own_words_is_the_notice():
     result = await _call_run_agent(os)
 
     text = result.content[0].text
-    assert text.startswith("Nothing has been done yet.")
+    assert text.startswith("This run is paused and waits for a yes or a no to:")
     assert text.endswith('If they say no, send "confirmation": false.')
 
 
@@ -209,8 +209,50 @@ async def test_paused_result_in_full_mode_opens_with_the_notice():
 
     result = await _call_run_agent(os)
 
-    assert result.content[0].text.startswith("Nothing has been done yet.")
-    assert (result.structured_content or {})["status"] == "PAUSED"
+    text = result.content[0].text
+    assert text.startswith("This run is paused and waits for a yes or a no to:")
+    structured = result.structured_content or {}
+    assert structured["status"] == "PAUSED"
+    # The run's own payload is kept; the notice sits beside it for structured-only clients.
+    assert structured["content"] == "I'll create `wiki/plan.md` with: the plan."
+    assert text.startswith(structured["paused_notice"])
+
+
+def test_paused_notice_does_not_deny_work_done_before_the_pause():
+    """A run can call tools before it pauses, so the notice speaks only of the waiting call."""
+    from agno.os.mcp_results import paused_notice
+
+    notice = paused_notice(_paused_for_a_yes(content="I created the draft. Publish it?"))
+
+    assert "That call has not been made yet." in notice
+    assert "Nothing has been done" not in notice
+
+
+def test_paused_notice_for_several_confirmations_speaks_of_those_calls():
+    from agno.os.mcp_results import paused_notice
+
+    paused = _paused_for_a_yes()
+    paused.requirements = paused.requirements + [  # type: ignore[operator]
+        RunRequirement(
+            tool_execution=ToolExecution(tool_name="publish", tool_args={"id": 1}, requires_confirmation=True)
+        )
+    ]
+
+    notice = paused_notice(paused)
+
+    assert 'save_company_page {"path": "wiki/plan.md"}; publish {"id": 1}' in notice
+    assert "Those calls have not been made yet." in notice
+
+
+def test_completed_run_in_full_mode_has_no_paused_notice():
+    from agno.os.mcp_results import build_run_tool_result
+
+    done = RunOutput(run_id="r", session_id="s", agent_id="a", content="done", status=RunStatus.completed)
+
+    result = build_run_tool_result(done, "full")
+
+    assert result.content[0].text == "done"
+    assert "paused_notice" not in (result.structured_content or {})
 
 
 def test_paused_notice_for_an_answer_does_not_ask_for_a_yes():
@@ -246,7 +288,7 @@ async def test_run_tool_descriptions_say_a_paused_result_is_not_done():
         tools = {tool.name: tool for tool in await client.list_tools()}
 
     for name in ("run_agent", "run_team", "run_workflow"):
-        assert "nothing has been done yet" in tools[name].description
+        assert "the action it waits for has not been done yet" in tools[name].description
         assert "continue_run" in tools[name].description
 
 
