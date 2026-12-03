@@ -1,0 +1,485 @@
+"""A steer sent with interrupt=True stops the model call or the tool batch a run is in.
+
+Each test runs a real Agent or Team on a scripted model. Nothing sleeps: a tool or a model
+call signals that it is waiting, the test steers, and the wait is what the steer has to stop.
+"""
+
+import asyncio
+import json
+import threading
+import uuid
+from typing import Any, AsyncIterator, Dict, List, Optional
+
+import pytest
+
+from agno.agent.agent import Agent
+from agno.db.in_memory import InMemoryDb
+from agno.models.base import Model
+from agno.models.response import ModelResponse, ModelResponseEvent
+from agno.run import RunStatus
+from agno.run import steer as steer_module
+from agno.run.steering_management import InMemoryRunSteeringManager, RunSteer
+from agno.team.team import Team
+from agno.tools import tool
+
+RUN_ID = "r1"
+SESSION_ID = "s1"
+STEER = "stop, just send the summary"
+INTERRUPTED = "was interrupted by a new message from the user"
+
+
+@pytest.fixture(autouse=True)
+def manager(monkeypatch) -> InMemoryRunSteeringManager:
+    fresh = InMemoryRunSteeringManager()
+    monkeypatch.setattr(steer_module, "_steering_manager", fresh)
+    return fresh
+
+
+class _Signals:
+    """What the tools and the model tell the test, and what the test tells them."""
+
+    def __init__(self) -> None:
+        self.waiting = asyncio.Event()  # a tool or a model call started to wait
+        self.release = asyncio.Event()  # lets a waiting tool return
+        self.cancelled: List[str] = []  # what received a cancellation
+
+
+class _Model(Model):
+    """Calls ``tools`` once, then answers. Answers the steer as soon as it reads it.
+
+    With ``hang`` the first call waits until it is cancelled, after streaming ``partial``.
+    Records the messages each call was given.
+    """
+
+    def __init__(
+        self,
+        signals: _Signals,
+        tools: Optional[List[tuple]] = None,
+        hang: bool = False,
+        partial: Optional[List[str]] = None,
+    ):
+        super().__init__(id="scripted", name="scripted", provider="test")
+        self.signals = signals
+        self.tools = tools or []
+        self.hang = hang
+        self.partial = partial or []
+        self.calls: List[List[tuple]] = []
+
+    def _answer(self, messages: List[Any]) -> ModelResponse:
+        from agno.metrics import MessageMetrics
+
+        response = ModelResponse(role="assistant")
+        steered = any(m.role == "user" and m.content == STEER for m in messages)
+        ran = any(m.role == "tool" for m in messages)
+        if self.tools and not ran and not steered:
+            response.tool_calls = [
+                {
+                    "id": f"call_{uuid.uuid4().hex[:8]}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)},
+                }
+                for name, args in self.tools
+            ]
+        else:
+            response.content = "answer to the steer" if steered else "answer"
+            response.event = ModelResponseEvent.assistant_response.value
+        response.response_usage = MessageMetrics(input_tokens=1, output_tokens=1, total_tokens=2)
+        return response
+
+    async def _wait_until_cancelled(self) -> None:
+        self.signals.waiting.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.signals.cancelled.append("model")
+            raise
+
+    def _record(self, args: tuple, kwargs: Dict[str, Any]) -> List[Any]:
+        messages = kwargs.get("messages") or (args[0] if args else [])
+        self.calls.append([(m.role, m.content) for m in messages if m.role != "system"])
+        return messages
+
+    async def ainvoke(self, *args, **kwargs) -> ModelResponse:
+        messages = self._record(args, kwargs)
+        if self.hang and len(self.calls) == 1:
+            await self._wait_until_cancelled()
+        return self._answer(messages)
+
+    async def ainvoke_stream(self, *args, **kwargs) -> AsyncIterator[ModelResponse]:
+        messages = self._record(args, kwargs)
+        if self.hang and len(self.calls) == 1:
+            for text in self.partial:
+                yield ModelResponse(role="assistant", content=text, event=ModelResponseEvent.assistant_response.value)
+            await self._wait_until_cancelled()
+        yield self._answer(messages)
+
+    def invoke(self, *args, **kwargs) -> ModelResponse:
+        return self._answer(self._record(args, kwargs))
+
+    def invoke_stream(self, *args, **kwargs):
+        yield self._answer(self._record(args, kwargs))
+
+    def _parse_provider_response(self, response: Any, **kwargs) -> ModelResponse:
+        return response if isinstance(response, ModelResponse) else ModelResponse()
+
+    def _parse_provider_response_delta(self, response: Any) -> ModelResponse:
+        return response if isinstance(response, ModelResponse) else ModelResponse()
+
+
+def _tools(signals: _Signals) -> List[Any]:
+    @tool
+    async def fast() -> str:
+        """Returns at once."""
+        return "fast done"
+
+    @tool
+    async def slow() -> str:
+        """Waits until the test lets it return."""
+        signals.waiting.set()
+        try:
+            await signals.release.wait()
+        except asyncio.CancelledError:
+            signals.cancelled.append("slow")
+            raise
+        return "slow done"
+
+    @tool(interruptible=False)
+    async def payment() -> str:
+        """Must not be stopped halfway."""
+        signals.waiting.set()
+        await signals.release.wait()
+        return "payment done"
+
+    return [fast, slow, payment]
+
+
+def _component(
+    signals: _Signals, model: _Model, component_type: str = "agent", checkpoint: Optional[str] = None, **kwargs: Any
+) -> Any:
+    common: Dict[str, Any] = dict(
+        id="component-1", model=model, tools=_tools(signals), db=InMemoryDb(), checkpoint=checkpoint, telemetry=False
+    )
+    common.update(kwargs)
+    if component_type == "team":
+        member = Agent(id="member", name="Member", model=_Model(signals), telemetry=False)
+        return Team(members=[member], **common)
+    return Agent(**common)
+
+
+async def _steer_while_waiting(
+    component: Any, signals: _Signals, stream: bool = False, interrupt: bool = True
+) -> tuple:
+    """Start the run, steer it once something in it waits, and return (run, steer, events)."""
+    events: List[Any] = []
+
+    async def _go() -> Any:
+        if not stream:
+            return await component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+        async for event in component.arun("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True, stream_events=True):
+            events.append(event)
+        return component.get_run_output(RUN_ID, SESSION_ID)
+
+    task = asyncio.create_task(_go())
+    await asyncio.wait_for(signals.waiting.wait(), 5)
+    steer = await Agent.asteer_run(RUN_ID, STEER, interrupt=interrupt)
+    if not interrupt:
+        # Nothing stops the run: it is still waiting until the test lets the tool return.
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        signals.release.set()
+    run = await asyncio.wait_for(task, 5)
+    return run, steer, events
+
+
+def _roles(run: Any) -> List[str]:
+    return [m.role for m in run.messages if m.role != "system"]
+
+
+def _tool_results(run: Any) -> Dict[str, Any]:
+    return {m.tool_name: m for m in run.messages if m.role == "tool"}
+
+
+# -- A tool batch -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("checkpoint", [None, "tool-batch"])
+@pytest.mark.asyncio
+async def test_interrupt_stops_the_running_tool_and_keeps_the_finished_one(
+    component_type: str, stream: bool, checkpoint: Optional[str], manager: InMemoryRunSteeringManager
+):
+    signals = _Signals()
+    model = _Model(signals, tools=[("fast", {}), ("slow", {})])
+    component = _component(signals, model, component_type, checkpoint)
+
+    run, steer, _ = await _steer_while_waiting(component, signals, stream=stream)
+
+    assert signals.cancelled == ["slow"]
+    assert run.status == RunStatus.completed
+    assert run.content == "answer to the steer"
+    results = _tool_results(run)
+    assert results["fast"].content == "fast done"
+    assert INTERRUPTED in results["slow"].content and results["slow"].tool_call_error is True
+    # Every call has its result, and the steer follows them: the model read both.
+    assert _roles(run) == ["user", "assistant", "tool", "tool", "user", "assistant"]
+    assert [m.id for m in run.messages].count(steer.id) == 1
+    assert model.calls[1][-1] == ("user", STEER)
+    assert len(model.calls) == 2
+    assert manager.get_pending_steers(RUN_ID) == []
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_stream_reports_the_interrupted_call_and_the_steer(component_type: str):
+    signals = _Signals()
+    component = _component(signals, _Model(signals, tools=[("fast", {}), ("slow", {})]), component_type)
+
+    _, steer, events = await _steer_while_waiting(component, signals, stream=True)
+
+    prefix = "Team" if component_type == "team" else ""
+    names = [e.event for e in events]
+    steered = names.index(f"{prefix}RunSteered")
+    event = events[steered]
+    assert (event.steer_id, event.content, event.interrupt) == (steer.id, STEER, True)
+    # Both calls are reported as ended before the steer, and the model is asked again after it.
+    completed = [e for e in events[:steered] if e.event == f"{prefix}ToolCallCompleted"]
+    assert sorted(e.tool.tool_name for e in completed) == ["fast", "slow"]
+    assert next(e for e in completed if e.tool.tool_name == "slow").tool.tool_call_error is True
+    assert names[steered + 1] == f"{prefix}ModelRequestStarted"
+
+
+@pytest.mark.asyncio
+async def test_a_steer_without_interrupt_waits_for_the_batch(manager: InMemoryRunSteeringManager):
+    signals = _Signals()
+    model = _Model(signals, tools=[("slow", {})])
+    component = _component(signals, model)
+
+    run, steer, _ = await _steer_while_waiting(component, signals, interrupt=False)
+
+    assert signals.cancelled == []
+    assert _tool_results(run)["slow"].content == "slow done"
+    assert model.calls[1][-2:] == [("tool", "slow done"), ("user", STEER)]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_tool_that_is_not_interruptible_runs_to_its_end(stream: bool):
+    signals = _Signals()
+    model = _Model(signals, tools=[("fast", {}), ("payment", {})])
+    component = _component(signals, model)
+
+    async def _release_later() -> None:
+        await signals.waiting.wait()
+        await asyncio.sleep(0.1)
+        signals.release.set()
+
+    releaser = asyncio.create_task(_release_later())
+    run, steer, events = await _steer_while_waiting(component, signals, stream=stream)
+    await releaser
+
+    # The steer did not stop the batch. It is taken in after it, as any steer is.
+    assert _tool_results(run)["payment"].content == "payment done"
+    assert model.calls[1][-1] == ("user", STEER)
+    assert run.content == "answer to the steer"
+
+
+@pytest.mark.asyncio
+async def test_a_sync_tool_is_given_up_on_and_reported_as_interrupted():
+    signals = _Signals()
+    release, finished = threading.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    @tool
+    def blocking() -> str:
+        """Runs in a thread, which cannot be stopped."""
+        loop.call_soon_threadsafe(signals.waiting.set)
+        release.wait(5)
+        finished.set()
+        return "blocking done"
+
+    component = Agent(model=_Model(signals, tools=[("blocking", {})]), tools=[blocking], telemetry=False)
+    try:
+        run, _, _ = await _steer_while_waiting(component, signals)
+
+        assert INTERRUPTED in _tool_results(run)["blocking"].content
+        assert run.content == "answer to the steer"
+        assert not finished.is_set()
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_interrupt_stops_a_member_the_leader_delegated_to():
+    signals = _Signals()
+    member = Agent(id="member", name="Member", model=_Model(signals, hang=True), telemetry=False)
+    leader = _Model(signals, tools=[("delegate_task_to_member", {"member_id": "member", "task": "research"})])
+    team = Team(id="team-1", members=[member], model=leader, db=InMemoryDb(), telemetry=False)
+
+    run, steer, _ = await _steer_while_waiting(team, signals, stream=True)
+
+    assert signals.cancelled == ["model"]
+    assert INTERRUPTED in _tool_results(run)["delegate_task_to_member"].content
+    assert leader.calls[1][-1] == ("user", STEER)
+    assert run.content == "answer to the steer"
+
+
+# -- A model call -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_interrupt_stops_the_model_call_and_asks_again(component_type: str):
+    signals = _Signals()
+    model = _Model(signals, hang=True)
+    component = _component(signals, model, component_type)
+
+    run, steer, _ = await _steer_while_waiting(component, signals)
+
+    assert signals.cancelled == ["model"]
+    assert len(model.calls) == 2
+    assert model.calls[1] == [("user", "go"), ("user", STEER)]
+    assert _roles(run) == ["user", "user", "assistant"]
+    assert run.status == RunStatus.completed and run.content == "answer to the steer"
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_interrupted_stream_keeps_the_text_it_already_sent(component_type: str):
+    signals = _Signals()
+    model = _Model(signals, hang=True, partial=["Here is ", "the long report "])
+    component = _component(signals, model, component_type)
+
+    run, steer, events = await _steer_while_waiting(component, signals, stream=True)
+
+    # The model reads what the person read, then the steer.
+    assert model.calls[1][-1] == ("user", STEER)
+    kept = [(m.role, m.content) for m in run.messages if m.role != "system"]
+    assert kept[:3] == [("user", "go"), ("assistant", "Here is the long report"), ("user", STEER)]
+    prefix = "Team" if component_type == "team" else ""
+    names = [e.event for e in events]
+    # The stopped request is reported as ended before the steer and the request that answers it.
+    steered = names.index(f"{prefix}RunSteered")
+    assert names[steered - 1] == f"{prefix}ModelRequestCompleted"
+    assert names[steered + 1] == f"{prefix}ModelRequestStarted"
+
+
+@pytest.mark.asyncio
+async def test_an_interrupt_that_arrives_as_the_model_finishes_is_still_answered():
+    signals = _Signals()
+
+    class _SteersAsItAnswers(_Model):
+        async def ainvoke(self, *args, **kwargs) -> ModelResponse:
+            response = await super().ainvoke(*args, **kwargs)
+            if len(self.calls) == 1:
+                Agent.steer_run(RUN_ID, STEER, interrupt=True)
+            return response
+
+    model = _SteersAsItAnswers(signals)
+    component = _component(signals, model)
+
+    run = await asyncio.wait_for(component.arun("go", run_id=RUN_ID, session_id=SESSION_ID), 5)
+
+    # The first answer stands, and the steer is answered after it instead of being left behind.
+    assert [(m.role, m.content) for m in run.messages if m.role != "system"] == [
+        ("user", "go"),
+        ("assistant", "answer"),
+        ("user", STEER),
+        ("assistant", "answer to the steer"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_steer_already_in_the_messages_does_not_stop_the_run_again(manager: InMemoryRunSteeringManager):
+    # A resumed run, or one whose acknowledgement was lost: the steer is pending and already taken in.
+    from agno.models.message import Message
+
+    signals = _Signals()
+
+    class _RunsTheToolFirst(_Model):
+        def _answer(self, messages: List[Any]) -> ModelResponse:
+            if not any(m.role == "tool" for m in messages):
+                messages = [m for m in messages if m.content != STEER]
+            return super()._answer(messages)
+
+    component = _component(signals, _RunsTheToolFirst(signals, tools=[("slow", {})]))
+    manager.add_steer(RUN_ID, RunSteer(content=STEER, id="taken", interrupt=True))
+
+    task = asyncio.create_task(
+        component.arun(
+            [Message(role="user", content="go"), Message(role="user", content=STEER, id="taken")],
+            run_id=RUN_ID,
+            session_id=SESSION_ID,
+        )
+    )
+    await asyncio.wait_for(signals.waiting.wait(), 5)
+    await asyncio.sleep(0.05)
+    assert not task.done() and signals.cancelled == []
+    signals.release.set()
+    run = await asyncio.wait_for(task, 5)
+
+    assert _tool_results(run)["slow"].content == "slow done"
+    assert [m.id for m in run.messages].count("taken") == 1
+
+
+# -- With a checkpoint --------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_checkpoint_of_an_interrupted_batch_holds_the_results_and_the_steer(
+    manager: InMemoryRunSteeringManager,
+):
+    signals = _Signals()
+    model = _Model(signals, tools=[("fast", {}), ("slow", {})])
+    component = _component(signals, model, checkpoint="tool-batch")
+    stored_at_second_call: List[Any] = []
+    answer = model._answer
+
+    def _look(messages: List[Any]) -> ModelResponse:
+        if len(model.calls) == 2:
+            stored_at_second_call.append(component.get_run_output(RUN_ID, SESSION_ID))
+        return answer(messages)
+
+    model._answer = _look  # type: ignore[method-assign]
+
+    _, steer, _ = await _steer_while_waiting(component, signals)
+
+    stored = stored_at_second_call[0]
+    assert stored.status == RunStatus.running
+    assert [m.role for m in stored.messages if m.role != "system"] == ["user", "assistant", "tool", "tool", "user"]
+    assert stored.messages[-1].id == steer.id
+    assert manager.get_pending_steers(RUN_ID) == []
+
+
+@pytest.mark.asyncio
+async def test_a_steer_taken_in_before_any_tool_result_stays_pending(manager: InMemoryRunSteeringManager):
+    # A retry of such a run starts over from its input, so the stored run does not hold the steer yet.
+    signals = _Signals()
+    model = _Model(signals, hang=True)
+    component = _component(signals, model, checkpoint="tool-batch")
+
+    run, steer, _ = await _steer_while_waiting(component, signals)
+
+    assert run.content == "answer to the steer"
+    assert [s.id for s in manager.get_pending_steers(RUN_ID)] == [steer.id]
+
+
+# -- The sync paths -----------------------------------------------------------
+
+
+def test_a_sync_run_takes_an_interrupting_steer_in_after_the_batch():
+    signals = _Signals()
+
+    @tool
+    def first() -> str:
+        """Steers its own run."""
+        Agent.steer_run(RUN_ID, STEER, interrupt=True)
+        return "first done"
+
+    model = _Model(signals, tools=[("first", {})])
+    component = Agent(model=model, tools=[first], telemetry=False)
+
+    run = component.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert model.calls[1][-2:] == [("tool", "first done"), ("user", STEER)]
+    assert run.content == "answer to the steer"

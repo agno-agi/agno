@@ -922,18 +922,22 @@ class Agent:
         return await _run.acancel_run(run_id)
 
     @staticmethod
-    def steer_run(run_id: str, input: str) -> RunSteer:
+    def steer_run(run_id: str, input: str, interrupt: bool = False) -> RunSteer:
         """Send a message to a run while it executes.
 
         The run takes it in after its current tool batch, as a user message the next
         model call sees. A run that makes no further tool call never takes it in.
+
+        With ``interrupt=True`` an async run does not wait for the batch: it stops the
+        model call or the tool calls it is in, tells the model which calls were
+        interrupted, and takes the message in at once.
         """
-        return _run.steer_run(run_id, input)
+        return _run.steer_run(run_id, input, interrupt=interrupt)
 
     @staticmethod
-    async def asteer_run(run_id: str, input: str) -> RunSteer:
+    async def asteer_run(run_id: str, input: str, interrupt: bool = False) -> RunSteer:
         """Send a message to a run while it executes (async version)."""
-        return await _run.asteer_run(run_id, input)
+        return await _run.asteer_run(run_id, input, interrupt=interrupt)
 
     # ---------------------------------------------------------------
     # Session forking — copy a session into a new independent session

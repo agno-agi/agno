@@ -81,7 +81,15 @@ from agno.run.concurrency import SSE_KEEPALIVE_INTERVAL_SECONDS, background_run_
 from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
 from agno.run.status_persist import apersist_run_transition
-from agno.run.steer import aack_steers, ack_steers, astored_steers, atake_steers, stored_steers, take_steers
+from agno.run.steer import (
+    RunInterrupt,
+    aack_steers,
+    ack_steers,
+    astored_steers,
+    atake_steers,
+    stored_steers,
+    take_steers,
+)
 from agno.run.steer import asteer_run as asteer_run_global
 from agno.run.steer import steer_run as steer_run_global
 from agno.run.steering_management.base import RunSteer
@@ -1729,6 +1737,7 @@ async def _arun(
                         run_messages=run_messages,
                         run_context=run_context,
                     ),
+                    interrupt=RunInterrupt(run_response.run_id, run_messages.messages),
                 )
 
                 # Check for cancellation after model call
@@ -5019,6 +5028,7 @@ async def _acontinue_run(
                         run_messages=run_messages,
                         run_context=run_context,
                     ),
+                    interrupt=RunInterrupt(run_response.run_id, run_messages.messages),
                 )
                 # Check for cancellation after model call
                 await araise_if_cancelled(run_response.run_id)  # type: ignore

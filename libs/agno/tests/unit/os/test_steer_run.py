@@ -91,6 +91,17 @@ def test_steer_is_accepted_and_held_for_the_run(app: _App, manager, component: s
     assert [(s.id, s.content) for s in _pending(manager)] == [(body["steer_id"], STEER)]
 
 
+@pytest.mark.parametrize("component", ["agents/agent-1", "teams/team-1"])
+@pytest.mark.parametrize("sent, held", [(None, False), ("false", False), ("true", True)])
+def test_steer_carries_whether_it_interrupts(app: _App, manager, component: str, sent: Optional[str], held: bool):
+    data = {"input": STEER} if sent is None else {"input": STEER, "interrupt": sent}
+
+    response = app.client.post(f"/{component}/runs/any-run/steer", data=data)
+
+    assert response.status_code == 202
+    assert [steer.interrupt for steer in manager.get_pending_steers("any-run")] == [held]
+
+
 def test_a_run_steered_over_http_takes_the_message_in(app: _App, manager):
     done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
 

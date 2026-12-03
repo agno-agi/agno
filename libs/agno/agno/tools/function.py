@@ -1340,6 +1340,9 @@ class Function(BaseModel):
     show_result: bool = False
     # If True, the agent will stop after the function call.
     stop_after_tool_call: bool = False
+    # If False, a steer sent with interrupt=True does not stop this function: a tool batch
+    # that holds it runs to its end, and the steer is taken in after it.
+    interruptible: bool = True
     # Hook that runs before the function is executed.
     # If defined, can accept the FunctionCall instance as a parameter.
     pre_hook: Optional[Callable] = None
