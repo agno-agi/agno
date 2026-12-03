@@ -15,6 +15,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -341,10 +342,48 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
     config = dict(request.get("config", {}))
     config.pop("_native_hitl", None)
     nested_hitl = config.pop("_nested_native_hitl", False)
-    repository = config.pop("repository", None)
+    config.pop("repository", None)
+    config.pop("repositories", None)
+    note = request.get("_sandbox_note")
+    prompt_copy: Optional[str] = None
+    if note and request["sdk"] == "claude":
+        prompt = config.get("system_prompt")
+        if prompt is None or isinstance(prompt, str):
+            config["system_prompt"] = (prompt + "\n\n" if prompt else "") + note
+        elif isinstance(prompt, dict) and prompt.get("type") == "preset":
+            config["system_prompt"] = {
+                **prompt,
+                "append": (prompt["append"] + "\n\n" if prompt.get("append") else "") + note,
+            }
+        elif isinstance(prompt, dict) and prompt.get("type") == "custom" and isinstance(prompt.get("prompt"), str):
+            config["system_prompt"] = {**prompt, "prompt": prompt["prompt"] + "\n\n" + note}
+        elif isinstance(prompt, dict) and prompt.get("type") == "file" and isinstance(prompt.get("path"), str):
+            # The note is added to a copy of the file, removed when the turn ends. It stays a file: the SDK
+            # passes inline text as one command-line argument, which a long prompt overflows. A relative path
+            # is read from the directory Claude is started in, as Claude reads it.
+            location = Path(prompt["path"])
+            if not location.is_absolute():
+                location = Path(request.get("_sandbox_cwd") or "/workspace") / location
+            try:
+                text = location.read_text()
+            except (OSError, UnicodeDecodeError):
+                print(
+                    f"sandbox note left out: system prompt file {prompt['path']} cannot be read here",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            else:
+                # A file of this turn's own, never the configured one, and not saved with the session.
+                handle, combined = tempfile.mkstemp(prefix="agno-system-prompt-", suffix=".md")
+                with os.fdopen(handle, "w") as stream:
+                    stream.write((text + "\n\n" if text else "") + note)
+                config["system_prompt"] = {"type": "file", "path": combined}
+                prompt_copy = combined
+    elif note:
+        config["instructions"] = (config["instructions"] + "\n\n" if config.get("instructions") else "") + note
     config.update(
         id=request["agent_id"],
-        cwd="/workspace/repository" if repository else "/workspace",
+        cwd=request.get("_sandbox_cwd") or "/workspace",
         db=db,
         retries=0,
         keep_uploads=True,
@@ -352,16 +391,32 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
         strict_persistence=True,
         store_events=True,
     )
-    if request["sdk"] == "claude":
-        from agno.agents.claude import ClaudeAgent
+    try:
+        if request["sdk"] == "claude":
+            from agno.agents.claude import ClaudeAgent
 
-        agent: Any = ClaudeAgent(**config)
-    else:
-        from agno.agents.codex import CodexAgent
+            agent: Any = ClaudeAgent(**config)
+        else:
+            from agno.agents.codex import CodexAgent
 
-        agent = CodexAgent(**config)
+            agent = CodexAgent(**config)
+    except BaseException:
+        if prompt_copy is not None:
+            Path(prompt_copy).unlink(missing_ok=True)
+        raise
     agent._nested_native_hitl = nested_hitl
+    agent._sandbox_prompt_copy = prompt_copy
     return agent
+
+
+def _release(agent: Any) -> None:
+    """Close the agent's local database and remove the prompt copy made for this turn."""
+    try:
+        agent.db.db_engine.dispose()
+    finally:
+        copy = getattr(agent, "_sandbox_prompt_copy", None)
+        if copy:
+            Path(copy).unlink(missing_ok=True)
 
 
 async def _prepare_codex(native: Path) -> None:
@@ -401,35 +456,72 @@ async def _login_codex(agent: Any, api_key: str) -> None:
         raise SandboxError("Codex login failed: " + message[:500]) from None
 
 
+def _listed_repositories(request: Dict[str, Any]) -> list:
+    """The repositories the agent has ready: one travels as ``repository``, several as ``repositories``."""
+    config = request.get("config", {})
+    if config.get("repository") is not None:
+        return [config["repository"]]
+    return list(config.get("repositories") or [])
+
+
 async def _execute(directory: Path, request: Dict[str, Any], waits: Optional[set] = None) -> Dict[str, Any]:
-    from agno.sandbox.repository import RepositoryPreparationError, _aprepare, _read_pin, validate_repository_override
+    from agno.sandbox.repository import (
+        RepositoryPreparationError,
+        _aprepare,
+        agent_note,
+        git_sign_in,
+        validate_repository_override,
+    )
 
     native = directory.parent.parent / "native"
-    repository = request.get("config", {}).get("repository")
-    override = validate_repository_override(request.get("metadata"), repository)
-    if (native / "repository.json").exists() and repository is None:
-        raise ValueError("Continue this session with its pinned repository; set agent.repository")
-    if repository is not None:
-        try:
-            await _aprepare(
-                repository,
-                Path(os.environ.get("AGNO_SANDBOX_WORKSPACE", "/workspace")),
-                native,
-                resume=request.get("native_session_id") is not None,
-                override=override,
-            )
-        except asyncio.CancelledError:
-            # Preparation drains its filesystem work before cancellation propagates. No
-            # harness has started, so the worker's execution deadline is safe to retry.
-            raise RepositoryPreparationError("Repository preparation interrupted before model execution") from None
+    workspace = Path(os.environ.get("AGNO_SANDBOX_WORKSPACE", "/workspace"))
+    repositories = _listed_repositories(request)
+    override = validate_repository_override(request.get("metadata"), repositories[0] if repositories else None)
+    try:
+        state = await _aprepare(
+            repositories, workspace, native, resume=request.get("native_session_id") is not None, override=override
+        )
+    except asyncio.CancelledError:
+        # Preparation drains its filesystem work before cancellation propagates. No
+        # harness has started, so the worker's execution deadline is safe to retry.
+        raise RepositoryPreparationError("Repository preparation interrupted before model execution") from None
+    request = {**request, "_sandbox_cwd": state["cwd"], "_sandbox_note": agent_note(state, str(workspace))}
+    await asyncio.to_thread(git_sign_in, native)
     result = (
         await _execute_harness(directory, request, waits)
         if waits is not None
         else await _execute_harness(directory, request)
     )
-    if repository is not None:
-        result["repository"] = _read_pin(native, repository)
+    prepared = [entry for entry in state["repositories"] if entry.get("commit") and entry.get("url")]
+    if prepared:
+        # The commit the first ready repository was cloned at.
+        result["repository"] = {key: prepared[0][key] for key in ("url", "branch", "commit") if key in prepared[0]}
+    failed = [
+        {"url": entry["url"], "error": entry["error"]}
+        for entry in state["repositories"]
+        if entry.get("error") and entry.get("url")
+    ]
+    if failed:
+        result["repositories_not_cloned"] = failed
     return result
+
+
+def _report_workspace(result: Dict[str, Any]) -> None:
+    """Add every repository in the workspace as the turn left it, cloned for the agent or by it.
+
+    It runs after the turn and outside the turn's time limit, with a few seconds of its own. The answer
+    is in hand by then: whatever this meets, the result is returned as it is.
+    """
+    from agno.sandbox.repository import _workspace_repositories
+
+    if result.get("type") != "execution_finished":
+        return
+    try:
+        found = _workspace_repositories(Path(os.environ.get("AGNO_SANDBOX_WORKSPACE", "/workspace")))
+    except Exception:
+        return
+    if found:
+        result["repositories"] = found
 
 
 async def _execute_harness(directory: Path, request: Dict[str, Any], waits: Optional[set] = None) -> Dict[str, Any]:
@@ -486,7 +578,7 @@ async def _execute_harness(directory: Path, request: Dict[str, Any], waits: Opti
             raise SandboxError("SDK runtime did not durably retain its exact execution result")
         return {"type": "execution_finished", "run": run.to_dict(), "session": session.to_dict(include_runs=False)}
     finally:
-        agent.db.db_engine.dispose()
+        _release(agent)
 
 
 def _worker(directory: Path) -> None:
@@ -532,6 +624,7 @@ def _worker(directory: Path) -> None:
                         await task
 
             result = asyncio.run(bounded_execute())
+            _report_workspace(result)
             if (result.get("run") or {}).get("status") == "ERROR":
                 # A harness whose command was killed ends its own run with that error. The run is
                 # already stored as it is, so the reason travels beside it for the host to add.
@@ -616,7 +709,7 @@ def _resolve(root: Path, request: Dict[str, Any]) -> Dict[str, Any]:
         except ValueError as error:
             raise SandboxError(str(error)) from error
         finally:
-            agent.db.db_engine.dispose()
+            _release(agent)
         if not accepted:
             raise SandboxError("Native request was already decided differently")
         return {"version": _VERSION, "execution_id": request["execution_id"], "accepted": True}

@@ -8299,7 +8299,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         from agno.db.schemas.tasks import MOVABLE_TASK_STATUSES, validate_task_fields
         from agno.db.sql.company import lock_child, require_move
 
-        validate_task_fields(fields)
+        validate_task_fields(fields, goal_id=goal_id)
         table = await self._get_table(table_type="tasks")
         if table is None:
             return None
@@ -8456,7 +8456,6 @@ class AsyncPostgresDb(AsyncBaseDb):
         job_id: str,
         result: Dict[str, Any],
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
-        checkout: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         from sqlalchemy import JSON, or_
 
@@ -8483,8 +8482,6 @@ class AsyncPostgresDb(AsyncBaseDb):
             if expected_transitions is not None and existing["transitions"] != expected_transitions:
                 return None
             fields: Dict[str, Any] = task_run_end_fields(existing, result)
-            if checkout is not None:
-                fields["metadata"] = {**(existing.get("metadata") or {}), "checkout": checkout}
             stmt = (
                 table.update()
                 .where(
@@ -8536,6 +8533,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
@@ -8598,7 +8596,9 @@ class AsyncPostgresDb(AsyncBaseDb):
                 return None
             if expected_job_id is not None and existing["job_id"] != expected_job_id:
                 return None
-            fields = task_transition_fields(existing, target, reason, accepted_by, executor_type, executor_id)
+            fields = task_transition_fields(
+                existing, target, reason, accepted_by, executor_type, executor_id, start_on_request=start_on_request
+            )
             if auto_accept is not None:
                 fields["transitions"][-1]["auto_accept"] = auto_accept
             await sess.run_sync(

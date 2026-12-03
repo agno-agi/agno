@@ -11,6 +11,7 @@ from agno.agent import Agent
 from agno.agents.base import BaseExternalAgent
 from agno.os.manager.config import OSManager
 from agno.os.manager.prompts import (
+    ATTENTION_INSTRUCTIONS,
     BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,
     BACKGROUND_RUNS_SHOWN_INSTRUCTIONS,
     BUILDER_INSTRUCTIONS,
@@ -18,6 +19,8 @@ from agno.os.manager.prompts import (
     COMPANY_INSTRUCTIONS,
     DOCS_INSTRUCTIONS,
     EARLIER_TURNS_INSTRUCTIONS,
+    FINISHED_WORK_ON_ASKING_INSTRUCTIONS,
+    FINISHED_WORK_REPORTS_INSTRUCTIONS,
     FOCUSED_EXECUTION_INSTRUCTIONS,
     GITHUB_INSTRUCTIONS,
     LINKED_WORK_INSTRUCTIONS,
@@ -80,6 +83,7 @@ _SAID_WITH_THE_BLOCK = (
     BACKGROUND_RUNS_SHOWN_INSTRUCTIONS,
     PERSON_INSTRUCTIONS,
     RULES_PAGES_INSTRUCTIONS,
+    ATTENTION_INSTRUCTIONS,
 )
 _SAID_WITHOUT_THE_BLOCK = (BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,)
 
@@ -89,6 +93,29 @@ def _remembers_people(learning: Any) -> bool:
     if learning is True:
         return True
     return bool(getattr(learning, "user_profile", False) or getattr(learning, "user_memory", False))
+
+
+def _coding_agent_label(coding: Dict[str, Any], access: Optional[str]) -> str:
+    """What the list of components says of a coding agent: where it works, which repositories it has
+    ready, and whether it can change files."""
+    if not coding.get("sandbox"):
+        label = "coding agent on the API host"
+    else:
+        ready = coding.get("repositories") or []
+        if not ready:
+            label = "coding agent in a sandbox, clones any repository"
+        else:
+            listed = ", ".join(
+                "/".join(item["url"].split("/")[-2:]) + (f" ({item['branch']})" if item.get("branch") else "")
+                for item in ready[:5]
+            )
+            more = f" and {len(ready) - 5} more" if len(ready) > 5 else ""
+            label = f"coding agent in a sandbox with {listed}{more} ready, clones any other repository"
+    if access == "read-only":
+        return label.replace("coding agent", "read-only agent", 1)
+    if access == "unknown":
+        return label.replace("coding agent", "agent", 1) + ", write access not set"
+    return label
 
 
 class _ManagerInstructions:
@@ -106,8 +133,15 @@ class _ManagerInstructions:
         self.linked_work: Any = None
 
     def _said(self, parts: List[str]) -> List[str]:
+        from agno.run.background import turn_from_run_route
+
         shown = self.linked_work is None or self.linked_work()
-        left_out = _SAID_WITHOUT_THE_BLOCK if shown else _SAID_WITH_THE_BLOCK
+        left_out = list(_SAID_WITHOUT_THE_BLOCK if shown else _SAID_WITH_THE_BLOCK)
+        # A report is promised only on a turn whose client reads the conversation's stored runs.
+        reported = (
+            shown and turn_from_run_route.get() and any(part is FINISHED_WORK_REPORTS_INSTRUCTIONS for part in parts)
+        )
+        left_out.append(FINISHED_WORK_ON_ASKING_INSTRUCTIONS if reported else FINISHED_WORK_REPORTS_INSTRUCTIONS)
         return [part for part in parts if not any(part is other for other in left_out)]
 
     def __copy__(self) -> "_ManagerInstructions":
@@ -130,7 +164,10 @@ class _ManagerInstructions:
             if component_id in seen or component_id in RESERVED_MANAGER_IDS or row.get("status") == "draft":
                 continue
             seen.add(component_id)
-            rows.append({**row, "kind": kind})
+            # Code-defined and published coding agents carry the same fields, so they read the same.
+            coding = row.get("coding_agent")
+            label = _coding_agent_label(coding, row.get("repository_access")) if coding else kind
+            rows.append({**row, "kind": kind, "label": label})
         return rows, len(stored) > _CATALOG_LIMIT
 
     @staticmethod
@@ -143,7 +180,7 @@ class _ManagerInstructions:
         for row in rows[:_CATALOG_LIMIT]:
             description = (row.get("description") or "").strip().split("\n")[0][:120]
             name = row.get("name") or row["id"]
-            lines.append(f"- {name} ({row['kind']}, id {row['id']})" + (f": {description}" if description else ""))
+            lines.append(f"- {name} ({row['label']}, id {row['id']})" + (f": {description}" if description else ""))
         if more or len(rows) > _CATALOG_LIMIT:
             lines.append("More exist: call list_agents, list_teams or list_workflows.")
         return ["Components you can run:\n" + "\n".join(lines)] if lines else []
@@ -285,6 +322,64 @@ def _reads_github(tools: List[Any]) -> bool:
         isinstance(tool, module.GithubTools) and {"get_pull_request", "get_file_content"} & set(tool.functions)
         for tool in tools
     )
+
+
+# Tools of the Agno docs server that Super Agent is not given. submit_docs_feedback sends text to the
+# docs team: no instruction asks for it, and its definition is sent to the model on every request.
+_DOCS_TOOLS_LEFT_OUT = ("submit_docs_feedback",)
+
+
+def _docs_tools(mcp_tools: Any) -> Any:
+    """The Agno docs server's tools that read. mcp_tools is the MCPTools class, imported by the caller."""
+
+    class DocsTools(mcp_tools):  # type: ignore[misc, valid-type]
+        def _check_tools_filters(self, available_tools, include_tools=None, exclude_tools=None):
+            # The server's tool list is its own: a tool it no longer offers is already left out, and
+            # must not stop the documentation tools from connecting.
+            offered = [name for name in exclude_tools or [] if name in available_tools]
+            super()._check_tools_filters(available_tools, include_tools, offered or None)
+
+    return DocsTools(url="https://docs.agno.com/mcp", exclude_tools=list(_DOCS_TOOLS_LEFT_OUT))
+
+
+def _platform_reports(agentos_tools: Any, db: Any) -> Any:
+    """Super Agent's platform reports. agentos_tools is the AgentOSTools class, imported by the caller.
+
+    Each report reads the whole platform and asks for administrator authority, so a run whose caller does
+    not have it is not offered them. The tools are gathered again when a paused run continues, so this
+    holds there too.
+    """
+
+    class PlatformReports(agentos_tools):  # type: ignore[misc, valid-type]
+        def get_functions(self):
+            return super().get_functions() if _caller_administers() else {}
+
+        def get_async_functions(self):
+            return super().get_async_functions() if _caller_administers() else {}
+
+    return PlatformReports(db=db, include_tools=["get_run_activity", "list_schedules"], add_instructions=False)
+
+
+def _caller_administers() -> bool:
+    """Whether the caller of this run holds administrator authority. With no caller authority nothing is checked.
+
+    Asked synchronously, whatever the authority's enforce_tools says, as a call of either report would ask:
+    Super Agent checks every caller of its own tools, and an async report runs its sync variant on Super
+    Agent's synchronous database.
+    """
+    authority = _caller_authorization()
+    if authority is None:
+        return True
+    try:
+        authority.require("agent_os", "admin")
+    except PermissionError:
+        return False
+    except Exception as exc:
+        from agno.utils.log import log_warning
+
+        log_warning(f"Platform reports unavailable for this run: {exc}")
+        return False
+    return True
 
 
 def _holds_files(db: Any) -> bool:
@@ -444,7 +539,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     tools: List[Any] = [
         *config.tools,
         runner,
-        AgentOSTools(db=db, include_tools=["get_run_activity", "list_schedules"], add_instructions=False),
+        _platform_reports(AgentOSTools, db),
         ScheduleControlTools(agent_os),
         _diagnostics_tool(agent_os, config.required_env),
     ]
@@ -452,6 +547,10 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     instructions.append(PERSON_INSTRUCTIONS)
     # What Super Agent is told about its background runs depends on whether its model is sent the block.
     instructions.extend([BACKGROUND_RUNS_SHOWN_INSTRUCTIONS, BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS])
+    # A report reads the linked-work block, so a model that is not sent the block gets no report.
+    if config.report_finished_work:
+        instructions.append(FINISHED_WORK_REPORTS_INSTRUCTIONS)
+    instructions.append(FINISHED_WORK_ON_ASKING_INSTRUCTIONS)
     if has_sandbox:
         instructions.append(SANDBOX_CHANGES_INSTRUCTIONS)
     if config.access_docs:
@@ -464,7 +563,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         else:
             # MCPTools.connect logs connection failures and cleans up partial sessions.
             # Unavailable MCP tools are skipped during runs, leaving the other tools usable.
-            tools.append(MCPTools(url="https://docs.agno.com/mcp"))
+            tools.append(_docs_tools(MCPTools))
             instructions.append(DOCS_INSTRUCTIONS)
     if workspace is not None:
         tools.extend(workspace.get_tools())
@@ -473,6 +572,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     finished_work_boundary = FinishedWorkBoundary()
     company_db = agent_os._company_db
     company_queue: Any = None
+    company_tools: Any = None
     user_isolation = False
     if company_db is not None:
         from agno.os.manager.company_tasks import CompanyTaskTools, _user_isolation
@@ -511,8 +611,8 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         tools.append(CompanyFileTools(company_db, notes_db=notes_db, user_isolation=_user_isolation(agent_os)))
         instructions.append(COMPANY_FILES_INSTRUCTIONS if company_db is not None else NOTES_INSTRUCTIONS)
         if company_db is not None:
-            # Said only to a model that is sent the note that names the pages.
-            instructions.append(RULES_PAGES_INSTRUCTIONS)
+            # Said only to a model that is sent the notes that name the pages and what needs attention.
+            instructions.extend([RULES_PAGES_INSTRUCTIONS, ATTENTION_INSTRUCTIONS])
         if notes_db is not None:
             instructions.append(
                 PRIVATE_MEMORY_INSTRUCTIONS if _remembers_people(config.learning) else NO_PRIVATE_PLACE_INSTRUCTIONS
@@ -525,6 +625,8 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
 
     team = Team(
         id=config.id,
+        # Saves the conversation state after each tool batch, so a cut turn's started work is on record.
+        checkpoint="tool-batch",
         metadata={"_agno": {"internal": True, "id": config.id}},
         name=config.name,
         model=model,
@@ -554,12 +656,14 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
 
     # The work a conversation started: its Tasks when Company is on, and its background runs.
     work = linked_work.LinkedWork(company_db, user_isolation, company_queue, block_is_sent, run_db=runner._run_stores)
+    from agno.os.manager.attention import Attention
+    from agno.os.manager.interrupted_turn import InterruptedTurns
     from agno.os.manager.person import Person, TurnContext
     from agno.os.manager.rules_pages import RulesPages
 
-    # Who the person is, which wiki pages exist, then that work, in one message right before theirs.
-    # The role store is the Authorization object when it manages roles; agent_os.authorization itself
-    # is only a switch.
+    # Who the person is, which wiki pages exist, what needs attention, a message of theirs that
+    # a restart cut, then that work, in one message right before theirs. The role store is the
+    # Authorization object when it manages roles; agent_os.authorization itself is only a switch.
     team._message_context = TurnContext(
         Person(
             lambda: getattr(agent_os, "user_directory", None),
@@ -568,7 +672,9 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         work,
         block_is_sent,
         clock=lambda: (team.timezone_identifier, team.datetime_format),
+        interrupted=InterruptedTurns(lambda: team),
         pages=RulesPages(company_db) if company_db is not None else None,
+        attention=Attention(company_tools, user_isolation) if company_tools is not None else None,
     )
     # That message is where Super Agent reads the time, so the time is left out of its system message:
     # a timestamp there differs on every request, which stops the provider caching the prompt, and it

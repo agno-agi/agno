@@ -603,7 +603,7 @@ class Model(ABC):
         _tool_dicts = []
         for tool in tools or []:
             if isinstance(tool, Function):
-                _tool_dicts.append({"type": "function", "function": tool.to_dict()})
+                _tool_dicts.append({"type": "function", "function": self._format_function(tool)})
             else:
                 # If a dict is passed, it is a builtin tool
                 _tool_dicts.append(tool)
@@ -612,6 +612,10 @@ class Model(ABC):
         # caching all require stable request prefixes.
         _tool_dicts.sort(key=self._tool_name)
         return _tool_dicts
+
+    def _format_function(self, function: Function) -> Dict[str, Any]:
+        """The function definition sent in a request."""
+        return function.to_dict()
 
     def _ensure_message_metrics_initialized(self, assistant_message: Message) -> None:
         """

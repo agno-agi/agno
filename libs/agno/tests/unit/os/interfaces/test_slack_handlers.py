@@ -103,13 +103,13 @@ async def test_handle_message_registers_resolves_and_runs():
     ctx = make_ctx()
     client = make_async_client_mock()
     body = make_event_body(
-        text="hi &amp; bye <@U_SELF>", thread_ts="1699999999.000100", event_type="app_mention", channel_type="channel"
+        text="hi <@U_SELF> &amp; bye", thread_ts="1699999999.000100", event_type="app_mention", channel_type="channel"
     )
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
         await handle_message(body, client, ctx)
     event_context, run_client, run_ctx = run_event.call_args.args
     assert (run_client, run_ctx) == (client, ctx)
-    assert event_context.text == "hi & bye Test User"
+    assert event_context.text == "hi Test User & bye"
     assert event_context.session_id == "agent-1:C123:1699999999.000100"
     assert event_context.user_id == event_context.owner == "U123"
     assert event_context.channel_name == "general"

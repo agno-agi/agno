@@ -977,8 +977,9 @@ class CompanyTools(Toolkit):
             executor_type: Suggested executor kind; null leaves selection to acceptance.
             executor_id: Suggested executor ID; null leaves selection to acceptance.
             brief: Task brief. A brief the person dictated is saved in their words. Otherwise write it for the
-                executor: the outcome, the deliverable, how it is checked and any restrictions the person gave.
-                Null leaves it unspecified.
+                executor: the outcome, the deliverable, how it is checked and any restrictions the person gave
+                on the work. Whether and when the Task is accepted or started is never written here: the
+                executor reads the brief only once the Task has been started. Null leaves it unspecified.
             context: What the run is given beside the brief; null attaches nothing. CONTEXT_KINDS
             project_id: The Project this Task is part of: check list_company_projects for the one it
                 serves. Null only when none fits, which puts the Task in the Default Project, the place
@@ -1348,8 +1349,9 @@ class CompanyTools(Toolkit):
             executor_type: Suggested executor kind; null leaves selection to acceptance.
             executor_id: Suggested executor ID; null leaves selection to acceptance.
             brief: Task brief. A brief the person dictated is saved in their words. Otherwise write it for the
-                executor: the outcome, the deliverable, how it is checked and any restrictions the person gave.
-                Null leaves it unspecified.
+                executor: the outcome, the deliverable, how it is checked and any restrictions the person gave
+                on the work. Whether and when the Task is accepted or started is never written here: the
+                executor reads the brief only once the Task has been started. Null leaves it unspecified.
             context: What the run is given beside the brief; null attaches nothing. CONTEXT_KINDS
             project_id: The Project this Task is part of: check list_company_projects for the one it
                 serves. Null only when none fits, which puts the Task in the Default Project, the place
@@ -1608,7 +1610,7 @@ class CompanyTools(Toolkit):
 
         readable means read_goal_source and intake_goal_source support this
         Source: websites, Markdown and local Git paths. checkout_supported marks
-        Git URLs used for sandbox checkout and publication; they cannot be read.
+        Git URLs, which a coding agent clones in its sandbox; they cannot be read.
         These flags describe capabilities, not current availability or authorization.
 
         Args:
@@ -1642,7 +1644,7 @@ class CompanyTools(Toolkit):
         """Discover Source files, then read selected content within a bounded response.
 
         Select a Source marked readable by list_goal_sources. Git URL Sources
-        support sandbox checkout/publication only; use a local repository Source
+        are for a coding agent to clone in its sandbox; use a local repository Source
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.
@@ -1812,7 +1814,7 @@ class CompanyTools(Toolkit):
 
         readable means read_goal_source and intake_goal_source support this
         Source: websites, Markdown and local Git paths. checkout_supported marks
-        Git URLs used for sandbox checkout and publication; they cannot be read.
+        Git URLs, which a coding agent clones in its sandbox; they cannot be read.
         These flags describe capabilities, not current availability or authorization.
 
         Args:
@@ -1846,7 +1848,7 @@ class CompanyTools(Toolkit):
         """Discover Source files, then read selected content within a bounded response.
 
         Select a Source marked readable by list_goal_sources. Git URL Sources
-        support sandbox checkout/publication only; use a local repository Source
+        are for a coding agent to clone in its sandbox; use a local repository Source
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.
