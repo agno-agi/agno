@@ -68,10 +68,10 @@ class SandboxCoordinator:
     left them. A computer that is gone, expired or differently configured is
     replaced by a fresh generation restored from the checkpoint, which is the only
     path with ``warm_computer_seconds=0``. Losing a caller detaches it; explicit
-    cancellation and failures retire the computer. A warm computer whose session
-    never gets another turn is retired by that session's next claim, so a
-    deployment that pauses containers should also sweep provider computers idle
-    past the window.
+    cancellation and failures retire the computer. A warm computer past its window
+    is retired by its session's next claim; one whose session never gets another
+    turn is retired by ``asweep_warm``, which AgentOS's queue worker runs every few
+    minutes. Without AgentOS, run it periodically yourself.
     """
 
     def __init__(
@@ -97,6 +97,10 @@ class SandboxCoordinator:
         self.retain_checkpoints = _retention(retain_checkpoints)
         # Agents whose sessions this coordinator cleans up when they are deleted.
         self.agent_ids: Set[str] = set()
+        # By agent id: what writes that agent's login into its computer before a turn (ainstall)
+        # and saves the refreshed copy before the computer is checkpointed or removed (acollect).
+        # A login is never part of a request, a checkpoint or a stored record.
+        self.logins: Dict[str, Any] = {}
 
     async def arun(
         self,
@@ -177,10 +181,15 @@ class SandboxCoordinator:
             files=files,
         )
 
-    async def _stop(self, lease: SandboxLease, *, status: str, reason: str, retryable: bool = False) -> Dict[str, Any]:
-        state = await self.store.abegin_stop(lease, status=status, reason=reason, retryable=retryable)
+    async def _stop(
+        self, lease: SandboxLease, *, status: str, reason: str, retryable: bool = False, unsaved: bool = False
+    ) -> Dict[str, Any]:
+        state = await self.store.abegin_stop(lease, status=status, reason=reason, retryable=retryable, unsaved=unsaved)
         if state.record.get("computer") is not None:
             handle = SandboxHandle(**state.record["computer"])
+            login = self.logins.get(lease.agent_id)
+            if login is not None:
+                await login.acollect(self.provider, handle)
             # The persisted stopping phase forbids every subsequent owner from
             # restarting execution on this immutable generation.
             await self.provider.adestroy(handle)
@@ -200,6 +209,8 @@ class SandboxCoordinator:
         status: str,
         reason: str,
         cancellation_stage: Optional[str] = None,
+        error_cause: Optional[str] = None,
+        content: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
     ) -> Any:
         """Fence a queue terminal path and retire the run's compute before its ticket settles."""
@@ -214,6 +225,8 @@ class SandboxCoordinator:
             status=status,
             reason=reason,
             cancellation_stage=cancellation_stage,
+            error_cause=error_cause,
+            content=content,
         )
         if not hasattr(state, "lease"):
             return state
@@ -254,20 +267,30 @@ class SandboxCoordinator:
         return self.store._sync(self.aretire_computer, session_id, agent_id=agent_id, user_id=user_id)
 
     async def asweep_warm(self) -> int:
-        """Retire every warm computer whose window has ended; run this periodically on one replica.
+        """Retire every warm computer whose window has ended.
 
         A session's next claim retires its own stale computer, but a session that never
-        returns would otherwise keep a paused container forever. Returns how many were removed.
+        returns would otherwise keep a paused container forever. Only the sessions of this
+        coordinator's ``agent_ids`` are swept when it is not empty: another agent on the same
+        tables may use another provider, which this one cannot remove. Each release is a
+        per-row compare-and-set, so replicas sweeping at the same time are safe. Returns how
+        many were removed.
         """
         now = time.time()
         removed = 0
-        for session_id, agent_id, user_id in await self.store.aexpired_warm(now):
+
+        async def retire(session_id: str, agent_id: str, user_id: Optional[str]) -> bool:
             computer = await self.store.arelease_warm(session_id, agent_id=agent_id, user_id=user_id, before=now)
             if computer is None:
-                continue
+                return False
             with suppress(SandboxError):
                 await self.provider.adestroy(SandboxHandle(**computer))
-            removed += 1
+            return True
+
+        for session_id, agent_id, user_id in await self.store.aexpired_warm(now, sorted(self.agent_ids)):
+            # Shielded so a cancelled sweep still removes a computer it released from its binding.
+            if await _settled(retire(session_id, agent_id, user_id)):
+                removed += 1
         return removed
 
     def sweep_warm(self) -> int:
@@ -536,6 +559,7 @@ class SandboxCoordinator:
                             record["computer"] = asdict(orphan)
                     record.update(
                         phase="stopping",
+                        stop_unsaved=False,
                         stop_status="CANCELLED",
                         stop_reason="Run cancelled",
                         computer_stopped=record.get("computer") is None,
@@ -561,6 +585,7 @@ class SandboxCoordinator:
                     held = ", ".join(sorted(name for name, key in NATIVE_SESSION_KEYS.items() if key in native))
                     record.update(
                         phase="stopping",
+                        stop_unsaved=False,
                         stop_status="ERROR",
                         stop_reason=f"This session's conversation belongs to {held}; it cannot continue with {sdk}",
                         computer_stopped=record.get("computer") is None,
@@ -573,8 +598,19 @@ class SandboxCoordinator:
                     record.update(generation=record["generation"] + 1, computer=None, restoring=None)
                     allocation = allocation_for(record)
                 if record.get("computer") is not None and record.get("warm_until") is None:
-                    return record
-                if record.get("computer") is not None:
+                    # A retry reattaches to this turn's computer. If its host is gone, replace it from the
+                    # checkpoint in this attempt: the turn reruns either way, and the queue budgets reruns.
+                    handle = SandboxHandle(**record["computer"])
+                    current = await self.provider.aget(handle.provider_ref)
+                    # A native approval turn is never replayed: its pending requests belong to the lost execution.
+                    if (current is not None and current.state == "running") or config.get("_native_hitl", False):
+                        return record
+                    await self.provider.adestroy(handle)
+                    if await self.provider.aget(handle.provider_ref) is not None:
+                        raise SandboxError("Provider has not confirmed compute removal")
+                    record.update(generation=record["generation"] + 1, computer=None, execution_id=uuid4().hex)
+                    allocation = allocation_for(record)
+                elif record.get("computer") is not None:
                     # The last turn left its computer warm. Resume it if it is still there, inside
                     # its window and the same computer; otherwise retire it and take the cold path
                     # on a fresh generation.
@@ -630,6 +666,9 @@ class SandboxCoordinator:
                         return
                     execution = RuntimeExecution(handle, state.record["execution_id"], run_id)
                     try:
+                        login = self.logins.get(agent_id)
+                        if login is not None:
+                            await login.ainstall(self.provider, handle)
                         # Identical execution identity/request reconciles a lost start acknowledgement.
                         await self.client.astart(
                             handle,
@@ -721,10 +760,15 @@ class SandboxCoordinator:
                     )
                 elif state.record["result"]["run"]["status"] != "COMPLETED":
                     result = state.record["result"]["run"]
+                    reason = str(result.get("content", "Execution failed"))
+                    # The runtime adds this when the kernel killed processes for memory during the turn.
+                    note = state.record["result"].get("memory_note")
+                    if isinstance(note, str) and note:
+                        reason = f"{reason.rstrip('. ')}. {note}"
                     committed = await self._stop(
                         lease,
                         status=result["status"],
-                        reason=str(result.get("content", "Execution failed"))[:8192],
+                        reason=reason[:8192],
                         retryable=not config.get("_native_hitl", False)
                         and (result.get("metadata") or {}).get("retryable") is not False,
                     )
@@ -739,9 +783,15 @@ class SandboxCoordinator:
             # A cancel issued elsewhere, by the cancel endpoint or another replica, fences this
             # lease and retires this computer, so this attempt fails with a lost lease or a dead
             # transport. Report the cancellation the caller asked for rather than the failure it
-            # caused, so the queue settles its ticket as cancelled instead of failed.
-            if not isinstance(error, RunCancelledException) and await ais_cancelled(run_id):
-                raise RunCancelledException("Run cancelled elsewhere") from error
+            # caused, so the queue settles its ticket as cancelled instead of failed. Another
+            # replica's cancel intent may never reach this process, so the binding decides too.
+            if not isinstance(error, RunCancelledException):
+                cancelled = await ais_cancelled(run_id)
+                if not cancelled:
+                    with suppress(Exception):
+                        cancelled = await self.store.acancelled_elsewhere(session_id, run_id)
+                if cancelled:
+                    raise RunCancelledException("Run cancelled elsewhere") from error
             raise
         except asyncio.CancelledError:
             from agno.run.cancel import ais_cancelled
@@ -802,7 +852,13 @@ class SandboxCoordinator:
 
             async def missing(record: Dict[str, Any]) -> Dict[str, Any]:
                 # No retry can bring the object back; stop the turn instead of failing every attempt.
-                record.update(phase="stopping", stop_status="ERROR", stop_reason=_CHECKPOINT_MISSING, restoring=None)
+                record.update(
+                    phase="stopping",
+                    stop_unsaved=False,
+                    stop_status="ERROR",
+                    stop_reason=_CHECKPOINT_MISSING,
+                    restoring=None,
+                )
                 return record
 
             return await self.store._aoperation(lease, missing)
@@ -916,6 +972,9 @@ class SandboxCoordinator:
                 execution_id=record["execution_id"],
                 generation=record["generation"],
             )
+            login = self.logins.get(lease.agent_id)
+            if login is not None:
+                await login.acollect(self.provider, handle)
             # A digest, not the result: the manifest is capped at the runtime's own result limit.
             digest = hashlib.sha256(
                 json.dumps(record["result"], sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
@@ -925,14 +984,9 @@ class SandboxCoordinator:
                 reference = await self.transfer.acapture(handle, state={"binding": identity, "result_sha256": digest})
             except CheckpointContentError as error:
                 # Capturing the same files again fails the same way; a retry would only keep the session busy.
-                return await self._stop(
-                    lease,
-                    status="ERROR",
-                    reason=(
-                        "Completed turn's files cannot be checkpointed, so they were discarded and the session "
-                        f"continues from the previous checkpoint: {error}"
-                    )[:8192],
-                )
+                # The turn itself completed, so its answer is published with the reason its files were not
+                # saved, and the session continues from the previous checkpoint.
+                return await self._stop(lease, status="ERROR", reason=str(error)[:8192], unsaved=True)
             await self.transfer.store.averify(reference)
             state = await self.store.astage_checkpoint(lease, reference, identity=identity)
         await self.transfer.store.averify(CheckpointRef(**state.record["staged_checkpoint"]))

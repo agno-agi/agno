@@ -21,7 +21,6 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from agno.db.base import BaseDb, SessionType
-from agno.db.schemas.jobs import QueuedJob
 from agno.exceptions import (
     ComponentRehydrationError,
     InputCheckError,
@@ -40,10 +39,9 @@ from agno.os.auth import (
 from agno.os.event_streams import get_event_stream
 from agno.os.job_queue import (
     _new_queued_run_id,
+    aaccept_queued_run,
     aattach_waiting_on,
     acontinue_via_queue,
-    aenqueue_ticket,
-    aprepare_accepted_or_abort,
     araise_if_ticket_owns_continue,
     aticket_poll_fallback,
     component_is_queueable,
@@ -53,7 +51,6 @@ from agno.os.job_queue import (
     resolve_queue_scope,
     ticket_status_to_api,
     validate_seam_input,
-    wake_queue_worker,
 )
 from agno.os.middleware.user_scope import (
     MISSING_USER_IDENTITY,
@@ -93,6 +90,7 @@ from agno.os.utils import (
     get_workflow_by_id,
     get_workflow_by_id_async,
     is_form_field_omitted,
+    is_served_from_code,
     no_stored_events_replay_meta,
     queued_run_tail_streamer,
     replayed_payload_to_sse,
@@ -102,6 +100,7 @@ from agno.os.utils import (
     stamped_component_version,
     stored_event_replay_dicts,
 )
+from agno.run.authorization import current_authorization, require_task_authority
 from agno.run.base import RunStatus
 from agno.run.workflow import WorkflowErrorEvent, WorkflowRunOutput
 from agno.utils.log import log_debug, log_error, log_warning, logger
@@ -485,17 +484,21 @@ async def handle_workflow_via_websocket(
                 session_id=session_id,
                 factory_input=factory_input,
             )
-            job = QueuedJob(
-                id=queued_run_id,
-                component_type="workflow",
-                component_id=getattr(workflow, "id", None) or workflow_id,
-                session_id=session_id,
-                user_id=user_id,
-                payload=queued_ws_payload,
-                max_attempts=queue_worker.config.max_attempts,
-                deployment_id=queue_worker.config.deployment_id,
-            ).to_dict()
-            enqueue_result = await aenqueue_ticket(queue_worker, job, workflow)
+            try:
+                enqueue_result = await aaccept_queued_run(
+                    queue_worker,
+                    workflow,
+                    "workflow",
+                    getattr(workflow, "id", None) or workflow_id,
+                    run_id=queued_run_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                    payload=queued_ws_payload,
+                )
+            except HTTPException as he:
+                # The run row could not be prepared: the ticket is already cancelled
+                await websocket.send_text(json.dumps({"event": "error", "error": str(he.detail)}))
+                return
             if not enqueue_result["accepted"]:
                 # No Idempotency-Key over WS, so "duplicate" cannot legitimately
                 # happen on a fresh uuid - either way nothing was enqueued and
@@ -511,18 +514,6 @@ async def handle_workflow_via_websocket(
                         }
                     )
                 )
-                return
-            with contextlib.suppress(Exception):
-                # Fail-open: the queue row is already committed - a Redis blip
-                # must not kill an accepted submission (tails degrade gracefully)
-                await get_event_stream().register_run(queued_run_id, RunStatus.pending)
-            try:
-                await aprepare_accepted_or_abort(
-                    queue_worker, workflow, "workflow", queued_run_id, session_id, user_id, user_message
-                )
-                wake_queue_worker(queue_worker)
-            except HTTPException as he:
-                await websocket.send_text(json.dumps({"event": "error", "error": str(he.detail)}))
                 return
             await websocket.send_text(
                 json.dumps({"event": "queued", "run_id": queued_run_id, "session_id": session_id})
@@ -967,6 +958,12 @@ async def handle_workflow_continue_via_websocket(
                     }
                 )
             )
+            return
+        # Same refusal as the HTTP continue route, for a run a Company Task started.
+        try:
+            require_task_authority(getattr(existing_run, "metadata", None), current_authorization())
+        except PermissionError as exc:
+            await websocket.send_text(json.dumps({"event": "error", "run_id": run_id, "error": str(exc)}))
             return
 
         # Version-stable continuation (see the HTTP continue route): a run
@@ -1447,7 +1444,7 @@ async def _resume_stream_generator(
     Three reconnection paths:
     1. Run still active (in buffer): replay missed events + subscribe for live events via Queue
     2. Run completed (in buffer): replay all events since last_event_index
-    3. Not in buffer: fall back to database replay
+    3. Not in buffer, or executed elsewhere: fall back to database replay
     """
     event_stream = get_event_stream()
     try:
@@ -1460,8 +1457,12 @@ async def _resume_stream_generator(
         yield sse_error_frame(f"event stream unavailable: {str(e)[:200]}")
         return
 
-    if buffer_status is None:
-        # PATH 3: Not in buffer -- fall back to database
+    from agno.os.utils import run_stream_served_here
+
+    # A replica-local stream never advances a run another replica's worker executes.
+    elsewhere = buffer_status in (RunStatus.pending, RunStatus.running) and not await run_stream_served_here(run_id)
+    if buffer_status is None or elsewhere:
+        # PATH 3: Not in buffer, or executed elsewhere -- fall back to database
         if session_id and not isinstance(workflow, RemoteWorkflow):
             try:
                 run_output = await workflow.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
@@ -1478,8 +1479,16 @@ async def _resume_stream_generator(
             elif run_output:
                 from agno.os.utils import no_stored_events_replay_meta
 
-                yield f"event: replay\ndata: {json.dumps(no_stored_events_replay_meta(run_output, run_id))}\n\n"
+                meta = no_stored_events_replay_meta(run_output, run_id, elsewhere=elsewhere)
+                yield f"event: replay\ndata: {json.dumps(meta)}\n\n"
                 return
+
+        # Executed on another replica, whose events only the database can replay
+        if elsewhere and not session_id:
+            yield sse_error_frame(
+                f"Run {run_id} executes on another replica; pass session_id to replay it from the database"
+            )
+            return
 
         # Run not found anywhere
         error = {"event": "error", "error": f"Run {run_id} not found in buffer or database"}
@@ -1548,44 +1557,9 @@ async def _resume_stream_generator(
 
     log_debug(f"SSE client subscribed to workflow run {run_id} (last_event_index: {last_event_index})")
 
-    # Pump the tail through a queue so we can heartbeat on idle without
-    # cancelling the tail generator (cancelling its __anext__ would kill it).
-    tail_queue: asyncio.Queue = asyncio.Queue()
-
-    async def _pump_tail() -> None:
-        try:
-            async for tail_item in event_stream.tail(run_id, last_event_index=last_replayed_index):
-                await tail_queue.put(tail_item)
-        except Exception as e:
-            # A tail that DIES must not look like a tail that FINISHED: emit an
-            # error frame so the client can distinguish and reconnect
-            log_error(f"Resume tail failed for run {run_id}: {e}")
-            with contextlib.suppress(Exception):
-                await tail_queue.put((-1, sse_error_frame(f"stream tail failed: {str(e)[:200]}")))
-        finally:
-            await tail_queue.put(None)
-
-    pump_task = asyncio.create_task(_pump_tail())
-    try:
-        while True:
-            try:
-                item = await asyncio.wait_for(tail_queue.get(), timeout=30.0)
-            except asyncio.TimeoutError:
-                # Tail is idle (queued or silent run) - keep the connection alive
-                yield ": heartbeat\n\n"
-                continue
-            if item is None:
-                # Tail finished: run reached a terminal state
-                break
-            _ev_index, sse_data = item
-            yield sse_data
-    finally:
-        pump_task.cancel()
-        # Suppress everything, not just CancelledError: an exception re-raised
-        # here reaches the ASGI layer on a response whose headers are already
-        # sent (the pump has already surfaced it as an error frame)
-        with contextlib.suppress(BaseException):
-            await pump_task
+    # queued_run_tail_streamer also ends on a settled ticket or a claim by another replica.
+    async for frame in queued_run_tail_streamer(run_id, last_replayed_index, keepalive=": heartbeat\n\n"):
+        yield frame
 
 
 def get_workflow_router(
@@ -1765,7 +1739,10 @@ def get_workflow_router(
         if isinstance(workflow, RemoteWorkflow):
             return await workflow.get_workflow_config()
         else:
-            return await WorkflowResponse.from_workflow(workflow=workflow)
+            # As in the listing: one this OS was given is not a component, even when it was loaded from the db.
+            return await WorkflowResponse.from_workflow(
+                workflow=workflow, is_component=not is_served_from_code(workflow_id, os.workflows)
+            )
 
     @router.post(
         "/workflows/{workflow_id}/runs",
@@ -1943,8 +1920,6 @@ def get_workflow_router(
                     # 202/stream-accept must honor input_schema like the inline path (400)
                     validate_seam_input(workflow, message)
                     assert queue_worker is not None  # narrowed by stream_queueable
-                    from agno.run.base import RunStatus as _RS
-
                     queued_run_id = _new_queued_run_id()
                     queued_session_id = session_id  # non-empty: defaulted at the top of the endpoint
                     queued_stream_payload["scope"] = resolve_queue_scope(
@@ -1958,18 +1933,18 @@ def get_workflow_router(
                         session_id=queued_session_id,
                         factory_input=factory_input,
                     )
-                    job = QueuedJob(
-                        id=queued_run_id,
-                        component_type="workflow",
-                        component_id=getattr(workflow, "id", None) or workflow_id,
+                    queued_component_id = getattr(workflow, "id", None) or workflow_id
+                    enqueue_result = await aaccept_queued_run(
+                        queue_worker,
+                        workflow,
+                        "workflow",
+                        queued_component_id,
+                        run_id=queued_run_id,
                         session_id=queued_session_id,
                         user_id=user_id,
                         payload=queued_stream_payload,
-                        max_attempts=queue_worker.config.max_attempts,
-                        deployment_id=queue_worker.config.deployment_id,
                         idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                    ).to_dict()
-                    enqueue_result = await aenqueue_ticket(queue_worker, job, workflow)
+                    )
                     if enqueue_result["reason"] == "queue_full":
                         raise HTTPException(status_code=429, detail="Job queue is full")
                     if enqueue_result["reason"] == "duplicate":
@@ -1979,7 +1954,7 @@ def get_workflow_router(
                                 status_code=409,
                                 detail="Idempotency-Key was already used but the original run could not be retrieved",
                             )
-                        ensure_duplicate_matches_component(existing, "workflow", job["component_id"], version=version)
+                        ensure_duplicate_matches_component(existing, "workflow", queued_component_id, version=version)
                         if not (existing.get("payload") or {}).get("stream"):
                             # The key was used by a NON-stream submission: its
                             # run never registers in the event stream, so a
@@ -2005,14 +1980,6 @@ def get_workflow_router(
                             ),
                             media_type="text/event-stream",
                         )
-                    with contextlib.suppress(Exception):
-                        # Fail-open: the queue row is already committed - a Redis blip
-                        # must not 500 an accepted submission (tails degrade gracefully)
-                        await get_event_stream().register_run(queued_run_id, _RS.pending)
-                    await aprepare_accepted_or_abort(
-                        queue_worker, workflow, "workflow", queued_run_id, queued_session_id, user_id, message
-                    )
-                    wake_queue_worker(queue_worker)
                     return StreamingResponse(queued_run_tail_streamer(queued_run_id), media_type="text/event-stream")
                 if queue_worker is not None:
                     log_warning(
@@ -2068,27 +2035,28 @@ def get_workflow_router(
                     session_id=queued_session_id,
                     factory_input=factory_input,
                 )
-                job = QueuedJob(
-                    id=queued_run_id,
-                    component_type="workflow",
-                    component_id=getattr(workflow, "id", None) or workflow_id,
+                queued_component_id = getattr(workflow, "id", None) or workflow_id
+                # Enqueue FIRST: the committed queue row is the acceptance.
+                # Rejected or duplicate submissions must leave no phantom
+                # PENDING run behind in the session. An accepted one gets its
+                # PENDING run row so pollers find it; a worker that already
+                # claimed the job wins.
+                enqueue_result = await aaccept_queued_run(
+                    queue_worker,
+                    workflow,
+                    "workflow",
+                    queued_component_id,
+                    run_id=queued_run_id,
                     session_id=queued_session_id,
                     user_id=user_id,
                     payload=queued_payload,
-                    max_attempts=queue_worker.config.max_attempts,
-                    deployment_id=queue_worker.config.deployment_id,
                     idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                ).to_dict()
-
-                # Enqueue FIRST: the committed queue row is the acceptance.
-                # Rejected or duplicate submissions must leave no phantom
-                # PENDING run behind in the session.
-                enqueue_result = await aenqueue_ticket(queue_worker, job, workflow)
+                )
                 if enqueue_result["reason"] == "queue_full":
                     raise HTTPException(status_code=429, detail="Job queue is full")
                 if enqueue_result["reason"] == "duplicate" and enqueue_result["job"] is not None:
                     existing = enqueue_result["job"]
-                    ensure_duplicate_matches_component(existing, "workflow", job["component_id"], version=version)
+                    ensure_duplicate_matches_component(existing, "workflow", queued_component_id, version=version)
                     return JSONResponse(
                         status_code=202,
                         content={
@@ -2108,12 +2076,6 @@ def get_workflow_router(
                         status_code=409,
                         detail="Idempotency-Key was already used but the original run could not be retrieved",
                     )
-                # Accepted: persist the PENDING run row so pollers find it.
-                # Idempotent - a worker that already claimed the job wins.
-                await aprepare_accepted_or_abort(
-                    queue_worker, workflow, "workflow", queued_run_id, queued_session_id, user_id, message
-                )
-                wake_queue_worker(queue_worker)
                 return JSONResponse(
                     status_code=202,
                     content={"run_id": queued_run_id, "session_id": queued_session_id, "status": "PENDING"},
@@ -2337,6 +2299,13 @@ def get_workflow_router(
                 f"run is not paused (status={getattr(status, 'value', status)})",
             )
             raise HTTPException(status_code=409, detail=detail)
+
+        # The tool-level check covers only steps that call a tool: a function step of a run that a
+        # Company Task started would still run. Refuse the whole run here.
+        try:
+            require_task_authority(getattr(existing_run, "metadata", None), current_authorization())
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
 
         # Version-stable continuation: a run started with an explicitly pinned
         # version (draft preview) recorded it in its run metadata; continue on

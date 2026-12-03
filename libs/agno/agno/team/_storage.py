@@ -60,6 +60,7 @@ from agno.utils.log import (
     log_warning,
 )
 from agno.utils.merge_dict import merge_dictionaries
+from agno.utils.models.json_schema_model import rehydrate_inline_output_schema, serialize_output_schema
 from agno.utils.string import generate_id_from_name
 
 # ---------------------------------------------------------------------------
@@ -506,8 +507,11 @@ def to_dict(team: "Team") -> Dict[str, Any]:
     # --- Members ---
     if team.members and isinstance(team.members, list):
         serialized_members = []
+        from agno.agents.base import BaseExternalAgent
+
         for member in team.members:
-            if isinstance(member, Agent):
+            # An external agent (Claude Code, Codex, ...) is referenced by id like an Agent.
+            if isinstance(member, (Agent, BaseExternalAgent)):
                 serialized_members.append({"type": "agent", "agent_id": member.id})
             elif isinstance(member, Team):
                 serialized_members.append({"type": "team", "team_id": member.id})
@@ -561,6 +565,8 @@ def to_dict(team: "Team") -> Dict[str, Any]:
         config["num_past_session_runs_in_search"] = team.num_past_session_runs_in_search
     if team.read_chat_history:
         config["read_chat_history"] = team.read_chat_history
+    if team.search_chat_history:
+        config["search_chat_history"] = team.search_chat_history
 
     # --- System message settings ---
     if team.system_message is not None and isinstance(team.system_message, str):
@@ -675,10 +681,9 @@ def to_dict(team: "Team") -> Dict[str, Any]:
         elif isinstance(team.input_schema, dict):
             config["input_schema"] = team.input_schema
     if team.output_schema is not None:
-        if isinstance(team.output_schema, type) and issubclass(team.output_schema, BaseModel):
-            config["output_schema"] = team.output_schema.__name__
-        elif isinstance(team.output_schema, dict):
-            config["output_schema"] = team.output_schema
+        stored_schema = serialize_output_schema(team.output_schema)
+        if stored_schema is not None:
+            config["output_schema"] = stored_schema
 
     # --- Parser and output settings ---
     if team.parser_model is not None:
@@ -959,7 +964,7 @@ def from_dict(
         config["model"] = resolve_model(config["model"], registry)
 
     # --- Handle Members reconstruction ---
-    members: Optional[List[Union[Agent, "Team"]]] = None
+    members: Optional[List[Any]] = None
     from agno.agent import get_agent_by_id
     from agno.team import get_team_by_id
     from agno.utils.component_scope import get_component_owner_scope
@@ -1028,18 +1033,29 @@ def from_dict(
                         agent = get_agent_by_id(
                             id=agent_id, db=db, registry=registry, strict=False, user_id=owner_user_id
                         )
+                # A stored external agent without a sandbox runs on this host, so it needs the
+                # opt-in it needs when served on its own.
+                from agno.agents._storage import admit_stored_child
+
+                agent = admit_stored_child(agent, registry, strict, f"{component_label} member agent '{agent_id}'")
                 # Fall back to a code-defined agent registered in the registry.
                 # These are legitimately not persisted as DB components (e.g. agents
                 # passed to AgentOS(agents=[...])), so a DB lookup returns nothing.
                 # Deep copy so the shared registry singleton isn't mutated when the
                 # owning team runs (initialize_team sets team_id/_team on members).
                 if agent is None and registry is not None:
+                    from agno.agents.base import BaseExternalAgent
+
                     registered_agent = registry.get_agent(agent_id)
-                    agent = (
-                        _registry_copy(registered_agent, f"{component_label} member agent '{agent_id}'", strict, Agent)
-                        if registered_agent is not None
-                        else None
-                    )
+                    if isinstance(registered_agent, BaseExternalAgent):
+                        # An external agent (Claude Code, Codex, ...) is not copied: the team sets nothing
+                        # on it and passes its own id on each member call, so the registry's instance
+                        # is the member, as it is in a team written in code.
+                        agent = registered_agent
+                    elif registered_agent is not None:
+                        agent = _registry_copy(
+                            registered_agent, f"{component_label} member agent '{agent_id}'", strict, Agent
+                        )
                 if agent is not None:
                     members.append(agent)
                 elif strict:
@@ -1220,6 +1236,8 @@ def from_dict(
             log_warning(f"Input schema {config['input_schema']} not found in registry, skipping.")
             del config["input_schema"]
 
+    if "output_schema" in config and isinstance(config["output_schema"], dict):
+        rehydrate_inline_output_schema(config, component_label)
     if "output_schema" in config and isinstance(config["output_schema"], str):
         schema_cls = registry.get_schema(config["output_schema"]) if registry else None
         if schema_cls:
@@ -1314,6 +1332,7 @@ def from_dict(
             num_past_sessions_to_search=config.get("num_past_sessions_to_search"),
             num_past_session_runs_in_search=config.get("num_past_session_runs_in_search"),
             read_chat_history=config.get("read_chat_history", False),
+            search_chat_history=config.get("search_chat_history", False),
             # --- System message settings ---
             system_message=config.get("system_message"),
             system_message_role=config.get("system_message_role", "system"),
@@ -1433,7 +1452,6 @@ def save(
     Returns:
         Optional[int]: The version number of the saved config.
     """
-    from agno.agent.agent import Agent
 
     db_ = db or team.db
     if not db_:
@@ -1462,7 +1480,7 @@ def save(
                     "child_component_id": member.id,
                     "child_version": member_version,
                     "position": position,
-                    "meta": {"type": "agent" if isinstance(member, Agent) else "team"},
+                    "meta": {"type": "team" if isinstance(member, _team_type()) else "agent"},
                 }
             )
 
@@ -1543,6 +1561,12 @@ def _hydrate_from_graph(
         member_type = link_meta.get("type")
 
         if member_type == "agent":
+            from agno.agents._storage import is_external_agent_config
+
+            if is_external_agent_config(child_config):
+                # from_dict above already resolved a stored external agent at its pinned version,
+                # and applied the host opt-in. It is not an Agent, so it is not rebuilt as one here.
+                continue
             agent = Agent.from_dict(child_config, registry=registry, strict=strict)
             agent.id = child_graph["component"]["component_id"]
             if agent.db is None:

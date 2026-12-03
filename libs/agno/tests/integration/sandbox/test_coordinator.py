@@ -15,6 +15,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 
 from agno.db.postgres import AsyncPostgresDb, PostgresDb
+from agno.exceptions import RunCancelledException
 from agno.run.agent import RunCompletedEvent, RunInput, RunOutput
 from agno.run.base import RunStatus
 from agno.sandbox import SandboxError
@@ -288,21 +289,47 @@ async def test_a_virtualenv_in_the_workspace_checkpoints_and_runs_on_new_compute
     assert links and not any(os.readlink(path).startswith("/") for path in links)
 
 
-async def test_files_that_cannot_be_checkpointed_end_the_turn_and_release_the_session(system, monkeypatch):
+async def test_a_turn_whose_files_cannot_be_saved_keeps_its_answer_and_says_what_was_not_saved(system, monkeypatch):
     coordinator, spec, root = system
     assert (await run(coordinator, spec)).status == RunStatus.completed
     before = (await binding(coordinator))["record"]
     before_result(coordinator, monkeypatch, ["mkfifo", "/workspace/pipe"])
-    failed = await run(coordinator, spec, "second")
-    assert failed.status == RunStatus.error and "workspace/pipe" in failed.content
-    assert failed.metadata["retryable"] is False
+    unsaved = await run(coordinator, spec, "second")
+    # The turn completed: its own answer is the run's content, and the note under it names what happened.
+    assert unsaved.status == RunStatus.completed
+    assert unsaved.content.startswith("second\n\nThis turn's files were not saved: ")
+    assert "workspace/pipe" in unsaved.content
+    assert "starts from the files, and the agent's memory of the work, as they were before this turn" in unsaved.content
+    assert unsaved.metadata["sandbox"]["workspace_rolled_back"] is True
+    assert unsaved.metadata["sandbox"]["unsaved"] in unsaved.content and "checkpoint" not in unsaved.metadata["sandbox"]
     after = (await binding(coordinator))["record"]
     assert after["phase"] == "idle" and after["computer"] is None
     assert after["checkpoint"] == before["checkpoint"]
     monkeypatch.undo()
-    assert (await run(coordinator, spec, "second")).status == RunStatus.error
+    # The stored outcome stands, and the session goes on from the save before that turn.
+    assert (await run(coordinator, spec, "second")).content == unsaved.content
     assert (await run(coordinator, spec, "third")).status == RunStatus.completed
     assert await recovered_effects(coordinator, root) == ["first", "third"]
+
+
+async def test_a_first_turn_too_big_to_save_keeps_its_answer_and_names_the_limit(system, monkeypatch):
+    from agno.sandbox.checkpoint import CheckpointArchive, CheckpointLimits
+
+    coordinator, spec, root = system
+    monkeypatch.setattr(coordinator.transfer, "archive", CheckpointArchive(CheckpointLimits(max_bytes=1024 * 1024)))
+    before_result(coordinator, monkeypatch, ["dd", "if=/dev/urandom", "of=/workspace/big.bin", "bs=1M", "count=3"])
+    unsaved = await run(coordinator, spec)
+    assert unsaved.status == RunStatus.completed
+    assert unsaved.content == (
+        "first\n\nThis turn's files were not saved: the sandbox's files are over the limit of 1 MiB that can be "
+        "saved. The next message in this conversation starts from a new sandbox: this was the conversation's "
+        "first turn. Anything already pushed or sent elsewhere is unaffected."
+    )
+    record = (await binding(coordinator))["record"]
+    assert record["phase"] == "idle" and record["checkpoint"] is None
+    monkeypatch.undo()
+    assert (await run(coordinator, spec, "second")).status == RunStatus.completed
+    assert await recovered_effects(coordinator, root) == ["second"]
 
 
 async def test_restore_manifest_mismatch_is_rejected_before_execution(system, monkeypatch):
@@ -883,6 +910,25 @@ async def test_completion_by_another_writer_releases_the_session(system, monkeyp
     assert (await run(coordinator, spec, "second")).status == RunStatus.completed
 
 
+@pytest.mark.parametrize("note", ["The sandbox reached its 512 MB memory limit during this turn.", None])
+async def test_errored_run_carries_the_runtimes_memory_note(system, monkeypatch, note):
+    coordinator, spec, _ = system
+    poll = coordinator.client.apoll
+
+    async def killed(*args, **kwargs):
+        page = await poll(*args, **kwargs)
+        if page.result is not None and page.result["type"] == "execution_finished":
+            page.result["run"].update(status="ERROR", content="Command failed with exit code -9")
+            if note:
+                page.result["memory_note"] = note
+        return page
+
+    monkeypatch.setattr(coordinator.client, "apoll", killed)
+    output = await run(coordinator, spec)
+    assert output.status == RunStatus.error
+    assert output.content == "Command failed with exit code -9" + (". " + note if note else "")
+
+
 async def test_runtime_failure_is_not_retried(system, monkeypatch):
     coordinator, spec, _ = system
     poll = coordinator.client.apoll
@@ -1127,6 +1173,133 @@ async def test_cancellation_does_not_overwrite_a_recorded_stop(system, monkeypat
     assert output.status == RunStatus.error and output.content == "original failure"
 
 
+async def executing(coordinator):
+    """The binding once a turn's computer is bound and its execution has had time to start."""
+    store = coordinator.store
+
+    async def bound():
+        while True:
+            row = await store._transaction(lambda c: c.execute(select(store.bindings)).mappings().one_or_none())
+            if row is not None and row["record"]["phase"] == "executing" and row["record"].get("computer"):
+                return dict(row)
+            await asyncio.sleep(0.05)
+
+    row = await asyncio.wait_for(bound(), 30)
+    await asyncio.sleep(1)
+    return row
+
+
+async def test_a_cancel_from_another_replica_ends_the_turn_cancelled(system):
+
+    coordinator, spec, root = system
+    await run(coordinator, spec)
+    task = asyncio.create_task(run(coordinator, spec, "second", config={"delay": 20, "steps": 20}))
+    row = await executing(coordinator)
+    # Another replica's cancel endpoint: it fences the lease and removes the computer, but its
+    # cancel intent never reaches this process.
+    other = SandboxCoordinator(coordinator.store.db, coordinator.provider, coordinator.transfer, poll_wait=1)
+    await other._aterminate(
+        spec.session_id,
+        agent_id=spec.agent_id,
+        run_id="second",
+        user_id="user",
+        queue_attempt=row["queue_attempt"],
+        status="CANCELLED",
+        reason="Run cancelled",
+        env=spec.env,
+    )
+    with pytest.raises(RunCancelledException):
+        await asyncio.wait_for(task, 30)
+    assert await recovered_effects(coordinator, root) == ["first"]
+
+
+async def test_a_stop_claimed_elsewhere_reads_as_cancelled_before_the_computer_is_removed(system):
+
+    coordinator, spec, _ = system
+    store = coordinator.store
+    task = asyncio.create_task(run(coordinator, spec, config={"delay": 20, "steps": 20}))
+    row = await executing(coordinator)
+    assert await store.acancelled_elsewhere(spec.session_id, "first") is False
+    state = await store._aclaim_stop(
+        agent_id=spec.agent_id,
+        session_id=spec.session_id,
+        user_id="user",
+        run_id="first",
+        queue_attempt=row["queue_attempt"],
+        status="CANCELLED",
+        reason="Run cancelled",
+    )
+    with pytest.raises(RunCancelledException):
+        await asyncio.wait_for(task, 30)
+    # Only the binding says so yet: the row turns CANCELLED once the other replica removes the computer.
+    status = await store._transaction(
+        lambda c: c.execute(select(store.runs.c.status).where(store.runs.c.run_id == "first")).scalar_one()
+    )
+    assert status == "RUNNING"
+    assert (await coordinator._stop(state.lease, status="CANCELLED", reason="Run cancelled"))["status"] == "CANCELLED"
+    assert await store.acancelled_elsewhere(spec.session_id, "first") is True
+
+
+async def test_the_attempt_that_finds_its_computer_lost_restores_and_completes(system):
+    coordinator, spec, root = system
+    await run(coordinator, spec)
+    before = (await binding(coordinator))["record"]
+    # The process running the turn dies, then its host: the binding still names the lost computer.
+    task = asyncio.create_task(run(coordinator, spec, "second", config={"delay": 20, "steps": 20}))
+    await executing(coordinator)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await coordinator.provider.adestroy(handles_of(coordinator)[-1])
+    retried = await run(coordinator, spec, "second", config={"delay": 20, "steps": 20})
+    assert retried.status == RunStatus.completed, retried.content
+    after = (await binding(coordinator))["record"]
+    assert after["generation"] == before["generation"] + 2
+    assert len(handles_of(coordinator)) == 3
+    assert await recovered_effects(coordinator, root) == ["first", "second"]
+
+
+async def test_a_native_approval_turn_whose_computer_is_lost_is_not_replayed(system):
+    coordinator, spec, _ = system
+    await run(coordinator, spec)
+    config = {"delay": 20, "steps": 20, "_native_hitl": True}
+    task = asyncio.create_task(run(coordinator, spec, "second", config=config))
+    await executing(coordinator)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await coordinator.provider.adestroy(handles_of(coordinator)[-1])
+    # Its pending approvals belong to the lost execution, so a fresh one must not stand in for it.
+    failed = await run(coordinator, spec, "second", config=config)
+    assert failed.status == RunStatus.error and failed.metadata["retryable"] is False
+    assert "computer was lost" in failed.content
+    assert len(handles_of(coordinator)) == 2
+
+
+async def test_a_replacement_lost_again_ends_the_attempt_retryable(system, monkeypatch):
+    coordinator, spec, _ = system
+    await run(coordinator, spec)
+    task = asyncio.create_task(run(coordinator, spec, "second", config={"delay": 20, "steps": 20}))
+    await executing(coordinator)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await coordinator.provider.adestroy(handles_of(coordinator)[-1])
+    restore = coordinator.transfer.arestore
+
+    async def restore_then_lose(handle, reference):
+        state = await restore(handle, reference)
+        await coordinator.provider.adestroy(handle)
+        return state
+
+    # The replacement is lost as well: one replacement per attempt, then the queue decides.
+    monkeypatch.setattr(coordinator.transfer, "arestore", restore_then_lose)
+    failed = await run(coordinator, spec, "second", config={"delay": 20, "steps": 20})
+    assert failed.status == RunStatus.error and failed.metadata["retryable"] is True
+    assert "computer was lost" in failed.content
+    assert len(handles_of(coordinator)) == 3
+
+
 async def test_retryable_restore_failure_runs_again_on_the_next_queue_attempt(system, monkeypatch):
     coordinator, spec, root = system
     store = coordinator.store
@@ -1285,6 +1458,79 @@ async def test_sweep_retires_only_expired_warm_computers(system):
     assert await coordinator.asweep_warm() == 0
 
 
+async def test_a_cancelled_sweep_still_removes_the_computer_it_released(system, monkeypatch):
+    coordinator, spec, root = system
+    coordinator.warm_computer_seconds = 300
+    await run(coordinator, spec)
+    kept = handles_of(coordinator)[0]
+    await coordinator.store._transaction(
+        lambda c: c.execute(
+            update(coordinator.store.bindings).values(
+                record=coordinator.store.bindings.c.record.op("||")({"warm_until": time.time() - 1})
+            )
+        )
+    )
+    destroy, started = coordinator.provider.adestroy, asyncio.Event()
+
+    async def slow_destroy(handle):
+        started.set()
+        await asyncio.sleep(1)
+        await destroy(handle)
+
+    monkeypatch.setattr(coordinator.provider, "adestroy", slow_destroy)
+    sweep = asyncio.create_task(coordinator.asweep_warm())
+    await started.wait()
+    sweep.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sweep
+    assert await coordinator.provider.aget(kept.provider_ref) is None
+
+
+async def test_a_sweep_leaves_other_agents_warm_computers_to_their_own_coordinator(system):
+    coordinator, spec, _ = system
+    coordinator.warm_computer_seconds = 300
+    coordinator.agent_ids.add(spec.agent_id)
+    # Another agent on the same session tables, served by a provider in another Docker namespace.
+    provider = DockerSandbox(IMAGE, namespace=coordinator.provider.namespace + "-b", memory_mb=512, workspace_mb=32)
+    created = []
+    original = provider.acreate
+
+    async def create(session_id, **kwargs):
+        handle = await original(session_id, **kwargs)
+        created.append(handle)
+        return handle
+
+    provider.acreate = create
+    other = SandboxCoordinator(
+        coordinator.store.db, provider, DockerCheckpointTransfer(provider, coordinator.transfer.store), poll_wait=1
+    )
+    other.agent_ids.add("other")
+    store = coordinator.store
+    try:
+        await run(coordinator, spec)
+        await run(other, replace(spec, agent_id="other", session_id="other-session"), "other-first")
+        await store._transaction(
+            lambda c: c.execute(
+                update(store.bindings).values(record=store.bindings.c.record.op("||")({"warm_until": time.time() - 1}))
+            )
+        )
+        assert await coordinator.asweep_warm() == 1
+        assert await coordinator.provider.aget(handles_of(coordinator)[0].provider_ref) is None
+        # Still named by its binding and still there, so its own coordinator can remove it.
+        record = await store._transaction(
+            lambda c: c.execute(
+                select(store.bindings.c.record).where(store.bindings.c.session_id == "other-session")
+            ).scalar_one()
+        )
+        assert record["computer"]["provider_ref"] == created[0].provider_ref
+        assert (await provider.aget(created[0].provider_ref)).state == "paused"
+        assert await other.asweep_warm() == 1
+        assert await provider.aget(created[0].provider_ref) is None
+    finally:
+        for handle in created:
+            await provider.adestroy(handle)
+
+
 async def restored_workspace(coordinator, tmp_path):
     record = (await binding(coordinator))["record"]
     target = tmp_path / uuid4().hex
@@ -1410,22 +1656,21 @@ async def test_cancelling_a_running_attachment_turn_discards_its_files_and_keeps
     assert not list((await restored_workspace(coordinator, root)).glob(".agno/uploads/*"))
 
 
-async def test_repository_preparation_failure_is_retryable(system):
+async def test_a_listed_repository_that_cannot_be_cloned_does_not_fail_the_turn(system):
     coordinator, spec, _ = system
-    # This computer has no network: Git fails before the fixture can run.
-    output = await run(
-        coordinator, spec, config={"repository": {"url": "https://github.com/example/application", "branch": "main"}}
-    )
-    assert output.status == RunStatus.error
-    assert output.metadata["retryable"] is True
-    assert "Repository preparation failed" in output.content
+    # This computer has no network, so the clone fails. The turn runs all the same.
+    listed = {"url": "https://github.com/example/application", "branch": "main"}
+    output = await run(coordinator, spec, config={"repository": listed})
+    assert output.status == RunStatus.completed, output.content
+    assert [item["url"] for item in output.metadata["sandbox"]["repositories_not_cloned"]] == [listed["url"]]
+    assert "repository" not in output.metadata["sandbox"] and "repositories" not in output.metadata["sandbox"]
     record = (await binding(coordinator))["record"]
-    assert not record.get("checkpoint") and not record.get("native")
+    assert record.get("checkpoint")
 
 
 @pytest.mark.live
 @pytest.mark.skipif(os.environ.get("AGNO_TEST_LIVE_REPOSITORY") != "1", reason="Set AGNO_TEST_LIVE_REPOSITORY=1")
-async def test_live_repository_pin_warm_resume_and_replacement(system):
+async def test_live_ready_repository_warm_resume_and_replacement(system):
     coordinator, spec, tmp_path = system
     coordinator.provider.network = "isolated"
     coordinator.warm_computer_seconds = 300
@@ -1433,10 +1678,11 @@ async def test_live_repository_pin_warm_resume_and_replacement(system):
     first = await run(coordinator, spec, config=config)
     assert first.status == RunStatus.completed, first.content
     pin = first.metadata["sandbox"]["repository"]
+    assert [item["path"] for item in first.metadata["sandbox"]["repositories"]] == ["/workspace/Hello-World"]
     handle = handles_of(coordinator)[-1]
     await coordinator.provider.aresume(handle)
     edited = await coordinator.provider.aexec(
-        handle, ["sh", "-c", "printf 'engineer edit' > /workspace/repository/extra.txt"]
+        handle, ["sh", "-c", "printf 'agent edit' > /workspace/Hello-World/extra.txt"]
     )
     assert edited.exit_code == 0
     second = await run(coordinator, spec, "second", config=config)
@@ -1450,15 +1696,16 @@ async def test_live_repository_pin_warm_resume_and_replacement(system):
     assert third.metadata["sandbox"]["repository"] == pin
     restored = tmp_path / "repository-checkpoint"
     await coordinator.transfer.store.arestore(CheckpointRef(**third.metadata["sandbox"]["checkpoint"]), restored)
-    assert json.loads((restored / "native/repository.json").read_text()) == pin
-    assert (restored / "workspace/repository/extra.txt").read_text() == "engineer edit"
-    mismatch = await run(
-        coordinator, spec, "mismatch", config={"repository": {**config["repository"], "branch": "other"}}
-    )
-    assert mismatch.status == RunStatus.error and "pinned source" in mismatch.content
-    assert mismatch.metadata["retryable"] is False
-    missing = await run(coordinator, spec, "missing", config={})
-    assert missing.status == RunStatus.error and "agent.repository" in missing.content
+    (entry,) = json.loads((restored / "native/repositories.json").read_text())["repositories"]
+    assert {key: entry[key] for key in ("url", "branch", "commit")} == pin
+    assert (restored / "workspace/Hello-World/extra.txt").read_text() == "agent edit"
+    # The session keeps what it was given: another branch, or no repository at all, changes nothing in it.
+    other = await run(coordinator, spec, "other", config={"repository": {**config["repository"], "branch": "other"}})
+    assert other.status == RunStatus.completed, other.content
+    assert other.metadata["sandbox"]["repository"] == pin
+    none = await run(coordinator, spec, "none", config={})
+    assert none.status == RunStatus.completed, none.content
+    assert [item["path"] for item in none.metadata["sandbox"]["repositories"]] == ["/workspace/Hello-World"]
 
 
 async def test_inbound_metadata_persists_without_overriding_runtime_status(system):
@@ -1480,35 +1727,3 @@ async def test_inbound_metadata_persists_without_overriding_runtime_status(syste
     assert failed.metadata["trace_id"] == "request-trace"
     assert failed.metadata["retryable"] is False
     assert "repository" not in failed.metadata["sandbox"]
-
-
-@pytest.mark.live
-@pytest.mark.skipif(os.environ.get("AGNO_TEST_LIVE_REPOSITORY") != "1", reason="Set AGNO_TEST_LIVE_REPOSITORY=1")
-@pytest.mark.parametrize("lost", ["native", "marker", "checkout"])
-async def test_repository_state_loss_retries_from_committed_checkpoint(system, lost):
-    coordinator, spec, root = system
-    coordinator.provider.network = "isolated"
-    coordinator.warm_computer_seconds = 300
-    config = {"repository": {"url": "https://github.com/octocat/Hello-World", "branch": "master"}}
-    first = await run(coordinator, spec, config=config)
-    assert first.status == RunStatus.completed, first.content
-    pin = first.metadata["sandbox"]["repository"]
-    checkpoint = first.metadata["sandbox"]["checkpoint"]
-    handle = handles_of(coordinator)[-1]
-    await coordinator.provider.aresume(handle)
-    path = {
-        "native": "/runtime/native",
-        "marker": "/runtime/native/repository.json",
-        "checkout": "/workspace/repository",
-    }[lost]
-    removed = await coordinator.provider.aexec(handle, ["rm", "-rf", path])
-    assert removed.exit_code == 0
-    failed = await run(coordinator, spec, "lost-state", config=config)
-    assert failed.status == RunStatus.error, failed.content
-    assert failed.metadata["retryable"] is True
-    assert "Repository checkpoint is missing" in failed.content
-    assert (await binding(coordinator))["record"]["checkpoint"] == checkpoint
-    recovered = await run(coordinator, spec, "retry", config=config)
-    assert recovered.status == RunStatus.completed, recovered.content
-    assert recovered.metadata["sandbox"]["repository"] == pin
-    assert await recovered_effects(coordinator, root) == ["first", "retry"]

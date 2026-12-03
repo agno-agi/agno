@@ -1,5 +1,69 @@
 # Test log
 
+## Compaction, 2026-11-28
+
+### manager_compaction.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/29_manager/manager_compaction.py` with `.venv/bin/python`,
+`gpt-5.6-luna` and a new SQLite database. Super Agent has `Compaction(compact_at_tokens=20_000, uncompacted_runs=1)`.
+It is told three facts, sent five pasted notes, then asked for the facts.
+
+**Result:** One compaction: 12 messages folded, 18387 -> 5173 tokens. The answer named the contact, the
+account number, the ship date and the depot correctly.
+
+---
+
+## Finished-work reports, 2026-11-26
+
+### manager_finished_work.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/29_manager/manager_finished_work.py` with `.venv/bin/python`,
+`gpt-5.6-luna`, a new SQLite database, no Company and no durable queue. Super Agent is asked to run
+a 20-second workflow in the background, and then nothing is sent.
+
+**Result:** The first reply came with a receipt. After the workflow ended the conversation held a
+second run, started by AgentOS, whose reply said the Investigator finished and that the export job
+uses the old IAM role. Its input starts with "Finished work report from AgentOS" and its metadata holds
+`agno_finished_work_report` with the run's id and status.
+
+---
+## Background runs from chat, 2026-11-26
+
+### manager_background_runs.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/29_manager/manager_background_runs.py` with
+`.venv/bin/python`, `gpt-5.6-luna`, a new SQLite database, no Company and no durable queue. Super
+Agent is asked to run a 20-second workflow in the background, then an unrelated question, then
+"Thanks. Anything else?" after the workflow has finished.
+
+**Result:** The first turn took 4.1 seconds and called `start_background_run`; the reply said the
+run was pending. "What is 17 times 23?" was answered in 1.9 seconds with no tool call. The third
+turn called `check_background_run` once and said the Investigator finished, with its finding.
+
+---
+
+## Token scopes count beside roles by default, 2026-11-24
+
+### check_manager_permissions.py
+
+**Status:** PASS
+
+**Description:** `manager_user_access.py` now sets `trust_token_scopes=False`. Token scopes count
+beside managed roles unless that is set, and this example's point is that the role decides alone.
+Re-ran the in-process HTTP checker with a temporary development signing key and no model API key.
+
+**Result:** All seven checks pass, including "An unassigned user cannot discover Super Agent"
+(403) and "An admin token claim cannot grant Alice publishing access" (403). Without the setting
+the first of these returned 200, because the checker's tokens carry `agent_os:admin`. No model calls.
+
+---
+
 ## PR #11394 review, 2026-10-30
 
 ### manager_discovery.py
@@ -795,5 +859,60 @@ environment. Full format/validation passed there with SQLAlchemy 2.0.55; the
 shared demo environment reports unrelated Google/AWS provider typing errors.
 The README example was not run against live models or harness processes; no
 provider calls were made.
+
+---
+
+### Manager identity compatibility — 2026-11-06
+
+**Status:** PASS
+
+**Description:** Canonical IDs and legacy URL/grant compatibility; persisted legacy permissions, history, pagination and paused specialist continuation; private specialists and explicit catalog collisions.
+
+**Result:** 355 manager/scope/idempotency tests and 126 run authorization tests passed. PostgreSQL sync/async legacy session pagination and managed-grant revocation passed against a dedicated local database. `manager_discovery.py` passed without model calls. Repository format and validation passed in an isolated current development environment. The preexisting shared environment failed baseline mypy with 189 dependency/type errors; it was not modified. Live model/provider calls were not exercised.
+
+### Internal manager ID separator (2026-11-09)
+
+**Status:** PASS
+
+**Description:** Built-ins now use `super--agent`, `company--manager`, `platform--builder`, and `platform--manager`. Single-hyphen names remain available to user components; original `*-internal` aliases still resolve to the built-ins.
+
+**Result:** 436 manager/run-authorization cases and 14 focused ownership/grant/deny regressions passed. User-owned IDs coexist with the built-ins, preserve their own session history, and neither grant nor deny access to internal managers. Full formatting and validation passed. No model calls were made.
+
+### Manager alias review fixes (2026-11-09)
+
+**Status:** PASS
+
+**Description:** The built-in FGA provider and PublicSurface treat former manager IDs as the current ones, new Routines and policy writes store current IDs, schedule endpoint checks accept either spelling, and each database is checked once for catalog collisions.
+
+**Result:** `manager_discovery.py` and `check_manager_permissions.py` passed without model calls. Manager, authorization, FGA, public config and Routine tests passed, and new Postgres alias tests passed against local pgvector. No model calls were made.
+
+### Former manager IDs removed (2026-11-09)
+
+**Status:** PASS
+
+**Description:** The `*-internal` IDs no longer resolve and stay reserved. Requests that use them get an error naming the new ID, and startup refuses managed-role policies that still use them. Upgrade checked on PostgreSQL by writing with the previous code and reading with this one.
+
+**Result:** `manager_discovery.py` and `check_manager_permissions.py` passed without model calls. Old URLs return 422 with the new ID, new URLs work, an old session can still be continued by its session ID, and old sessions drop out of lists filtered by the new ID. No model calls were made.
+
+---
+
+
+### Public manager IDs and final review — 2026-11-10
+
+**Status:** PASS
+
+**Description:** Canonical IDs are now `superagent`, `company-manager`, `platform-builder` and `platform-manager`. The final combined manager, run-authorization, Company API/Routine, former-ID migration and company-details integration suite passed 636 tests with no skips. It includes synchronous/asynchronous SQLite and disposable PostgreSQL, exact grants and denies, catalog collisions, and IDs generated from component names. Full format and validation scripts passed. Tests used deterministic models; no paid model calls or deployment.
+
+**Result:** Public IDs route correctly; private specialists remain private; former IDs are rejected, and old managed-role policies block startup. Unrelated user IDs retain separate permissions/history. The earlier double-hyphen decision and alias behavior recorded above are superseded.
+
+---
+
+### Super Agent direct tools: offline checks (2026-11-10)
+
+**Status:** PASS
+
+**Description:** Super Agent does the work itself with direct tools and has one member, Platform Builder. Ran `manager_diagnostics.py`, `manager_discovery.py` and `check_manager_permissions.py` with a placeholder `OPENAI_API_KEY`. Loaded `basic_manager.py`, `manager_source.py`, `manager_with_resources.py`, `manager_builds_agents.py` and `manager_user_access.py` with `runpy` to build each AgentOS without serving it. Each Super Agent has members `['platform-builder']`, `tool_call_limit` 24 and `num_history_runs` 5. `manager_source.py` has `list_files`, `read_file` and `search_content` on Super Agent.
+
+**Result:** Diagnostics returned overall WARN: 5 checks PASS, 2 SKIP, and authorization disabled WARN. Discovery listed the components. All seven permission checks passed. `manager_with_resources.py` had duplicate `list_files`, `read_file` and `search_content` tools from the notebook and `root`; Super Agent keeps the first, so source reads went to the notebook. The example now sets no `root`, and the construction check found no duplicate tool names. Conversations in the serving examples need a live model and were not run. No model calls were made.
 
 ---
