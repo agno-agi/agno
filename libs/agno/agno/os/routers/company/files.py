@@ -1,15 +1,12 @@
-"""Read-only routes over a Task's files, and over the notes Agno 3.3.0 kept in the Company file system."""
+"""Read-only routes over a Task's files in the Company file tree."""
 
-import asyncio
 from typing import Any, Awaitable, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from agno.company.execution import _call
-from agno.company.files import LIST_ENTRIES, READ_CHARS, CompanyFiles
-from agno.company.filesystem import company_folder
-from agno.db.base import AsyncBaseDb
-from agno.fs._paths import MAX_PATH_CHARS, MAX_SEGMENT_CHARS, MAX_SEGMENTS, normalize_path
+from agno.company.files import LIST_ENTRIES, CompanyFiles
+from agno.fs._paths import MAX_PATH_CHARS, MAX_SEGMENT_CHARS, MAX_SEGMENTS
 from agno.fs.errors import InvalidPathError
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import get_scoped_user_id
@@ -18,12 +15,7 @@ from agno.os.schema import PaginatedResponse, PaginationInfo
 
 
 def get_company_files_router(agent_os: Any) -> APIRouter:
-    """Build the file routes.
-
-    A Task's files are a folder of the Company file tree. Agno 3.3.0 also kept Super Agent's notes
-    in the Company file system, under notes/. Those files stay there and are read here. Nothing
-    writes them: Super Agent's notes are the FileSystem given as ``OSManager(notes=...)``.
-    """
+    """Build the file routes. A Task's files are a folder of the Company file tree."""
     router = APIRouter(
         prefix="/company",
         responses=MIGRATION_REQUIRED_RESPONSE,
@@ -64,22 +56,6 @@ def get_company_files_router(agent_os: Any) -> APIRouter:
         if task is None:
             raise HTTPException(404, "Task not found")
         return f"tasks/{task['id']}"
-
-    async def old_notes(method: str, path: str = "") -> Any:
-        """Call the folder Agno 3.3.0 kept notes in."""
-        if db is None:
-            raise HTTPException(503, "Company requires a database")
-        try:
-            # The limits of the tree count the folder's own name, as they did when the tree held notes/.
-            args = (normalize_path(f"notes/{path}")[len("notes/") :],) if path else ()
-            folder = company_folder(db, "notes")
-            if isinstance(db, AsyncBaseDb):
-                return await getattr(folder, "a" + method)(*args)
-            return await asyncio.to_thread(getattr(folder, method), *args)
-        except NotImplementedError:
-            raise HTTPException(503, "Company files are not supported by the configured database")
-        except InvalidPathError:
-            raise HTTPException(422, path_rules("notes"))
 
     def named(folder: str, entry: Dict[str, Any]) -> Dict[str, Any]:
         """A file's details with its path inside the folder, which is the path the read route takes."""
@@ -129,39 +105,5 @@ def get_company_files_router(agent_os: Any) -> APIRouter:
     @router.get("/tasks/{task_id}/files/{path:path}", response_model=CompanyFileReadResponse)
     async def read_task_file(task_id: str, path: str, offset: int = Query(0, ge=0), _: bool = Depends(auth)):
         return await reading(await task_folder(task_id), path, offset)
-
-    @router.get("/notes", response_model=PaginatedResponse[WikiPageResponse])
-    async def list_notes(
-        limit: int = Query(20, ge=1, le=LIST_ENTRIES),
-        page: int = Query(1, ge=1),
-        _: bool = Depends(auth),
-    ):
-        metas = sorted(await old_notes("list"), key=lambda meta: meta.path)
-        rows = [
-            {"path": meta.path, "size_bytes": meta.size_bytes, "version": meta.version, "updated_at": meta.updated_at}
-            for meta in metas[(page - 1) * limit : page * limit]
-        ]
-        total = len(metas)
-        return PaginatedResponse(
-            data=rows,
-            meta=PaginationInfo(page=page, limit=limit, total_count=total, total_pages=(total + limit - 1) // limit),
-        )
-
-    @router.get("/notes/{path:path}", response_model=CompanyFileReadResponse)
-    async def read_note(path: str, offset: int = Query(0, ge=0), _: bool = Depends(auth)):
-        data = await old_notes("read_with_meta", path)
-        if data is None:
-            raise HTTPException(404, "File not found")
-        meta = data.metadata
-        return {
-            "content": data.content[offset : offset + READ_CHARS],
-            "metadata": {
-                "path": meta.path,
-                "size_bytes": meta.size_bytes,
-                "version": meta.version,
-                "updated_at": meta.updated_at,
-            },
-            "next_offset": offset + READ_CHARS if offset + READ_CHARS < len(data.content) else None,
-        }
 
     return router

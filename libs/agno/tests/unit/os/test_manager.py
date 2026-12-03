@@ -2520,7 +2520,7 @@ def test_super_agent_is_told_how_the_company_rules_apply():
     assert "Never add it to a Task's brief, or say it for work that does not take that step yet." in rule
     assert "hold that step" not in rule and "only from the person the rule names" not in rule
     # Work that leaves no record does not pay for the read.
-    assert "An answer, draft or summary that leaves no record needs no read." in rule
+    assert "An answer, draft or summary that leaves no record needs no read." in read
 
 
 def test_super_agent_asks_before_work_that_pushes_whatever_starts_it():

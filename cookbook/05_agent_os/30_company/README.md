@@ -391,8 +391,8 @@ move them as it starts.
 - Agno 3.3.0 kept Super Agent's notes in the Company file system, under
   `notes/`. Those files stay where they are and nothing moves them. Super Agent
   no longer reads or writes them: declare `OSManager(notes=...)` for its notes.
-  The stored notes can still be read on the File System page and through
-  `GET /company/notes`.
+  The stored notes can still be read on the File System page. The routes
+  `GET /company/notes` and `GET /company/notes/{path}` are gone.
 - The migration never guesses where a file belongs. Files of a Goal or Task it
   cannot be sure of stay where they are and are reported in the log.
   `company_files_left(db)` lists them, and
@@ -413,14 +413,12 @@ tree show every Goal, as the Goal listing does.
 
 **Reading it over the API.** `wiki/` and each Goal's pages have the wiki routes
 above. A Task's files have read routes, so the Company pages can show what Super
-Agent and its workers wrote. The notes Agno 3.3.0 stored have read routes too:
+Agent and its workers wrote:
 
 | Route | Scope | Returns |
 | --- | --- | --- |
 | GET `/company/tasks/{id}/files` | `tasks:read` and `wiki:read` | The Task's files, paged with `limit` and `page` |
 | GET `/company/tasks/{id}/files/{path}` | `tasks:read` and `wiki:read` | One file: `content`, `metadata` and `next_offset` |
-| GET `/company/notes` | `wiki:read` | The notes Agno 3.3.0 stored, paged the same way |
-| GET `/company/notes/{path}` | `wiki:read` | One of those notes |
 
 A Task's files ask for `wiki:read` as well as `tasks:read`, because reading them in
 chat asks for `wiki:read`. A listing returns at most 200 files a page.
@@ -428,7 +426,7 @@ chat asks for `wiki:read`. A listing returns at most 200 files a page.
 Each `path` is inside its folder: `report.md`, not `tasks/<task-id>/report.md`.
 One read returns at most 40,000 characters. A longer file returns `next_offset`;
 send it as `offset` to read on. A Task that is missing or archived returns
-`404 Task not found`, as the Task route does. These two folders have no write,
+`404 Task not found`, as the Task route does. A Task's folder has no write,
 delete or search route.
 
 Every file in the tree is shared. What a person marks private, or for Super

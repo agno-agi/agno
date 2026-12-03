@@ -130,6 +130,17 @@ def _changed(tree_path: str, actual: Optional[int]) -> ValueError:
     )
 
 
+def _version_of_an_empty_page(data: Any) -> int:
+    """The version a save made for a new page is written at: 0, or the version of a page that holds nothing.
+
+    A page with no text has nothing a save could lose, so a save that names no version takes it as
+    a new page. A page that holds text is still refused.
+    """
+    if data is not None and not data.content.strip():
+        return data.metadata.version
+    return 0
+
+
 def _require_page(location: _Location) -> None:
     if location.area in ("wiki", "goals") and not location.path.endswith(".md"):
         raise ValueError("Pages in wiki/ and goals/ are Markdown: the path must end in .md.")
@@ -356,8 +367,10 @@ class CompanyFiles:
         if location.area not in ("wiki", "goals"):
             raise ValueError("save_page changes pages in wiki/ and goals/.")
         current = None
-        if expected_version != 0:
-            data = self._filesystem(location).read_with_meta(location.path)
+        data = self._filesystem(location).read_with_meta(location.path)
+        if expected_version == 0:
+            expected_version = _version_of_an_empty_page(data)
+        else:
             if data is None or data.metadata.version != expected_version:
                 raise _changed(location.tree_path, data.metadata.version if data else None)
             current = data.content
@@ -456,8 +469,10 @@ class CompanyFiles:
         if location.area not in ("wiki", "goals"):
             raise ValueError("save_page changes pages in wiki/ and goals/.")
         current = None
-        if expected_version != 0:
-            data = await (await self._afilesystem(location)).aread_with_meta(location.path)
+        data = await (await self._afilesystem(location)).aread_with_meta(location.path)
+        if expected_version == 0:
+            expected_version = _version_of_an_empty_page(data)
+        else:
             if data is None or data.metadata.version != expected_version:
                 raise _changed(location.tree_path, data.metadata.version if data else None)
             current = data.content

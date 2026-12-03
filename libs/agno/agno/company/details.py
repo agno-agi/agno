@@ -73,7 +73,7 @@ def _company_instructions(db: Any, base: List[str]) -> Callable:
     return _CompanyInstructions(db, base)
 
 
-async def initialize_company(db: Any, name: str, description: Any) -> Dict[str, Any]:
+async def _initialize_company(db: Any, name: str, description: Any) -> Dict[str, Any]:
     """Keep the company details row, and give a new company its rules page.
 
     A new company gets wiki/rules.md, with nothing in it, so the page is there to open and write.
@@ -115,7 +115,7 @@ async def _seed_company(agent_os: Any) -> None:
     """Apply CompanyConfig at startup; other than a pending migration, failure only leaves out company context."""
     config = agent_os.company
     try:
-        row = await initialize_company(agent_os._company_db, config.name, config.description)
+        row = await _initialize_company(agent_os._company_db, config.name, config.description)
     except NotImplementedError:
         return
     except MigrationRequiredError:

@@ -253,7 +253,7 @@ class CompanyFileTools(Toolkit):
 
         Args:
             path: wiki/<page>.md.
-            expected_version: The page's version as the person saw it; 0 creates a new page.
+            expected_version: The page's version as the person saw it; 0 for a new page or one that holds nothing.
             new_text: The text to add. With old_text it replaces that text; without it, it is added at
                 the end of the page, or becomes the new page.
             old_text: The exact text to replace, copied from the page. It must occur once. Null adds

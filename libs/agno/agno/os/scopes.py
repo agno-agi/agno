@@ -657,9 +657,6 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
                 "GET /company/wiki": ["wiki:read"],
                 "GET /company/wiki/*": ["wiki:read"],
                 "PUT /company/wiki/*": ["wiki:write"],
-                # The notes Agno 3.3.0 kept in the Company file system, read beside the wiki.
-                "GET /company/notes": ["wiki:read"],
-                "GET /company/notes/*": ["wiki:read"],
                 "GET /company/decisions": ["decisions:read"],
                 "POST /company/decisions": ["decisions:write"],
                 # Company Goal endpoints

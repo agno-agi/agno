@@ -120,7 +120,7 @@ def test_the_company_filesystem_is_listed_and_read_with_the_company_read_scopes(
     assert f"tasks/{ids['task']}/report.md" in [row["path"] for row in rows]
 
     # The same caller reads them on the Company routes.
-    for url in ("/company/wiki", "/company/notes", f"/company/tasks/{ids['task']}/files"):
+    for url in ("/company/wiki", f"/company/tasks/{ids['task']}/files"):
         assert system.client.get(url, headers=caller).status_code == 200, url
 
 

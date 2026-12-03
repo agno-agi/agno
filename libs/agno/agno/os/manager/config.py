@@ -75,7 +75,6 @@ class OSManager:
     name: str = MANAGER_TEAM_NAME
     model: Optional[Any] = None
     tools: List[Any] = field(default_factory=list)
-    notes: Optional["FileSystem"] = None
     knowledge: Optional[Any] = None
     learning: Optional[Any] = None
     root: Optional[Union[str, Path, Any]] = None
@@ -88,6 +87,7 @@ class OSManager:
     tool_call_limit: Optional[int] = 96
     member_tool_call_limit: Optional[int] = 96
     report_finished_work: bool = True
+    notes: Optional["FileSystem"] = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():

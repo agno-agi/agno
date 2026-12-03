@@ -178,7 +178,6 @@ def test_agentos_starts_with_files_waiting_and_company_refuses_them_until_they_m
         "/company/wiki/brief.md": "# Company\n\nWe ship weekly.\n",
         f"/company/goals/{ids['goal']}/wiki/research/notes.md": "three",
         f"/company/tasks/{ids['task']}/files/report.md": "The report",
-        "/company/notes/ideas.md": "A better note",
     }
 
     # AgentOS starts. The Company file system serves no file while files wait where 3.2.0 kept them.
@@ -186,7 +185,7 @@ def test_agentos_starts_with_files_waiting_and_company_refuses_them_until_they_m
         for url in urls:
             message = _refused(client.get(url))
             assert "MigrationManager(db).up()" in message and "POST /databases/all/migrate" in message
-        assert _refused(client.get("/company/wiki")) and _refused(client.get("/company/notes"))
+        assert _refused(client.get("/company/wiki"))
         # A tool is refused with the same error, and nothing is written beside the files that wait.
         files = CompanyFileTools(company_db)
         for name, arguments in (
@@ -247,11 +246,10 @@ def test_agentos_moves_no_note_between_databases(tmp_path, where, os_async):
         return [files.read(meta.path) for files in spaces for meta in files.list()]
 
     with TestClient(agent_os.get_app(), raise_server_exceptions=False) as client:
-        # Nothing is refused: the Company database holds no note, and the route says so.
-        assert client.get("/company/notes").json()["data"] == []
-        assert client.get("/company/notes/ideas.md").status_code == 404
+        # Nothing is refused, before the migration route is called and after it.
+        assert client.get("/company/wiki/pricing.md").json()["content"] == "Ada"
         assert client.post("/databases/all/migrate").status_code == 200
-        assert client.get("/company/notes").json()["data"] == []
+        assert client.get("/company/wiki/pricing.md").json()["content"] == "Ada"
     # The note is where it was, and the Company database was given none.
     assert left_behind() == ["A note"]
     assert stored(company_db) == {"wiki/pricing.md": "Ada"}
@@ -259,31 +257,18 @@ def test_agentos_moves_no_note_between_databases(tmp_path, where, os_async):
     company_db.close()
 
 
-def test_agentos_serves_the_notes_agno_3_3_0_stored(tmp_path):
+def test_the_notes_agno_3_3_0_stored_stay_where_they_are(tmp_path):
     from fastapi.testclient import TestClient
 
-    os_db = SqliteDb(db_file=str(tmp_path / "os.db"))
-    company_db = SqliteDb(db_file=str(tmp_path / "company.db"))
-    # Other files in the AgentOS database are not notes, and notes in the Company database are in place.
-    FileSystem(os_db, namespace="default", user_scoped=False).write("keep.md", "An agent's file")
-    plain = FileSystem(os_db, namespace="company", user_scoped=False)
-    plain.write("agents/keep.md", "Not under notes/")
-    # A folder whose name differs from notes/ only by case is another folder.
-    plain.write("Notes/shout.md", "Not the notes folder")
-    company_filesystem(company_db).write("notes/ideas.md", "A note")
-    with TestClient(AgentOS(db=os_db, company=CompanyConfig(db=company_db), telemetry=False).get_app()) as client:
-        assert client.get("/company/notes/ideas.md").json()["content"] == "A note"
-
-    # One database for both: the notes in the AgentOS database are where they belong.
-    single = SqliteDb(db_file=str(tmp_path / "single.db"))
-    company_filesystem(single).write("notes/ideas.md", "A note")
-    with TestClient(AgentOS(db=single, company=CompanyConfig(), telemetry=False).get_app()) as client:
-        assert client.get("/company/notes/ideas.md").json()["content"] == "A note"
-    twin = SqliteDb(db_file=str(tmp_path / "single.db"))
-    with TestClient(AgentOS(db=single, company=CompanyConfig(db=twin), telemetry=False).get_app()) as client:
-        assert client.get("/company/notes/ideas.md").json()["content"] == "A note"
-    for db in (os_db, company_db, single, twin):
-        db.close()
+    db = SqliteDb(db_file=str(tmp_path / "company.db"))
+    company_filesystem(db).write("notes/ideas.md", "A note")
+    with TestClient(AgentOS(db=db, company=CompanyConfig(), telemetry=False).get_app()) as client:
+        assert client.post("/databases/all/migrate").status_code == 200
+        # No Company route serves them. The File System page shows the folder they are in.
+        assert client.get("/company/notes").status_code == 404
+        assert client.get("/company/notes/ideas.md").status_code == 404
+    assert company_filesystem(db).read("notes/ideas.md") == "A note"
+    db.close()
 
 
 def test_the_check_for_waiting_files_runs_at_first_use_and_stops_once_nothing_waits(tmp_path):
@@ -326,7 +311,7 @@ def test_the_check_for_waiting_files_runs_at_first_use_and_stops_once_nothing_wa
             assert [message for message in logged if "wait" in message or "moved" in message] == []
             seen.clear()
             assert client.get("/company/wiki/brief.md").status_code == 200
-            assert client.get("/company/notes").status_code == 200
+            assert client.get("/company/wiki").status_code == 200
             assert company_filesystem(db).read("wiki/brief.md") == "# Company"
             assert looked_for_waiting_files(seen) == []
     finally:

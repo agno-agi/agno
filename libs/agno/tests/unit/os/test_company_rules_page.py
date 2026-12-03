@@ -69,6 +69,48 @@ def test_a_page_of_only_whitespace_takes_the_first_rule_as_the_whole_page(databa
     assert stored(reader) == {"wiki/rules.md": "- Ask Dana first.\n"}
 
 
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("empty", ["", " \n\n"], ids=["empty", "whitespace"])
+def test_a_save_made_for_a_new_page_lands_on_a_page_that_holds_nothing(tmp_path, use_async, empty):
+    reader = SqliteDb(db_file=str(tmp_path / "company.db"))
+    CompanyManager(reader).write_wiki(goal_id=None, path="rules.md", content=empty, expected_version=0)
+    files = CompanyFiles(reader)
+    # The page is at version 1. A save that names version 0, as for a new page, is not refused.
+    rule = "- Every pull request needs a second reviewer."
+    saved = (
+        asyncio.run(files.asave_page("wiki/rules.md", 0, rule))
+        if use_async
+        else files.save_page("wiki/rules.md", 0, rule)
+    )
+    assert saved["version"] == 2
+    assert stored(reader) == {"wiki/rules.md": rule + "\n"}
+    # The page now holds text, so the same save is refused and the page keeps the rule.
+    with pytest.raises(ValueError, match="changed since the person saw it: it is now version 2"):
+        if use_async:
+            asyncio.run(files.asave_page("wiki/rules.md", 0, "- Another."))
+        else:
+            files.save_page("wiki/rules.md", 0, "- Another.")
+    assert stored(reader) == {"wiki/rules.md": rule + "\n"}
+    # A page that does not exist is still created at version 0.
+    assert files.save_page("wiki/pricing.md", 0, "Free for clinics.")["version"] == 1
+    reader.close()
+
+
+def test_the_first_rule_is_saved_through_the_tool_without_a_read_of_the_page(databases):
+    from agno.run import RunContext
+    from agno.tools.company_files import CompanyFileTools
+
+    start, reader = databases
+    start()
+    tools = CompanyFileTools(reader)
+    context = RunContext(run_id="run", session_id="chat", user_id="alice")
+    # The model was given no version for the new company's empty page, and names 0.
+    tools.save_company_page(
+        path="wiki/rules.md", expected_version=0, new_text="- Ask Dana first.", _agno_run_context=context
+    )
+    assert stored(reader) == {"wiki/rules.md": "- Ask Dana first.\n"}
+
+
 def test_a_deleted_rules_page_stays_deleted_across_a_restart(databases):
     start, reader = databases
     start()
