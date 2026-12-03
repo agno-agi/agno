@@ -1,3 +1,4 @@
+import re
 from copy import deepcopy
 from typing import Dict, List, Optional, Sequence, Union
 
@@ -390,3 +391,20 @@ def render_instructions(instructions: List[str]) -> str:
     if not any(_is_block(_upi) for _upi in instructions):
         return "\n".join(f"- {_upi.strip()}" for _upi in instructions)
     return "\n\n".join(_upi if _is_block(_upi) else f"- {_upi.strip()}" for _upi in instructions)
+
+
+_TAG_OPEN = re.compile(r"<(/?[A-Za-z][\w.:-]*)")
+
+
+def escape_stored_content(content: str) -> str:
+    """Render stored content as data, not as system-message structure.
+
+    Memories, session summaries, and learned content are written by a model
+    that has read untrusted input. Spliced verbatim between the renderer's
+    region tags, a value containing ``</memories_from_previous_interactions>``
+    closes the region and can forge an ``<instructions>`` block that carries
+    system authority. Escape the opening angle bracket of anything that looks
+    like a tag so the value stays inside its region; ordinary Markdown and JSON
+    pass through unchanged.
+    """
+    return _TAG_OPEN.sub(lambda match: f"&lt;{match.group(1)}", content)
