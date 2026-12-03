@@ -945,7 +945,7 @@ async def aget_system_message(
 
 
 def _get_formatted_session_state_for_system_message(team: "Team", session_state: Dict[str, Any]) -> str:
-    return f"\n<session_state>\n{session_state}\n</session_state>\n\n"
+    return f"\n<session_state>\n{escape_stored_content(str(session_state))}\n</session_state>\n\n"
 
 
 def _is_roleful_message_list(input_message: Any) -> TypeGuard[List[Union[Message, Dict[str, Any]]]]:

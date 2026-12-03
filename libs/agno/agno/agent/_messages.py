@@ -676,7 +676,7 @@ def get_system_message(
 
     # 3.3.17 Add the session state to the system message
     if add_session_state_to_context and session_state is not None:
-        system_message_content += f"\n<session_state>\n{session_state}\n</session_state>\n\n"
+        system_message_content += f"\n<session_state>\n{escape_stored_content(str(session_state))}\n</session_state>\n\n"
 
     # Return the system message
     return (
@@ -990,7 +990,7 @@ async def aget_system_message(
 
 
 def get_formatted_session_state_for_system_message(agent: Agent, session_state: Dict[str, Any]) -> str:
-    return f"\n<session_state>\n{session_state}\n</session_state>\n\n"
+    return f"\n<session_state>\n{escape_stored_content(str(session_state))}\n</session_state>\n\n"
 
 
 # ---------------------------------------------------------------------------

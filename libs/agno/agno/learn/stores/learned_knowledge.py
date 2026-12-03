@@ -1464,7 +1464,7 @@ These insights are already in the knowledge base. Do not save variations of thes
             parts.append(f"_Tags: {escape_stored_content(tags_str)}_")
 
         if hasattr(learning, "namespace") and learning.namespace and learning.namespace != "global":
-            parts.append(f"_Namespace: {learning.namespace}_")
+            parts.append(f"_Namespace: {escape_stored_content(str(learning.namespace))}_")
 
         return "\n   ".join(parts)
 

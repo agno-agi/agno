@@ -13,6 +13,7 @@ from agno.agent import Agent
 from agno.db.schemas import UserMemory
 from agno.learn.stores.user_memory import UserMemoryStore
 from agno.models.openai import OpenAIChat
+from agno.run.base import RunContext
 from agno.session.agent import AgentSession
 from agno.session.summary import SessionSummary
 from agno.session.team import TeamSession
@@ -131,6 +132,48 @@ def test_team_summary_renders_inside_its_region():
     assert content.count("</summary_of_previous_interactions>") == 1
 
 
+def test_agent_session_state_renders_inside_its_region():
+    agent = _agent()
+    session = AgentSession(session_id="s1", agent_id="memory-agent")
+    run_context = RunContext(
+        run_id="r1",
+        session_id="s1",
+        session_state={"note": _forged("session_state")},
+    )
+
+    content = agent.get_system_message(
+        session=session,
+        run_context=run_context,
+        add_session_state_to_context=True,
+    ).content
+
+    assert "&lt;/session_state>" in content
+    assert "&lt;instructions>" in content
+    assert "<instructions>" not in content
+    assert content.count("</session_state>") == 1
+
+
+def test_team_session_state_renders_inside_its_region():
+    team = _team()
+    session = TeamSession(session_id="s1", team_id="memory-team")
+    run_context = RunContext(
+        run_id="r1",
+        session_id="s1",
+        session_state={"note": _forged("session_state")},
+    )
+
+    content = team.get_system_message(
+        session=session,
+        run_context=run_context,
+        add_session_state_to_context=True,
+    ).content
+
+    assert "&lt;/session_state>" in content
+    assert "&lt;instructions>" in content
+    assert "<instructions>" not in content
+    assert content.count("</session_state>") == 1
+
+
 def test_learned_user_memory_renders_inside_its_region():
     store = UserMemoryStore()
     data = SimpleNamespace(memories=[{"content": _forged("user_memory")}])
@@ -149,16 +192,22 @@ async def test_async_builders_escape_stored_content_too():
     agent = _agent()
     agent.memory_manager = _MemoryManager(_forged("memories_from_previous_interactions"))
     session = AgentSession(session_id="s1", agent_id="memory-agent")
+    session.summary = SessionSummary(summary=_forged("summary_of_previous_interactions"))
 
-    assert (await agent.aget_system_message(session=session)).content == agent.get_system_message(
-        session=session
-    ).content
+    async_content = (await agent.aget_system_message(session=session)).content
+    assert async_content == agent.get_system_message(session=session).content
+    assert "&lt;/summary_of_previous_interactions>" in async_content
+    assert async_content.count("</summary_of_previous_interactions>") == 1
 
     team = _team()
     team.memory_manager = _MemoryManager(_forged("memories_from_previous_interactions"))
     session = TeamSession(session_id="s1", team_id="memory-team")
+    session.summary = SessionSummary(summary=_forged("summary_of_previous_interactions"))
 
-    assert (await team.aget_system_message(session=session)).content == team.get_system_message(session=session).content
+    async_content = (await team.aget_system_message(session=session)).content
+    assert async_content == team.get_system_message(session=session).content
+    assert "&lt;/summary_of_previous_interactions>" in async_content
+    assert async_content.count("</summary_of_previous_interactions>") == 1
 
 
 def test_user_profile_renders_inside_its_region():
@@ -226,6 +275,20 @@ def test_entity_memory_renders_inside_its_region():
     assert context.count("</entity_memory>") == 1
 
 
+def test_knowledge_filter_names_render_inside_their_region():
+    from agno.knowledge.knowledge import Knowledge
+
+    knowledge = Knowledge.__new__(Knowledge)
+    knowledge.get_valid_filters = lambda user_id=None: {_forged("knowledge_base")}
+
+    context = knowledge.build_context(enable_agentic_filters=True)
+
+    assert "&lt;/knowledge_base>" in context
+    assert "&lt;instructions>" in context
+    assert "<instructions>" not in context
+    assert context.count("</knowledge_base>") == 1
+
+
 def test_learned_knowledge_renders_inside_its_region():
     from agno.learn.stores.learned_knowledge import LearnedKnowledgeStore
 
@@ -235,7 +298,7 @@ def test_learned_knowledge_renders_inside_its_region():
         learning="a stored insight",
         context=None,
         tags=None,
-        namespace="global",
+        namespace=_forged("relevant_learnings"),
     )
 
     context = store.build_context(data=data)
