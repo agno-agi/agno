@@ -45,9 +45,11 @@ from agno.os.job_queue import (
     _new_queued_run_id,
     aaccept_queued_run,
     aattach_waiting_on,
+    acontinue_after_failure,
     acontinue_via_queue,
     araise_if_ticket_owns_continue,
     aticket_poll_fallback,
+    await_continued_leg,
     component_is_queueable,
     ensure_duplicate_matches_component,
     normalize_idempotency_key,
@@ -1349,7 +1351,9 @@ def get_agent_router(
             "- PAUSED + tools provided → apply HITL tool results, resume\n"
             "- PAUSED + resolved admin approval (empty tools) → apply resolution, resume\n"
             "- RUNNING / ERROR (no unresolved HITL requirements) → resume from "
-            "last persisted state\n"
+            "last persisted state. A run that rode the durable queue and stopped mid-flight "
+            "is resumed by a queue worker, with or without `background`. Without it the response "
+            "waits for the run, or is a 202 if no worker starts it within 30 seconds\n"
             "- COMPLETED + new tools → continue with appended messages\n\n"
             "**Tools Parameter:**\n"
             "JSON string containing array of tool execution objects with results. Optional — "
@@ -1666,6 +1670,55 @@ def get_agent_router(
                 detail="Invalid continue_from. Use 'end', 'last_user', or a numeric message index.",
             )
 
+        queue_worker = getattr(request.app.state, "queue_worker", None)
+        continue_payload = {
+            "updated_tools": tools_data,
+            "input": input,
+            "continue_from": continue_from_value,
+            "kwargs": kwargs,
+        }
+        continues_on_queue = (
+            queue_worker is not None
+            and not isinstance(agent, RemoteAgent)
+            and not fork
+            and not regenerate
+            and component_is_queueable(agent, agent_id, os.agents, os.db)
+            and payload_is_queueable(continue_payload)
+        )
+        if continues_on_queue:
+            # A run that rode the queue and stopped mid-flight goes back on its ticket, whatever
+            # background says: background only decides what this response carries.
+            after_failure = await acontinue_after_failure(
+                queue_worker,
+                agent,
+                "agent",
+                getattr(agent, "id", None) or agent_id,
+                run_id,
+                session_id,
+                user_id,
+                continue_payload,
+                stream_requested=stream,
+            )
+            if after_failure is not None:
+                if stream:
+                    return StreamingResponse(
+                        queued_run_tail_streamer(run_id, from_index=after_failure.get("tail_from")),
+                        media_type="text/event-stream",
+                    )
+                if background or not await await_continued_leg(
+                    queue_worker, agent, run_id, session_id, user_id, request=request
+                ):
+                    return JSONResponse(
+                        status_code=202,
+                        content={"run_id": run_id, "session_id": session_id, "status": "RUNNING"},
+                    )
+                continued = await cast(Agent, agent).aget_run_output(
+                    run_id, session_id=session_id, user_id=user_id
+                )
+                if continued is None:
+                    raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+                return continued.to_dict()
+
         if background:
             # Durable continue: CAS the run's EXISTING paused ticket back to
             # queued (same row, same run_id) so the continuation leg survives
@@ -1674,22 +1727,7 @@ def get_agent_router(
             # inside acontinue_run (unknowable at 202 time) and runs that
             # never rode the queue have no ticket to transition; both keep
             # the detached path below.
-            queue_worker = getattr(request.app.state, "queue_worker", None)
-            continue_payload = {
-                "updated_tools": tools_data,
-                "input": input,
-                "continue_from": continue_from_value,
-                "kwargs": kwargs,
-            }
-            agent_is_queueable = component_is_queueable(agent, agent_id, os.agents, os.db)
-            if (
-                queue_worker is not None
-                and not isinstance(agent, RemoteAgent)
-                and agent_is_queueable
-                and not fork
-                and not regenerate
-                and payload_is_queueable(continue_payload)
-            ):
+            if continues_on_queue:
                 run_row = await agent.aget_run_output(run_id, session_id=session_id, user_id=user_id)  # type: ignore[union-attr]
                 if run_row is not None and getattr(run_row, "status", None) == RunStatus.paused:
                     continue_outcome = await acontinue_via_queue(
