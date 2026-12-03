@@ -1368,10 +1368,11 @@ async def test_slack_super_agent_without_users_answers(db, authorization):
     [
         # A Slack user not in users= runs with no roles under authorization
         (True, "run_agent", {"agent_id": "restricted", "message": "x"}, "Permission required: agents:restricted:run"),
-        (True, "get_run_activity", {}, "Permission required: agent_os:admin"),
+        # It reads the whole platform, so a caller without agent_os:admin is not offered it
+        (True, "get_run_activity", {}, "Error: The requested tool does not exist or is not available."),
         # The default role decides instead
         ("default_role", "run_agent", {"agent_id": "restricted", "message": "x"}, None),
-        ("default_role", "get_run_activity", {}, "Permission required: agent_os:admin"),
+        ("default_role", "get_run_activity", {}, "Error: The requested tool does not exist or is not available."),
         # With authorization off nothing is checked
         (False, "run_agent", {"agent_id": "restricted", "message": "x"}, None),
         (False, "get_run_activity", {}, None),
@@ -1583,6 +1584,32 @@ def test_manager_model_is_buildable_without_leaking_privileged_tools(db, declare
     output = asyncio.run(restored.arun("Hello")) if use_async else restored.run("Hello")
     assert output.content == "local answer"
     assert not restored.tools
+
+
+def test_docs_mcp_leaves_out_the_feedback_tool_and_connects_when_the_server_drops_it(db):
+    from agno.tools.mcp import MCPTools
+
+    os = AgentOS(db=db, manager=OSManager(model=OfflineModel()), telemetry=False)
+    docs = next(tool for tool in os.manager.tools if isinstance(tool, MCPTools))
+    # It sends text to the docs team, no instruction asks for it, and every tool definition is sent to
+    # the model on each request.
+    assert docs.exclude_tools == ["submit_docs_feedback"] and docs.include_tools is None
+    docs._check_tools_filters(
+        available_tools=["search_docs", "query_docs_filesystem", "submit_docs_feedback"],
+        include_tools=docs.include_tools,
+        exclude_tools=docs.exclude_tools,
+    )
+    # A server that no longer offers the tool still connects: the tool is already left out.
+    docs._check_tools_filters(
+        available_tools=["search_docs", "query_docs_filesystem"],
+        include_tools=docs.include_tools,
+        exclude_tools=docs.exclude_tools,
+    )
+    # A plain MCPTools refuses a name the server does not offer.
+    with pytest.raises(ValueError, match="Excluded tool"):
+        MCPTools(url="https://docs.agno.com/mcp", exclude_tools=["submit_docs_feedback"])._check_tools_filters(
+            available_tools=["search_docs"], exclude_tools=["submit_docs_feedback"]
+        )
 
 
 @pytest.mark.parametrize("enabled", [None, False, True])
