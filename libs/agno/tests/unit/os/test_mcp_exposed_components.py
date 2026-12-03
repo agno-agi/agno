@@ -239,6 +239,22 @@ async def test_exposed_tool_description_fallback_without_component_description()
     )
 
 
+async def test_exposed_tool_description_says_a_paused_result_is_not_done():
+    """With continue_run registered the description names it; without it the description does not."""
+    agent = _agent()
+    os = AgentOS(agents=[agent], mcp=MCPConfig(tools=[agent], default_tools=True))
+
+    tool = await _tool_by_name(os, "chief")
+    assert tool.description is not None
+    assert tool.description.endswith(
+        "A result that says the run is paused means nothing has been done yet: ask the person, then call "
+        "continue_run as the result describes."
+    )
+
+    without = AgentOS(agents=[_agent()], mcp=MCPConfig(default_tools=False, tools=[_agent()]))
+    assert "continue_run" not in ((await _tool_by_name(without, "chief")).description or "")
+
+
 def test_exposed_id_outside_tool_name_charset_raises_with_candidate():
     """Ids are never sanitized into a different-looking tool name: the id doubles as the
     continue_run handle and the per-resource scope segment, so a mismatch would break

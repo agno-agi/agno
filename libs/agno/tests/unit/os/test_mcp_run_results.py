@@ -157,6 +157,99 @@ async def test_paused_run_reports_requirements():
     assert "paused" in result.content[0].text.lower()
 
 
+def _paused_for_a_yes(content="I'll create `wiki/plan.md` with: the plan.", **tool) -> RunOutput:
+    """A run that stopped before a tool call that needs the person's yes."""
+    tool = {"tool_name": "save_company_page", "tool_args": {"path": "wiki/plan.md"}, **tool}
+    return RunOutput(
+        run_id="run-p",
+        session_id="sess-p",
+        agent_id="demo-agent",
+        content=content,
+        status=RunStatus.paused,
+        requirements=[RunRequirement(tool_execution=ToolExecution(requires_confirmation=True, **tool))],
+    )
+
+
+async def test_paused_result_opens_by_saying_nothing_is_done():
+    """A paused run's own words read as finished work, so the notice comes before them."""
+    agent = _agent()
+    _stub_arun_stream(agent, _paused_for_a_yes())
+    os = AgentOS(agents=[agent], mcp_server=True)
+
+    result = await _call_run_agent(os)
+
+    text = result.content[0].text
+    assert text.startswith("Nothing has been done yet.")
+    notice, own_words = text.split("\n\n", 1)
+    assert own_words == "I'll create `wiki/plan.md` with: the plan."
+    # What waits for the yes, and the call that gives it.
+    assert 'save_company_page {"path": "wiki/plan.md"}' in notice
+    assert 'continue_run with run_id "run-p", session_id "sess-p", agent_id "demo-agent"' in notice
+    assert '"confirmation": true' in notice and '"confirmation": false' in notice
+    # A client that shows only the structured part reads the same text.
+    assert (result.structured_content or {})["content"] == text
+
+
+async def test_paused_result_without_the_runs_own_words_is_the_notice():
+    agent = _agent()
+    _stub_arun_stream(agent, _paused_for_a_yes(content=None))
+    os = AgentOS(agents=[agent], mcp_server=True)
+
+    result = await _call_run_agent(os)
+
+    text = result.content[0].text
+    assert text.startswith("Nothing has been done yet.")
+    assert text.endswith('If they say no, send "confirmation": false.')
+
+
+async def test_paused_result_in_full_mode_opens_with_the_notice():
+    agent = _agent()
+    _stub_arun_stream(agent, _paused_for_a_yes())
+    os = AgentOS(agents=[agent], mcp_server=MCPServerConfig(default_tools=True, result_mode="full"))
+
+    result = await _call_run_agent(os)
+
+    assert result.content[0].text.startswith("Nothing has been done yet.")
+    assert (result.structured_content or {})["status"] == "PAUSED"
+
+
+def test_paused_notice_for_an_answer_does_not_ask_for_a_yes():
+    """A run that waits for the person's input has not been refused or accepted: the notice asks
+    for the answer, not for a confirmation."""
+    from agno.os.mcp_results import paused_notice
+
+    paused = _paused_for_a_yes(tool_name="ask_user", tool_args={"question": "Which team?"}, requires_user_input=True)
+
+    notice = paused_notice(paused)
+
+    assert notice.startswith("This run is paused and has not finished.")
+    assert 'ask_user {"question": "Which team?"}' in notice
+    assert "confirmation" not in notice
+    assert 'continue_run with run_id "run-p"' in notice
+
+
+def test_paused_notice_shortens_long_arguments():
+    from agno.os.mcp_results import paused_notice
+
+    paused = _paused_for_a_yes(tool_args={"path": "wiki/plan.md", "new_text": "x" * 5000})
+
+    notice = paused_notice(paused)
+
+    assert len(notice) < 1000
+    assert "wiki/plan.md" in notice and "..." in notice
+
+
+async def test_run_tool_descriptions_say_a_paused_result_is_not_done():
+    os = AgentOS(agents=[_agent()], mcp_server=True)
+
+    async with Client(build_mcp_server(os)) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+
+    for name in ("run_agent", "run_team", "run_workflow"):
+        assert "nothing has been done yet" in tools[name].description
+        assert "continue_run" in tools[name].description
+
+
 # ==================== Full mode (escape hatch) ====================
 
 
@@ -361,4 +454,5 @@ async def test_paused_workflow_fallback_text_counts_step_requirements():
     result = build_run_tool_result(paused, "trimmed")
 
     text = result.content[0].text
-    assert "1 requirement" in text
+    assert text.startswith("This run is paused and has not finished.")
+    assert "workflow step approve" in text
