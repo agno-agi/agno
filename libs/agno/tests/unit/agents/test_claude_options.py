@@ -29,6 +29,7 @@ class Options:
     skills: Any = None
     plugins: list = field(default_factory=list)
     hooks: dict = field(default_factory=dict)
+    env: dict = field(default_factory=dict)
     extra_args: dict = field(default_factory=dict)
     resume: Optional[str] = None
     session_id: Optional[str] = None
@@ -127,6 +128,45 @@ def test_unknown_effort_is_refused_at_construction():
 def test_effort_levels_match_the_sdk():
     sdk_types = pytest.importorskip("claude_agent_sdk.types")
     assert claude_module._EFFORT_LEVELS == get_args(sdk_types.EffortLevel)
+
+
+def test_every_run_keeps_commands_and_subagents_in_the_foreground(monkeypatch):
+    for name in claude_module._FOREGROUND_ENV:
+        monkeypatch.delenv(name, raising=False)
+    foreground = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_MAX_TIMEOUT_MS": "7200000"}
+    assert ClaudeAgent()._build_options().env == foreground
+    source = Options(env={"KEEP": "1"}, tools=["Bash"], allowed_tools=["Bash"])
+    resolved = ClaudeAgent(options=source)._build_options()
+    assert resolved.env == {**foreground, "KEEP": "1"}
+    assert source.env == {"KEEP": "1"}
+    # Only the environment changes: the tools, and what Claude Code may do with them, stay as configured.
+    assert resolved.tools == ["Bash"] and resolved.allowed_tools == ["Bash"]
+    assert resolved.disallowed_tools == [] and resolved.hooks == {} and resolved.can_use_tool is None
+    with pytest.warns(DeprecationWarning):
+        legacy = ClaudeAgent(options_kwargs={"env": {"KEEP": "1"}})
+    assert legacy._build_options().env == {**foreground, "KEEP": "1"}
+
+
+def test_a_foreground_setting_that_is_already_set_keeps_its_value(monkeypatch):
+    for name in claude_module._FOREGROUND_ENV:
+        monkeypatch.delenv(name, raising=False)
+    configured = ClaudeAgent(options=Options(env={"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "0"}))
+    assert configured._build_options().env == {
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "0",
+        "BASH_MAX_TIMEOUT_MS": "7200000",
+    }
+    # Claude Code inherits this process's environment, so a variable set there is not set again.
+    monkeypatch.setenv("BASH_MAX_TIMEOUT_MS", "900000")
+    assert ClaudeAgent()._build_options().env == {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+
+
+def test_the_foreground_settings_reach_the_sdk_options(monkeypatch):
+    sdk = pytest.importorskip("claude_agent_sdk")
+    monkeypatch.setattr(claude_module, "_sdk", lambda: sdk)
+    for name in claude_module._FOREGROUND_ENV:
+        monkeypatch.delenv(name, raising=False)
+    options = ClaudeAgent(options=sdk.ClaudeAgentOptions(env={"KEEP": "1"}))._build_options()
+    assert options.env == {**claude_module._FOREGROUND_ENV, "KEEP": "1"}
 
 
 def test_named_collections_are_not_mutated():
