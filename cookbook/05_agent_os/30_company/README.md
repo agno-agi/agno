@@ -341,7 +341,7 @@ tasks/<task-id>/        what one Task was given and what it produced
 notes/                  Super Agent's own notes
 ```
 
-`priorities.md`, `people.md` and `how-we-work.md` are the names Super Agent uses
+`rules.md`, `priorities.md` and `people.md` are the names Super Agent uses
 in `wiki/`. Each is created when there is something to put in it. A Goal is
 addressed by ID, and listing `goals/` shows each name beside its ID. Pages in
 `wiki/` and `goals/` are Markdown; `tasks/` and `notes/` take any text file.
