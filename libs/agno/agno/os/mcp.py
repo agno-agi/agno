@@ -1174,23 +1174,32 @@ def _run_is_stored(component: Any) -> bool:
     return not isinstance(component, BaseRemote) and getattr(component, "db", None) is not None
 
 
+def _components(os: "AgentOS") -> List[Any]:
+    return [*(os.agents or []), *(os.teams or []), *(os.workflows or [])]
+
+
 def _every_run_is_stored(os: "AgentOS") -> bool:
-    """True when every local component stores its runs: through the AgentOS database or its own."""
-    if os.db is not None:
-        return True
-    local = [
-        component
-        for component in [*(os.agents or []), *(os.teams or []), *(os.workflows or [])]
-        if not isinstance(component, BaseRemote)
-    ]
-    return bool(local) and all(_run_is_stored(component) for component in local)
+    """True when there is a local component and every one stores its runs: through the AgentOS database or its own."""
+    local = [component for component in _components(os) if not isinstance(component, BaseRemote)]
+    if not local:
+        return False
+    return os.db is not None or all(_run_is_stored(component) for component in local)
 
 
-def _cut_short_note(enabled_tags: set, stored: bool) -> str:
-    """What a run tool's description says about a call that ends before its run; empty when runs are not stored."""
+def _cut_short_note(enabled_tags: set, stored: bool, remote: bool = False) -> str:
+    """What a run tool's description says about a call that ends before its run; empty when runs are not stored.
+
+    ``remote``: some components are remote, whose runs end as the AgentOS they live on decides.
+    """
     if not stored:
         return ""
-    note = "If a timeout or a stop cuts the call short, the run goes on and its result is stored."
+    if remote:
+        note = (
+            "If a timeout or a stop cuts the call short, a run of a local agent, team or workflow goes on and "
+            "its result is stored; a remote one ends as the AgentOS it runs on decides."
+        )
+    else:
+        note = "If a timeout or a stop cuts the call short, the run goes on and its result is stored."
     if "session" in enabled_tags:
         note += " Read it with get_session_runs; get_sessions lists the newest session first."
     if {"core", "lifecycle"} & enabled_tags:
@@ -2769,7 +2778,13 @@ def build_mcp_server(
     # Decorator used to register the built-in tools. Honors ``mcp_config`` scoping;
     # behaves exactly like ``mcp.tool`` when no config (or default config) is provided.
     register_builtin_tool = _builtin_tool_registrar(
-        mcp, enabled_tags, run_tool_note=_cut_short_note(enabled_tags, stored=_every_run_is_stored(os))
+        mcp,
+        enabled_tags,
+        run_tool_note=_cut_short_note(
+            enabled_tags,
+            stored=_every_run_is_stored(os),
+            remote=any(isinstance(component, BaseRemote) for component in _components(os)),
+        ),
     )
 
     # How the run tools serialize their results ("trimmed" keeps the frontend model's

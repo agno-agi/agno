@@ -387,3 +387,32 @@ async def test_run_tool_description_promises_nothing_when_a_component_stores_no_
     description = await _run_agent_description(AgentOS(agents=[own_db, no_db], mcp_server=True, telemetry=False))
 
     assert "the run goes on" not in description
+
+
+def _remote_agent():
+    from agno.agent.remote import RemoteAgent
+
+    return RemoteAgent(base_url="http://downstream.invalid", agent_id="remote-agent")
+
+
+async def test_run_tool_description_qualifies_the_promise_when_a_component_is_remote():
+    """A remote agent's run ends as its own AgentOS decides, so the promise speaks only for local runs."""
+    own_db = Agent(id="own-db", name="Own DB", db=InMemoryDb(), telemetry=False)
+
+    for os in (
+        AgentOS(agents=[own_db, _remote_agent()], mcp_server=True, telemetry=False),
+        AgentOS(agents=[own_db, _remote_agent()], db=InMemoryDb(), mcp_server=True, telemetry=False),
+    ):
+        description = await _run_agent_description(os)
+
+        assert "a run of a local agent, team or workflow goes on and its result is stored" in description
+        assert "a remote one ends as the AgentOS it runs on decides" in description
+        assert "the run goes on and its result is stored" not in description
+
+
+async def test_run_tool_description_promises_nothing_when_every_component_is_remote():
+    description = await _run_agent_description(
+        AgentOS(agents=[_remote_agent()], db=InMemoryDb(), mcp_server=True, telemetry=False)
+    )
+
+    assert "goes on" not in description
