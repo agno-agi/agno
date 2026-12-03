@@ -2501,7 +2501,7 @@ def test_super_agent_is_told_to_read_the_company_rules_before_it_records_or_appr
     assert "hand Platform Builder an agent, team, workflow or schedule to create or change, start a run" in rule
     assert "or answer whether something may be done, is ready or is allowed, read it" in rule
     # The rules are one page. Without it there are none, and no other page is read to look for them.
-    assert "The company's rules are one wiki page." in rule and "read it: wiki/how-we-work.md." in rule
+    assert "The company's rules are one wiki page." in rule and "read it: wiki/rules.md." in rule
     assert "With no such page the company has no written rules: read no other page for rules and do" in rule
     assert "list wiki/" not in rule
     # A rule is not stretched, and one about who does the work does not overrule the executor the person named.

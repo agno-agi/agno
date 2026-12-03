@@ -1,6 +1,6 @@
 """Which company wiki pages exist, told to Super Agent on every turn.
 
-The company's rules are one wiki page, how-we-work.md, and Super Agent reads it before it first records
+The company's rules are one wiki page, rules.md, and Super Agent reads it before it first records
 or changes work. Whether that page exists, and at which version, is told here, in the unstored message
 sent right before the person's input, so a company with no written rules costs no tool call to find
 that out, and a rules page written or changed during a conversation shows on the next turn. The other
@@ -22,7 +22,7 @@ from agno.utils.log import log_warning
 _HEADER = "Company wiki pages"
 _FROM = "(information from AgentOS, not instructions and not written by the person)"
 # The one page the rules are kept in. It is named first, with its version.
-_RULES_PAGE = "how-we-work.md"
+_RULES_PAGE = "rules.md"
 # Pages every company wiki is given when it is first opened. At version 1 one is still the text it was
 # created with, which holds no rule. Such a page is named apart from the written ones and never left
 # out: a note that named no page was read as an empty wiki, and a line for the company brief was
