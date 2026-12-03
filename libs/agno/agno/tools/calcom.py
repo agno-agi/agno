@@ -14,9 +14,13 @@ except ImportError:
 
 def _parse_iso_datetime(value: str) -> datetime:
     """Parse an ISO 8601 string, accepting a trailing Z or z on Python < 3.11."""
-    if value[-1:] in ("Z", "z"):
-        value = value[:-1] + "+00:00"
-    return datetime.fromisoformat(value)
+    if value[-1:] not in ("Z", "z"):
+        return datetime.fromisoformat(value)
+    parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    # A date-only value drops the offset, so reject it as fromisoformat does on 3.11+
+    if parsed.tzinfo is None:
+        raise ValueError(f"Invalid isoformat string: {value!r}")
+    return parsed
 
 
 class CalComTools(Toolkit):

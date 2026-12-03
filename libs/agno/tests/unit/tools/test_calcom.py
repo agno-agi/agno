@@ -87,3 +87,16 @@ def test_reschedule_booking_handles_z_only_as_suffix(calcom_tools, new_start_tim
         calcom_tools.reschedule_booking(booking_uid="booking-uid", new_start_time=new_start_time, reason="Conflict")
 
     assert mock_post.call_args.kwargs["json"]["start"] == "2025-03-21T09:30:00+00:00"
+
+
+def test_booking_rejects_date_only_z_start_time(calcom_tools):
+    """A date with a Z suffix has no time, so it must fail before any request is sent."""
+    with patch("agno.tools.calcom.requests.post") as mock_post:
+        created = calcom_tools.create_booking(start_time="2025-03-20Z", name="Jane Doe", email="jane@example.com")
+        rescheduled = calcom_tools.reschedule_booking(
+            booking_uid="booking-uid", new_start_time="2025-03-21Z", reason="Conflict"
+        )
+
+    assert created == "Error: Invalid isoformat string: '2025-03-20Z'"
+    assert rescheduled == "Error: Invalid isoformat string: '2025-03-21Z'"
+    mock_post.assert_not_called()
