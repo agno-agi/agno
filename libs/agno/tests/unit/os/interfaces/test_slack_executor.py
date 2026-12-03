@@ -21,6 +21,7 @@ from agno.os.interfaces.slack.events import STOPPED_TEXT
 from agno.os.interfaces.slack.executor import DecisionRefused, continue_run, run_event, stop_runs
 from agno.os.interfaces.slack.handlers import handle_message
 from agno.os.interfaces.slack.types import ParsedDecision
+from agno.os.job_queue import WORKER_LOST_REPLY
 from agno.run.agent import (
     RunCompletedEvent,
     RunContentEvent,
@@ -31,7 +32,7 @@ from agno.run.agent import (
     ToolCallCompletedEvent,
     ToolCallStartedEvent,
 )
-from agno.run.base import RunStatus
+from agno.run.base import RunErrorCause, RunStatus
 from agno.run.requirement import RunRequirement
 from agno.run.workflow import WorkflowPausedEvent
 from agno.team import Team
@@ -750,7 +751,7 @@ class TestPause:
         # A non-streamed pause: its content, its awaiting labels and its card
         response = Mock(status=RunStatus.paused, content="pausing", active_requirements=[requirement], run_id="run-1")
         ctx = make_ctx(streaming=False, unfurl_links=False, unfurl_media=False, markdown=False)
-        await executor._post_response(make_message_event_context(ctx), client, ctx, response)
+        await executor.post_response(make_message_event_context(ctx), client, ctx, response)
         assert client.chat_postMessage.call_count == 5
         for call in client.chat_postMessage.call_args_list:
             assert (call.kwargs["unfurl_links"], call.kwargs["unfurl_media"], call.kwargs["mrkdwn"]) == (
@@ -1546,6 +1547,16 @@ class TestStoredOutcome:
             await run_event(make_message_event_context(ctx), client, ctx)
         assert ("the answer" in stream_text(client)) is answered
         assert any("Sorry, there was an error" in text for text in posted(client)) is (not answered)
+
+    @pytest.mark.asyncio
+    async def test_run_a_stopped_server_cut_says_it_was_not_answered(self):
+        ctx = make_ctx(streaming=False)
+        client = make_client()
+        # The queue failed the run when its server stopped; its content is the draft it was cut in
+        response = Mock(status=RunStatus.error, content="Half an answer", error_cause=RunErrorCause.worker_lost)
+        with patch.object(executor, "log_error"):
+            await executor.post_response(make_message_event_context(ctx), client, ctx, response)
+        assert posted(client) == [WORKER_LOST_REPLY]
 
 
 # -- A decision that could not be recorded --

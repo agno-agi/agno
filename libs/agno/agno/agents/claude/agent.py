@@ -1,4 +1,5 @@
 import copy
+import os
 import warnings
 from dataclasses import field, fields
 from pathlib import Path
@@ -60,6 +61,7 @@ from agno.utils.log import log_debug, log_warning
 if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
     from claude_agent_sdk.types import (
+        EffortLevel,
         McpServerConfig,
         PermissionMode,
         SdkPluginConfig,
@@ -94,6 +96,20 @@ def _sdk() -> Any:
 
 # Result subtypes for limits the user configured; a retry would grant a fresh allowance.
 _LIMIT_SUBTYPES = {"error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries"}
+_OAUTH_TOKEN_REFUSED = (
+    "The Claude Code OAuth token was refused or has expired; make a new one with `claude setup-token`. "
+    "No API key was used."
+)
+# RateLimitInfo.rate_limit_type values, as a person names the limit.
+_CLAUDE_LIMITS = {
+    "five_hour": "five-hour",
+    "seven_day": "weekly",
+    "seven_day_opus": "weekly Opus",
+    "seven_day_sonnet": "weekly Sonnet",
+    "overage": "extra usage",
+}
+# claude_agent_sdk.types.EffortLevel; Claude Code ignores any other value with only a warning on stderr.
+_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # AssistantMessage.error values that fail the same way on every attempt.
 _PERMANENT_ASSISTANT_ERRORS = {"authentication_failed", "billing_error", "invalid_request"}
 
@@ -109,12 +125,15 @@ class ClaudeResultError(RuntimeError):
         errors: Optional[List[str]] = None,
         api_error_status: Optional[int] = None,
         assistant_error: Optional[str] = None,
+        subscription_limit: bool = False,
     ) -> None:
         super().__init__(message)
         self.subtype = subtype
         self.errors = errors
         self.api_error_status = api_error_status
         self.assistant_error = assistant_error
+        # The agent's Claude subscription limit is reached; the same run fails the same way until it resets.
+        self.subscription_limit = subscription_limit
 
 
 async def _ask_user_question(sdk: Any, arguments: Dict[str, Any], native: Dict[str, Any]) -> Any:
@@ -167,6 +186,7 @@ class ClaudeAgent(BaseExternalAgent):
         id: Unique identifier (auto-generated from name if not set).
         system_prompt: Optional system prompt for the agent.
         model: Model to use. Defaults to claude-sonnet-4-6 unless set in options.
+        effort: Reasoning effort: "low", "medium", "high", "xhigh" or "max". Unset uses Claude Code's default.
         tools: Built-in tool names or the Claude Code tool preset. An empty list disables built-in tools.
         allowed_tools: Tool calls to auto-approve; this does not limit the available tool set.
         disallowed_tools: List of tools to block.
@@ -182,6 +202,10 @@ class ClaudeAgent(BaseExternalAgent):
         strict_mcp_config: Use only explicitly configured MCP servers when True.
         skills: Available skill names, or "all". Include "Skill" when explicitly selecting tools.
         plugins: Native SDK plugin configurations.
+        oauth_token: Run on a Claude subscription instead of an API key. Pass the token that
+            `claude setup-token` prints. When set, the agent never uses ANTHROPIC_API_KEY, so an
+            expired or refused token fails the run instead of billing the API key. Leave it
+            unset to use the API key.
         options: Native ClaudeAgentOptions for advanced configuration. Non-None constructor
             fields override these options, including empty collections and False. Agno owns
             native session selection and token streaming; configure them through run/arun.
@@ -219,6 +243,7 @@ class ClaudeAgent(BaseExternalAgent):
 
     # Model and instructions
     model: Optional[str] = None
+    effort: Optional["EffortLevel"] = None
     system_prompt: Optional[Union[str, "SystemPromptPreset", "SystemPromptCustom", "SystemPromptFile"]] = None
     # Workspace and settings
     cwd: Optional[Union[str, Path]] = None
@@ -239,6 +264,8 @@ class ClaudeAgent(BaseExternalAgent):
     # Execution limits
     max_turns: Optional[int] = None
     max_budget_usd: Optional[float] = None
+    # A Claude Code OAuth token; never shown, stored as a component config or sent to a sandbox as configuration.
+    oauth_token: Optional[str] = field(default=None, repr=False)
     # Advanced native configuration
     options: Optional["ClaudeAgentOptions"] = None
     options_kwargs: Dict[str, Any] = field(default_factory=dict)
@@ -249,13 +276,22 @@ class ClaudeAgent(BaseExternalAgent):
     _unstorable_fields: ClassVar[Dict[str, str]] = {
         "options": "native ClaudeAgentOptions carry callbacks and services; use the named parameters instead",
         "options_kwargs": "deprecated; use the named parameters instead",
+        "oauth_token": "a credential; set it on the agent in the serving AgentOS's code",
     }
+    _subscription_blocked_env: ClassVar[Tuple[str, ...]] = (
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    )
     # Key under which the SDK session id is stored in the Agno session.
     _SESSION_KEY = "claude_sdk_session_id"
     _store_warning_logged: bool = field(default=False, init=False, repr=False)
     _warn_unstable_project_key: bool = field(default=False, init=False, repr=False)
     _store_skipped_logged: bool = field(default=False, init=False, repr=False)
     _supports_output_schema: ClassVar[bool] = True
+    _reports_all_output: ClassVar[bool] = True
     _STRUCTURED_OUTPUT_TOOL = "StructuredOutput"
     # Message.provider_data key holding the SDK session id and transcript uuid behind a message.
     _MESSAGE_REF_KEY = "claude_sdk"
@@ -289,6 +325,8 @@ class ClaudeAgent(BaseExternalAgent):
                 stacklevel=2,
             )
         self._validate_runtime_options(self._option_values())
+        if self.effort is not None and self.effort not in _EFFORT_LEVELS:
+            raise ValueError(f"effort must be one of {', '.join(_EFFORT_LEVELS)}, not {self.effort!r}.")
         if self._effective_model() is None:
             # Like a native model's default id: the default is what the SDK runs and the run records.
             self.model = "claude-sonnet-4-6"
@@ -297,6 +335,62 @@ class ClaudeAgent(BaseExternalAgent):
         super().__post_init__()
         if self.project_key is None:
             self.project_key = self.get_id()
+
+    def _subscription_env(self) -> Optional[Dict[str, str]]:
+        return {"CLAUDE_CODE_OAUTH_TOKEN": self.oauth_token.strip()} if self.oauth_token is not None else None
+
+    def _check_subscription(self) -> None:
+        if self.oauth_token is not None and not self.oauth_token.strip():
+            raise ValueError(
+                f"{self.get_id()} is set to run on a Claude subscription, but its OAuth token is empty. Make one with "
+                "`claude setup-token`. ANTHROPIC_API_KEY was not used."
+            )
+
+    def _signed_in_with_oauth_token(self) -> bool:
+        """Whether Claude Code has only an OAuth token to sign in with, here or inside a sandbox."""
+        if self.oauth_token is not None:
+            return True
+        return bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")) and not os.environ.get("ANTHROPIC_API_KEY")
+
+    def _subscription_limit(self, error: ClaudeResultError, limit_reached: Any) -> ClaudeResultError:
+        """The error to raise for a failed run: one that says the subscription limit is reached, when it is.
+
+        Claude Code reports the limit with a rate limit event whose ``status`` is "rejected" and
+        that names the limit and when it resets. A temporary 429, which a retry can pass, carries
+        the same ``error == "rate_limit"`` on its assistant message and a rejected event too. Its
+        event names no limit, or names the one Claude Code worked out from the usage so far, with
+        the share of it used; it is left as it is. So is an agent on an API key: its rate limits
+        are the API's.
+        """
+        from agno.agents._limits import limit_message, note_possible_limit
+
+        if not self._signed_in_with_oauth_token():
+            return error
+        used = getattr(limit_reached, "utilization", None)
+        reached = (
+            limit_reached is not None
+            # Only a subscription limit is named. Claude Code says of the unnamed one: "not your usage limit".
+            and getattr(limit_reached, "rate_limit_type", None) is not None
+            # A limit named with part of it still unused is a warning about usage, not the limit reached.
+            and not (isinstance(used, (int, float)) and used < 1)
+            # With extra usage allowed the run carried on, so a later failure is about something else.
+            and getattr(limit_reached, "overage_status", None) not in ("allowed", "allowed_warning")
+            and error.subtype not in _LIMIT_SUBTYPES
+        )
+        if not reached:
+            note_possible_limit(self.get_id(), error)
+            return error
+        window = _CLAUDE_LIMITS.get(str(getattr(limit_reached, "rate_limit_type", None)))
+        return ClaudeResultError(
+            limit_message(
+                self.get_id(), "Claude", window, getattr(limit_reached, "resets_at", None), str(error), "Claude Code"
+            ),
+            subtype=error.subtype,
+            errors=error.errors,
+            api_error_status=error.api_error_status,
+            assistant_error=error.assistant_error,
+            subscription_limit=True,
+        )
 
     def _run_model(self) -> Tuple[Optional[str], Optional[str]]:
         return self._effective_model(), "Anthropic"
@@ -309,6 +403,21 @@ class ClaudeAgent(BaseExternalAgent):
         if self.options is not None:
             return {item.name: getattr(self.options, item.name) for item in fields(self.options) if item.init}
         return dict(self.options_kwargs)
+
+    @staticmethod
+    def _effective_access_settings(config: Dict[str, Any]) -> Dict[str, Any]:
+        """Tool and permission settings of a live or stored configuration, with the precedence a run uses."""
+        options = config.get("options")
+        legacy = config.get("options_kwargs") or {}
+        if options is not None:
+            merged = {item.name: getattr(options, item.name) for item in fields(options) if item.init}
+        else:
+            merged = dict(legacy)
+        for name in ("tools", "disallowed_tools", "permission_mode", "mcp_servers", "plugins"):
+            if config.get(name) is not None:
+                merged[name] = config[name]
+        merged.update(legacy)
+        return merged
 
     @staticmethod
     def _validate_runtime_options(opts: Dict[str, Any]) -> None:
@@ -388,6 +497,7 @@ class ClaudeAgent(BaseExternalAgent):
         for name in (
             "system_prompt",
             "model",
+            "effort",
             "tools",
             "allowed_tools",
             "disallowed_tools",
@@ -413,6 +523,16 @@ class ClaudeAgent(BaseExternalAgent):
         # Keep the old dictionary's precedence during migration, without allowing it to
         # override the native session selected by Agno or disable requested streaming.
         opts.update(self.options_kwargs)
+        subscription = self._subscription_env()
+        if subscription is not None:
+            self._check_subscription()
+            # Claude Code inherits this process's environment, where a variable cannot be removed:
+            # an empty value is one it does not use.
+            opts["env"] = {
+                **(opts.get("env") or {}),
+                **{name: "" for name in self._subscription_blocked_env},
+                **subscription,
+            }
         partial = opts.get("include_partial_messages", False)
         if (partial and not streaming) or ("include_partial_messages" in self.options_kwargs and partial != streaming):
             raise ValueError("ClaudeAgent manages include_partial_messages; use run/arun(stream=...).")
@@ -550,9 +670,12 @@ class ClaudeAgent(BaseExternalAgent):
                 streaming=streaming, resume=resume, session_store=store, output_schema=kwargs.get("output_schema")
             )
             prompt = self._build_prompt(input, history, resumed=resume is not None)
-            request = self._prompt_with_media(prompt, kwargs.get("inline_media"))
+            prompt_uuid = str(uuid4())
+            request = self._prompt_message(prompt, kwargs.get("inline_media"), prompt_uuid)
             received = False
             assistant_error: Optional[str] = None
+            # The last rate limit report that said a limit is reached, when Claude Code sent one.
+            limit_reached: Any = None
             run_id = kwargs.get("run_id") or str(uuid4())
             client = sdk.ClaudeSDKClient(options=options)
             try:
@@ -560,17 +683,30 @@ class ClaudeAgent(BaseExternalAgent):
                 await araise_if_cancelled(run_id)
                 await client.query(request)
                 self._set_run_handle(run_id, client)
-                async for message in client.receive_response():
+                async for message in self._aprompt_response(sdk, client, prompt_uuid, run_id):
                     self._record_message_ref(sdk, message, run_state)
                     if isinstance(message, sdk.UserMessage) and not self._tool_result_ids(sdk, message):
                         # The echoed prompt is bookkeeping only; adapters never see it.
                         continue
                     if isinstance(message, sdk.AssistantMessage) and getattr(message, "error", None):
                         assistant_error = message.error
+                    reported = getattr(message, "rate_limit_info", None)
+                    if reported is not None:
+                        limit_reached = reported if getattr(reported, "status", None) == "rejected" else None
                     if isinstance(message, sdk.ResultMessage):
-                        self._check_result_message(sdk, message, assistant_error)
+                        try:
+                            self._check_result_message(
+                                sdk, message, assistant_error, oauth_token=self._signed_in_with_oauth_token()
+                            )
+                        except ClaudeResultError as error:
+                            limited = self._subscription_limit(error, limit_reached)
+                            if limited is error:
+                                raise
+                            raise limited from None
                     if not isinstance(message, sdk.SystemMessage):
                         received = True
+                    if run_state is not None and self._is_other_output(sdk, message):
+                        run_state["other_output"] = True
                     sdk_session_id = None
                     if isinstance(message, sdk.SystemMessage) and getattr(message, "subtype", None) == "init":
                         sdk_session_id = (getattr(message, "data", {}) or {}).get("session_id")
@@ -609,17 +745,84 @@ class ClaudeAgent(BaseExternalAgent):
     # ---------------------------------------------------------------------------
 
     @staticmethod
-    def _prompt_with_media(prompt: str, blocks: Optional[List[Dict[str, Any]]]) -> Any:
-        """The prompt as the SDK takes it: a string, or with attachments one user message whose
-        content is the text followed by the image and document blocks."""
-        if not blocks:
-            return prompt
+    def _prompt_message(prompt: str, blocks: Optional[List[Dict[str, Any]]], prompt_uuid: str) -> Any:
+        """The prompt as one user message that carries ``prompt_uuid``. Claude Code echoes the message
+        back with that id when it takes the prompt in. With attachments the content is the text
+        followed by the image and document blocks."""
 
         async def stream() -> AsyncIterator[Dict[str, Any]]:
-            content: List[Dict[str, Any]] = [{"type": "text", "text": prompt}, *blocks]
-            yield {"type": "user", "message": {"role": "user", "content": content}}
+            content: Any = [{"type": "text", "text": prompt}, *blocks] if blocks else prompt
+            yield {
+                "type": "user",
+                "message": {"role": "user", "content": content},
+                "parent_tool_use_id": None,
+                "uuid": prompt_uuid,
+            }
 
         return stream()
+
+    async def _aprompt_response(self, sdk: Any, client: Any, prompt_uuid: str, run_id: str) -> AsyncIterator[Any]:
+        """The messages of the run, ending with the result that answers the prompt sent as ``prompt_uuid``.
+
+        Claude Code also runs turns it starts itself, and each ends with a result of its own. On a
+        resumed conversation it first reports a background command that did not outlive the process
+        that started it; the result of that notice is a success with no turn and no text, sent before
+        the prompt is taken in. Such a result is not the answer: it is left out and reading goes on.
+        """
+        echoed = False
+        while True:
+            result: Any = None
+            async for message in client.receive_response():
+                if isinstance(message, sdk.UserMessage) and getattr(message, "uuid", None) == prompt_uuid:
+                    echoed = True
+                if isinstance(message, sdk.ResultMessage):
+                    result = message
+                    if self._started_by_claude_code(message, prompt_uuid, echoed):
+                        break
+                yield message
+            if result is None:
+                raise ClaudeResultError(
+                    "Claude Code stopped before it answered this prompt. Anything it did before stopping is "
+                    "recorded in this run. Run it again."
+                )
+            if not self._started_by_claude_code(result, prompt_uuid, echoed):
+                return
+            # A cancel that arrived during that turn ends the run here; the prompt is not waited for.
+            await araise_if_cancelled(run_id)
+            log_debug(f"Claude SDK: skipped the result of a turn Claude Code started before the prompt of run {run_id}")
+
+    @staticmethod
+    def _started_by_claude_code(result: Any, prompt_uuid: str, echoed: bool) -> bool:
+        """Whether a result ends a turn Claude Code started itself, before it took the prompt in.
+
+        Claude Code names what started a turn in the result's ``origin``. A turn that took the prompt
+        in echoes the prompt first, and newer versions also name it in the result.
+        """
+        origin = getattr(result, "origin", None)
+        kind = origin.get("kind") if isinstance(origin, dict) else None
+        if kind is None or kind == "human" or echoed:
+            return False
+        named = list(getattr(result, "user_message_uuids", None) or [])
+        named.append(getattr(result, "user_message_uuid", None))
+        return prompt_uuid not in named
+
+    @staticmethod
+    def _is_other_output(sdk: Any, message: Any) -> bool:
+        """Whether a message holds output that reaches the run as neither content nor a tool call:
+        an assistant block that is not text, a tool call or thinking, such as the result of a tool
+        Anthropic runs, or the compaction a ``/compact`` prompt asked for."""
+        if isinstance(message, sdk.SystemMessage):
+            compaction = (getattr(message, "data", {}) or {}).get("compact_metadata") or {}
+            # Claude Code also compacts on its own during a turn; that is not the turn's work.
+            return compaction.get("trigger") == "manual"
+        if not isinstance(message, sdk.AssistantMessage) or not isinstance(getattr(message, "content", None), list):
+            return False
+        known = tuple(
+            cls
+            for cls in (sdk.TextBlock, sdk.ToolUseBlock, getattr(sdk, "ThinkingBlock", None))
+            if isinstance(cls, type)
+        )
+        return any(not isinstance(block, known) for block in message.content)
 
     @staticmethod
     def _tool_result_ids(sdk: Any, message: Any) -> List[str]:
@@ -1120,7 +1323,7 @@ class ClaudeAgent(BaseExternalAgent):
         # Read by attribute so the SDK's own ResultError classifies the same way.
         if isinstance(error, RunNotContinuableError):
             return False
-        if getattr(error, "subtype", None) in _LIMIT_SUBTYPES:
+        if getattr(error, "subtype", None) in _LIMIT_SUBTYPES or getattr(error, "subscription_limit", False):
             return False
         if getattr(error, "api_error_status", None) in ModelProviderError.NON_RETRYABLE_STATUS_CODES:
             return False
@@ -1187,7 +1390,9 @@ class ClaudeAgent(BaseExternalAgent):
         return self._build_metrics(totals, details, additional)
 
     @staticmethod
-    def _check_result_message(sdk: Any, message: Any, assistant_error: Optional[str] = None) -> None:
+    def _check_result_message(
+        sdk: Any, message: Any, assistant_error: Optional[str] = None, oauth_token: bool = False
+    ) -> None:
         """Raise if the SDK reported an error result so the base class can surface it."""
         if not isinstance(message, sdk.ResultMessage):
             return
@@ -1201,8 +1406,11 @@ class ClaudeAgent(BaseExternalAgent):
                 or getattr(message, "result", None)
                 or getattr(message, "stop_reason", None)
             )
+            status = getattr(message, "api_error_status", None)
+            refused = oauth_token and (assistant_error == "authentication_failed" or status == 401)
+            text = f"Claude SDK error (is_error={is_error}, subtype={subtype}): {detail}"
             raise ClaudeResultError(
-                f"Claude SDK error (is_error={is_error}, subtype={subtype}): {detail}",
+                f"{text.rstrip('. ')}. {_OAUTH_TOKEN_REFUSED}" if refused else text,
                 subtype=subtype,
                 errors=getattr(message, "errors", None),
                 api_error_status=getattr(message, "api_error_status", None),
@@ -1299,6 +1507,8 @@ class ClaudeAgent(BaseExternalAgent):
 
         # Track whether we got any StreamEvents (token-level streaming)
         got_stream_events = False
+        # Track whether any text was emitted; a local command or a blocked prompt only has the result's text
+        got_text = False
         # Track tool call IDs already emitted via AssistantMessage to avoid duplicates
         emitted_tool_ids: set = set()
         # Carry tool identity and delegation lineage forward to ToolCallCompleted.
@@ -1321,6 +1531,7 @@ class ClaudeAgent(BaseExternalAgent):
                         # Token-level text streaming
                         text = delta.get("text", "")
                         if text:
+                            got_text = True
                             yield RunContentEvent(
                                 run_id=run_id,
                                 agent_id=self.get_id(),
@@ -1337,6 +1548,13 @@ class ClaudeAgent(BaseExternalAgent):
                     yield ExternalRunStructuredOutputEvent(
                         run_id=run_id, agent_id=self.get_id(), structured_output=structured_output
                     )
+                elif not got_text and message.result:
+                    yield RunContentEvent(
+                        run_id=run_id,
+                        agent_id=self.get_id(),
+                        agent_name=self.name or "",
+                        content=str(message.result),
+                    )
 
             elif isinstance(message, sdk.AssistantMessage):
                 # Always extract tool calls from complete AssistantMessage
@@ -1344,6 +1562,7 @@ class ClaudeAgent(BaseExternalAgent):
                 for block in message.content:
                     if isinstance(block, sdk.TextBlock):
                         if not got_stream_events and block.text:
+                            got_text = True
                             yield RunContentEvent(
                                 run_id=run_id,
                                 agent_id=self.get_id(),

@@ -9,9 +9,9 @@ import pytest
 
 from agno.agent import Agent
 from agno.db.schemas.scheduler import (
+    FINISHED_WORK_REPORT_METADATA_KEY,
     REQUESTED_FROM_METADATA_KEY,
     RESERVED_RUN_METADATA_KEYS,
-    FINISHED_WORK_REPORT_METADATA_KEY,
 )
 from agno.db.sqlite import SqliteDb
 from agno.job_queue import QueueConfig
@@ -22,13 +22,13 @@ from agno.os.authz.provider import AuthorizationContext
 from agno.os.authz.scope_provider import ScopeAuthorizationProvider
 from agno.os.job_queue import QueueWorker
 from agno.os.manager import finished_work, linked_work
-from agno.os.manager.linked_work import LINKED_WORK_KEY
 from agno.os.manager.finished_work import (
-    READ_TOOLS,
     FINISHED_WORK_LABEL,
     FINISHED_WORK_REPORT_LIMIT,
+    READ_TOOLS,
     FinishedWorkReports,
 )
+from agno.os.manager.linked_work import LINKED_WORK_KEY
 from agno.registry import Registry
 from agno.run import RunContext
 from agno.run import background as run_background
@@ -88,6 +88,8 @@ class Chat(ScriptedModel):
         super().__init__()
         self.scripts: list = []
         self.runs: list = []
+        # How many requests have reached the chat gate and wait there.
+        self.held = 0
 
     def invoke(self, messages, tools=None, **kwargs):
         fresh = [m for m in messages if not m.from_history and m.role != "system"]
@@ -98,6 +100,7 @@ class Chat(ScriptedModel):
                 {
                     "sent": [str(m.content) for m in fresh if m.role == "user"],
                     "offered": {tool["function"]["name"] for tool in tools or []},
+                    "system": "\n".join(str(m.content) for m in messages if m.role == "system"),
                     "authority": current_authorization(),
                 }
             )
@@ -106,6 +109,7 @@ class Chat(ScriptedModel):
 
     async def ainvoke(self, messages, tools=None, **kwargs):
         if GATES.get("chat") is not None:
+            self.held += 1
             await GATES["chat"].wait()
         return self.invoke(messages, tools=tools, **kwargs)
 
@@ -175,12 +179,34 @@ class System:
             AuthorizationContext(principal_id=user, scopes=SCOPES if scopes is None else scopes, claims={"sub": user}),
         )
 
-    async def say(self, message, *script, user="alice", session=CHAT):
-        """One turn of the person: Super Agent calls the scripted tools, then replies."""
+    async def say(self, message, *script, user="alice", session=CHAT, route=True):
+        """One turn of the person: Super Agent calls the scripted tools, then replies.
+
+        route says the turn came through the run route, as from the AgentOS UI. Without it the turn is
+        a chat interface's, which calls Super Agent itself.
+        """
         self.chat.scripts.append(list(script))
         authority = self.authority(user)
-        with authorization_scope(lambda: authority):
-            return await self.os.manager.arun(message, user_id=user, session_id=session)
+        marked = run_background.turn_from_run_route.set(route)
+        try:
+            with authorization_scope(lambda: authority):
+                return await self.os.manager.arun(message, user_id=user, session_id=session)
+        finally:
+            run_background.turn_from_run_route.reset(marked)
+
+    async def say_held(self, message, **turn):
+        """Start a turn of the person and return once it is held at the chat gate: its messages are
+        built, with the work as it stood then, and its reply has not been written. A fixed wait in
+        its place lets a slow machine end the work before the turn has read it."""
+        GATES["chat"] = asyncio.Event()
+        before = self.chat.held
+        going = asyncio.ensure_future(self.say(message, **turn))
+        for _ in range(4000):
+            if self.chat.held > before:
+                return going
+            assert not going.done(), "the turn ended before it reached the chat gate"
+            await asyncio.sleep(0.005)
+        raise AssertionError("the turn did not reach the chat gate")
 
     async def start(self, kind="agent", component="writer", **turn):
         """The person asks for a background run. Returns its run id."""
@@ -248,6 +274,7 @@ def quick(monkeypatch):
     SEEN.clear()
     finished_work._latest_run.clear()
     monkeypatch.setattr(finished_work, "SETTLE_SECONDS", 0.02)
+    monkeypatch.setattr(finished_work, "_TURN_POLL_SECONDS", 0.02)
     # The scripted test models stand in for a provider that is sent the linked-work block.
     monkeypatch.setattr(linked_work, "_delivers", lambda model: not getattr(model, "unlisted", False))
     yield
@@ -411,7 +438,81 @@ def test_a_task_run_that_ends_is_reported_and_the_task_stays_in_review(tmp_path)
     assert '"status": "in_review"' in content(reports[0])
 
 
+def test_work_started_after_a_confirmation_on_the_run_route_is_reported(system):
+    import httpx
+
+    from agno.run.base import RunStatus
+    from agno.tools import tool
+
+    @tool(requires_confirmation=True)
+    def publish() -> str:
+        """Publish the page."""
+        return "published"
+
+    queued = system.queue is not None
+
+    async def steps():
+        system.os.manager.tools.append(publish)
+        start = {"component_type": "agent", "component_id": "writer", "message": "Go"}
+        # The turn pauses on publish, and starts the run only once the person confirms it
+        system.chat.scripts.append([("publish", {}), ("start_background_run", start)])
+        form = {"session_id": CHAT, "user_id": "alice", "stream": "false", "background": str(queued).lower()}
+        transport = httpx.ASGITransport(app=system.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://agentos") as client:
+            response = await client.post("/teams/superagent/runs", data={"message": "Publish, then start", **form})
+            assert response.status_code in (200, 202), response.text
+            run_id = response.json()["run_id"]
+            await system.settle()
+            paused = await system.os.manager.aget_run_output(run_id=run_id, session_id=CHAT)
+            assert paused.status == RunStatus.paused
+            for requirement in paused.requirements:
+                requirement.confirm()
+            decided = json.dumps([requirement.to_dict() for requirement in paused.requirements])
+            response = await client.post(
+                f"/teams/superagent/runs/{run_id}/continue", data={"requirements": decided, **form}
+            )
+            assert response.status_code in (200, 202), response.text
+        await system.settle()
+        system.chat.scripts.append([])
+        await system.finish()
+        return system.reports_stored()
+
+    reports = scenario(steps)
+    assert len(reports) == 1 and sent(reports[0]).startswith(FINISHED_WORK_LABEL)
+
+
 # ----------------------------------------------------------------- it does not fire
+
+
+def test_a_chat_interface_conversation_gets_no_report_and_its_next_turn_is_shown_the_work(system):
+    async def steps():
+        run_id = await system.start(route=False)
+        await system.finish()
+        reports = system.reports_stored()
+        await system.say("Is it done?", route=False)
+        return run_id, reports, system.chat.runs[-1]["sent"][0]
+
+    run_id, reports, block = scenario(steps)
+    # A chat interface shows only its own replies: a finished-work report there would reach nobody
+    assert reports == [] and len(system.chat.runs) == 2
+    # Nothing marked the work reported, so the person's next turn is shown that it ended
+    assert f"run {run_id}): finished" in block and "Changed since your last turn." in block
+
+
+def test_a_task_a_chat_interface_conversation_started_gets_no_report(tmp_path):
+    system = System(tmp_path, queue=True, company=True)
+
+    async def steps():
+        add = {"title": "Draft", "brief": "Write", "start": True, "executor_type": "agent", "executor_id": "writer"}
+        run = await system.say("Do the draft task now", ("add_company_task", add), route=False)
+        assert "Queued" in run.tools[0].result, run.tools[0].result
+        await system.finish()
+        listed = (await system.os.manager.aget_session_state(session_id=CHAT))[LINKED_WORK_KEY]
+        return system.db.get_task(listed[0]["id"]), system.reports_stored()
+
+    task, reports = scenario(steps)
+    system.close()
+    assert task["status"] == "in_review" and reports == []
 
 
 def test_work_that_names_no_conversation_tells_nobody(system, monkeypatch):
@@ -527,39 +628,49 @@ def test_the_switch_off_starts_no_finished_work_report(tmp_path):
 # ----------------------------------------------------------------- only when idle
 
 
-def test_a_conversation_with_a_turn_going_is_not_interrupted(system):
+async def reported(system, count=1):
+    """Wait for the finished-work reports a notice starts once the turn it waited for has ended."""
+    for _ in range(300):
+        await system.settle()
+        stored = system.reports_stored()
+        if len(stored) >= count and all(row["status"] == "COMPLETED" for row in stored):
+            break
+        await asyncio.sleep(0.02)
+    return system.reports_stored()
+
+
+def test_a_conversation_with_a_turn_going_is_not_interrupted_and_is_told_after_it(system):
     async def steps():
         run_id = await system.start()
-        GATES["chat"] = asyncio.Event()
-        turn = asyncio.ensure_future(system.say("What is 17 times 23?"))
-        await asyncio.sleep(0.05)
+        turn = await system.say_held("What is 17 times 23?")
         # The person's turn is not stored yet: only this process knows it is going.
         assert len(system.turns()) == 1
         await system.finish()
         assert system.row(run_id)["status"] == "COMPLETED"
+        # Nothing interrupts the turn.
         assert system.reports_stored() == []
         GATES["chat"].set()
         await turn
         GATES["chat"] = None
-        await system.settle()
-        # The finish is shown on the person's next message instead.
+        # The turn was built before the work ended, so it said nothing of it: the report follows it.
+        reports = await reported(system)
         await system.say("Anything else?")
         await system.settle()
-        return system.reports_stored(), system.chat.runs[-1]["sent"]
+        return reports, system.reports_stored(), system.chat.runs[-1]["sent"]
 
-    reports, shown = scenario(steps)
-    assert reports == []
-    assert "Changed since your last turn." in shown[0] and shown[1] == "Anything else?"
+    reports, after, shown = scenario(steps)
+    assert len(reports) == 1 and sent(reports[0]).startswith(FINISHED_WORK_LABEL)
+    # Reported once, and not shown as a change again on the person's next message.
+    assert len(after) == 1
+    assert not any("Changed since your last turn." in message for message in shown)
 
 
-def test_a_turn_going_when_the_work_ends_means_no_finished_work_report_even_if_it_ends_at_once(system, monkeypatch):
+def test_work_that_ends_just_before_the_turn_does_is_reported_after_the_turn(system, monkeypatch):
     monkeypatch.setattr(finished_work, "SETTLE_SECONDS", 0.6)
 
     async def steps():
         run_id = await system.start()
-        GATES["chat"] = asyncio.Event()
-        turn = asyncio.ensure_future(system.say("What is 17 times 23?"))
-        await asyncio.sleep(0.05)
+        turn = await system.say_held("What is 17 times 23?")
         GATES["writer"].set()
         for _ in range(300):
             await system.work()
@@ -572,11 +683,9 @@ def test_a_turn_going_when_the_work_ends_means_no_finished_work_report_even_if_i
         GATES["chat"].set()
         await turn
         GATES["chat"] = None
-        await asyncio.sleep(1.0)
-        await system.settle()
-        return system.row(run_id)["status"], system.reports_stored()
+        return system.row(run_id)["status"], len(await reported(system))
 
-    assert scenario(steps) == ("COMPLETED", [])
+    assert scenario(steps) == ("COMPLETED", 1)
 
 
 def test_two_runs_ending_together_get_one_finished_work_report_that_shows_both(system):
@@ -735,6 +844,7 @@ REFUSED = {
     "run_team",
     "run_workflow",
     "start_background_run",
+    "stop_background_run",
     # Platform checks that reach outside the stored records
     "run_diagnostics",
     # Company writes
@@ -755,11 +865,19 @@ REFUSED = {
     "move_company_task",
     "start_company_task",
     "message_company_task",
+    "reassign_company_task",
+    "confirm_reassign_company_task",
+    "cancel_company_task",
+    "restore_company_task",
     "approve_company_project",
     "accept_company_task",
     "review_company_task",
     "turn_on_routine_auto_accept",
     "turn_off_routine_auto_accept",
+    # Schedules a person stops, restarts or removes
+    "pause_schedule",
+    "resume_schedule",
+    "delete_schedule",
     # File writes
     "write_company_file",
     "save_company_page",
@@ -1177,6 +1295,7 @@ class HeldReports(Chat):
             if GATES.get("report") is not None:
                 await GATES["report"].wait()
         elif GATES.get("chat") is not None:
+            self.held += 1
             await GATES["chat"].wait()
         return self.invoke(messages, tools=tools, **kwargs)
 
@@ -1409,9 +1528,7 @@ def test_a_turn_of_the_person_while_a_notice_waits_means_no_finished_work_report
         await held.finish("writer")
         await held.finish("investigator")
         # The person speaks while the second notice waits for the first finished-work report.
-        GATES["chat"] = asyncio.Event()
-        turn = asyncio.ensure_future(held.say("What is 17 times 23?"))
-        await asyncio.sleep(0.05)
+        turn = await held.say_held("What is 17 times 23?")
         GATES["report"].set()
         await held.settle()
         count = len(held.reports_stored())
@@ -1678,6 +1795,30 @@ def test_an_application_tool_named_like_a_read_is_not_offered_in_a_finished_work
     assert called == ["a"]
     assert "read_file" not in offered and "check_background_run" in offered
     assert "The requested tool does not exist or is not available." in reply
+
+
+def test_a_finished_work_report_is_told_what_to_do_about_a_github_claim_it_cannot_read(tmp_path):
+    pytest.importorskip("github")
+    from unittest.mock import patch
+
+    from agno.tools.github import GithubTools
+
+    with patch("agno.tools.github.Github"):
+        system = System(tmp_path, tools=[GithubTools(access_token="token", read_only=True)])
+
+    async def steps():
+        await system.start()
+        await system.finish()
+        return system.chat.runs
+
+    turn, report = scenario(steps)
+    system.close()
+    # The person's turn is offered the GitHub reads. The report is offered none of them, as with every
+    # tool an application adds, so the line that asks it to read first also says what to do without one.
+    assert "get_pull_request" in turn["offered"]
+    assert not report["offered"] & set(GithubTools.tool_access)
+    assert "before you repeat it as true" in report["system"]
+    assert 'as in a "Finished work report from AgentOS", say whose claim it is' in report["system"]
 
 
 def test_a_confirmation_the_person_talked_past_does_not_silence_the_conversation(tmp_path):

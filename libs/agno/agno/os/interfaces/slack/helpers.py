@@ -14,6 +14,8 @@ DEFAULT_SUGGESTED_PROMPTS: List[Dict[str, str]] = [{"title": "Get started", "mes
 # Slack error codes a users.info or bots.info lookup fails with on every attempt: no users:read scope,
 # no such user, no such bot, or a token whose own user or workspace is deactivated
 _PERMANENT_LOOKUP_ERRORS = frozenset({"missing_scope", "user_not_found", "bot_not_found", "account_inactive"})
+# Slack's streaming_state of a message whose stream is still open
+_STREAMING = "in_progress"
 
 
 def slack_error_code(exc: BaseException) -> Optional[str]:
@@ -130,14 +132,20 @@ def extract_event_context(event: dict) -> Dict[str, Any]:
 
 
 def strip_bot_mention(text: str, bot_user_id: Optional[str], bot_name: Optional[str] = None) -> str:
-    """Replace the bot's own @mention with its display name (or remove if no name).
+    """Remove the bot's own @mention, or put its display name in its place inside a sentence.
 
     Slack encodes mentions as ``<@U123>``. When a user @-mentions the bot,
     the agent shouldn't see its own ID in the text — it just adds noise and
     causes the model to echo back the raw mention tag.
 
     If bot_name is provided, the mention is replaced with that name so the
-    agent sees "hi Scout" instead of "hi " when the user types "hi @Scout".
+    agent sees "hey Scout add a task" instead of "hey add a task" when the
+    user types "hey @Scout add a task".
+
+    The mention that opens or closes a message only addresses the bot, so it
+    is removed: as a name it reads as part of the request ("Scout create a
+    project" names the project Scout). A message that is only the mention
+    keeps the name.
 
     Only processes the *bot's* mention; other users' mentions are preserved.
     """
@@ -145,24 +153,59 @@ def strip_bot_mention(text: str, bot_user_id: Optional[str], bot_name: Optional[
         return text
     import re
 
+    mention = rf"\s*<@{re.escape(bot_user_id)}>\s*"
+    if bot_name:
+        # The comma after an address goes with it; a closing mention may be followed by the sentence's punctuation
+        request = re.sub(rf"^(?:{mention})+[,:]?\s*|[,:]?(?:{mention})+(?=[.!?]*$)", "", text)
+        # A message that is only the mention, with or without punctuation, keeps the name
+        text = request if request.strip(".!?") else bot_name + request
     replacement = f" {bot_name} " if bot_name else " "
-    return re.sub(rf"\s*<@{re.escape(bot_user_id)}>\s*", replacement, text).strip()
+    # A function, so a backslash in the bot's name is not read as a group reference
+    return re.sub(mention, lambda match: replacement, text).strip()
+
+
+def confirmed_email(member: Dict[str, Any]) -> Optional[str]:
+    """A Slack member's email when Slack reports it confirmed, else None.
+
+    Only a confirmed email names a person. An unconfirmed one is whatever was typed into the
+    profile, so using it as the user id would let its holder act as the owner of that address."""
+    email = (member.get("profile") or {}).get("email")
+    return email if email and member.get("is_email_confirmed") is True else None
+
+
+def is_outsider(member: Dict[str, Any], team_id: Optional[str]) -> bool:
+    """Whether a Slack sender is not a full member of the workspace the app is installed in.
+
+    True for a guest (single- or multi-channel) and for a member of another organization
+    writing in a shared channel."""
+    if member.get("is_restricted") or member.get("is_ultra_restricted") or member.get("is_stranger"):
+        return True
+    home = member.get("team_id")
+    # An Enterprise Grid member also belongs to each workspace listed on their enterprise_user
+    teams = (member.get("enterprise_user") or {}).get("teams")
+    return bool(team_id and home and home != team_id and not (isinstance(teams, list) and team_id in teams))
 
 
 async def resolve_slack_user(
-    async_client: Any, slack_user_id: str, errors: Optional[Set[str]] = None
+    async_client: Any,
+    slack_user_id: str,
+    errors: Optional[Set[str]] = None,
+    members: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, Optional[str]]:
     """Resolve a Slack user ID to (canonical_user_id, display_name).
 
-    Returns the user's email as canonical_user_id if available, otherwise
+    Returns the user's confirmed email as canonical_user_id if available, otherwise
     falls back to the raw Slack user ID. Display name is best-effort.
+    The users.info record is put into members when given.
     """
     try:
         resp = await async_client.users_info(user=slack_user_id)
         user = resp.get("user", {}) if resp else {}
+        if members is not None and user:
+            members[slack_user_id] = user
         profile = user.get("profile", {})
 
-        email = profile.get("email")
+        email = confirmed_email(user)
         resolved_id = email if email else slack_user_id
 
         display_name = profile.get("display_name") or profile.get("real_name") or user.get("name") or None
@@ -305,11 +348,26 @@ class LookupCache:
         cached = self.get(key)
         if cached is not None:
             return cached
-        resolved_user_id, display_name = await resolve_slack_user(async_client, slack_user_id, errors)
+        members: Dict[str, Any] = {}
+        resolved_user_id, display_name = await resolve_slack_user(async_client, slack_user_id, errors, members)
         # resolve_slack_user falls back to the raw id on failure; only real lookups are kept
         if resolved_user_id != slack_user_id or display_name:
             self.set(key, (resolved_user_id, display_name))
+        if slack_user_id in members:
+            self.set(f"member:{slack_user_id}", members[slack_user_id])
         return resolved_user_id, display_name
+
+    async def member(self, async_client: Any, slack_user_id: str) -> Optional[Dict[str, Any]]:
+        """The users.info record of a Slack user, or None when Slack cannot be asked for it."""
+        key = f"member:{slack_user_id}"
+        record = self.get(key)
+        if record is None:
+            members: Dict[str, Any] = {}
+            await resolve_slack_user(async_client, slack_user_id, None, members)
+            record = members.get(slack_user_id)
+            if record is not None:
+                self.set(key, record)
+        return record
 
     async def bot_identity(
         self, async_client: Any, bot_id: str, errors: Optional[Set[str]] = None
@@ -486,7 +544,9 @@ async def send_slack_message_async(
     unfurl_links: bool = True,
     unfurl_media: bool = True,
     mrkdwn: bool = True,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> None:
+    """Post a message to a thread, in batches when it is too long for one; ``metadata`` goes on the last."""
     if not message or not message.strip():
         return
 
@@ -496,18 +556,25 @@ async def send_slack_message_async(
         return text
 
     delivery = slack_delivery_kwargs(unfurl_links, unfurl_media, mrkdwn)
+    last: Dict[str, Any] = {"metadata": metadata} if metadata else {}
 
     # Under Slack's 40K char limit with margin for batch prefix overhead
     max_len = 39900
     if len(message) <= max_len:
-        await async_client.chat_postMessage(channel=channel, text=_format(message), thread_ts=thread_ts, **delivery)
+        await async_client.chat_postMessage(
+            channel=channel, text=_format(message), thread_ts=thread_ts, **delivery, **last
+        )
         return
 
     message_batches = [message[i : i + max_len] for i in range(0, len(message), max_len)]
     for i, batch in enumerate(message_batches, 1):
         batch_message = f"[{i}/{len(message_batches)}] {batch}"
         await async_client.chat_postMessage(
-            channel=channel, text=_format(batch_message), thread_ts=thread_ts, **delivery
+            channel=channel,
+            text=_format(batch_message),
+            thread_ts=thread_ts,
+            **delivery,
+            **(last if i == len(message_batches) else {}),
         )
 
 
@@ -534,6 +601,58 @@ async def clear_status(async_client: Any, channel: str, thread_ts: str) -> None:
         await async_client.assistant_threads_setStatus(channel_id=channel, thread_ts=thread_ts, status="")
     except Exception:
         pass
+
+
+async def streaming_messages(async_client: Any, channel: str, thread_ts: str, oldest: str) -> List[Dict[str, Any]]:
+    """The thread's messages from ``oldest`` on whose stream is still open, as Slack stores them."""
+    messages: List[Dict[str, Any]] = []
+    cursor: Optional[str] = None
+    while True:
+        kwargs: Dict[str, Any] = {"channel": channel, "ts": thread_ts, "oldest": oldest, "inclusive": True}
+        if cursor:
+            kwargs["cursor"] = cursor
+        response = await async_client.conversations_replies(**kwargs)
+        messages += [m for m in response.get("messages") or [] if m.get("streaming_state") == _STREAMING]
+        cursor = (response.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            return messages
+
+
+def _stored_open_cards(message: Dict[str, Any], suffix: str) -> List[Dict[str, Any]]:
+    """The task updates that close the open cards of a message as Slack stores it."""
+    # A plan block holds its cards; in the timeline each card is a block of its own
+    cards: List[Dict[str, Any]] = []
+    for block in message.get("blocks") or []:
+        if block.get("type") == "plan":
+            cards += block.get("tasks") or []
+        elif block.get("type") == "task_card":
+            cards.append(block)
+    return [
+        {
+            "type": "task_update",
+            "id": card["task_id"],
+            "title": f"{card.get('title', '')}: {suffix}",
+            "status": "complete",
+        }
+        for card in cards
+        if card.get("status") == "in_progress"
+    ]
+
+
+async def stop_streams(async_client: Any, channel: str, messages: List[Dict[str, Any]], suffix: str) -> None:
+    """Stop streamed messages no run here writes to, such as those of a process that died mid-reply."""
+    for message in messages:
+        # Open cards would show as failed in a stopped message, so they close as complete here
+        chunks = _stored_open_cards(message, suffix)
+        # A refused chunk leaves the message streaming, so a bare stop follows it
+        attempts = [chunks, None] if chunks else [None]
+        for attempt in attempts:
+            try:
+                await async_client.chat_stopStream(channel=channel, ts=message["ts"], chunks=attempt)
+                break
+            except Exception:
+                # Slack ended it already, e.g. at its 10-minute cutoff
+                pass
 
 
 async def set_title(async_client: Any, channel: str, thread_ts: str, text: str) -> None:

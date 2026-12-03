@@ -486,35 +486,36 @@ async def _stamp_auto_accept(request, payload, agent_os=None, stored=None):
     return payload
 
 
-def _person_routine_request(agent_os: Any, authority: Any, user_id: Any, method: str, routine_id: str) -> Any:
-    """A Routine API request from a person in chat, as the API's middleware would describe it."""
+def _person_request(app: Any, authority: Any, user_id: Any, method: str, path: str) -> Any:
+    """An API request from a person in chat, as the API's middleware would describe it."""
     from starlette.requests import Request
 
-    app = getattr(agent_os, "_company_app", None)
-    if app is None or getattr(agent_os, "_routine_api_update", None) is None:
-        raise LookupError("The Routine API is not running here. Change the Routine from AgentOS.")
+    from agno.os.utils import resolve_ws_deployment_scope_config
+
+    _, user_isolation = resolve_ws_deployment_scope_config(app)
     context = authority.context if authority is not None else None
     state = {
         "user_id": user_id,
         "authenticated": authority is not None,
         "authorization_enabled": authority is not None,
         "scopes": list(context.scopes or []) if context is not None else [],
+        "roles": context.roles if context is not None else None,
         "claims": dict(context.claims or {}) if context is not None else {},
         "admin_scope": context.admin_scope if context is not None else None,
-        "user_isolation_enabled": bool(getattr(app.state, "user_isolation_enabled", False)),
+        "user_isolation_enabled": user_isolation,
         "is_internal_service": False,
     }
     return Request(
-        {
-            "type": "http",
-            "method": method,
-            "path": f"/company/routines/{routine_id}",
-            "headers": [],
-            "query_string": b"",
-            "app": app,
-            "state": state,
-        }
+        {"type": "http", "method": method, "path": path, "headers": [], "query_string": b"", "app": app, "state": state}
     )
+
+
+def _person_routine_request(agent_os: Any, authority: Any, user_id: Any, method: str, routine_id: str) -> Any:
+    """A Routine API request from a person in chat, as the API's middleware would describe it."""
+    app = getattr(agent_os, "_company_app", None)
+    if app is None or getattr(agent_os, "_routine_api_update", None) is None:
+        raise LookupError("The Routine API is not running here. Change the Routine from AgentOS.")
+    return _person_request(app, authority, user_id, method, f"/company/routines/{routine_id}")
 
 
 async def _set_auto_accept_as(agent_os: Any, authority: Any, user_id: Any, routine_id: str, auto_accept: Any) -> Any:
@@ -595,7 +596,8 @@ _OPEN_STATUSES = OPEN_TASK_STATUSES
 def _open_tasks(tasks, routine_id):
     """How many of a Routine's Tasks are accepted and not yet Done or Cancelled.
 
-    A Task whose run failed stays In progress, so it counts until a person retries, returns or cancels it.
+    A Task whose run failed waits in review, so it counts until a person completes it, returns it to
+    Backlog or cancels it. A retry keeps it open.
     """
     return sum(1 for task in tasks if task.get("routine_id") == routine_id and task["status"] in _OPEN_STATUSES)
 
@@ -1127,7 +1129,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                 raise
             raise _AutomationSkip(f"The proposal's executor cannot run this Task: {exc}") from exc
         checked_task = {**task, "executor_type": executor[0], "executor_id": executor[1]}
-        authority = restore_authorization(self.app, grant.get(AUTHORIZATION_KEY))
+        authority = restore_authorization(self.app, grant.get(AUTHORIZATION_KEY), saved=True)
         if isinstance(authority, _ExecutorAuthorization) or (authority is not None and authority.service_account):
             raise _AutomationSkip("Automatic acceptance requires human authority")
         if authority is None and os.authorization:
@@ -1324,7 +1326,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
         if not acceptances or AUTHORIZATION_KEY not in acceptances[-1]:
             raise ValueError("Task needs a fresh acceptance before automatic pickup")
         snapshot = acceptances[-1][AUTHORIZATION_KEY]
-        authority = restore_authorization(self.app, snapshot)
+        authority = restore_authorization(self.app, snapshot, saved=True)
         if authority is None and os.authorization:
             raise PermissionError("Task acceptance has no saved caller authority")
         if task.get("executor_type") == "engineering":
@@ -1363,7 +1365,10 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             raise ValueError("Only Ready Tasks or pending submissions can be picked up")
         # This is the ordinary manual Task route, which reserves the attempt,
         # checks the registry and run scope, and enters the executor's run route.
-        headers = {"Authorization": "Bearer " + self.internal_service_token, AUTHORIZATION_HEADER: json.dumps(snapshot)}
+        # The acceptance is loaded from the Task, where it was stored when a person accepted it.
+        # With authorization off none was stored, and the null is sent as it is.
+        saved = {**snapshot, "saved": True} if isinstance(snapshot, dict) else snapshot
+        headers = {"Authorization": "Bearer " + self.internal_service_token, AUTHORIZATION_HEADER: json.dumps(saved)}
         if task.get("accepted_by") is not None:
             headers[SCHEDULE_OWNER_HEADER] = quote(task["accepted_by"], safe="")
         current = await _call(os._company_db, "get_task", task["id"])
