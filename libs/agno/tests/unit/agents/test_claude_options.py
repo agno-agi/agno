@@ -160,6 +160,33 @@ def test_a_foreground_setting_that_is_already_set_keeps_its_value(monkeypatch):
     assert ClaudeAgent()._build_options().env == {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
 
 
+def test_an_empty_foreground_setting_counts_as_not_set(monkeypatch):
+    foreground = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_MAX_TIMEOUT_MS": "7200000"}
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "")
+    monkeypatch.setenv("BASH_MAX_TIMEOUT_MS", "")
+    assert ClaudeAgent()._build_options().env == foreground
+    # An empty value in the options hides the one in this process's environment.
+    monkeypatch.setenv("BASH_MAX_TIMEOUT_MS", "900000")
+    assert ClaudeAgent(options=Options(env={"BASH_MAX_TIMEOUT_MS": ""}))._build_options().env == foreground
+
+
+def test_a_kept_foreground_setting_is_logged(monkeypatch):
+    for name in claude_module._FOREGROUND_ENV:
+        monkeypatch.delenv(name, raising=False)
+    logged = []
+    monkeypatch.setattr(claude_module, "log_debug", logged.append)
+    ClaudeAgent()._build_options()
+    # A value equal to the agent's own setting is not worth a line.
+    ClaudeAgent(options=Options(env={"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}))._build_options()
+    assert logged == []
+    monkeypatch.setenv("BASH_MAX_TIMEOUT_MS", "900000")
+    ClaudeAgent(options=Options(env={"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "0"}))._build_options()
+    assert logged == [
+        "ClaudeAgent keeps CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=0; its own setting would be 1",
+        "ClaudeAgent keeps BASH_MAX_TIMEOUT_MS=900000; its own setting would be 7200000",
+    ]
+
+
 def test_the_foreground_settings_reach_the_sdk_options(monkeypatch):
     sdk = pytest.importorskip("claude_agent_sdk")
     monkeypatch.setattr(claude_module, "_sdk", lambda: sdk)

@@ -545,8 +545,15 @@ class ClaudeAgent(BaseExternalAgent):
                 **subscription,
             }
         # A variable set in the agent's options or in this process's environment keeps its value.
-        foreground = {name: value for name, value in _FOREGROUND_ENV.items() if name not in os.environ}
-        opts["env"] = {**foreground, **(opts.get("env") or {})}
+        # An empty value is one Claude Code does not use, so it counts as not set.
+        env = dict(opts.get("env") or {})
+        for name, value in _FOREGROUND_ENV.items():
+            preset = env[name] if name in env else os.environ.get(name)
+            if not preset:
+                env[name] = value
+            elif preset != value:
+                log_debug(f"ClaudeAgent keeps {name}={preset}; its own setting would be {value}")
+        opts["env"] = env
         partial = opts.get("include_partial_messages", False)
         if (partial and not streaming) or ("include_partial_messages" in self.options_kwargs and partial != streaming):
             raise ValueError("ClaudeAgent manages include_partial_messages; use run/arun(stream=...).")
