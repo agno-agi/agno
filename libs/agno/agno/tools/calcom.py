@@ -12,6 +12,13 @@ except ImportError:
     raise ImportError("`requests` and `pytz` not installed. Please install using `pip install requests pytz`")
 
 
+def _parse_iso_datetime(value: str) -> datetime:
+    """Parse an ISO 8601 string, accepting a trailing Z or z on Python < 3.11."""
+    if value[-1:] in ("Z", "z"):
+        value = value[:-1] + "+00:00"
+    return datetime.fromisoformat(value)
+
+
 class CalComTools(Toolkit):
     def __init__(
         self,
@@ -149,12 +156,7 @@ class CalComTools(Toolkit):
         """
         try:
             url = "https://api.cal.com/v2/bookings"
-            # datetime.fromisoformat only accepts the "Z" suffix from Python 3.11
-            start_time = (
-                datetime.fromisoformat(start_time.replace("Z", "+00:00"))
-                .astimezone(pytz.utc)
-                .isoformat(timespec="seconds")
-            )
+            start_time = _parse_iso_datetime(start_time).astimezone(pytz.utc).isoformat(timespec="seconds")
             payload: Dict[str, Any] = {
                 "start": start_time,
                 "eventTypeId": self.event_type_id,
@@ -222,12 +224,7 @@ class CalComTools(Toolkit):
         """
         try:
             url = f"https://api.cal.com/v2/bookings/{booking_uid}/reschedule"
-            # datetime.fromisoformat only accepts the "Z" suffix from Python 3.11
-            new_start_time = (
-                datetime.fromisoformat(new_start_time.replace("Z", "+00:00"))
-                .astimezone(pytz.utc)
-                .isoformat(timespec="seconds")
-            )
+            new_start_time = _parse_iso_datetime(new_start_time).astimezone(pytz.utc).isoformat(timespec="seconds")
             payload = {"start": new_start_time, "reschedulingReason": reason}
 
             response = requests.post(url, json=payload, headers=self._get_headers(), timeout=self.timeout)
