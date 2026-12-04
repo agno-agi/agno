@@ -509,16 +509,17 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
             "turn_off_routine_auto_accept",
         }
         assert not {"list_company_wiki", "read_company_wiki", "update_goal_status"} & set(company.functions)
-    # notes/ comes with Super Agent. The wiki, Goals and Tasks join the tree with Company.
-    files = rest.pop(0)
-    assert files.name == "company_files"
-    assert set(files.functions) == {
-        "list_company_files",
-        "read_company_file",
-        "search_company_files",
-        "write_company_file",
-        "delete_company_file",
-    } | ({"save_company_page"} if company_enabled else set())
+    # The company file tree comes with Company. Without Company, and with no notes declared, there are no file tools.
+    if company_enabled:
+        files = rest.pop(0)
+        assert files.name == "company_files"
+        assert set(files.functions) == {
+            "list_company_files",
+            "read_company_file",
+            "search_company_files",
+            "write_company_file",
+            "save_company_page",
+        }
     assert rest == []
 
     names = set()
@@ -2490,18 +2491,22 @@ def test_instruction_sections_follow_the_attached_tools(db, company_enabled, acc
     assert not {MANAGER_INSTRUCTIONS, DOCS_INSTRUCTIONS, COMPANY_INSTRUCTIONS} & set(builder)
 
 
-def test_super_agent_is_told_to_read_the_company_rules_before_it_records_or_approves_work():
-    from agno.os.manager.prompts import COMPANY_INSTRUCTIONS
+def test_super_agent_is_told_how_the_company_rules_apply():
+    from agno.os.manager.prompts import COMPANY_INSTRUCTIONS, RULES_INSTRUCTIONS
 
     rule = " ".join(next(part for part in COMPANY_INSTRUCTIONS.split("\n- ") if "company's rules" in part).split())
-    # Read once, before work is recorded or changed and before a "may I" is answered.
-    assert "Once in a conversation, before you first record or change work" in rule
-    # The rules are read before a build too: Platform Builder cannot read the wiki, so a rule about
-    # what may be built holds only when Super Agent read it before handing the build over.
-    assert "hand Platform Builder an agent, team, workflow or schedule to create or change, start a run" in rule
-    assert "or answer whether something may be done, is ready or is allowed, read them" in rule
-    # The usual page is named, and a company that keeps its rules elsewhere is still read.
-    assert "wiki/how-we-work.md, or list wiki/ when there is no such page" in rule
+    assert rule.startswith("Follow the company's rules. Mention a rule only when it stops or changes what was asked.")
+    # That the rules are one page, and that a company with none written has none, is said once, with the rules.
+    assert "one wiki page" not in rule and "With no rules written" not in rule
+    # The rules are in the instructions, so nothing here tells Super Agent to read the page.
+    assert "Once in a conversation" not in rule and "read it" not in rule and "list wiki/" not in rule
+    # The page is read only when the rules continue past what was sent or could not be read: before work
+    # is recorded or changed, before a build is handed to Platform Builder, which cannot read the wiki,
+    # and before a "may I" is answered.
+    read = " ".join(RULES_INSTRUCTIONS.split())
+    assert "says the rules continue, or that they could not be read, read wiki/rules.md before you record or" in read
+    assert "change work, hand Platform Builder something to create or change, start a run that sends" in read
+    assert "or answer whether something may be done, is ready or is allowed" in read
     # A rule is not stretched, and one about who does the work does not overrule the executor the person named.
     assert "A rule covers the case it was plainly written for." in rule
     assert "When it is unclear whether it covers this case, it does not: do what was asked, add no step or" in rule
@@ -2515,8 +2520,9 @@ def test_super_agent_is_told_to_read_the_company_rules_before_it_records_or_appr
     assert "when the person asks for that step, or the work asked for takes it, do what the person here asked" in rule
     assert "Never add it to a Task's brief, or say it for work that does not take that step yet." in rule
     assert "hold that step" not in rule and "only from the person the rule names" not in rule
-    # Work that leaves no record does not pay for the read.
-    assert "An answer, draft or summary that leaves no record needs no read." in rule
+    # With no rules written, nothing is read.
+    assert "With no such section the company has no written rules: do what was asked." in read
+    assert "Never list wiki/ or read a page to find rules." in read
 
 
 def test_super_agent_asks_before_work_that_pushes_whatever_starts_it():

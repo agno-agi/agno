@@ -398,10 +398,19 @@ def review_steps(goal, project, source, path):
             lambda results: {
                 "goal_id": goal["id"],
                 "content": "Reviewed Sources; API guide proposed for human review.",
-                "expected_version": json.loads(results[-1].content)["metadata"]["version"],
+                "expected_version": _version_read(results[-1]),
             },
         ),
     ]
+
+
+def _version_read(result):
+    """The version a read of status.md gave: 0 until a status is written, which is the version that creates it."""
+    page = json.loads(result.content)
+    if "metadata" not in page:
+        assert page == {"path": "status.md", "exists": False, "version": 0}
+        return 0
+    return page["metadata"]["version"]
 
 
 @pytest.mark.parametrize("mode", ["standalone", "member"])
@@ -438,12 +447,15 @@ async def test_scheduled_review_persists_evidence_and_caller_authority(tmp_path,
             + review_steps(goal, project, source, path)
         )
         row = await create_routine(s, goal["id"])
-        for _ in range(2):
+        # The Goal has no status page until the first run writes one. The second run replaces it.
+        assert manager.list_wiki(goal["id"]) == ([], 0)
+        for version in (1, 2):
             response = await s.client.post("/company/routines/" + row["id"] + "/trigger", headers=s.headers)
             assert response.status_code == 200, response.text
             result = response.json()
             assert result["status"] == "success", json.dumps(result)
             assert result["run_id"] and result["session_id"]
+            assert [(page.path, page.version) for page in manager.list_wiki(goal["id"])[0]] == [("status.md", version)]
         assert observed == [("alice", "alice", row["id"], goal["id"], True)] * 2
         tasks, total = s.db.get_tasks(goal_id=goal["id"])
         assert total == 1
@@ -475,13 +487,12 @@ async def test_routine_status_write_never_gains_permission(tmp_path, mode, ident
     async with system(tmp_path, mode=mode, identity=identity, isolation=isolation, scopes=scopes) as s:
         manager = CompanyManager(s.db)
         goal = manager.create(name="Docs", user_id="alice")
-        before = manager.read_wiki(goal["id"], "status.md")
         s.os._mini_agent.model = ScriptedModel(
-            [("update_goal_status", {"goal_id": goal["id"], "content": "Unauthorized", "expected_version": 1})]
+            [("update_goal_status", {"goal_id": goal["id"], "content": "Unauthorized", "expected_version": 0})]
         )
         row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
-        assert manager.read_wiki(goal["id"], "status.md") == before
+        assert manager.list_wiki(goal["id"]) == ([], 0)
         assert result["status"] == "failed", json.dumps(result)
         # The refusal comes from inside the run, not from the schedule being refused before it starts.
         assert result["run_id"], json.dumps(result)
@@ -541,20 +552,19 @@ async def test_other_goal_source_and_status_are_refused(tmp_path, owner):
         path = tmp_path / "other.md"
         path.write_text("Other Goal source")
         source = manager.create_source(goal_id=other["id"], type="markdown", reference=str(path))
-        before = manager.read_wiki(other["id"], "status.md")
         s.os._mini_agent.model = ScriptedModel(
             [
                 ("read_goal_source", {"source_id": source["id"], "path": path.name}),
                 (
                     "update_goal_status",
-                    {"goal_id": other["id"], "content": "Wrong Goal", "expected_version": 1},
+                    {"goal_id": other["id"], "content": "Wrong Goal", "expected_version": 0},
                 ),
             ]
         )
         row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
         assert result["status"] == "failed", result
-        assert manager.read_wiki(other["id"], "status.md") == before
+        assert manager.list_wiki(other["id"]) == ([], 0)
         output = await s.os._mini_agent.aget_run_output(
             result["run_id"], session_id=result["session_id"], user_id="alice"
         )
@@ -714,12 +724,11 @@ async def test_status_conflict_is_failed_without_overwriting_human_edit(tmp_path
     async with system(tmp_path) as s:
         manager = CompanyManager(s.db)
         goal = manager.create(name="Docs", user_id="alice")
-        manager.read_wiki(goal["id"], "status.md")
         manager.write_wiki(
-            goal_id=goal["id"], path="status.md", content="Human edit", expected_version=1, user_id="alice"
+            goal_id=goal["id"], path="status.md", content="Human edit", expected_version=0, user_id="alice"
         )
         s.os._mini_agent.model = ScriptedModel(
-            [("update_goal_status", {"goal_id": goal["id"], "content": "Stale review", "expected_version": 1})]
+            [("update_goal_status", {"goal_id": goal["id"], "content": "Stale review", "expected_version": 0})]
         )
         row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
@@ -732,13 +741,13 @@ async def test_recovered_status_conflict_succeeds(tmp_path, mode):
     async with system(tmp_path, mode=mode) as s:
         manager = CompanyManager(s.db)
         goal = manager.create(name="Docs", user_id="alice")
-        manager.read_wiki(goal["id"], "status.md")
         manager.write_wiki(
-            goal_id=goal["id"], path="status.md", content="Human edit", expected_version=1, user_id="alice"
+            goal_id=goal["id"], path="status.md", content="Human edit", expected_version=0, user_id="alice"
         )
         s.os._mini_agent.model = ScriptedModel(
             [
-                ("update_goal_status", {"goal_id": goal["id"], "content": "Stale", "expected_version": 1}),
+                # Written as if no status existed yet, after a person wrote one.
+                ("update_goal_status", {"goal_id": goal["id"], "content": "Stale", "expected_version": 0}),
                 ("read_company_wiki", {"goal_id": goal["id"], "path": "status.md"}),
                 (
                     "update_goal_status",
@@ -754,7 +763,7 @@ async def test_recovered_status_conflict_succeeds(tmp_path, mode):
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
         page = manager.read_wiki(goal["id"], "status.md")
         assert page.content == "Human edit\nReview complete"
-        assert page.metadata.version == 3
+        assert page.metadata.version == 2
         assert result["status"] == "success", result
         assert (await ScheduleManager(s.db).aget_runs(row["id"]))[0].status == "success"
 

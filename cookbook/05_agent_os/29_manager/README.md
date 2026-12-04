@@ -146,6 +146,7 @@ persisted team/workflow members.
 | `root` | `None` | Directory or `WorkspaceContextProvider` that Super Agent reads with `list_files`, `read_file` and `search_content`. |
 | `access_docs` | `True` | Gives Super Agent the Agno docs tools. Connection failures are nonfatal; set `False` for offline deployments. |
 | `tools`, `knowledge`, `learning` | Empty / `None` | Extra resources for Super Agent; not automatically available for builds. |
+| `notes` | `None` | A `FileSystem` Super Agent keeps notes in, through tools named `notes_...`. Without one it has no notes and says it has nowhere to keep one. Left with `user_scoped` unset it is shared: one notebook for everyone, including when user isolation is on. Put the same FileSystem's `tools()` in the registry to give the notebook to built agents. |
 | `instructions` | `None` | Appends instructions to Super Agent's prompt. |
 | `required_env` | Empty | Names whose presence diagnostics checks; values are never returned. |
 | `tool_call_limit` | `96` | Ordinary tool executions per Super Agent run, including delegations. `None` disables the limit; `0` refuses all ordinary tools. With Company on, Mini Agent runs under the same limit. |
@@ -297,10 +298,18 @@ a replacement targeting Super Agent first. Run access, component discovery
 (`teams:read` or `agents:read`) and session access (`sessions:read` plus ownership
 restrictions) remain separate permissions.
 
-The resources example shares notebook files across users, while learning keeps
-user memory separate. It does not configure a knowledge base or `root`. AgentOS
-refuses to start when `root` is set and a tool in `OSManager(tools=...)` is named
-`read_file`, `list_files` or `search_content`, and the notebook has all three.
+The resources example shares one notebook across users through
+`OSManager(notes=...)`, while learning keeps user memory separate. It does not
+configure a knowledge base. Super Agent's notes tools are named `notes_...`, so
+they work beside `root`. A plain `FileSystem.tools()` in `OSManager(tools=...)`
+does not: AgentOS refuses to start when `root` is set and a tool there is named
+`read_file`, `list_files` or `search_content`.
+
+Asked to remember something, Super Agent puts it in one place. What is about the
+person goes to its memory of that person, never to a file. A standing rule of the
+company goes to `wiki/rules.md`, which the person confirms (with Company on).
+Anything else worth keeping goes in a note, when notes are declared. It cannot
+add a document to a knowledge base, and says so.
 
 ## Large tool results
 
