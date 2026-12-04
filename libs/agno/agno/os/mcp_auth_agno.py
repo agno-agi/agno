@@ -30,8 +30,7 @@ Who can sign in follows the JWT auth the AgentOS already has:
 - Without verification keys, Agno signs for the AgentOS registered at this address in one
   of the person's organizations. The assertion's ``os_id`` names that registration, and the
   signature must verify with the key Agno publishes for it at
-  ``{api_url}/operating-systems/{os_id}/jwks.json``. Anyone with an Agno account can
-  register this address, so anyone can sign in, as their own verified email.
+  ``{api_url}/operating-systems/{os_id}/jwks.json``.
 
 In both modes the assertion must be an RS256 JWT whose ``aud`` is exactly this AgentOS's
 callback URL, ``iss`` is ``agent-os-api``, ``nonce`` is the state and ``email_verified`` is
@@ -63,6 +62,7 @@ from agno.os.mcp_auth_builtin import (
     _is_loopback_host,
     _normalize_email,
 )
+from agno.os.middleware.jwt import MCP_SIGN_IN_CALLBACK_PATH, JWTValidator
 from agno.utils.log import log_info, log_warning
 
 if TYPE_CHECKING:
@@ -70,10 +70,9 @@ if TYPE_CHECKING:
     from starlette.responses import Response
     from starlette.routing import Route
 
-    from agno.os.middleware.jwt import JWTValidator
-
-# Where Agno sends the browser back after sign-in, on this AgentOS's public origin.
-CALLBACK_PATH = "/mcp-auth/agno/callback"
+# Where Agno sends the browser back after sign-in, on this AgentOS's public origin. The
+# API-token check refuses any token whose audience ends with it.
+CALLBACK_PATH = MCP_SIGN_IN_CALLBACK_PATH
 DEFAULT_SIGN_IN_URL = "https://os.agno.com/connect/mcp"
 DEFAULT_API_URL = "https://os-api.agno.com/api/v1"
 ASSERTION_ISSUER = "agent-os-api"
@@ -128,7 +127,7 @@ def _thumbprint(public_key: Any) -> str:
     return base64.urlsafe_b64encode(hashlib.sha256(der).digest()).rstrip(b"=").decode()
 
 
-def _rsa_public_keys(validator: "JWTValidator") -> Dict[str, Any]:
+def _rsa_public_keys(validator: JWTValidator) -> Dict[str, Any]:
     """The RSA public keys a JWT validator holds, by thumbprint. It leaves out HMAC secrets
     and keys of other types, because Agno signs sign-in assertions with RS256."""
     from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, RSAPublicKey
@@ -208,9 +207,9 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
     access until their refresh token expires (``refresh_token_ttl``, renewed on every use)
     or the signing key is rotated.
 
-    Who can sign in follows the AgentOS's JWT auth. With verification keys, only members
-    of the organization that registered this AgentOS with one of those keys. Without them,
-    anyone whose Agno organization registers this address.
+    With JWT auth off, any Agno account that has this address registered can connect under
+    its own email. Turning on JWT auth limits sign-in to the organization that owns the
+    AgentOS.
 
     Args:
         url: The deployment's public origin, the value of ``AGENTOS_URL``. Agno sends the
@@ -245,8 +244,6 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         max_clients: int = DEFAULT_MAX_CLIENTS,
         enable_cimd: bool = True,
     ):
-        from agno.os.middleware.jwt import JWTValidator
-
         sign_in_url = _https_url(sign_in_url or getenv("AGNO_SIGN_IN_URL") or DEFAULT_SIGN_IN_URL, "sign_in_url")
         api_url = _https_url(api_url or getenv("AGNO_OS_API_URL") or DEFAULT_API_URL, "api_url")
         super().__init__(
@@ -273,7 +270,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         self._key_sets: Dict[str, _AgnoKeySet] = {}
 
     @staticmethod
-    def _keys_from(*validators: "JWTValidator") -> Dict[str, Any]:
+    def _keys_from(*validators: JWTValidator) -> Dict[str, Any]:
         """The RSA public keys the validators hold together, by thumbprint.
 
         JWT auth whose keys are all HMAC secrets or EC keys could verify no sign-in, so this
@@ -295,7 +292,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             )
         return keys
 
-    def bind_agentos(self, jwt_validator: "Optional[JWTValidator]", security_key: Optional[str]) -> None:
+    def bind_agentos(self, jwt_validator: Optional[JWTValidator], security_key: Optional[str]) -> None:
         """Take the AgentOS's JWT verification keys and check sign-in against its auth.
 
         AgentOS calls this when it resolves ``mcp_auth``, with the validator its JWT auth
@@ -303,25 +300,17 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         what an earlier call gave.
 
         Raises ValueError when the AgentOS has a security key and no verification keys. Its
-        REST API would then take only the shared key, while anyone whose Agno organization
-        registers this address could sign in to MCP.
+        REST API would then take only the shared key, while MCP sign-in would not be limited
+        to the organization that owns the AgentOS.
         """
         validators = [self._given_keys] + ([jwt_validator] if jwt_validator is not None else [])
         self._trusted_keys = self._keys_from(*validators)
-        if self._trusted_keys:
-            return
-        if security_key:
+        if security_key and not self._trusted_keys:
             raise ValueError(
                 "AgentOSAuth: OS_SECURITY_KEY is set but JWT auth is off, so MCP sign-in on Agno would not be "
                 "limited to your organization while the REST API takes only the shared key. Turn on JWT auth "
                 "(JWT_VERIFICATION_KEY, JWT_JWKS_FILE or AgentOS(authorization=...)) with this AgentOS's key "
                 "from Agno."
-            )
-        if not _is_loopback_host(urlsplit(self._callback_url).hostname):
-            log_warning(
-                "AgentOSAuth: JWT auth is off, so any Agno account that registers this AgentOS's address "
-                "can connect to MCP. Turn on JWT auth with this AgentOS's key from Agno to limit sign-in "
-                "to your organization."
             )
 
     @classmethod

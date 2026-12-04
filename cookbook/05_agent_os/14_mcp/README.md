@@ -412,10 +412,9 @@ Who can sign in follows the AgentOS's JWT auth:
 - Without them, Agno signs for the AgentOS registered at this address in one of
   the person's organizations. AgentOS checks the signature against
   `https://os-api.agno.com/api/v1/operating-systems/<os_id>/jwks.json`, where
-  `os_id` comes from the assertion. Anyone with an Agno account can register
-  the address, so AgentOS logs a warning at startup when the address is not
-  localhost. With `OS_SECURITY_KEY` set and no JWT keys, AgentOS refuses to
-  start and asks you to turn on JWT auth.
+  `os_id` comes from the assertion. Any Agno account that has this address
+  registered can connect under its own email. With `OS_SECURITY_KEY` set and no
+  JWT keys, AgentOS refuses to start and asks you to turn on JWT auth.
 
 `AGNO_SIGN_IN_URL` and `AGNO_OS_API_URL` point the sign-in page and the key sets at
 another Agno environment; both must be https, or http on localhost.

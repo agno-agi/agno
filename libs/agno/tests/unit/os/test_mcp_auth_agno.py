@@ -16,7 +16,7 @@ signs assertions with real RSA keys, to the contract the control plane implement
      issued keep working while Agno is down.
   5. JWT auth on: the redirect names the keys' thumbprints, and the assertion verifies with
      the AgentOS's own keys from every source, with no call to Agno.
-  6. Startup: the warning when auth is off on a public address, and the refusals.
+  6. Startup: the refusal when a security key stands in for JWT auth.
   7. Configuration: Agno's URLs from arguments or the environment.
 """
 
@@ -834,14 +834,37 @@ async def test_with_keys_the_redirect_names_their_thumbprints(tmp_path, agno, mo
     assert query["redirect_uri"] == [_CALLBACK_URL]
 
 
+@pytest.mark.parametrize("os_id", [_OS_ID, _DROP], ids=["with os_id", "without os_id"])
 @pytest.mark.parametrize("source", _KEY_SOURCES)
-async def test_with_keys_sign_in_verifies_with_them_and_never_calls_agno(tmp_path, agno, monkeypatch, source):
+async def test_with_keys_sign_in_verifies_with_them_and_never_calls_agno(tmp_path, agno, monkeypatch, source, os_id):
+    """The keys the AgentOS holds decide. An os_id in the assertion, even one whose key set
+    Agno serves, is not read."""
     async with _connected_with_keys(tmp_path, agno, monkeypatch, source) as client:
-        # The os_id claim is not needed: the key decides.
-        tokens, _ = await _connect(client, agno, email="Ada@Example.com", os_id=_DROP)
+        tokens, _ = await _connect(client, agno, email="Ada@Example.com", os_id=os_id)
         assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
 
     assert agno.requests == 0
+
+
+async def test_a_sign_in_assertion_is_not_an_api_token(tmp_path, agno, monkeypatch):
+    """Agno signs the assertion with the key this AgentOS's JWT auth trusts. As a bearer,
+    REST and /mcp both refuse it, while an ordinary token from that key passes."""
+    async with _connected_with_keys(tmp_path, agno, monkeypatch, source="JWT_VERIFICATION_KEY") as client:
+        _, _, _, state = await _leave_for_sign_in(client)
+        assertion = agno.assertion(state)
+        now = int(time.time())
+        ordinary = jwt.encode({"sub": "ada@example.com", "iat": now, "exp": now + 60}, agno.key, algorithm="RS256")
+        status = {}
+        for name, token in (("assertion", assertion), ("ordinary", ordinary)):
+            bearer = {"Authorization": f"Bearer {token}"}
+            rest = await client.get("/agents", headers=bearer)
+            mcp = await client.post("/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, **bearer})
+            status[name] = (rest.status_code, mcp.status_code)
+        # The assertion still completes the sign-in it was issued for.
+        page = await _come_back(client, assertion, state)
+
+    assert status == {"assertion": (401, 401), "ordinary": (200, 200)}
+    assert page.status_code == 200
 
 
 _BAD_ASSERTIONS_WITH_KEYS = {
@@ -886,31 +909,6 @@ def test_more_keys_than_the_sign_in_page_takes_are_refused(tmp_path):
 
 
 # ==================== Startup ====================
-
-
-@pytest.mark.parametrize(
-    "url, with_keys, warns",
-    [
-        ("https://my-os.example.com", False, True),
-        ("http://localhost", False, False),
-        ("https://my-os.example.com", True, False),
-    ],
-    ids=["public address, no keys", "loopback, no keys", "public address, keys"],
-)
-def test_auth_off_on_a_public_address_warns(tmp_path, agno, url, with_keys, warns):
-    from agno.utils import log as agno_log
-
-    keys = [_pem(agno.key)] if with_keys else None
-    records = _Records()
-    agno_log.logger.addHandler(records)
-    try:
-        db = _db(tmp_path)
-        _os(_provider(db, agno, url=url, verification_keys=keys), db).get_app()
-    finally:
-        agno_log.logger.removeHandler(records)
-
-    warned = any("any Agno account" in message for message in records.messages)
-    assert warned is warns
 
 
 def test_security_key_without_verification_keys_is_refused(tmp_path, agno, monkeypatch):

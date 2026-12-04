@@ -12,8 +12,8 @@ production deployment.
 
 Who can sign in follows the AgentOS's JWT auth. With JWT_VERIFICATION_KEY set
 to this AgentOS's key from os.agno.com, only members of the organization that
-registered it can connect. Without JWT auth, anyone whose Agno organization
-registers this address can connect, as their own verified email.
+registered it can connect. Without JWT auth, any Agno account that has this
+address registered can connect under its own email.
 
 Prerequisites: OPENAI_API_KEY, AGENTOS_URL (the public origin), and the AgentOS registered on os.agno.com at that address
 Optional: JWT_VERIFICATION_KEY or JWT_JWKS_FILE, AGENTOS_MCP_SIGNING_KEY (32+ high-entropy chars), AGNO_SIGN_IN_URL, AGNO_OS_API_URL
