@@ -3,7 +3,7 @@
 AgentOS can expose its agents, teams, and workflows as an MCP server at
 `/mcp`. These examples cover the server side of that boundary: the default
 operator surface, agents served directly as tools, custom tools, toolkits, PAT
-authentication, tool scoping, and two OAuth deployment choices. Examples where
+authentication, tool scoping, and three OAuth deployment choices. Examples where
 an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
 
 ## Files
@@ -20,6 +20,7 @@ an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
 | `secure_mcp.py` | Mint a PAT, authorize its principal, restrict hosts and tool tags, and return full results. |
 | `stateless.py` | Serve `/mcp` with no session between requests, so any replica can answer any request. |
 | `oauth_builtin.py` | Run AgentOS's database-backed OAuth authorization server. |
+| `oauth_agno.py` | Run the same server with sign-in on os.agno.com instead of a connect secret. |
 | `oauth_authkit.py` | Use WorkOS AuthKit as an external authorization server. |
 
 ## Prerequisites
@@ -344,7 +345,7 @@ Clients with native remote-MCP support can send the same
 ## OAuth connectors
 
 Claude.ai and ChatGPT custom connectors use OAuth rather than a pasted bearer
-token. Both OAuth examples pass an `AuthProvider` object through `mcp_auth=`.
+token. Every OAuth example passes an `AuthProvider` object through `mcp_auth=`.
 Unauthenticated `/mcp` requests receive an RFC 9728 challenge, while discovery
 is served at `/.well-known/oauth-protected-resource/mcp`.
 
@@ -374,14 +375,39 @@ The built-in server owns `/register`, `/authorize`, `/token`, `/revoke`, and
 asks for your email and for `MCP_CONNECT_SECRET`. The email becomes your user
 id on this AgentOS, so each person who connects is their own user. The email
 is typed, not proven: anyone who holds the secret can connect as any email, so
-share the secret only with people you trust to be any user. A connection made
-before the page asked for an email stays the `__oauth__:<client_id>` user until
-that person connects again.
+share the secret only with people you trust to be any user. For a proven
+email, use `oauth_agno.py`. A connection made before the page asked for an
+email stays the `__oauth__:<client_id>` user until that person connects again.
 
 `AgentOSBuiltinAuth(require_email=False)` (also `from_env(require_email=False)`)
 turns the email off: the page asks for the secret only and every connection
 from one client is the shared `__oauth__:<client_id>` user. Use it for an
 AgentOS one person uses, or one whose connections are meant to share a user.
+
+### Sign-in with Agno
+
+`oauth_agno.py` uses `AgentOSAuth.from_env()`:
+
+```bash
+export AGENTOS_URL=https://agentos.example.com
+export AGNO_OS_ID=...  # this AgentOS's id on os.agno.com
+export AGENTOS_MCP_SIGNING_KEY=$(openssl rand -base64 32)  # optional
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/oauth_agno.py
+```
+
+The consent page sends the person to `https://os.agno.com/connect/mcp` to sign
+in. Agno sends the browser back to `/mcp-auth/agno/callback` with a one-minute
+assertion signed with this AgentOS's key. AgentOS checks it against
+`https://os-api.agno.com/api/v1/operating-systems/<AGNO_OS_ID>/jwks.json`,
+then shows an approve page that names the verified email. Approve connects the
+client as that email, lower-cased. There is no connect secret.
+`AGNO_SIGN_IN_URL` and `AGNO_API_URL` point the sign-in page and the key set at
+another Agno environment; both must be https, or http on localhost.
+
+The database, signing key, routes and tokens work as they do for the built-in
+server. Tokens already issued keep working while os.agno.com is down. Only new
+sign-ins need it. A person removed from the Agno organization keeps access
+until their refresh token expires or the signing key is rotated.
 
 ### WorkOS AuthKit
 
