@@ -396,10 +396,11 @@ def test_the_tool_arguments_take_no_goal_and_no_project(system):
 
 
 def test_super_agent_is_told_where_a_single_task_goes():
-    assert "A Goal is optional." in COMPANY_INSTRUCTIONS
-    assert "A target with a number or a date is a Project, never a Goal." in COMPANY_INSTRUCTIONS
-    assert "goes in the Default Project" in COMPANY_INSTRUCTIONS
-    assert "never make a Project to hold one Task" in COMPANY_INSTRUCTIONS
+    said = " ".join(COMPANY_INSTRUCTIONS.split())
+    assert "A Goal is optional" in said
+    assert "Use a Project for a target with a number or a date." in said
+    assert "If it serves neither, use the company’s Default Project." in said
+    assert "Don’t create a Project just to hold one Task." in said
 
 
 # --------------------------------------------------------------------------- archiving a Goal

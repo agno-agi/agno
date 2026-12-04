@@ -1668,15 +1668,15 @@ def super_agent_prompt(tmp_path, company=True, notes=True, **manager_options):
         files.close()
 
 
-SHARED = "The notebook is shared with everyone who uses this AgentOS"
+SHARED = "Everyone who uses this AgentOS shares the notebook"
 
 
 @pytest.mark.parametrize("company", [True, False])
 def test_super_agent_with_no_personal_memory_is_told_it_has_no_private_place(tmp_path, company):
     prompt = super_agent_prompt(tmp_path, company=company)
     assert SHARED in prompt, prompt
-    assert "You have no private place" in prompt and "write nothing" in prompt
-    assert "you keep no memory of a person between conversations" in prompt
+    assert "nowhere private to keep it. Leave it unsaved." in prompt
+    assert "can’t keep it between conversations. Leave it unsaved." in prompt
     assert "your own notes" not in prompt and "your own folder" not in prompt
 
 
@@ -1688,22 +1688,23 @@ def test_super_agent_with_personal_memory_is_told_a_private_fact_goes_there(tmp_
     learning = True if stores is None else LearningMachine(**stores)
     prompt = super_agent_prompt(tmp_path, company=company, learning=learning)
     assert SHARED in prompt, prompt
-    assert "your memory of that person, never in a note" in prompt and "no private place" not in prompt
-    assert "your memory of that person, never a file" in prompt
+    assert "keep it only in your memory of that person. Leave it out of notes and other shared places." in prompt
+    assert "nowhere private to keep it" not in prompt
+    assert "in your memory of that person. Leave them out of files." in prompt
 
 
 def test_a_learning_machine_that_keeps_nothing_about_a_person_is_not_a_private_place(tmp_path):
     from agno.learn import LearningMachine
 
     prompt = super_agent_prompt(tmp_path, learning=LearningMachine(session_context=True))
-    assert "You have no private place" in prompt and "your memory of that person" not in prompt
+    assert "nowhere private to keep it" in prompt and "your memory of that person" not in prompt
 
 
 @pytest.mark.parametrize("company", [True, False])
 def test_super_agent_with_no_notes_is_told_nothing_of_a_notebook(tmp_path, company):
     prompt = super_agent_prompt(tmp_path, company=company, notes=False)
-    assert "notebook" not in prompt and "Notes:" not in prompt and "notes_" not in prompt
-    assert "you have nowhere to keep it between conversations" in prompt
+    assert "notebook" not in prompt and "notes_" not in prompt
+    assert "you have nowhere to save it between conversations" in prompt
 
 
 def test_the_file_tools_say_that_every_file_is_shared():
@@ -1722,15 +1723,21 @@ def test_the_file_tools_say_that_every_file_is_shared():
     "told",
     [
         # Recorded work and a list of waiting work both say how a person accepts it.
-        "say a person accepts it by asking here or in the Company pages",
+        "tell the person they can accept it here or in the Company pages",
         # A fact or a decision said in passing is not a page to save.
-        "Save a page only when asked to",
-        # A standing rule said in passing gets one offer, and is saved only on a yes.
-        "then offer once, in one line, to save it as a rule in wiki/rules.md, and save it only on a yes",
-        # A Ready Task is not blocked by who runs it.
-        "A Ready Task is not blocked by its executor",
+        "use save_company_page and include only what they told you",
+        "If an instruction applies only to the work at hand, follow it for that work and leave it out of the wiki",
+        # A standing rule said in passing is proposed once, through the save that the person confirms.
+        "use save_company_page to propose adding the rule to wiki/rules.md on its own line",
+        "The tool asks for confirmation",
+        "If the person declines, drop the proposal and don’t suggest that rule again",
         # A Routine runs on Mini Agent or a named component, and never on Super Agent.
-        "run by Mini Agent or a named component, never by you",
+        "Mini Agent or a named component runs those instructions on a schedule to propose work",
+        # A Task goes where it belongs, and related Tasks filed alone are offered a Project.
+        "Before adding a Task, list the Goals and Projects so you can put it in the right place",
+        "offer once to move them into a Project",
+        # A status request is not only about Tasks.
+        "For a general status update, cover both the company’s work and activity on the platform",
     ],
 )
 def test_super_agent_is_told_how_to_speak_about_company_work(tmp_path, told):
@@ -1742,4 +1749,6 @@ def test_the_page_save_tool_is_for_a_page_the_person_asked_to_save():
 
     for name in ("save_company_page", "asave_company_page"):
         described = " ".join(getattr(CompanyFileTools, name).__doc__.split())
-        assert "only when the person asked" in described and "said in passing" in described, described
+        assert "asks in this conversation to save or edit a wiki page" in described
+        assert "mentions a standing company rule in passing" in described
+        assert "Leave other passing remarks out of the wiki" in described

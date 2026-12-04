@@ -589,11 +589,10 @@ class CompanyTools(Toolkit):
         Args:
             objective: Goal objective; null leaves it unspecified.
             sources: Source declarations as in config; null adds no Sources. Websites only.
-            routines: Routine declarations as in config; null adds no Routines. Leave auto_accept out of
-                each. Each Routine is created with auto-accept on, under the calling human's
-                permissions: the Tasks it proposes are accepted and run with no person, at most five
-                open at once, and finished work waits In review. The result's routines_auto_accept
-                says so for each. Tell the person.
+            routines: Optional Routine declarations. Omit auto_accept from each declaration.
+                By default, each Routine can accept and run Tasks under the caller's permissions,
+                with at most five open at once. Proposals without a Project wait for a person.
+                Finished work goes to In review. Report each Routine's setting from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
                 proposals then wait for a person.
         """
@@ -658,9 +657,9 @@ class CompanyTools(Toolkit):
     ) -> str:
         """Create a Routine for the calling human; automated runs cannot create Routines.
 
-        The Routine is created with auto-accept on, under the calling human's permissions: the Tasks
-        it proposes are accepted and run with no person. The result's auto_accept says whether it is
-        on, its limits and how to turn it off. Tell the person.
+        By default, the Routine can accept and run Tasks under the caller's permissions, with at most
+        five open at once. Proposals without a Project wait for a person. Report the setting, limits
+        and how to turn it off using auto_accept from the result.
 
         Args:
             executor_type: agent, team or workflow. Null with a null executor_id runs it on Mini Agent.
@@ -670,10 +669,9 @@ class CompanyTools(Toolkit):
             cron_expr: Cron expression; null creates an on-demand Routine.
             timezone: Schedule timezone; null uses UTC.
             enabled: Whether the new Routine starts enabled; null uses true. False requires a human to resume it.
-            leave_auto_accept_off: True only when the person asks for auto-accept off: the Routine's
-                proposals then wait for a person. Otherwise it accepts and runs them itself, at most five
-                open at once, on Mini Agent unless a proposal names another executor, and finished work
-                waits In review.
+            leave_auto_accept_off: Set true if the person wants to accept each proposal themselves.
+                With auto-accept on, Mini Agent runs accepted Tasks unless the proposal names another
+                executor. Finished work goes to In review.
         """
         _require_human_creation(_agno_run_context)
         _permission("goals", "write", _agno_run_context)
@@ -712,11 +710,10 @@ class CompanyTools(Toolkit):
         Args:
             objective: Goal objective; null leaves it unspecified.
             sources: Source declarations as in config; null adds no Sources. Websites only.
-            routines: Routine declarations as in config; null adds no Routines. Leave auto_accept out of
-                each. Each Routine is created with auto-accept on, under the calling human's
-                permissions: the Tasks it proposes are accepted and run with no person, at most five
-                open at once, and finished work waits In review. The result's routines_auto_accept
-                says so for each. Tell the person.
+            routines: Optional Routine declarations. Omit auto_accept from each declaration.
+                By default, each Routine can accept and run Tasks under the caller's permissions,
+                with at most five open at once. Proposals without a Project wait for a person.
+                Finished work goes to In review. Report each Routine's setting from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
                 proposals then wait for a person.
         """
@@ -787,9 +784,9 @@ class CompanyTools(Toolkit):
     ) -> str:
         """Create a Routine for the calling human; automated runs cannot create Routines.
 
-        The Routine is created with auto-accept on, under the calling human's permissions: the Tasks
-        it proposes are accepted and run with no person. The result's auto_accept says whether it is
-        on, its limits and how to turn it off. Tell the person.
+        By default, the Routine can accept and run Tasks under the caller's permissions, with at most
+        five open at once. Proposals without a Project wait for a person. Report the setting, limits
+        and how to turn it off using auto_accept from the result.
 
         Args:
             executor_type: agent, team or workflow. Null with a null executor_id runs it on Mini Agent.
@@ -799,10 +796,9 @@ class CompanyTools(Toolkit):
             cron_expr: Cron expression; null creates an on-demand Routine.
             timezone: Schedule timezone; null uses UTC.
             enabled: Whether the new Routine starts enabled; null uses true. False requires a human to resume it.
-            leave_auto_accept_off: True only when the person asks for auto-accept off: the Routine's
-                proposals then wait for a person. Otherwise it accepts and runs them itself, at most five
-                open at once, on Mini Agent unless a proposal names another executor, and finished work
-                waits In review.
+            leave_auto_accept_off: Set true if the person wants to accept each proposal themselves.
+                With auto-accept on, Mini Agent runs accepted Tasks unless the proposal names another
+                executor. Finished work goes to In review.
         """
         _require_human_creation(_agno_run_context)
         await _apermission("goals", "write", _agno_run_context)

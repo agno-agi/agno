@@ -269,13 +269,17 @@ def test_a_plain_runner_still_runs_in_the_turn(tmp_path):
 
 def test_the_prompt_says_when_to_start_in_the_background():
     said = " ".join(MANAGER_INSTRUCTIONS.split())
-    assert "start it with start_background_run and carry on" in said
-    assert "never say it completed before you have been shown that it ended" in said
+    # The instructions say a run is in the turn or in the background; the tool says when to use it.
+    assert "use the run tools to run it now or in the background" in said
+    assert "Use it when the person says not to wait, or the work is long." in " ".join(
+        BackgroundRunTools.astart_background_run.__doc__.split()
+    )
+    assert "Only say it finished once you see the result" in said
     # A named component run is a run: it is a Task only when the person asks for the record.
-    assert "that is a run, and becomes a Task only when the person asks for a Task" in said
+    assert "Create a Task only if they ask for one or want the work on record." in said
     # What it is shown depends on the model, so the block is described outside the fixed text.
-    assert _HEADER not in MANAGER_INSTRUCTIONS and f'under "{_HEADER}"' in " ".join(SHOWN.split())
-    assert "you are not shown their state" in NOT_SHOWN and _HEADER not in NOT_SHOWN
+    assert _HEADER not in MANAGER_INSTRUCTIONS and f'"{_HEADER}" also lists background runs started here' in SHOWN
+    assert "context doesn’t show the status of background runs" in NOT_SHOWN and _HEADER not in NOT_SHOWN
 
 
 # ----------------------------------------------------------------- the start

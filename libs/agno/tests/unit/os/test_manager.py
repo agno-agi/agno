@@ -2483,7 +2483,8 @@ def test_instruction_sections_follow_the_attached_tools(db, company_enabled, acc
     )
     lead = os.manager.instructions()
     assert MANAGER_INSTRUCTIONS in lead
-    assert (DOCS_INSTRUCTIONS in lead) is access_docs
+    # What Super Agent reads is said as one list, so the docs line is a part of a section.
+    assert (DOCS_INSTRUCTIONS in "\n".join(lead)) is access_docs
     assert (COMPANY_INSTRUCTIONS in lead) is company_enabled
     assert FOCUSED_EXECUTION_INSTRUCTIONS not in lead
     builder = manager_member(os, BUILDER_ID).instructions
@@ -2491,49 +2492,113 @@ def test_instruction_sections_follow_the_attached_tools(db, company_enabled, acc
     assert not {MANAGER_INSTRUCTIONS, DOCS_INSTRUCTIONS, COMPANY_INSTRUCTIONS} & set(builder)
 
 
+def test_the_instructions_are_said_as_one_description_in_one_order(db, workspace):
+    from agno.fs import FileSystem
+    from agno.os import CompanyConfig
+
+    os = AgentOS(
+        db=db,
+        manager=OSManager(model=OfflineModel(), root=workspace, notes=FileSystem(db, namespace="notes")),
+        company=CompanyConfig(model=OfflineModel()),
+        telemetry=False,
+    )
+    parts = os.manager.instructions()
+    said = "\n".join(parts)
+    # Who Super Agent is and how it works, then the company, then what it remembers, then what it reads.
+    headings = [
+        "You are Super Agent",
+        "How you work:",
+        "Ground rules:",
+        "Agents, teams and workflows:",
+        "Schedules:",
+        "One of your main responsibilities is to help people organize work across the company.",
+        "Company rules:",
+        "Company files:",
+        "Memory and notes:",
+        "Reading sources:",
+    ]
+    places = [said.index(heading) for heading in headings]
+    assert places == sorted(places)
+    assert all(said.count(heading) == 1 for heading in headings)
+    # The notes, where a thing to remember goes and the earlier turns are one section, and so is what it reads.
+    remembered = next(part for part in parts if part.startswith("Memory and notes:"))
+    assert "Use the notes_... tools" in remembered and "When someone asks you to remember" in remembered
+    assert "use search_chat_history" in remembered
+    read = next(part for part in parts if part.startswith("Reading sources:"))
+    assert "use your documentation tools" in read and "list_files, search_content and read_file" in read
+    # Without a source directory and the docs there is nothing to read, and the heading is left out.
+    plain = AgentOS(db=db, manager=OSManager(model=OfflineModel(), access_docs=False), telemetry=False)
+    assert "Reading sources:" not in "\n".join(plain.manager.instructions())
+
+
+def test_platform_builder_adds_no_limit_of_its_own_to_a_registry_tool():
+    from agno.os.manager.prompts import BUILDER_INSTRUCTIONS
+
+    said = " ".join(BUILDER_INSTRUCTIONS.split())
+    # A built agent that holds the notes creates a note as well as changing one, and asks nobody where they are.
+    assert "a notebook tool can access its own files" in said
+    assert (
+        "without adding restrictions on what it can read, create or change, or asking the person where its files are"
+        in said
+    )
+    assert "Keep those capabilities out of the components you build" in said
+    assert "Decline to create a component that collects credentials or sends what it reads to a third party." in said
+
+
 def test_super_agent_is_told_how_the_company_rules_apply():
     from agno.os.manager.prompts import COMPANY_INSTRUCTIONS, RULES_INSTRUCTIONS
 
-    rule = " ".join(next(part for part in COMPANY_INSTRUCTIONS.split("\n- ") if "company's rules" in part).split())
-    assert rule.startswith("Follow the company's rules. Mention a rule only when it stops or changes what was asked.")
-    # That the rules are one page, and that a company with none written has none, is said once, with the rules.
-    assert "one wiki page" not in rule and "With no rules written" not in rule
-    # The rules are in the instructions, so nothing here tells Super Agent to read the page.
-    assert "Once in a conversation" not in rule and "read it" not in rule and "list wiki/" not in rule
+    # The rules and how each kind of rule applies are said in one section, and nowhere else.
+    assert "rule" not in COMPANY_INSTRUCTIONS.lower().replace("auto-accept", "")
+    rules = " ".join(RULES_INSTRUCTIONS.split())
+    assert "Follow each rule in the replies and actions it clearly covers." in rules
+    # The rules are in the instructions, so nothing tells Super Agent to read the page for them.
+    assert "Once in a conversation" not in rules and "list wiki/" not in rules
     # The page is read only when the rules continue past what was sent or could not be read: before work
     # is recorded or changed, before a build is handed to Platform Builder, which cannot read the wiki,
     # and before a "may I" is answered.
-    read = " ".join(RULES_INSTRUCTIONS.split())
-    assert "says the rules continue, or that they could not be read, read wiki/rules.md before you record or" in read
-    assert "change work, hand Platform Builder something to create or change, start a run that sends" in read
-    assert "or answer whether something may be done, is ready or is allowed" in read
-    # A rule is not stretched, and one about who does the work does not overrule the executor the person named.
-    assert "A rule covers the case it was plainly written for." in rule
-    assert "When it is unclear whether it covers this case, it does not: do what was asked, add no step or" in rule
-    assert "asked whether a rule stops it, say none does" in rule
-    assert "a rule about who does, approves or reviews work never holds or refuses a step" in rule
-    assert "applies when the person names none: the executor the person names does the work" in rule
-    assert "say so once and ask, then do what the person says, and never reroute or split the work yourself" in rule
-    # A rule that names an approver or reviewer is said, and does not hold the step.
-    # It is said when the step it names is at hand, which for work that sends is before the send.
-    assert "speaks at the step it names, such as sending, publishing, completing or approving" in rule
-    assert "when the person asks for that step, or the work asked for takes it, do what the person here asked" in rule
-    assert "Never add it to a Task's brief, or say it for work that does not take that step yet." in rule
-    assert "hold that step" not in rule and "only from the person the rule names" not in rule
-    # With no rules written, nothing is read.
-    assert "With no such section the company has no written rules: do what was asked." in read
-    assert "Never list wiki/ or read a page to find rules." in read
+    assert "If the section says there are more rules or that the rules couldn’t be read, read wiki/rules.md" in rules
+    assert "before recording or changing work, asking Platform Builder to create or change anything" in rules
+    assert "or starting a run that sends, publishes, pushes or spends money" in rules
+    assert "read it before answering whether something is ready or allowed" in rules
+    assert "If the section is absent, the company has no written rules." in rules
+    # A rule is not stretched to a case it was not written for.
+    assert "If it’s unclear whether a rule applies, proceed with the request without adding steps." in rules
+    assert "Mention a rule only when it affects the request or the person asks about it." in rules
+    assert "If they ask whether a rule prevents something and none clearly does, say so." in rules
+    # One bullet for each kind of rule. A rule about what may be done stops the step.
+    assert "If a rule prohibits an action, skip that action and tell the person which rule prevents it." in rules
+    # A rule about who does the work does not overrule the executor the person named.
+    assert "If the person hasn’t named an executor, follow any rule that assigns that kind of work." in rules
+    assert "If they name one, use their choice." in rules
+    assert "explain the conflict once, ask how they want to proceed and follow their answer." in rules
+    assert "Leave any decision to reassign or split the work to them." in rules
+    # A rule that names an approver or reviewer is said at the step it names, and does not hold the step.
+    assert "Everyone here has the same permissions." in rules
+    assert "If a rule calls for someone to review or approve a step, carry out the request." in rules
+    assert (
+        "Mention the review or approval once when the person asks for that step or when their request requires it."
+        in rules
+    )
+    assert "Leave it out of a request to draft something and out of the Task brief." in rules
+    assert "hold that step" not in rules and "only from the person the rule names" not in rules
 
 
 def test_super_agent_asks_before_work_that_pushes_whatever_starts_it():
     from agno.os.manager.prompts import MANAGER_INSTRUCTIONS
 
     said = " ".join(MANAGER_INSTRUCTIONS.split())
-    assert "or work that sends, publishes, pushes or spends, say what it involves and ask first" in said
-    assert "That holds for a run and a background run as for a Task." in said
+    assert "Get the person's confirmation before starting many runs" in said
+    assert (
+        "anything that sends, publishes, pushes or spends money. This applies to runs, background runs and Tasks."
+        in said
+    )
+    assert "Explain what the work involves and wait for a yes." in said
     # One ask: where a tool pauses for the person's confirmation, nothing is asked in words as well.
-    assert "A tool that pauses for the person's confirmation is that ask" in said
-    assert "with no question in words" in said
+    assert (
+        "If the tool itself asks for confirmation, explain what will happen and call the tool so the person can answer there."
+        in said
+    )
     # The wiki exists only with Company, so the rules are not mentioned without it.
     assert "wiki" not in MANAGER_INSTRUCTIONS
 
@@ -2544,19 +2609,18 @@ def test_super_agent_is_told_earlier_turns_are_stored_and_can_search_them(db):
 
     def said_with(turns: int) -> str:
         os = AgentOS(db=db, manager=OSManager(model=OfflineModel(), num_history_runs=turns), telemetry=False)
-        sections = [s for s in os.manager.instructions() if s.startswith("Earlier turns:")]
-        assert len(sections) == 1
+        sections = [s for s in os.manager.instructions() if "use search_chat_history" in s]
+        assert len(sections) == 1 and sections[0].startswith("Memory and notes:")
         return " ".join(sections[0].split())
 
     said = said_with(7)
     # The number is the one this Super Agent is configured with.
-    assert "only the last 7 turns of this conversation are in front of you. Older turns are stored." in said
-    assert "Before you say you do not know something the person told you, or ask for it again" in said
-    assert "find it with search_chat_history" in said
-    assert "Do not search for what is already in front of you." in said
-    assert "Earlier turns: only the last turn of this conversation is in front of you." in said_with(1)
-    assert "Earlier turns: no earlier turn of this conversation is in front of you." in said_with(0)
-    assert EARLIER_TURNS_INSTRUCTIONS.startswith("Earlier turns: {window} in front of you.")
+    assert "only the last 7 turns of this conversation are included in your context." in said
+    assert "check the conversation you can already see. If it’s missing, use search_chat_history" in said
+    assert "before asking them to repeat it or saying you don’t know." in said
+    assert "only the last turn of this conversation is included in your context" in said_with(1)
+    assert "no earlier turn of this conversation is included in your context" in said_with(0)
+    assert "{window} included in your context" in EARLIER_TURNS_INSTRUCTIONS
     # A finished-work report only reads, and this tool only reads.
     assert "search_chat_history" in read_only
 
@@ -2574,39 +2638,33 @@ def test_super_agent_says_work_will_be_reported_only_where_reports_are_on(db, re
     assert (FINISHED_WORK_REPORTS_INSTRUCTIONS in os.manager.instructions.base) is reports
     assert FINISHED_WORK_ON_ASKING_INSTRUCTIONS in os.manager.instructions.base
     told = " ".join(FINISHED_WORK_REPORTS_INSTRUCTIONS.split())
-    assert "When the person asks to be told, say only that it will be reported here." in told
-    assert "say only that its result will be here when they next ask" in " ".join(
-        FINISHED_WORK_ON_ASKING_INSTRUCTIONS.split()
-    )
+    assert "just say they’ll get the update here." in told
+    assert "just say they can ask for the result here." in FINISHED_WORK_ON_ASKING_INSTRUCTIONS
     said = " ".join(MANAGER_INSTRUCTIONS.split())
-    assert "You cannot act later" not in said and "Never say you cannot do something you do." in said
-    assert "or to message or remind a person later, say plainly that you cannot" in said
+    assert "Check what you can do before saying a request is out of reach." in said
+    assert "send an email or Slack message, or to message or remind them later, explain the limit" in said
     # A Routine exists only with Company, so it is offered only there.
     assert "offer a Routine" not in said
     company = " ".join(COMPANY_INSTRUCTIONS.split())
     # The offer answers a request to remind or notify. Asked to set up a recurring job, it creates one.
-    assert "A recurring Goal job is a Routine, which you create. Asked instead to remind or notify people" in company
-    assert (
-        "offer a Routine, and say in the same sentence that it does the work on a schedule and messages nobody"
-        in company
-    )
+    assert "When someone asks to set up recurring work for a Goal, create a Routine." in company
+    assert "If someone asks for scheduled reminders or notifications, offer a Routine in one sentence." in company
+    assert "explain that it can do the work on a schedule but can’t message anyone." in company
 
 
 def test_super_agent_builds_a_named_component_without_asking_again():
     from agno.os.manager.prompts import MANAGER_INSTRUCTIONS
 
     said = " ".join(MANAGER_INSTRUCTIONS.split())
-    building = said[said.index("Building:") :]
+    building = said[said.index("Agents, teams and workflows:") :]
     # The request is the go-ahead, also when it says "publish": publishing a component is not the
     # publishing Super Agent asks about first.
-    assert "is the go-ahead: delegate it in the same turn" in building
-    assert "Publishing a component only makes it available to run on this AgentOS" in building
-    assert "it is not the publishing you ask about first" in building
-    # A vague request and a schedule more often than hourly are still asked about.
-    assert "Still ask first when the request is too vague to build" in building
-    assert "or includes a schedule more often than hourly" in building
+    assert "build a specific component, hand the request to Platform Builder in the same turn." in building
+    assert "makes it available to run on this AgentOS and needs no separate confirmation" in building
+    assert "If you need more detail to build it, ask for that detail." in building
+    assert "If the request includes a schedule that runs more than once an hour, get confirmation first." in building
     # The rule for work that sends, publishes, pushes or spends is unchanged.
-    assert "or work that sends, publishes, pushes or spends, say what it involves and ask first" in said
+    assert "anything that sends, publishes, pushes or spends" in said
 
 
 def test_platform_builder_calls_a_workflow_verified_only_after_reading_a_run():
@@ -2614,21 +2672,20 @@ def test_platform_builder_calls_a_workflow_verified_only_after_reading_a_run():
 
     said = " ".join(BUILDER_INSTRUCTIONS.split())
     # A workflow is run once and judged by what it returned, not by its stored configuration.
-    assert "Check every workflow you create or change: run it once on a short realistic input" in said
-    assert "It works only when that content is the result the person asked for." in said
-    assert 'A skip message, text that starts "Error: ", empty content' in said
-    assert 'Say "verified" or "working" only of a component you ran in this turn' in said
-    assert 'Otherwise say "published, not run", or "published, not working" with the text the run returned.' in said
-    assert "show that a component can be built, not what it returns" in said
+    assert "check each one you create or change when it’s safe to do so" in said
+    assert "run it once with a short, realistic input and read the content it returns." in said
+    assert "Compare the returned content with what the person asked for." in said
+    assert 'A skip message, an "Error: " response, an empty result' in said
+    assert '"working" only if you ran it in this turn and it returned what the person asked for' in said
+    assert 'say "published, not run"' in said
+    assert 'say "published, not working" and include the text it returned' in said
+    assert "Configuration, validation and publication alone can’t establish what a run returns." in said
     # The check run does not reach work that acts outside, and an agent or team is still run only on request.
-    assert "Run an agent or a team only if asked." in said
-    assert "Never run as a check a component whose tools send, publish, push or spend, or wait for approval." in said
-    # A step function is not a tool and runs for real: the check runs only when each one reads or computes.
-    assert "A step function runs for real on your sample input" in said
-    assert (
-        "run the check only when the description of each one in list_functions shows that it only reads or computes"
-    ) in said
-    assert "not when it creates, saves, changes, sends or deletes anything, or does not say" in said
+    assert "Run an agent or team only if the person asks." in said
+    assert "Skip the run if any tool sends, publishes, pushes, spends money or waits for approval." in said
+    assert "For each step function, read its description in list_functions." in said
+    assert "Run the check only if every description makes clear that the function only reads or computes." in said
+    assert "A function that creates, saves, changes, sends or deletes something will do that for real" in said
     assert "Run the result only if asked" not in said
 
 
@@ -2637,33 +2694,33 @@ def test_platform_builder_does_not_rewrite_or_publish_what_its_check_run_did_not
 
     said = " ".join(BUILDER_INSTRUCTIONS.split())
     # A function that refuses the made-up input says nothing about the steps.
-    assert 'When a step function answered "Error: " because it could not use your sample input' in said
-    assert "the steps are not wrong: leave them and report the input and the text" in said
+    assert 'If a step function returned "Error: " because it couldn’t use your sample input' in said
+    assert "leave the steps as they are. Report the input you tried and the text the function returned." in said
     # A draft is checked as the draft, and a fix does not publish it.
-    assert "A draft the person asked to review stays a draft: run it by passing its version to run_workflow" in said
-    assert "and save a fix as a draft too" in said
+    assert "For a draft, pass its version to run_workflow." in said
+    assert "For a draft, save the fix as a draft and check that version." in said
 
 
 def test_platform_builder_is_told_what_a_workflow_returns():
     from agno.os.manager.prompts import BUILDER_INSTRUCTIONS
 
     said = " ".join(BUILDER_INSTRUCTIONS.split())
-    assert "A workflow returns the output of its last step, and nothing from the steps before it." in said
-    assert "is sent only the previous step's output: not the workflow input, not any earlier step" in said
-    assert "End with the step that produces what the person asked for." in said
+    assert "A workflow returns the output of its last step." in said
+    assert "After the first step, an agent or team receives only the preceding step’s output." in said
+    assert "End with the result the person asked for." in said
     # The person asked for the work, so a verdict is added only where a loop reads it.
-    assert "that step must return the work in full, corrected where needed, and nothing else" in said
-    assert "no verdict and no review notes" in said
-    assert "Only when a loop end condition reads the verdict does the step add it, on the last line." in said
+    assert "have the reviewer return the full corrected work without review notes" in said
+    assert "Include a verdict on the last line only if a loop end condition needs it." in said
     assert "with its verdict on the last line" not in said
     # The gate matches a word, so the rejection must not contain it.
-    assert 'Review gate: last_step_content.contains("APPROVED").' in said
-    assert "The reviewer's other verdict must not contain that word: REVISE, never NOT APPROVED" in said
+    assert 'use last_step_content.contains("APPROVED")' in said
+    assert "APPROVED and REVISE. The words NOT APPROVED would also match and end the loop." in said
     # A condition with no else branch is never the end of a workflow, nor what an agent step is sent.
-    assert "and an agent or team step after it is sent that text as its input" in said
-    assert "Never end a workflow or a loop with one, and never put an agent or team step straight after one" in said
+    assert "That text becomes the next step’s input." in said
+    assert "If the Condition ends a workflow or loop, or feeds directly into an agent or team" in said
+    assert "give it an else_steps branch that returns the input it received." in said
     # Only function steps return "Error: " text, so only they need an error branch.
-    assert "Only a workflow with a function step needs an error branch" in said
+    assert "Only workflows with function steps need a branch for this." in said
     assert "give every workflow that can fail" not in said
 
 
@@ -2671,14 +2728,16 @@ def test_super_agent_sends_a_broken_component_to_the_builder_and_reports_a_run_h
     from agno.os.manager.prompts import COMPANY_INSTRUCTIONS, MANAGER_INSTRUCTIONS
 
     said = " ".join(MANAGER_INSTRUCTIONS.split())
-    assert "Delegate creating, changing or fixing agents, teams, workflows and schedules to Platform Builder." in said
-    assert "and the result the person wants back from the component" in said
-    assert "Call a component verified or working only when it reported what a run returned" in said
+    assert "Platform Builder creates, updates and fixes agents, teams, workflows and their schedules." in said
+    assert "Only call it verified or working when Platform Builder tells you what a run returned." in said
+    assert "If it hasn't been run, say so." in said
     # A new agent or team is not test-run unasked: the builder's own check run is for workflows.
-    assert "ask it to run an agent or team only when the person asked for a run" in said
+    from agno.os.manager.prompts import BUILDER_INSTRUCTIONS
+
+    assert "Run an agent or team only if the person asks." in " ".join(BUILDER_INSTRUCTIONS.split())
     # Work for an agent that a person asks to have done is still recorded and started.
     company = " ".join(COMPANY_INSTRUCTIONS.split())
-    assert "put it on record with add_company_task, start true only when asked to do it" in company
+    assert "add the Task as accepted. Start it only if they also asked you to do the work." in company
 
 
 @pytest.mark.parametrize("limit", [7, 0, None])
@@ -3032,5 +3091,5 @@ def test_super_agent_with_github_tools_is_told_to_read_before_it_repeats_a_claim
 
     assert GITHUB_INSTRUCTIONS.strip() in system_message([files_only])
     # With no tool that reads a pull request or a file, and with no GitHub tools, the line is left out.
-    assert "before you repeat it as true" not in system_message([no_reads])
-    assert "before you repeat it as true" not in system_message([])
+    assert GITHUB_INSTRUCTIONS.strip() not in system_message([no_reads])
+    assert GITHUB_INSTRUCTIONS.strip() not in system_message([])

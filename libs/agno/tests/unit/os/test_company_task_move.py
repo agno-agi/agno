@@ -780,11 +780,13 @@ def test_super_agent_is_told_to_file_work_under_the_goal_it_serves():
     from agno.os.manager.prompts import COMPANY_INSTRUCTIONS
 
     said = " ".join(COMPANY_INSTRUCTIONS.split())
-    assert "Before adding a Task, list the Goals and the Projects and put it in the Project it serves." in said
-    assert "Work that serves a Goal and none of its Projects goes in the Default Project under that Goal" in said
-    assert "leave its Project out and pass the Goal, so its executor can read the Goal's Sources" in said
-    assert "fits no Goal and no Project goes in the Default Project with no Goal" in said
-    assert "file that Task under the Goal with move_company_task" in said
+    assert "Put it in the Project it serves." in said
+    assert "If it serves a Goal but none of that Goal’s Projects, use the Goal’s Default Project" in said
+    assert "so the executor can read the Goal’s Sources" in said
+    assert "If it serves neither, use the company’s Default Project." in said
+    # The move tool says when it is called, so the instructions do not name it.
+    moved = " ".join(CompanyTaskTools.amove_company_task.__doc__.split())
+    assert "Call this only when the person asked to move this Task or to put it under a Goal." in moved
     doc = " ".join(CompanyTaskTools.aadd_company_task.__doc__.split())
     assert "goal_id: The Goal this Task serves: check list_company_goals." in doc
     # Work Super Agent suggests itself is recorded with the proposal tool, which says the same.

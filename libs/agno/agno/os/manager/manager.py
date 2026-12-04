@@ -25,11 +25,14 @@ from agno.os.manager.prompts import (
     GITHUB_INSTRUCTIONS,
     LINKED_WORK_INSTRUCTIONS,
     MANAGER_INSTRUCTIONS,
+    MEMORY_INSTRUCTIONS,
     NO_PRIVATE_PLACE_INSTRUCTIONS,
+    NOTES_AND_RULES_INSTRUCTIONS,
     NOTES_INSTRUCTIONS,
     PERSON_INSTRUCTIONS,
     PERSONAL_NOTES_INSTRUCTIONS,
     PRIVATE_MEMORY_INSTRUCTIONS,
+    READING_INSTRUCTIONS,
     REMEMBER_INSTRUCTIONS,
     REMEMBER_KNOWLEDGE,
     REMEMBER_NO_NOTE,
@@ -42,7 +45,6 @@ from agno.os.manager.prompts import (
     RULES_INSTRUCTIONS,
     SANDBOX_CHANGES_INSTRUCTIONS,
     SOURCE_INSTRUCTIONS,
-    NOTES_AND_RULES_INSTRUCTIONS,
 )
 from agno.registry._reserved import BUILDER_ID, RESERVED_MANAGER_IDS, RESERVED_MEMBER_IDS, _listed
 from agno.run.authorization import _caller_authorization, requires_permission
@@ -96,6 +98,8 @@ _SAID_WITH_THE_BLOCK = (
     ATTENTION_INSTRUCTIONS,
 )
 _SAID_WITHOUT_THE_BLOCK = (BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,)
+# The sentences on what AgentOS says before each message. The ones a run is told are said as one list.
+_BEFORE_EACH_MESSAGE = (*_SAID_WITH_THE_BLOCK, FINISHED_WORK_REPORTS_INSTRUCTIONS)
 
 
 def _remembers_people(learning: Any) -> bool:
@@ -171,7 +175,18 @@ class _ManagerInstructions:
             shown and turn_from_run_route.get() and any(part is FINISHED_WORK_REPORTS_INSTRUCTIONS for part in parts)
         )
         left_out.append(FINISHED_WORK_ON_ASKING_INSTRUCTIONS if reported else FINISHED_WORK_REPORTS_INSTRUCTIONS)
-        return [part for part in parts if not any(part is other for other in left_out)]
+        said: List[str] = []
+        in_list = False
+        for part in parts:
+            if any(part is other for other in left_out):
+                continue
+            listed = any(part is other for other in _BEFORE_EACH_MESSAGE)
+            if listed and in_list:
+                said[-1] += part
+            else:
+                said.append(part)
+            in_list = listed
+        return said
 
     def __copy__(self) -> "_ManagerInstructions":
         # Holds no run state. A run copy of the team keeps this object, so the copy is
@@ -624,16 +639,11 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         ScheduleControlTools(agent_os),
         _diagnostics_tool(agent_os, config.required_env),
     ]
-    instructions: List[str] = [MANAGER_INSTRUCTIONS]
-    instructions.append(PERSON_INSTRUCTIONS)
-    # What Super Agent is told about its background runs depends on whether its model is sent the block.
-    instructions.extend([BACKGROUND_RUNS_SHOWN_INSTRUCTIONS, BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS])
-    # A report reads the linked-work block, so a model that is not sent the block gets no report.
-    if config.report_finished_work:
-        instructions.append(FINISHED_WORK_REPORTS_INSTRUCTIONS)
-    instructions.append(FINISHED_WORK_ON_ASKING_INSTRUCTIONS)
-    if has_sandbox:
-        instructions.append(SANDBOX_CHANGES_INSTRUCTIONS)
+    # The instructions are said in this order: who Super Agent is and how it works, what AgentOS tells
+    # it before each message, the company, what it remembers, then what it reads.
+    before_each_message: List[str] = [PERSON_INSTRUCTIONS]
+    company_instructions: List[str] = []
+    reading_instructions: List[str] = []
     if config.access_docs:
         try:
             from agno.tools.mcp import MCPTools
@@ -645,10 +655,10 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
             # MCPTools.connect logs connection failures and cleans up partial sessions.
             # Unavailable MCP tools are skipped during runs, leaving the other tools usable.
             tools.append(_docs_tools(MCPTools))
-            instructions.append(DOCS_INSTRUCTIONS)
+            reading_instructions.append(DOCS_INSTRUCTIONS)
     if workspace is not None:
         tools.extend(workspace.get_tools())
-        instructions.append(SOURCE_INSTRUCTIONS)
+        reading_instructions.append(SOURCE_INSTRUCTIONS)
     # Every run is recorded as going, and a finished-work report is given only the tools that read.
     finished_work_boundary = FinishedWorkBoundary()
     company_db = agent_os._company_db
@@ -675,7 +685,8 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
             company_tools.async_functions[name].post_hook = alink_proposal
         tools.append(company_tools)
         tools.append(CompanyTaskTools(agent_os))
-        instructions.extend([COMPANY_INSTRUCTIONS, LINKED_WORK_INSTRUCTIONS])
+        before_each_message.extend([ATTENTION_INSTRUCTIONS, LINKED_WORK_INSTRUCTIONS])
+        company_instructions.extend([COMPANY_INSTRUCTIONS, RULES_INSTRUCTIONS, COMPANY_FILES_INSTRUCTIONS])
         user_isolation = _user_isolation(agent_os)
 
         # The queue worker is installed when the Company app starts.
@@ -687,19 +698,40 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         from agno.tools.company_files import CompanyFileTools
 
         tools.append(CompanyFileTools(company_db, user_isolation=user_isolation))
-        instructions.extend([COMPANY_FILES_INSTRUCTIONS, RULES_INSTRUCTIONS, ATTENTION_INSTRUCTIONS])
+    # What Super Agent is told about its background runs depends on whether its model is sent the block.
+    before_each_message.append(BACKGROUND_RUNS_SHOWN_INSTRUCTIONS)
+    # A report reads the linked-work block, so a model that is not sent the block gets no report.
+    if config.report_finished_work:
+        before_each_message.append(FINISHED_WORK_REPORTS_INSTRUCTIONS)
+    instructions: List[str] = [
+        MANAGER_INSTRUCTIONS,
+        *before_each_message,
+        BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,
+        FINISHED_WORK_ON_ASKING_INSTRUCTIONS,
+        *company_instructions,
+    ]
     remembers_people = _remembers_people(config.learning)
     writes_notes = False
+    memory_instructions: List[str] = [MEMORY_INSTRUCTIONS]
     if config.notes is not None:
         notes_tools = _notes_tools(config.notes)
         # Asked of the FileSystem's own toolkit, which knows its tools by their plain names.
         writes_notes = config.notes.tools().can_write
         tools.append(notes_tools)
-        instructions.extend(_notes_instructions(config.notes, writes_notes, company_db is not None, remembers_people))
-    instructions.append(_remember_instructions(config.notes, writes_notes, company_db is not None, remembers_people))
-    instructions.append(EARLIER_TURNS_INSTRUCTIONS.format(window=_earlier_turns_window(config.num_history_runs)))
+        memory_instructions.extend(
+            _notes_instructions(config.notes, writes_notes, company_db is not None, remembers_people)
+        )
+    memory_instructions.append(
+        _remember_instructions(config.notes, writes_notes, company_db is not None, remembers_people)
+    )
+    memory_instructions.append(EARLIER_TURNS_INSTRUCTIONS.format(window=_earlier_turns_window(config.num_history_runs)))
+    instructions.append("".join(memory_instructions))
     if _reads_github(config.tools):
-        instructions.append(GITHUB_INSTRUCTIONS)
+        reading_instructions.append(GITHUB_INSTRUCTIONS)
+    if has_sandbox:
+        reading_instructions.append(SANDBOX_CHANGES_INSTRUCTIONS)
+    if reading_instructions:
+        instructions.append("".join([READING_INSTRUCTIONS, *reading_instructions]))
     if config.instructions:
         instructions.append(config.instructions)
 
