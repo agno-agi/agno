@@ -893,3 +893,53 @@ class TestMistralReformat:
         # Tool results match
         for i in range(3):
             assert result[i + 1].tool_call_id == result[0].tool_calls[i]["id"]
+
+
+class TestReformatToolCallIdsCollisions:
+    """A generated ID must never land on an ID that is kept as it is."""
+
+    def test_mistral_generated_id_skips_a_kept_id(self):
+        msgs = [
+            _assistant_msg([_make_tool_call("x-1"), _make_tool_call("000000000")]),
+            _tool_msg("x-1"),
+            _tool_msg("000000000"),
+        ]
+
+        result = reformat_tool_call_ids(msgs, provider="mistral")
+
+        ids = [tc["id"] for tc in result[0].tool_calls]
+        assert len(set(ids)) == 2, "both tool calls must keep distinct IDs"
+        assert "000000000" in ids, "an ID that already matches is kept"
+        assert result[1].tool_call_id == ids[0]
+        assert result[2].tool_call_id == "000000000"
+
+    def test_openai_chat_generated_id_skips_a_kept_id(self):
+        kept = "call_" + "0" * 35
+        msgs = [
+            _assistant_msg([_make_tool_call("x-2"), _make_tool_call(kept)]),
+            _tool_msg("x-2"),
+        ]
+
+        result = reformat_tool_call_ids(msgs, provider="openai_chat")
+
+        ids = [tc["id"] for tc in result[0].tool_calls]
+        assert len(set(ids)) == 2, "both tool calls must keep distinct IDs"
+        assert ids[1] == kept
+        assert len(ids[0]) == 40
+
+    def test_openai_responses_generated_call_id_skips_a_kept_call_id(self):
+        kept_call_id = "call_" + "0" * 8
+        msgs = [
+            _assistant_msg([
+                _make_tool_call("x-3"),
+                _make_tool_call("fc_00000001", call_id=kept_call_id),
+            ]),
+            _tool_msg("x-3"),
+        ]
+
+        result = reformat_tool_call_ids(msgs, provider="openai_responses")
+
+        tcs = result[0].tool_calls
+        assert len({tc["id"] for tc in tcs}) == 2
+        assert len({tc["call_id"] for tc in tcs}) == 2, "call_id values must stay distinct"
+        assert tcs[1]["call_id"] == kept_call_id
