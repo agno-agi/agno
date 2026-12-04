@@ -107,3 +107,38 @@ def test_rerun_stores_a_row_and_a_file_per_run(tmp_path):
     assert {run.run_id for run in db.get_eval_runs()} == {first.run_id, second.run_id}
     assert (tmp_path / f"{first.run_id}.json").exists()
     assert (tmp_path / f"{second.run_id}.json").exists()
+
+
+def test_performance_result_print_results_single_measurement():
+    """Regression test for #12154: print_results() must not raise IndexError for single-measurement runs."""
+    import io
+
+    from rich.console import Console
+
+    from agno.eval.performance import PerformanceEval
+
+    runtime_only = PerformanceEval(
+        func=lambda: bytearray(64),
+        measure_runtime=True,
+        measure_memory=False,
+        warmup_runs=0,
+        num_iterations=2,
+        show_spinner=False,
+        telemetry=False,
+    ).run()
+    assert len(runtime_only.run_times) == 2
+    assert len(runtime_only.memory_usages) == 0
+    runtime_only.print_results(console=Console(file=io.StringIO()))
+
+    memory_only = PerformanceEval(
+        func=lambda: bytearray(64),
+        measure_runtime=False,
+        measure_memory=True,
+        warmup_runs=0,
+        num_iterations=2,
+        show_spinner=False,
+        telemetry=False,
+    ).run()
+    assert len(memory_only.run_times) == 0
+    assert len(memory_only.memory_usages) == 2
+    memory_only.print_results(console=Console(file=io.StringIO()))
