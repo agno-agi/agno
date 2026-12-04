@@ -50,7 +50,8 @@ _AUTH_COMPLETE_ATTR = "_agno_auth_complete"
 _VERIFIED_API_JWT = object()
 
 
-# The built-in MCP OAuth server mints request identities as ``__oauth__:<client_id>``.
+# The built-in MCP OAuth server gives a connection whose token carries no email the
+# identity ``__oauth__:<client_id>``; a connection made with an email is that email.
 # A double-underscore sentinel (like ``__scheduler__``), not a bare ``oauth:`` prefix, so
 # it can never collide with a real IdP subject -- ``oauth:`` could match a hand-namespaced
 # customer sub and 401 it. Single source of truth: the built-in AS mints with this exact
@@ -60,7 +61,7 @@ MCP_OAUTH_PRINCIPAL_PREFIX = "__oauth__:"
 
 # Server-assigned identity namespaces a human JWT must never claim as its subject.
 # Service accounts live in ``sa:``, the scheduler is ``__scheduler__``, and the built-in
-# MCP OAuth server assigns ``__oauth__:`` to its connected clients.
+# MCP OAuth server assigns ``__oauth__:`` to a connection that gave no email.
 RESERVED_PRINCIPAL_PREFIXES = (SERVICE_ACCOUNT_PRINCIPAL_PREFIX, MCP_OAUTH_PRINCIPAL_PREFIX)
 
 
