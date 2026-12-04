@@ -190,8 +190,8 @@ def test_the_tool_and_the_prompt_say_one_thing_about_what_a_run_is_given():
     assert "It brings file names, not file text" in described
     # The instructions say the same in one bullet: a run is given its brief and what is attached.
     said = " ".join(COMPANY_INSTRUCTIONS.split())
-    assert "- A Task run starts with only its brief: it sees no wiki page, no Goal page and no earlier Task." in said
-    assert "Attach what it needs as context." in said
+    assert "A Task run starts with only its brief." in said
+    assert "Attach any context it needs from wiki pages, the Goal page or earlier Tasks." in said
     assert "other than Mini Agent" not in COMPANY_INSTRUCTIONS
 
 

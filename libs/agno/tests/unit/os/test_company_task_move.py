@@ -780,10 +780,10 @@ def test_super_agent_is_told_to_file_work_under_the_goal_it_serves():
     from agno.os.manager.prompts import COMPANY_INSTRUCTIONS
 
     said = " ".join(COMPANY_INSTRUCTIONS.split())
-    assert "A Task sits in the Project it serves." in said
-    assert "One that serves a Goal and none of its Projects sits in the Default Project under that Goal" in said
-    assert "where its executor can read the Goal's Sources" in said
-    assert "One that serves neither sits in the Default Project alone" in said
+    assert "Put it in the Project it serves." in said
+    assert "If it serves a Goal but none of that Goal’s Projects, use the Goal’s Default Project" in said
+    assert "so the executor can read the Goal’s Sources" in said
+    assert "If it serves neither, use the company’s Default Project." in said
     # The move tool says when it is called, so the instructions do not name it.
     moved = " ".join(CompanyTaskTools.amove_company_task.__doc__.split())
     assert "Call this only when the person asked to move this Task or to put it under a Goal." in moved

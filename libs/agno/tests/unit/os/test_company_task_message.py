@@ -842,8 +842,8 @@ def test_the_prompt_names_the_message_tool_for_a_reply_and_review_for_completing
     assert "then start it with start_company_task" not in COMPANY_INSTRUCTIONS
     # The instructions say what Super Agent does with a Task; each tool says when it is the one to call.
     said = " ".join(COMPANY_INSTRUCTIONS.split())
-    assert "pass on the person's answer or changes, complete it or send it back" in said
-    assert "Do these when asked, with no confirmation of your own" in said
+    assert "pass along the person’s answer or changes, complete it, send it back" in said
+    assert "act on the request without asking for confirmation again" in said
     described = " ".join(CompanyTaskTools.amessage_company_task.__doc__.split())
     assert "Call this when the person answers a finished Task's question" in described
     assert "To complete a Task use review_company_task" in described

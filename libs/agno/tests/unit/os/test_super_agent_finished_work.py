@@ -1106,9 +1106,11 @@ def test_the_gate_refuses_what_the_boundary_would_have_hidden(tmp_path, monkeypa
 def test_the_prompt_says_what_a_finished_work_report_is():
     from agno.os.manager.prompts import MANAGER_INSTRUCTIONS
 
-    assert f'A message that starts "{FINISHED_WORK_LABEL}"' in MANAGER_INSTRUCTIONS
-    assert "report what ended and what waits on the person, and change nothing" in " ".join(
-        MANAGER_INSTRUCTIONS.split()
+    said = " ".join(MANAGER_INSTRUCTIONS.split())
+    assert f'When a message starts with "{FINISHED_WORK_LABEL}", AgentOS is telling you' in said
+    assert (
+        "Tell the person what ended and whether anything needs their attention. Take no further action on the report."
+        in said
     )
 
 
@@ -1819,8 +1821,11 @@ def test_a_finished_work_report_is_told_what_to_do_about_a_github_claim_it_canno
     # tool an application adds, so the line that asks it to read first also says what to do without one.
     assert "get_pull_request" in turn["offered"]
     assert not report["offered"] & set(GithubTools.tool_access)
-    assert "before you repeat it as true" in report["system"]
-    assert 'as in a "Finished work report from AgentOS", say whose claim it is' in report["system"]
+    # The sentence may wrap anywhere in the instructions, so it is compared with the line breaks removed.
+    said = " ".join(report["system"].split())
+    assert "read the pull request or file yourself before presenting the claim as fact" in said
+    assert "If you have no tool to check the claim, say who reported it and that you haven’t verified it." in said
+    assert 'This also applies to a "Finished work report from AgentOS".' in said
 
 
 def test_a_confirmation_the_person_talked_past_does_not_silence_the_conversation(tmp_path):

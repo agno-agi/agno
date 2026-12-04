@@ -223,10 +223,12 @@ def test_super_agent_is_told_to_answer_from_the_line_and_not_to_bring_it_up():
     from agno.os.manager.prompts import ATTENTION_INSTRUCTIONS
 
     said = " ".join(ATTENTION_INSTRUCTIONS.split())
-    assert said.startswith('- "Needs attention": what waits for this person.')
-    assert "Asked what needs them, their attention or a decision, answer from that line" in said
+    assert (
+        'When someone asks what needs their attention or what they need to decide, answer from the "Needs attention" line.'
+        in said
+    )
     # The line is left out when the caller may not read Tasks or the read fails.
-    assert "look things up only for detail it does not give or when the line is missing" in said
+    assert "Look things up only if the line is missing or you need more detail" in said
     # Said only to a model that is sent the message.
     assert any(part is ATTENTION_INSTRUCTIONS for part in _SAID_WITH_THE_BLOCK)
 
@@ -259,7 +261,7 @@ def test_what_agentos_says_before_each_message_is_described_in_one_list(tmp_path
             turn_from_run_route.reset(token)
 
     sent = parts(OpenAIResponses(id="x"))
-    block = [part for part in sent if part.startswith("Before each message, AgentOS tells you what is true now.")]
+    block = [part for part in sent if part.startswith(prompts.PERSON_INSTRUCTIONS)]
     assert len(block) == 1
     # One list, in this order: the person, what needs them, the work started here, its background runs, reports.
     lines = [

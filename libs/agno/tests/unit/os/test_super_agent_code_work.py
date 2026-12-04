@@ -279,24 +279,21 @@ def test_configs_are_read_only_for_listings_that_can_show_repository_agents(tmp_
 def test_super_agent_is_told_who_gets_work_that_changes_a_repository():
     said = " ".join(COMPANY_INSTRUCTIONS.split())
     # The executor the person names still wins.
-    assert (
-        "The executor is the one the person named: give it the work, and say once when it cannot change a "
-        "repository the work changes."
-    ) in said
+    assert "If the person names an executor, assign the Task to it." in said
+    assert "If the work requires a repository change that executor can’t make, tell the person once." in said
     assert "Name an executor only when they did." not in said
-    assert "When they named none, Mini Agent does the work, with one exception." in said
-    assert (
-        "Mini Agent cannot change a repository or run a coding agent that works in a sandbox, so work that "
-        'changes files in a repository goes to a coding agent in "Components you can run", the one with that '
-        "repository ready when one has it. Say which, and name the repository in the brief."
-    ) in said
-    assert "With no such component, say so and add no Task." in said
+    assert "Otherwise, use Mini Agent unless the work changes files in a repository." in said
+    assert "Mini Agent can’t change those files or run a coding agent in a sandbox." in said
+    assert 'For repository changes, choose a coding agent from "Components you can run".' in said
+    assert "Prefer one that already has the repository ready." in said
+    assert "Tell the person which agent you chose and name the repository in the brief." in said
+    assert "If no coding agent is available, say so and leave the Task uncreated." in said
 
 
 def test_super_agent_is_told_to_report_the_recorded_executor_and_to_give_the_task_to_the_right_one():
     said = " ".join(COMPANY_INSTRUCTIONS.split())
-    assert "Say who has a Task from the tool result, never from a name written in its brief." in said
-    assert "give it to another executor" in said and "never add a second Task for the same work" in said
+    assert "use the assignment returned by the tool. A name in the brief doesn’t establish who has it." in said
+    assert "reassign it, cancel it or bring it back. Use the existing Task" in said
     # The tool says when a Task goes to another executor.
     described = " ".join(CompanyTaskTools.areassign_company_task.__doc__.split())
     assert "or when its executor cannot do the work and the person asks for it to be done properly" in described
