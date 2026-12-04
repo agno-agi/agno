@@ -1288,6 +1288,11 @@ class TestOpenSearchBulkSelectionOperations:
         assert body["query"] == {"bool": {"filter": [{"term": {"meta_data.tenant.keyword": "acme"}}]}}
         mock_opensearch_client.search.assert_not_called()
 
+    def test_delete_by_metadata_empty_filter_deletes_nothing(self, opensearch_db, mock_opensearch_client):
+        """An empty metadata dict must not turn into a match-all delete."""
+        assert opensearch_db.delete_by_metadata({}) is False
+        mock_opensearch_client.delete_by_query.assert_not_called()
+
     def test_delete_reports_failure_when_shards_fail(self, opensearch_db, mock_opensearch_client):
         """A partial delete must not be reported as success."""
         mock_opensearch_client.delete_by_query.return_value = {
