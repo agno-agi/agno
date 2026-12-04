@@ -370,8 +370,18 @@ cannot back the built-in authorization server.
 
 The built-in server owns `/register`, `/authorize`, `/token`, `/revoke`, and
 `/mcp-auth/consent`, along with its OAuth metadata routes. Paste the public
-`https://agentos.example.com/mcp` URL into the connector and enter
-`MCP_CONNECT_SECRET` on the consent page.
+`https://agentos.example.com/mcp` URL into the connector. The consent page
+asks for your email and for `MCP_CONNECT_SECRET`. The email becomes your user
+id on this AgentOS, so each person who connects is their own user. The email
+is typed, not proven: anyone who holds the secret can connect as any email, so
+share the secret only with people you trust to be any user. A connection made
+before the page asked for an email stays the `__oauth__:<client_id>` user until
+that person connects again.
+
+`AgentOSBuiltinAuth(require_email=False)` (also `from_env(require_email=False)`)
+turns the email off: the page asks for the secret only and every connection
+from one client is the shared `__oauth__:<client_id>` user. Use it for an
+AgentOS one person uses, or one whose connections are meant to share a user.
 
 ### WorkOS AuthKit
 
