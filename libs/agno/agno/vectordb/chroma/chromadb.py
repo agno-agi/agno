@@ -607,7 +607,8 @@ class ChromaDb(VectorDb):
 
         id_counts: Dict[str, int] = {}
         for document in documents:
-            document.embed(embedder=self.embedder)
+            if document.embedding is None:
+                document.embed(embedder=self.embedder)
             cleaned_content = document.content.replace("\x00", "\ufffd")
             # Include content_hash in ID to ensure uniqueness across different content hashes
             base_id = document.id or md5(cleaned_content.encode()).hexdigest()
@@ -672,18 +673,21 @@ class ChromaDb(VectorDb):
         docs_metadata: List = []
 
         target_collection = self._get_or_create_collection(user_id)
+        # Documents that already carry an embedding (for example from embed_before_replace)
+        # are already done; sending them to the embedder again doubles the cost.
+        pending = [document for document in documents if document.embedding is None]
 
         if self.embedder.enable_batch and hasattr(self.embedder, "async_get_embeddings_batch_and_usage"):
             # Use batch embedding when enabled and supported
             try:
                 # Extract content from all documents
-                doc_contents = [doc.content for doc in documents]
+                doc_contents = [doc.content for doc in pending]
 
                 # Get batch embeddings and usage
                 embeddings, usages = await self.embedder.async_get_embeddings_batch_and_usage(doc_contents)
 
                 # Process documents with pre-computed embeddings
-                for j, doc in enumerate(documents):
+                for j, doc in enumerate(pending):
                     try:
                         if j < len(embeddings):
                             doc.embedding = embeddings[j]
@@ -701,12 +705,12 @@ class ChromaDb(VectorDb):
                 else:
                     log_warning(f"Async batch embedding failed, falling back to individual embeddings: {str(e)}")
                     # Fall back to individual embedding
-                    embed_tasks = [doc.async_embed(embedder=self.embedder) for doc in documents]
+                    embed_tasks = [doc.async_embed(embedder=self.embedder) for doc in pending]
                     results = await asyncio.gather(*embed_tasks, return_exceptions=True)
                     raise_embedding_failures(results)
         else:
             # Use individual embedding
-            embed_tasks = [document.async_embed(embedder=self.embedder) for document in documents]
+            embed_tasks = [document.async_embed(embedder=self.embedder) for document in pending]
             results = await asyncio.gather(*embed_tasks, return_exceptions=True)
             raise_embedding_failures(results)
 

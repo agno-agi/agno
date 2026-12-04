@@ -1533,3 +1533,74 @@ async def test_async_upsert_runs_batch_on_worker_thread(chroma_db, sample_docume
             "_batch_operation ran on the asyncio main thread; the synchronous ChromaDB "
             "batch must be offloaded so the event loop stays responsive during async_upsert"
         )
+
+
+class _CountingEmbedder:
+    """Embedder that records every text it is asked to embed."""
+
+    enable_batch = False
+    dimensions = 8
+
+    def __init__(self) -> None:
+        self.calls: List[str] = []
+
+    def get_embedding_and_usage(self, text: str):
+        self.calls.append(text)
+        return [0.1] * self.dimensions, {}
+
+    async def async_get_embedding_and_usage(self, text: str):
+        self.calls.append(text)
+        return [0.1] * self.dimensions, {}
+
+
+def _counting_chroma(collection: str) -> tuple:
+    embedder = _CountingEmbedder()
+    db = ChromaDb(collection=collection, embedder=embedder, persistent_client=False)
+    db.create()
+    return db, embedder
+
+
+def test_upsert_does_not_re_embed_documents_prepared_by_embed_before_replace():
+    """Knowledge embeds before an upsert so a failed replace cannot lose the chunks.
+
+    The store used to embed those same documents a second time, doubling every
+    embedding call (and the bill) for no benefit.
+    """
+    from agno.vectordb.base import embed_before_replace
+
+    db, embedder = _counting_chroma("col-embed-once")
+    documents = [Document(content=f"chunk {i}") for i in range(4)]
+
+    embed_before_replace(documents, embedder)
+    assert len(embedder.calls) == 4
+
+    db.upsert("content_hash", documents)
+
+    assert len(embedder.calls) == 4, f"expected 4 embedding calls, got {len(embedder.calls)}"
+    assert db.get_count() == 4
+
+
+@pytest.mark.asyncio
+async def test_async_upsert_does_not_re_embed_documents_prepared_by_embed_before_replace():
+    from agno.vectordb.base import aembed_before_replace
+
+    db, embedder = _counting_chroma("col-embed-once-async")
+    documents = [Document(content=f"chunk {i}") for i in range(4)]
+
+    await aembed_before_replace(documents, embedder)
+    assert len(embedder.calls) == 4
+
+    await db.async_upsert("content_hash", documents)
+
+    assert len(embedder.calls) == 4, f"expected 4 embedding calls, got {len(embedder.calls)}"
+    assert db.get_count() == 4
+
+
+def test_upsert_skips_already_embedded_documents_entirely():
+    db, embedder = _counting_chroma("col-embed-none")
+    documents = [Document(content=f"chunk {i}", embedding=[0.1] * 8) for i in range(3)]
+
+    db.upsert("content_hash", documents)
+
+    assert embedder.calls == []
+    assert db.get_count() == 3
