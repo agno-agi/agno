@@ -684,6 +684,33 @@ async def test_agno_down_gives_a_clear_refusal(tmp_path, agno, outage):
     assert any("could not read Agno's key set" in message for message in records.messages)
 
 
+async def test_a_failed_key_set_read_is_not_repeated_for_every_sign_in(tmp_path, agno, monkeypatch):
+    async with _connected(tmp_path, agno) as client:
+        _, _, _, state = await _leave_for_sign_in(client)
+        assertion = agno.assertion(state)
+        agno.key_set_status = 500
+        refused = [await _come_back(client, assertion, state) for _ in range(3)]
+        reads_while_down = agno.key_set_reads
+
+        # Agno is back. Once the wait is over, the same sign-in goes through.
+        agno.key_set_status = 200
+        monkeypatch.setattr("agno.os.mcp_auth_agno.KEY_SET_MIN_REFETCH", 0.0)
+        page = await _come_back(client, assertion, state)
+
+    assert [response.status_code for response in refused] == [503, 503, 503]
+    assert reads_while_down == 1
+    assert page.status_code == 200
+
+
+async def test_concurrent_first_sign_ins_read_the_key_set_once(tmp_path, agno):
+    async with _connected(tmp_path, agno) as client:
+        _, _, _, state = await _leave_for_sign_in(client)
+        assertion = agno.assertion(state)
+        await asyncio.gather(*(_come_back(client, assertion, state) for _ in range(4)))
+
+    assert agno.key_set_reads == 1
+
+
 async def test_issued_tokens_keep_working_while_agno_is_down(tmp_path, agno):
     async with _connected(tmp_path, agno) as client:
         tokens, client_id = await _connect(client, agno)

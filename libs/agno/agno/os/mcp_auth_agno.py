@@ -29,6 +29,7 @@ state, ``email_verified`` is true, it lives no longer than ``MAX_ASSERTION_LIFET
 its ``email`` is a plain address that can be a user id here.
 """
 
+import asyncio
 import html
 import secrets
 import time
@@ -70,8 +71,9 @@ ASSERTION_CLOCK_LEEWAY = 30
 KEY_SET_TIMEOUT = 5.0
 # How long the key set is reused. A key Agno stops publishing stops verifying within this.
 KEY_SET_MAX_AGE = 5 * 60
-# How soon the key set may be read again for a key id it does not hold. Anyone can start a
-# sign-in, so without this each made-up key id would be a request to Agno.
+# How soon the key set may be read again, for a key id it does not hold or after a read
+# that failed. Anyone can start a sign-in, so without this each made-up key id, and each
+# sign-in while Agno is down, would be a request to Agno.
 KEY_SET_MIN_REFETCH = 10.0
 
 _STATE_COOKIE = "agno_mcp_sign_in"
@@ -103,23 +105,43 @@ class _AgnoKeySet:
     """Agno's public keys for this AgentOS, read over HTTP and reused for ``KEY_SET_MAX_AGE``.
 
     An assertion signed with a key id the set does not hold makes it read the set again,
-    at most once every ``KEY_SET_MIN_REFETCH`` seconds, so a key Agno adds when it rotates
-    is picked up without waiting for the set to age out.
+    so a key Agno adds when it rotates is picked up without waiting for the set to age
+    out. The set is read at most once every ``KEY_SET_MIN_REFETCH`` seconds, whether the
+    last read worked or not, and by one sign-in at a time.
     """
 
     def __init__(self, url: str) -> None:
         self.url = url
         self._keys: Dict[str, Any] = {}
+        # When the set was last read, and when a read was last tried (it may have failed).
         self._read_at: Optional[float] = None
+        self._tried_at: Optional[float] = None
+        # Made on first use, inside the running event loop.
+        self._lock: Optional[asyncio.Lock] = None
+
+    def _holds_current(self, kid: str) -> bool:
+        age = None if self._read_at is None else time.monotonic() - self._read_at
+        return age is not None and age < KEY_SET_MAX_AGE and kid in self._keys
 
     async def get(self, kid: str) -> Optional[Any]:
         """The RSA public key with id ``kid``, or None when Agno does not publish one.
 
-        Raises ``_KeySetUnavailable`` when the set has to be read and cannot be.
+        Raises ``_KeySetUnavailable`` when the set has to be read and cannot be, or could
+        not be less than ``KEY_SET_MIN_REFETCH`` seconds ago.
         """
-        age = None if self._read_at is None else time.monotonic() - self._read_at
-        if age is None or age >= KEY_SET_MAX_AGE or (kid not in self._keys and age >= KEY_SET_MIN_REFETCH):
-            await self._read()
+        if self._holds_current(kid):
+            return self._keys[kid]
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            # Another sign-in may have read the set while this one waited.
+            if not self._holds_current(kid):
+                now = time.monotonic()
+                if self._tried_at is None or now - self._tried_at >= KEY_SET_MIN_REFETCH:
+                    self._tried_at = now
+                    await self._read()
+        if self._read_at is None or time.monotonic() - self._read_at >= KEY_SET_MAX_AGE:
+            raise _KeySetUnavailable("the last read failed, and it is too soon to read again")
         return self._keys.get(kid)
 
     async def _read(self) -> None:
