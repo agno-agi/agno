@@ -60,9 +60,23 @@ def test_include_thoughts_overrides_enable_thinking():
 
 
 def test_user_extra_body_merged_with_thinking_params():
-    """A user-supplied extra_body is preserved and merged with the thinking flags."""
-    model = DashScope(id="glm-5.3", api_key="<redacted>", extra_body={"custom_key": "custom_value"})
+    """A user-supplied extra_body is preserved and merged with the thinking flags.
+
+    Exercises the merge branch: both a user extra_body entry and explicit
+    thinking settings are passed, so a replacement of extra_body (instead of
+    a merge) would drop custom_key and fail this test.
+    """
+    model = DashScope(
+        id="glm-5.3",
+        api_key="<redacted>",
+        extra_body={"custom_key": "custom_value"},
+        enable_thinking=False,
+        thinking_budget=512,
+    )
     params = model.get_request_params()
 
-    assert params["extra_body"]["custom_key"] == "custom_value"
-    assert "enable_thinking" not in params["extra_body"]
+    assert params["extra_body"] == {
+        "custom_key": "custom_value",
+        "enable_thinking": False,
+        "thinking_budget": 512,
+    }
