@@ -401,7 +401,7 @@ assertion signed with this AgentOS's key. AgentOS checks it against
 `https://os-api.agno.com/api/v1/operating-systems/<AGNO_OS_ID>/jwks.json`,
 then shows an approve page that names the verified email. Approve connects the
 client as that email, lower-cased. There is no connect secret.
-`AGNO_SIGN_IN_URL` and `AGNO_API_URL` point the sign-in page and the key set at
+`AGNO_SIGN_IN_URL` and `AGNO_OS_API_URL` point the sign-in page and the key set at
 another Agno environment; both must be https, or http on localhost.
 
 The database, signing key, routes and tokens work as they do for the built-in

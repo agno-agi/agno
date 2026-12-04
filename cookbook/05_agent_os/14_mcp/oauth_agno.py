@@ -11,7 +11,7 @@ development; use synchronous PostgresDb for a restart-safe, multi-replica
 production deployment.
 
 Prerequisites: OPENAI_API_KEY, AGENTOS_URL, and AGNO_OS_ID (this AgentOS's id on os.agno.com)
-Optional: AGENTOS_MCP_SIGNING_KEY (32+ high-entropy chars), AGNO_SIGN_IN_URL, AGNO_API_URL
+Optional: AGENTOS_MCP_SIGNING_KEY (32+ high-entropy chars), AGNO_SIGN_IN_URL, AGNO_OS_API_URL
 Run: .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/oauth_agno.py
 Try: Inspect GET /.well-known/oauth-protected-resource/mcp
 """

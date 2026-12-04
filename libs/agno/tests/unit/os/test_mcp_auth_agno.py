@@ -610,7 +610,8 @@ async def test_bad_assertion_is_refused(tmp_path, agno, make):
 # ==================== The key set ====================
 
 
-async def test_key_set_is_reused_then_read_again_for_a_new_key(tmp_path, agno):
+async def test_key_set_is_reused_then_read_again_for_a_new_key(tmp_path, agno, monkeypatch):
+    monkeypatch.setattr("agno.os.mcp_auth_agno.KEY_SET_MIN_REFETCH", 0.0)
     async with _connected(tmp_path, agno) as client:
         first, client_id = await _connect(client, agno)
         await _connect(client, agno, client_id=client_id)
@@ -631,6 +632,19 @@ async def test_key_set_is_reused_then_read_again_for_a_new_key(tmp_path, agno):
     assert reads_before_rotation == 1
     assert reads_after_rotation == 2
     assert stale.status_code == 400
+
+
+async def test_unknown_key_ids_do_not_each_read_the_key_set(tmp_path, agno):
+    async with _connected(tmp_path, agno) as client:
+        await _connect(client, agno)
+        reads_after_sign_in = agno.key_set_reads
+        for attempt in range(3):
+            _, _, _, state = await _leave_for_sign_in(client)
+            forged = await _come_back(client, agno.assertion(state, key=_rsa_key(1), kid=f"made-up-{attempt}"), state)
+            assert forged.status_code == 400
+
+    assert reads_after_sign_in == 1
+    assert agno.key_set_reads == 1
 
 
 class _Records(logging.Handler):
@@ -685,7 +699,7 @@ async def test_issued_tokens_keep_working_while_agno_is_down(tmp_path, agno):
 async def test_os_id_and_agno_urls_come_from_the_environment(tmp_path, agno, monkeypatch):
     monkeypatch.setenv("AGNO_OS_ID", agno.os_id)
     monkeypatch.setenv("AGNO_SIGN_IN_URL", "https://os-stg.agno.test/connect/mcp")
-    monkeypatch.setenv("AGNO_API_URL", agno.api_url)
+    monkeypatch.setenv("AGNO_OS_API_URL", agno.api_url)
     db = _db(tmp_path)
     provider = AgentOSAuth(url="http://localhost", db=db)
     async with _browser(_os(provider, db)) as client:
@@ -728,7 +742,7 @@ async def test_from_env_binds_the_agentos_db_and_connects(tmp_path, agno, monkey
     monkeypatch.setenv("AGENTOS_URL", "http://localhost")
     monkeypatch.setenv("AGNO_OS_ID", agno.os_id)
     monkeypatch.setenv("AGNO_SIGN_IN_URL", _SIGN_IN_URL)
-    monkeypatch.setenv("AGNO_API_URL", agno.api_url)
+    monkeypatch.setenv("AGNO_OS_API_URL", agno.api_url)
     monkeypatch.delenv("AGENTOS_MCP_SIGNING_KEY", raising=False)
     db = _db(tmp_path)
     provider = AgentOSAuth.from_env()

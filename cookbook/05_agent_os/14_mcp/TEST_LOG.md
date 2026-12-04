@@ -266,7 +266,7 @@ AuthKit login was not claimed because no configured tenant was available.
 **Test mode:** LOCAL SERVER, STAND-IN CONTROL PLANE (2026-12-04, branch `feat/mcp-agno-sign-in` at `fcc65665e9`)
 
 **Description:** Served the checked-in file with uvicorn on a free localhost port,
-with `AGENTOS_URL` set to that origin, a fresh `AGNO_OS_ID`, `AGNO_API_URL`
+with `AGENTOS_URL` set to that origin, a fresh `AGNO_OS_ID`, `AGNO_OS_API_URL`
 pointing at a stand-in that serves the key set over HTTP and signs assertions
 with a real RSA key, and `AGNO_SIGN_IN_URL=https://os.agno.test/connect/mcp`.
 A script played the connector client and the browser: DCR, `/authorize`, the

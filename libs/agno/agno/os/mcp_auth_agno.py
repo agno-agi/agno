@@ -70,6 +70,9 @@ ASSERTION_CLOCK_LEEWAY = 30
 KEY_SET_TIMEOUT = 5.0
 # How long the key set is reused. A key Agno stops publishing stops verifying within this.
 KEY_SET_MAX_AGE = 5 * 60
+# How soon the key set may be read again for a key id it does not hold. Anyone can start a
+# sign-in, so without this each made-up key id would be a request to Agno.
+KEY_SET_MIN_REFETCH = 10.0
 
 _STATE_COOKIE = "agno_mcp_sign_in"
 # The key a pending authorization keeps the verified email under once the person is back.
@@ -100,7 +103,8 @@ class _AgnoKeySet:
     """Agno's public keys for this AgentOS, read over HTTP and reused for ``KEY_SET_MAX_AGE``.
 
     An assertion signed with a key id the set does not hold makes it read the set again,
-    so a key Agno adds when it rotates is picked up by the first sign-in that uses it.
+    at most once every ``KEY_SET_MIN_REFETCH`` seconds, so a key Agno adds when it rotates
+    is picked up without waiting for the set to age out.
     """
 
     def __init__(self, url: str) -> None:
@@ -113,8 +117,8 @@ class _AgnoKeySet:
 
         Raises ``_KeySetUnavailable`` when the set has to be read and cannot be.
         """
-        fresh = self._read_at is not None and time.monotonic() - self._read_at < KEY_SET_MAX_AGE
-        if not fresh or kid not in self._keys:
+        age = None if self._read_at is None else time.monotonic() - self._read_at
+        if age is None or age >= KEY_SET_MAX_AGE or (kid not in self._keys and age >= KEY_SET_MIN_REFETCH):
             await self._read()
         return self._keys.get(kid)
 
@@ -160,7 +164,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             be issued for it.
         sign_in_url: The page on Agno where the person signs in. Defaults to
             ``AGNO_SIGN_IN_URL``, then ``https://os.agno.com/connect/mcp``.
-        api_url: Agno's API. Defaults to ``AGNO_API_URL``, then
+        api_url: Agno's API. Defaults to ``AGNO_OS_API_URL``, then
             ``https://os-api.agno.com/api/v1``. The key set is read from
             ``{api_url}/operating-systems/{os_id}/jwks.json``.
         db, scopes, access_token_ttl, refresh_token_ttl, auth_code_ttl,
@@ -192,7 +196,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
                 "Sign-in assertions are issued for that id."
             )
         sign_in_url = _https_url(sign_in_url or getenv("AGNO_SIGN_IN_URL") or DEFAULT_SIGN_IN_URL, "sign_in_url")
-        api_url = _https_url(api_url or getenv("AGNO_API_URL") or DEFAULT_API_URL, "api_url")
+        api_url = _https_url(api_url or getenv("AGNO_OS_API_URL") or DEFAULT_API_URL, "api_url")
         super().__init__(
             url=url,
             db=db,
@@ -214,7 +218,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
     @classmethod
     def from_env(cls, db: Any = None, server_name: Optional[str] = None) -> "AgentOSAuth":
         """Build from the deployment environment: ``AGENTOS_URL`` (the public origin) and
-        ``AGNO_OS_ID``, plus ``AGNO_SIGN_IN_URL``, ``AGNO_API_URL`` and
+        ``AGNO_OS_ID``, plus ``AGNO_SIGN_IN_URL``, ``AGNO_OS_API_URL`` and
         ``AGENTOS_MCP_SIGNING_KEY`` when they are set.
 
         The db is optional here: pass ``AgentOSAuth.from_env()`` straight to
