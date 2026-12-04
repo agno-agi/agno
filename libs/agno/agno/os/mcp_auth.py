@@ -425,6 +425,15 @@ def resolve_mcp_auth(os: "AgentOS") -> Optional[AuthProvider]:
                 f"{name} directly. It stores clients, codes, and refresh-token state there."
             )
         raw.bind_db(db)
+    jwt_verifier = _build_jwt_token_verifier(os)
+    from agno.os.mcp_auth_agno import AgentOSAuth
+
+    if isinstance(raw, AgentOSAuth):
+        # Sign-in on Agno trusts the keys the deployment's JWT auth trusts, loaded once above.
+        raw.bind_agentos(
+            jwt_verifier._validator if jwt_verifier is not None else None,
+            security_key=getattr(getattr(os, "settings", None), "os_security_key", None),
+        )
     # An external (Tier-2) provider copies the full decoded IdP payload into
     # AccessToken.claims, so wrap it to strip agno's trust markers -- the first-party
     # servers set them themselves, so they are used unwrapped. This holds whether or not
@@ -434,7 +443,6 @@ def resolve_mcp_auth(os: "AgentOS") -> Optional[AuthProvider]:
     service_account_verifier = os._get_service_account_verifier()
     if service_account_verifier is not None:
         verifiers.append(ServiceAccountTokenVerifier(service_account_verifier))
-    jwt_verifier = _build_jwt_token_verifier(os)
     if jwt_verifier is not None:
         verifiers.append(jwt_verifier)
     if not verifiers:

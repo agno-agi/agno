@@ -390,18 +390,34 @@ AgentOS one person uses, or one whose connections are meant to share a user.
 
 ```bash
 export AGENTOS_URL=https://agentos.example.com
-export AGNO_OS_ID=...  # this AgentOS's id on os.agno.com
 export AGENTOS_MCP_SIGNING_KEY=$(openssl rand -base64 32)  # optional
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/oauth_agno.py
 ```
 
-The consent page sends the person to `https://os.agno.com/connect/mcp` to sign
-in. Agno sends the browser back to `/mcp-auth/agno/callback` with a one-minute
-assertion signed with this AgentOS's key. AgentOS checks it against
-`https://os-api.agno.com/api/v1/operating-systems/<AGNO_OS_ID>/jwks.json`,
-then shows an approve page that names the verified email. Approve connects the
-client as that email, lower-cased. There is no connect secret.
-`AGNO_SIGN_IN_URL` and `AGNO_OS_API_URL` point the sign-in page and the key set at
+Register the AgentOS on os.agno.com at the `AGENTOS_URL` address. Nothing else
+is needed. The consent page sends the person to `https://os.agno.com/connect/mcp`
+to sign in. Agno sends the browser back to `/mcp-auth/agno/callback` with a
+one-minute assertion for that callback URL, signed with the key of the AgentOS
+Agno matched. AgentOS checks it, then shows an approve page that names the
+verified email. Approve connects the client as that email, lower-cased. There
+is no connect secret.
+
+Who can sign in follows the AgentOS's JWT auth:
+
+- With JWT verification keys (`JWT_VERIFICATION_KEY`, `JWT_JWKS_FILE`, or the
+  keys in `AgentOS(authorization=Authorization(verification_keys=...))`), the
+  sign-in page gets their thumbprints. Agno signs only for the AgentOS
+  registered with one of those keys, in an organization the person belongs to.
+  AgentOS verifies the assertion with its own keys and makes no call to Agno.
+- Without them, Agno signs for the AgentOS registered at this address in one of
+  the person's organizations. AgentOS checks the signature against
+  `https://os-api.agno.com/api/v1/operating-systems/<os_id>/jwks.json`, where
+  `os_id` comes from the assertion. Anyone with an Agno account can register
+  the address, so AgentOS logs a warning at startup when the address is not
+  localhost. With `OS_SECURITY_KEY` set and no JWT keys, AgentOS refuses to
+  start and asks you to turn on JWT auth.
+
+`AGNO_SIGN_IN_URL` and `AGNO_OS_API_URL` point the sign-in page and the key sets at
 another Agno environment; both must be https, or http on localhost.
 
 The database, signing key, routes and tokens work as they do for the built-in
