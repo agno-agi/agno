@@ -13,6 +13,7 @@ from agno.models.base import Model
 from agno.models.message import MessageMetrics
 from agno.models.response import ModelResponse
 from agno.os import AgentOS, CompanyConfig, OSManager
+from agno.os.authz import PLATFORM, READ, RUN
 from agno.os.authz.provider import AuthorizationContext
 from agno.os.authz.scope_provider import ScopeAuthorizationProvider
 from agno.registry._reserved import BUILDER_ID, MANAGER_TEAM_ID, MINI_AGENT_ID
@@ -24,6 +25,8 @@ from agno.tools.studio_runner import StudioRunnerTools
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
 
 RUN_ONLY = [f"teams:{MANAGER_TEAM_ID}:run"]
+# What Role("platform", scopes=READ + RUN + PLATFORM) holds.
+PLATFORM_USER = READ + RUN + PLATFORM
 
 # One call per tool, with the permission its first check asks for. Ids in braces are filled from the
 # seeded records.
@@ -254,6 +257,16 @@ def test_tool_runs_with_its_permission(platform, tool, use_async):
     os, ids = platform
     arguments, _ = MOVED_TOOLS[tool]
     result = run_tool(os, ids, tool, arguments, [*RUN_ONLY, "agent_os:admin"], use_async)
+    assert "Permission required" not in str(result.content), result.content
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("tool", sorted(set(MOVED_TOOLS) - PLATFORM_REPORTS))
+def test_the_platform_role_holds_what_each_tool_asks_for(platform, tool, use_async):
+    # The platform reports are an administrator's. Every other tool is a platform user's to call.
+    os, ids = platform
+    arguments, _ = MOVED_TOOLS[tool]
+    result = run_tool(os, ids, tool, arguments, PLATFORM_USER, use_async)
     assert "Permission required" not in str(result.content), result.content
 
 
