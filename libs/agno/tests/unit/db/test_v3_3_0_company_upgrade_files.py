@@ -139,8 +139,6 @@ async def test_a_migrated_3_2_0_database_serves_every_file_through_the_company_r
         assert await listed(f"/company/tasks/{BACKLOG_TASK}/files") == ["drafts/v1.md", "report.md"]
         assert await content(f"/company/tasks/{BACKLOG_TASK}/files/report.md") == "The report\n"
         assert await content(f"/company/tasks/{BACKLOG_TASK}/files/drafts/v1.md") == "Draft\n"
-        assert await listed("/company/notes") == ["ideas.md"]
-        assert await content("/company/notes/ideas.md") == "A better note\n"
         # A page keeps its version: a save with the version from before the upgrade is refused.
         stale = await client.put(
             f"/company/goals/{GOAL}/wiki/status.md", json={"content": "late", "expected_version": 1}

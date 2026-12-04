@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 
 import pytest
 
@@ -71,7 +72,7 @@ MOVED_TOOLS = {
         "sources:read",
     ),
     "list_company_files": ({"folder": "wiki"}, "wiki:read"),
-    "read_company_file": ({"path": "goals/{goal}/brief.md"}, "wiki:read"),
+    "read_company_file": ({"path": "goals/{goal}/status.md"}, "wiki:read"),
     "search_company_files": ({"query": "Company"}, "wiki:read"),
     "write_company_file": (
         {"path": "goals/{goal}/research.md", "content": "Research", "expected_version": 0},
@@ -80,8 +81,10 @@ MOVED_TOOLS = {
 }
 # Pauses for the person before it runs, so its refusal is asserted after the confirmation.
 CONFIRMED_TOOL = "confirm_company_details"
-# test_company_file_tree.py checks the confirmed page save, and notes/, which asks for no Company permission.
-FILE_TREE_TOOLS = {"save_company_page", "delete_company_file"}
+# Pauses for the person too. What it asks for and what it saves are asserted after the confirmation.
+OBJECTIVE_TOOL = "update_goal_objective"
+# test_company_file_tree.py checks the confirmed page save.
+FILE_TREE_TOOLS = {"save_company_page"}
 # Async only. test_company_task_tools.py checks the two run tools with the Task start route's grants,
 # test_company_decision_tools.py checks the three decision tools, test_company_chat_acceptance.py
 # checks adding work a person asked for, and test_company_task_reassign_cancel.py checks giving a Task
@@ -217,7 +220,8 @@ def company_records(os):
 
 def test_matrix_covers_every_tool_super_agent_holds(platform):
     os, _ = platform
-    assert held_tools(os) == set(MOVED_TOOLS) | {CONFIRMED_TOOL} | TASK_RUN_TOOLS | FILE_TREE_TOOLS | SCHEDULE_TOOLS
+    confirmed = {CONFIRMED_TOOL, OBJECTIVE_TOOL}
+    assert held_tools(os) == set(MOVED_TOOLS) | confirmed | TASK_RUN_TOOLS | FILE_TREE_TOOLS | SCHEDULE_TOOLS
     assert [member.id for member in os.manager.members] == [BUILDER_ID]
     # The platform read tools left off Super Agent stay in the toolkit.
     left_off = set(AgentOSTools(db=os.db).functions) - held_tools(os)
@@ -292,6 +296,150 @@ def test_confirmed_company_edit_is_refused_without_its_permission(platform, use_
     assert company_records(os) == before
 
 
+OBJECTIVE_REPLIES = {
+    "confirmed": [*RUN_ONLY, "goals:write"],
+    "rejected": [*RUN_ONLY, "goals:write"],
+    "confirmed without goals:write": RUN_ONLY,
+    # Before agno 3.3.1 the objective was a page of the Goal, which wiki:write changed.
+    "confirmed with wiki:write alone": [*RUN_ONLY, "wiki:write"],
+}
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("reply", sorted(OBJECTIVE_REPLIES))
+def test_a_goals_objective_changes_on_its_record_only_after_the_person_confirms(platform, reply, use_async):
+    os, ids = platform
+    company = CompanyManager(os.db)
+    scopes = OBJECTIVE_REPLIES[reply]
+    # The Goal has no objective yet, which the call says with null.
+    arguments = {"goal_id": ids["goal"], "current_objective": None, "new_objective": "Ship the SDK every week."}
+    before = company.get(ids["goal"])
+    assert before["objective"] is None
+
+    paused = run_tool(os, ids, OBJECTIVE_TOOL, arguments, scopes, use_async)
+
+    # The confirmation shows the Goal, the objective read and the complete new one, and nothing has changed.
+    assert paused.is_paused and len(paused.requirements) == 1
+    shown = paused.requirements[0].tool_execution
+    assert (shown.tool_name, shown.tool_args) == (OBJECTIVE_TOOL, arguments)
+    assert company.get(ids["goal"]) == before
+    requirement = paused.requirements[0]
+    requirement.reject("Not now") if reply == "rejected" else requirement.confirm()
+    with authorization_scope(lambda: authority(scopes)):
+        if use_async:
+            result = asyncio.run(os.manager.acontinue_run(run_response=paused, user_id="alice"))
+        else:
+            result = os.manager.continue_run(run_response=paused, user_id="alice")
+
+    after = company.get(ids["goal"])
+    if reply == "confirmed":
+        assert after["objective"] == "Ship the SDK every week." and after["name"] == before["name"]
+        assert json.loads(str(result.content))["objective"] == "Ship the SDK every week."
+    else:
+        assert after == before, result.content
+    if "without" in reply or "alone" in reply:
+        assert "Permission required: goals:write" in str(result.content), result.content
+    # The objective is a field of the Goal. No file holds it.
+    assert company.list_wiki(ids["goal"]) == ([], 0)
+
+
+# What a person who changes objectives holds: they can read the Goal they change.
+OBJECTIVE_SCOPES = [*RUN_ONLY, "goals:read", "goals:write"]
+
+
+def _confirm(os, paused, use_async, scopes=OBJECTIVE_SCOPES):
+    paused.requirements[0].confirm()
+    with authorization_scope(lambda: authority(scopes)):
+        if use_async:
+            return asyncio.run(os.manager.acontinue_run(run_response=paused, user_id="alice"))
+        return os.manager.continue_run(run_response=paused, user_id="alice")
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_an_objective_changed_while_the_confirmation_was_open_is_not_overwritten(platform, use_async):
+    os, ids = platform
+    company = CompanyManager(os.db)
+    scopes = OBJECTIVE_SCOPES
+    company.update(ids["goal"], objective="Ship the SDK.")
+    arguments = {
+        "goal_id": ids["goal"],
+        "current_objective": "Ship the SDK.",
+        "new_objective": "Ship the SDK every Friday.",
+    }
+
+    paused = run_tool(os, ids, OBJECTIVE_TOOL, arguments, scopes, use_async)
+
+    # The person is shown a change from one text to another.
+    assert paused.is_paused and paused.requirements[0].tool_execution.tool_args == arguments
+    # Someone changes the objective through the API while the confirmation is open.
+    company.update(ids["goal"], objective="Ship the SDK with updated docs.")
+    edited = company.get(ids["goal"])
+    result = _confirm(os, paused, use_async)
+
+    # Nothing is written, and the answer gives the objective the Goal holds now.
+    assert company.get(ids["goal"]) == edited
+    answer = str(result.content)
+    assert "changed after it was read, so nothing was saved" in answer, answer
+    assert '"Ship the SDK with updated docs."' in answer and "ask whether they still want the change" in answer
+
+    # Asked again with the objective as it is now, the change is saved and keeps the other edit.
+    again = {
+        **arguments,
+        "current_objective": edited["objective"],
+        "new_objective": "Ship the SDK with updated docs every Friday.",
+    }
+    os.manager.model = OneToolModel(OBJECTIVE_TOOL, again)
+    with authorization_scope(lambda: authority(scopes)):
+        if use_async:
+            paused = asyncio.run(os.manager.arun("Execute", user_id="alice", session_id=f"again-{use_async}"))
+        else:
+            paused = os.manager.run("Execute", user_id="alice", session_id=f"again-{use_async}")
+    _confirm(os, paused, use_async)
+    assert company.get(ids["goal"])["objective"] == "Ship the SDK with updated docs every Friday."
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    "stored, read",
+    [
+        ("Ship the SDK.", "Ship the SDK."),
+        # Spacing is not compared: a line break the model dropped does not refuse the change.
+        ("Ship the SDK.\n", "Ship  the SDK."),
+        # A Goal with no objective is read as null or as empty text.
+        (None, None),
+        (None, ""),
+    ],
+)
+def test_an_objective_nobody_changed_in_between_is_saved(platform, use_async, stored, read):
+    os, ids = platform
+    company = CompanyManager(os.db)
+    if stored is not None:
+        company.update(ids["goal"], objective=stored)
+    arguments = {"goal_id": ids["goal"], "current_objective": read, "new_objective": "Ship the SDK every Friday."}
+
+    paused = run_tool(os, ids, OBJECTIVE_TOOL, arguments, [*RUN_ONLY, "goals:write"], use_async)
+    assert paused.is_paused and company.get(ids["goal"])["objective"] == stored
+    result = _confirm(os, paused, use_async)
+
+    assert company.get(ids["goal"])["objective"] == "Ship the SDK every Friday."
+    assert json.loads(str(result.content))["objective"] == "Ship the SDK every Friday."
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_an_objective_removed_while_the_confirmation_was_open_is_said_to_be_gone(platform, use_async):
+    os, ids = platform
+    company = CompanyManager(os.db)
+    company.update(ids["goal"], objective="Ship the SDK.")
+    arguments = {"goal_id": ids["goal"], "current_objective": "Ship the SDK.", "new_objective": "Ship weekly."}
+
+    paused = run_tool(os, ids, OBJECTIVE_TOOL, arguments, OBJECTIVE_SCOPES, use_async)
+    company.update(ids["goal"], objective=None)
+    result = _confirm(os, paused, use_async)
+
+    assert company.get(ids["goal"])["objective"] is None
+    assert "The Goal has no objective now." in str(result.content), result.content
+
+
 ROUTINE_WRITE = ["goals:write", "schedules:write", "routines:write"]
 MINI_AGENT_ROUTINE = {
     "goal_id": "{goal}",
@@ -347,3 +495,89 @@ def test_platform_reports_are_not_offered_when_authority_cannot_be_read(monkeypa
     with authorization_scope(lambda: Unreadable()):
         with pytest.raises(RuntimeError, match="async"):
             asyncio.run(report.get_async_functions()["get_run_activity"].entrypoint(days=1))
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_caller_who_may_not_read_goals_is_told_of_the_change_without_the_objective(platform, use_async):
+    os, ids = platform
+    company = CompanyManager(os.db)
+    # goals:write changes an objective. Reading one asks for goals:read, as get_company_goal does.
+    write_only = [*RUN_ONLY, "goals:write"]
+    company.update(ids["goal"], objective="Ship the SDK.")
+    arguments = {"goal_id": ids["goal"], "current_objective": "Ship the SDK.", "new_objective": "Ship weekly."}
+
+    paused = run_tool(os, ids, OBJECTIVE_TOOL, arguments, write_only, use_async)
+    company.update(ids["goal"], objective="Ship the SDK with updated docs.")
+    answer = str(_confirm(os, paused, use_async, write_only).content)
+
+    assert company.get(ids["goal"])["objective"] == "Ship the SDK with updated docs."
+    assert "changed after it was read, so nothing was saved" in answer, answer
+    assert "ask them to give the change again" in answer
+    assert "updated docs" not in answer and "It is now" not in answer
+
+    # With nothing changed in between, the same caller's change is saved: writing needs no read.
+    again = {**arguments, "current_objective": "Ship the SDK with updated docs."}
+    paused = run_tool(os, {**ids, "x": "2"}, OBJECTIVE_TOOL, again, write_only, not use_async)
+    _confirm(os, paused, not use_async, write_only)
+    assert company.get(ids["goal"])["objective"] == "Ship weekly."
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_two_approvals_at_the_same_moment_save_one_change_and_refuse_the_other(platform, use_async):
+    os, ids = platform
+    company = CompanyManager(os.db)
+    # Repeated: before the comparison and the write were one transaction, both approvals reported
+    # success and one edit was lost in most runs, not in every one.
+    for round in range(8):
+        original = f"Ship the SDK, plan {round}."
+        company.update(ids["goal"], objective=original)
+        edits = [f"{original} Every Friday.", f"{original} With updated docs."]
+        waiting = []
+        for chat, new in enumerate(edits):
+            # Two chat sessions, each with a confirmation open against the same objective.
+            os.manager.model = OneToolModel(
+                OBJECTIVE_TOOL, {"goal_id": ids["goal"], "current_objective": original, "new_objective": new}
+            )
+            session = f"both-{use_async}-{round}-{chat}"
+            with authorization_scope(lambda: authority(OBJECTIVE_SCOPES)):
+                if use_async:
+                    paused = asyncio.run(os.manager.arun("Execute", user_id="alice", session_id=session))
+                else:
+                    paused = os.manager.run("Execute", user_id="alice", session_id=session)
+            assert paused.is_paused
+            paused.requirements[0].confirm()
+            waiting.append(paused)
+        assert company.get(ids["goal"])["objective"] == original
+
+        if use_async:
+
+            async def approve_both():
+                with authorization_scope(lambda: authority(OBJECTIVE_SCOPES)):
+                    return await asyncio.gather(
+                        *(os.manager.acontinue_run(run_response=paused, user_id="alice") for paused in waiting)
+                    )
+
+            answers = [str(result.content) for result in asyncio.run(approve_both())]
+        else:
+            start = threading.Barrier(len(waiting))
+            answers = [""] * len(waiting)
+
+            def approve(index):
+                with authorization_scope(lambda: authority(OBJECTIVE_SCOPES)):
+                    start.wait()
+                    result = os.manager.continue_run(run_response=waiting[index], user_id="alice")
+                    answers[index] = str(result.content)
+
+            threads = [threading.Thread(target=approve, args=(index,)) for index in range(len(waiting))]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(60)
+
+        stored = company.get(ids["goal"])["objective"]
+        refused = [answer for answer in answers if "changed after it was read, so nothing was saved" in answer]
+        saved = [answer for answer in answers if answer not in refused]
+        # Exactly one change is saved. The other approval is told what the Goal holds now.
+        assert len(saved) == 1 and len(refused) == 1, (round, answers)
+        assert json.loads(saved[0])["objective"] == stored and stored in edits
+        assert json.dumps(stored) in refused[0]

@@ -19,6 +19,7 @@ Attach the tools, and compose its instructions into your own:
 """
 
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple, Union
+from weakref import WeakKeyDictionary
 
 from agno.fs._paths import (
     build_chunk,
@@ -196,6 +197,9 @@ class FileSystem:
         # shared partition: the user is in the key already, and data written
         # before partitions exist under exactly that key.
         self._namespace_carries_user = "user_id" in self._placeholders
+        # The write locks of the toolkits made from this object, by event loop then by file. They are
+        # kept here so those toolkits share them.
+        self._write_locks: Any = WeakKeyDictionary()
         # Agent tool options: they shape the toolkit, not this object's methods.
         self.read_only = read_only
         self.allow_delete = allow_delete

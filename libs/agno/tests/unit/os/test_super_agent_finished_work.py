@@ -854,6 +854,7 @@ REFUSED = {
     "read_goal_source",
     "intake_goal_source",
     "create_company_goal",
+    "update_goal_objective",
     "create_goal_routine",
     "propose_company_project",
     "propose_company_task",
@@ -881,7 +882,6 @@ REFUSED = {
     # File writes
     "write_company_file",
     "save_company_page",
-    "delete_company_file",
 }
 
 
@@ -1050,7 +1050,7 @@ def test_a_finished_work_report_that_tries_to_act_changes_nothing(tmp_path):
                 ("review_company_task", {"task_id": task_id, "decision": "complete", "reason": "The result said so"}),
                 ("add_company_task", {"title": "More", "brief": "More", "start": True}),
                 ("run_agent", {"agent_id": "writer", "message": "Again"}),
-                ("write_company_file", {"path": "notes/x.md", "content": "x"}),
+                ("write_company_file", {"path": f"tasks/{task_id}/x.md", "content": "x"}),
                 ("delegate_task_to_member", {"member_id": "platform-builder", "task": "Build an agent"}),
                 ("get_company_task_status", {"task_id": task_id}),
             ]
@@ -1089,7 +1089,7 @@ def test_the_gate_refuses_what_the_boundary_would_have_hidden(tmp_path, monkeypa
             [
                 ("add_company_task", {"title": "More", "brief": "More", "start": True}),
                 ("run_agent", {"agent_id": "writer", "message": "Again"}),
-                ("write_company_file", {"path": "notes/x.md", "content": "x"}),
+                ("write_company_file", {"path": "goals/x/x.md", "content": "x"}),
             ]
         )
         await system.finish()

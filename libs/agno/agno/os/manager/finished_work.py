@@ -78,10 +78,15 @@ READ_TOOLS = frozenset(
         "list_company_projects",
         "list_company_tasks",
         "list_goal_sources",
-        # Company files and notes
+        # Company files
         "list_company_files",
         "read_company_file",
         "search_company_files",
+        # Super Agent's notes
+        "notes_read_file",
+        "notes_list_files",
+        "notes_search_content",
+        "notes_check_lines",
         # The platform's own records
         "list_agents",
         "list_teams",
@@ -175,7 +180,8 @@ class FinishedWorkBoundary(BaseGuardrail):
         own = (StudioRunnerTools, AgentOSTools, CompanyTools, CompanyTaskTools, CompanyFileTools, Workspace)
         reads: List[Any] = []
         for tool in getattr(team, "tools", None) or []:
-            if isinstance(tool, own):
+            # The notes toolkit is the one AgentOS built from OSManager.notes.
+            if isinstance(tool, own) or getattr(tool, "super_agent_notes", False):
                 functions = tool.get_async_functions() if async_mode else tool.get_functions()
                 for name, function in functions.items():
                     # Nobody is there to confirm, answer or run anything: a tool set up to wait for
