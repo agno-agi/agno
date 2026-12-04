@@ -79,9 +79,7 @@ dev = [
 ]
 
 # AgentOS server bundle
-# OpenTelemetry stays below 1.46: FastAPI (up to 0.165.1) calls the 1.46 API in a way
-# it rejects, so every request to an AgentOS returns 500. The SDK pins the API to its
-# own version, so the limit on the SDK holds both. Remove it when FastAPI supports 1.46.
+# Pin OpenTelemetry to <1.46 as 1.46 is incompatible with FastAPI (up to 0.165.1).
 os = ["fastapi", "python-multipart>=0.0.18", "jsonschema", "uvicorn", "websockets", "sqlalchemy[asyncio]", "PyJWT", "opentelemetry-sdk<1.46", "openinference-instrumentation-agno", "agno[scheduler]"]
 mcp = ["mcp>=2.1.0,<3.0.0", "fastmcp>=4.0.0,<5"]
 # Optional extra for fine-grained / relationship-based authorization (ReBAC) via OpenFGA.
