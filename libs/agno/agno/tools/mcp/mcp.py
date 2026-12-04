@@ -179,6 +179,16 @@ def _wrap_elicitation_handler(handler: Callable[..., Any]) -> Callable[..., Any]
     return _handler
 
 
+def _request_timeout(timeout_seconds: float, transport_timeout: Any) -> float:
+    """The read timeout of one request: ``timeout_seconds``, or the transport's timeout when smaller."""
+    # A timedelta may arrive from an older config; normalize to seconds.
+    if transport_timeout is not None and hasattr(transport_timeout, "total_seconds"):
+        transport_timeout = transport_timeout.total_seconds()
+    if transport_timeout is None:
+        return float(timeout_seconds)
+    return min(float(timeout_seconds), float(transport_timeout))
+
+
 @functools.lru_cache(maxsize=None)
 def _client_class() -> Any:
     """fastmcp's Client without the extensions fastmcp-tasks registers process-wide.
@@ -264,10 +274,7 @@ def _build_fastmcp_client(
         )
         timeout = None
 
-    # A timedelta may arrive from an older config; normalize to seconds.
-    if timeout is not None and hasattr(timeout, "total_seconds"):
-        timeout = timeout.total_seconds()
-    client_timeout = min(timeout_seconds, float(timeout)) if timeout is not None else float(timeout_seconds)
+    client_timeout = _request_timeout(timeout_seconds, timeout)
 
     return _client_class()(
         fastmcp_transport,
@@ -421,10 +428,6 @@ class MCPTools(Toolkit):
                 raise ValueError("enable_tasks is not supported with a caller-supplied session.")
             if protocol_mode != "auto":
                 raise ValueError('enable_tasks requires protocol_mode="auto": MCP tasks exist only on 2026-07-28.')
-            from agno.tools.mcp.tasks import build_tasks_extension
-
-            # The elicitation callback answers a task that asks the user for input
-            self._extensions = [build_tasks_extension(self._elicitation_callback, task_timeout_seconds)]
 
         if session is None and server_params is None:
             if transport == "sse" and url is None:
@@ -504,6 +507,15 @@ class MCPTools(Toolkit):
             self.server_params = StdioServerParameters(command=cmd, args=arguments, env=env)
 
         self._client = client
+
+        if enable_tasks:
+            from agno.tools.mcp.tasks import build_tasks_extension
+
+            # The request timeout caps each task poll; the elicitation callback answers a task's input request
+            request_timeout = _request_timeout(timeout_seconds, self._connection_params().get("timeout"))
+            self._extensions = [
+                build_tasks_extension(self._elicitation_callback, task_timeout_seconds, request_timeout)
+            ]
 
         self._initialized = False
         self._connection_task = None

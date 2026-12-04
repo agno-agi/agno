@@ -52,7 +52,9 @@ class _RequestTimeoutCappedSession:
         return await self._session.send_request(*args, request_read_timeout_seconds=timeout, **kwargs)
 
 
-def build_tasks_extension(elicitation_handler: Optional[Callable[..., Any]], task_timeout_seconds: float) -> Any:
+def build_tasks_extension(
+    elicitation_handler: Optional[Callable[..., Any]], task_timeout_seconds: float, request_timeout_seconds: float
+) -> Any:
     """Build the client tasks extension for one MCPTools.
 
     It waits up to ``task_timeout_seconds`` for a task, while each tasks/get and tasks/update keeps
@@ -75,10 +77,14 @@ def build_tasks_extension(elicitation_handler: Optional[Callable[..., Any]], tas
         async def _resolve_task(self, create_result: Any, ctx: Any) -> Any:
             task_id = create_result.task_id
             log_debug(f"MCP tool '{ctx.tool_name}' is running as task {task_id}")
-            # fastmcp-tasks gives each request the whole remaining budget, so cap them at the request timeout
+            # fastmcp-tasks gives each request the whole remaining budget, so cap them at the request timeout.
+            # Some fastmcp versions (4.0.2) leave ctx.read_timeout_seconds unset for a call on the client default.
+            cap = request_timeout_seconds
+            if ctx.read_timeout_seconds is not None:
+                cap = min(cap, ctx.read_timeout_seconds)
             task_ctx = replace(
                 ctx,
-                session=_RequestTimeoutCappedSession(ctx.session, ctx.read_timeout_seconds),
+                session=_RequestTimeoutCappedSession(ctx.session, cap),
                 read_timeout_seconds=task_timeout_seconds,
             )
             drive = asyncio.ensure_future(super()._resolve_task(create_result, task_ctx))
