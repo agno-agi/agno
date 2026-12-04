@@ -66,6 +66,7 @@ from datetime import date as date_type
 from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from urllib.parse import unquote_to_bytes
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -296,6 +297,19 @@ def _page(items: list, page: int, limit: int) -> PaginatedResponse:
     """Paginate a fully-materialised list."""
     start = max(page - 1, 0) * limit
     return _paginated(items[start : start + limit], page, limit, len(items))
+
+
+def _last_segment_as_sent(request: Request) -> Optional[bytes]:
+    """The last segment of the request path as the client sent it, percent-decoded once.
+
+    The routed path is decoded before it is split into segments, so a slash sent as ``%2F``
+    splits a segment there. Here it stays inside the segment. None when the server passes
+    no raw path. A query string on the raw path is ignored.
+    """
+    raw_path = request.scope.get("raw_path")
+    if not raw_path:
+        return None
+    return unquote_to_bytes(raw_path.partition(b"?")[0].rsplit(b"/", 1)[-1])
 
 
 def _token_scopes_enforced(request: Request) -> bool:
@@ -601,7 +615,13 @@ def get_roles_router(
         return {"subject": subject, "role": await _role_of(subject)}
 
     @router.delete("/subjects/{subject:path}/roles/{role}")
-    async def revoke_role(subject: str, role: str, actor: str = Depends(require_admin)) -> dict:
+    async def revoke_role(request: Request, subject: str, role: str, actor: str = Depends(require_admin)) -> dict:
+        # The role is the last path segment. Sent with an encoded slash ("a%2Fb"), the routed
+        # path reads "a" as the end of the subject and "b" as the role, which names a
+        # different subject. No role slug holds a slash, so that request names no role.
+        sent = _last_segment_as_sent(request)
+        if sent is not None and sent != role.encode("utf-8"):
+            raise HTTPException(status_code=404, detail=f"Role {sent.decode('utf-8', 'replace')!r} not found")
         try:
             await store.aunassign(subject, role, actor=actor)
         except RoleChangeRefused as e:

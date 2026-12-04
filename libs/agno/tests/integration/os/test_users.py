@@ -970,3 +970,187 @@ def test_users_api_still_manages_an_existing_user_whose_name_a_role_later_took()
     assert client.post("/users", headers=_auth("alice"), json={"id": "admin"}).status_code == 422
     assert client.patch("/users/admin", headers=_auth("alice"), json={"disabled": True}).status_code == 422
     assert users.get("admin") is None
+
+
+# ------------------------------------------------- ids that hold slashes, and odd ids
+def _admin_client():
+    """An OS with an admin (alice), a viewer role, and a persisted directory."""
+    roles = _roles()
+    roles.set_role_scopes("admin", ["agent_os:admin"])
+    roles.set_role_scopes("viewer", ["agents:*:read"])
+    roles.set_role("alice", "admin")
+    users = UserDirectory(db_url=_db_url())
+    return TestClient(_os(roles, users).get_app()), roles, users
+
+
+def test_fixed_user_routes_stay_ahead_of_the_path_parameter():
+    """The list, its query string and /users/metrics are not read as a user id."""
+    client, _, users = _admin_client()
+    admin = _auth("alice")
+    for user in ("alice", "bob@example.com", "https://id.example/users/bob", "metrics/x"):
+        users.upsert(user)
+
+    listed = client.get("/users", headers=admin)
+    assert listed.status_code == 200 and listed.json()["meta"]["total_count"] == 4
+    paged = client.get("/users?limit=1&page=3&sort_by=id&sort_order=asc", headers=admin)
+    assert paged.status_code == 200 and [u["id"] for u in paged.json()["data"]] == ["https://id.example/users/bob"]
+    found = client.get("/users?search=id.example", headers=admin).json()
+    assert [u["id"] for u in found["data"]] == ["https://id.example/users/bob"]
+    # A trailing slash on the list is still the list.
+    assert client.get("/users/", headers=admin).json()["meta"]["total_count"] == 4
+
+    for path in ("/users/metrics", "/users/metrics/", "/users/metrics?starting_date=2026-01-01"):
+        metrics = client.get(path, headers=admin)
+        assert metrics.status_code == 200 and metrics.json()["total"] == 4, path
+    # Below /users/metrics is a user id like any other.
+    assert client.get("/users/metrics%2Fx", headers=admin).json()["id"] == "metrics/x"
+
+    # Methods the routes do not serve are refused, not routed elsewhere.
+    assert client.post("/users/bob%40example.com", headers=admin, json={"id": "x"}).status_code == 405
+    assert client.patch("/users/", headers=admin, json={"name": "x"}).status_code == 405
+    assert client.delete("/users/", headers=admin).status_code == 405
+    assert users.count() == 4
+
+
+def test_an_email_id_behaves_as_before():
+    client, roles, users = _admin_client()
+    admin = _auth("alice")
+    users.upsert("bob@example.com", email="bob@example.com")
+
+    for path in ("/users/bob%40example.com", "/users/bob@example.com", "/users/bob@example.com/"):
+        assert client.get(path, headers=admin).json()["id"] == "bob@example.com", path
+    assert client.patch("/users/bob%40example.com", headers=admin, json={"name": "Bob"}).json()["name"] == "Bob"
+    role_path = "/authz/subjects/bob%40example.com/roles"
+    assert client.post(role_path, headers=admin, json={"role": "viewer"}).json() == {
+        "subject": "bob@example.com",
+        "role": "viewer",
+    }
+    assert client.get(role_path, headers=admin).json()["role"] == "viewer"
+    assert client.delete(f"{role_path}/viewer", headers=admin).json() == {"subject": "bob@example.com", "role": None}
+    assert client.delete("/users/bob%40example.com", headers=admin).json() == {"id": "bob@example.com", "deleted": True}
+    assert client.get("/users/bob%40example.com", headers=admin).status_code == 404
+
+
+# Each id, with the ids a wrong reading of its path would land on.
+_ODD_IDS = [
+    ("https://id.example/users/bob/", ["https://id.example/users/bob", "https:/id.example/users/bob/"]),
+    ("bob/", ["bob"]),
+    ("/", ["", "//"]),
+    ("bob/anything", ["bob", "anything"]),
+    ("bob/roles", ["bob", "roles"]),
+    ("a/../bob", ["bob", "a"]),
+    ("a?b", ["a", "b"]),
+    ("a#b", ["a", "b"]),
+    ("a%b", ["a", "b"]),
+    ("a b", ["a", "b"]),
+    ("a+b", ["a b"]),
+    ("metrics/", ["metrics"]),
+]
+
+
+@pytest.mark.parametrize("user_id, neighbours", _ODD_IDS)
+def test_an_odd_id_reaches_its_own_record_and_no_other(user_id, neighbours):
+    client, roles, users = _admin_client()
+    admin = _auth("alice")
+    neighbours = [n for n in neighbours if n]
+    for neighbour in neighbours:
+        users.upsert(neighbour, name="neighbour")
+        roles.set_role(neighbour, "viewer")
+    user_path = f"/users/{quote(user_id, safe='')}"
+    role_path = f"/authz/subjects/{quote(user_id, safe='')}/roles"
+
+    # Unknown yet: the handler answers for this id, and no neighbour's record comes back.
+    missing = client.get(user_path, headers=admin)
+    assert missing.status_code == 404 and missing.json()["detail"] == f"User {user_id!r} not found"
+
+    created = client.patch(user_path, headers=admin, json={"name": "Odd"})
+    assert created.status_code == 200, created.text
+    assert created.json()["id"] == user_id
+    assert client.get(user_path, headers=admin).json()["name"] == "Odd"
+
+    assert client.get(role_path, headers=admin).json() == {"subject": user_id, "role": None}
+    assert client.post(role_path, headers=admin, json={"role": "viewer"}).json() == {
+        "subject": user_id,
+        "role": "viewer",
+    }
+    assert client.delete(f"{role_path}/viewer", headers=admin).json() == {"subject": user_id, "role": None}
+
+    # A non-admin is refused on every one of these paths.
+    bob = _auth("mallory")
+    assert client.get(user_path, headers=bob).status_code == 403
+    assert client.patch(user_path, headers=bob, json={"name": "No"}).status_code == 403
+    assert client.delete(user_path, headers=bob).status_code == 403
+    assert client.post(role_path, headers=bob, json={"role": "admin"}).status_code == 403
+    assert client.get(user_path).status_code == 401
+
+    assert client.delete(user_path, headers=admin).json() == {"id": user_id, "deleted": True}
+    assert users.get(user_id) is None
+    for neighbour in neighbours:
+        assert users.get(neighbour)["name"] == "neighbour", neighbour
+        assert roles.roles_of(neighbour) == ["viewer"], neighbour
+
+
+def test_subject_that_ends_in_roles():
+    client, roles, _ = _admin_client()
+    admin = _auth("alice")
+    roles.set_role("x", "viewer")
+
+    path = "/authz/subjects/x%2Froles/roles"
+    assert client.get(path, headers=admin).json() == {"subject": "x/roles", "role": None}
+    assert client.post(path, headers=admin, json={"role": "viewer"}).json() == {"subject": "x/roles", "role": "viewer"}
+    assert client.delete(f"{path}/viewer", headers=admin).json() == {"subject": "x/roles", "role": None}
+    assert roles.roles_of("x") == ["viewer"]
+
+
+@pytest.mark.parametrize("role", ["roles/viewer", "a/b"])
+def test_revoking_a_role_name_with_a_slash_names_no_role(role):
+    """A role slug holds no slash. Sent encoded, its first part would read as the end of the
+    subject, so the request is refused and no subject's role changes."""
+    client, roles, _ = _admin_client()
+    admin = _auth("alice")
+    for subject in ("bob", "bob/roles", "bob/roles/a", "bob/roles/viewer"):
+        roles.set_role(subject, "viewer")
+
+    refused = client.delete(f"/authz/subjects/bob/roles/{quote(role, safe='')}", headers=admin)
+
+    assert refused.status_code == 404, refused.text
+    for subject in ("bob", "bob/roles", "bob/roles/a", "bob/roles/viewer"):
+        assert roles.roles_of(subject) == ["viewer"], subject
+    # The same subjects stay addressable when the request names them.
+    assert client.delete("/authz/subjects/bob%2Froles/roles/viewer", headers=admin).json() == {
+        "subject": "bob/roles",
+        "role": None,
+    }
+    assert client.delete("/authz/subjects/bob/roles/viewer/", headers=admin).json() == {"subject": "bob", "role": None}
+
+
+def test_an_empty_subject_holds_no_role_and_cannot_be_given_one():
+    client, roles, _ = _admin_client()
+    admin = _auth("alice")
+
+    assert client.get("/authz/subjects//roles", headers=admin).json() == {"subject": "", "role": None}
+    assert client.post("/authz/subjects//roles", headers=admin, json={"role": "viewer"}).status_code == 400
+    assert roles.roles_of("") == []
+
+
+def test_a_base_app_route_under_users_stays_ahead_of_the_path_parameter(tmp_path):
+    """Routes on the app AgentOS is built on are matched first, so an application's own
+    /users/<id>/... route is not read as a user id."""
+    from fastapi import FastAPI
+
+    from agno.db.sqlite import SqliteDb
+
+    base = FastAPI()
+
+    @base.get("/users/{user_id}/orders")
+    async def orders(user_id: str) -> dict:
+        return {"orders_of": user_id}
+
+    db = SqliteDb(db_file=str(tmp_path / "base.db"))
+    app = AgentOS(
+        id=OS_ID, agents=[Agent(id="a", name="A", db=db)], db=db, user_directory=True, base_app=base
+    ).get_app()
+    client = TestClient(app)
+
+    assert client.get("/users/bob/orders").json() == {"orders_of": "bob"}
+    assert client.get("/users/bob/other").json()["detail"] == "User 'bob/other' not found"
