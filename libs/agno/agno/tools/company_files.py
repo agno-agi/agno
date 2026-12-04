@@ -183,7 +183,12 @@ class CompanyFileTools(Toolkit):
         expected_version: _OptionalInt = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Create or replace a company file under goals/ or tasks/ with its complete new content.
+        """Write a plain-text company file for an existing Goal or Task.
+
+        The path needs a real Goal or Task ID. For a standalone request such as "make me a PDF",
+        this tool has nowhere to put it and cannot generate the format. If no tool can deliver
+        the requested document, give the content in the conversation. You can offer another
+        format and wait for the person to choose it.
 
         Use save_company_page for wiki edits. A Task run writes only under its own Goal and in its
         own Task folder. Routine runs use update_goal_status to update the Goal's status. Writes under

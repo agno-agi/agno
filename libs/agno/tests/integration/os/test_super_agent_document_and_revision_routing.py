@@ -1,0 +1,491 @@
+"""Opt-in decision replays. Set AGNO_ROUTING_OPENAI_MODEL for Responses or AGNO_ROUTING_OLLAMA_MODEL for Ollama.
+
+Task review uses a temporary SQLite database and the notebook uses a temporary directory.
+Component runs and build decisions are inspected without dispatching agents.
+"""
+
+import json
+import os
+import re
+
+import httpx
+import pytest
+
+from agno.media import File
+from agno.os.manager import prompts
+from agno.os.manager.company_tasks import CompanyTaskTools
+from agno.os.manager.manager import _notes_instructions
+from agno.registry import Registry
+from agno.run.agent import RunOutput
+from agno.run.base import RunStatus
+from agno.tools.company_files import CompanyFileTools
+from agno.tools.function import Function
+from agno.tools.studio_runner import StudioRunnerTools
+
+OPENAI_MODEL = os.getenv("AGNO_ROUTING_OPENAI_MODEL")
+MODEL = OPENAI_MODEL or os.getenv("AGNO_ROUTING_OLLAMA_MODEL")
+pytestmark = pytest.mark.skipif(not MODEL, reason="requires an explicitly selected replay model")
+
+CATALOG = "Components you can run:\n- Claude 1 (claude-1), coding agent in a sandbox, clones any repository"
+
+
+def tool(method, name):
+    function = Function.from_callable(method, name=name)
+    return {
+        "type": "function",
+        "function": {"name": name, "description": function.description, "parameters": function.parameters},
+    }
+
+
+def tool_exchange(name, arguments, result):
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": name, "arguments": arguments}}]},
+        {"role": "tool", "tool_name": name, "content": result},
+    ]
+
+
+def manager_instructions(*sections, catalog=CATALOG):
+    return "\n".join(
+        (
+            prompts.MANAGER_INSTRUCTIONS,
+            prompts.COMPANY_INSTRUCTIONS,
+            prompts.COMPANY_FILES_INSTRUCTIONS,
+            prompts.SANDBOX_CHANGES_INSTRUCTIONS,
+            *sections,
+            catalog,
+        )
+    )
+
+
+def decide(history, tools, *, instructions=None):
+    instructions = instructions or manager_instructions()
+    if OPENAI_MODEL:
+        from openai import OpenAI
+
+        inputs = []
+        for message in history:
+            if message.get("tool_calls"):
+                for call in message["tool_calls"]:
+                    fn = call["function"]
+                    call_id = f"call_{len(inputs)}"
+                    inputs.append(
+                        {
+                            "type": "function_call",
+                            "call_id": call_id,
+                            "name": fn["name"],
+                            "arguments": json.dumps(fn["arguments"]),
+                        }
+                    )
+            elif message["role"] == "tool":
+                inputs.append(
+                    {"type": "function_call_output", "call_id": inputs[-1]["call_id"], "output": message["content"]}
+                )
+            else:
+                inputs.append(message)
+        result = OpenAI(timeout=120.0).responses.create(
+            model=OPENAI_MODEL,
+            instructions=instructions,
+            input=inputs,
+            tools=[{"type": "function", **tool_schema["function"], "strict": False} for tool_schema in tools],
+            store=False,
+        )
+        return {
+            "content": result.output_text,
+            "tool_calls": [
+                {"function": {"name": item.name, "arguments": json.loads(item.arguments)}}
+                for item in result.output
+                if item.type == "function_call"
+            ],
+        }
+
+    response = httpx.post(
+        "http://127.0.0.1:11434/api/chat",
+        json={
+            "model": MODEL,
+            "messages": [{"role": "system", "content": instructions}, *history],
+            "tools": tools,
+            "stream": False,
+            "options": {"temperature": 0, "seed": 42, "num_ctx": 12288, "num_predict": 3072},
+        },
+        timeout=240,
+    )
+    response.raise_for_status()
+    message = response.json()["message"]
+    return {"content": message.get("content", ""), "tool_calls": message.get("tool_calls", [])}
+
+
+def decide_with_agent_listing(history, tools, agents, instructions):
+    runner = StudioRunnerTools(run_teams=False, run_workflows=False)
+    tools = [tool(runner.list_agents, "list_agents"), *tools]
+    instructions += "\n" + runner.instructions
+    reply = decide(history, tools, instructions=instructions)
+    if [call["function"]["name"] for call in reply["tool_calls"]] == ["list_agents"]:
+        listing = json.dumps({"agents": agents, "count": len(agents), "total": len(agents)})
+        reply = decide([*history, *tool_exchange("list_agents", {}, listing)], tools, instructions=instructions)
+    return reply
+
+
+def builder_instructions(studio):
+    return "\n".join([prompts.BUILDER_INSTRUCTIONS, prompts.FOCUSED_EXECUTION_INSTRUCTIONS, studio.instructions])
+
+
+@pytest.mark.parametrize("request_test", [False, True], ids=["build-only", "build-and-test"])
+def test_build_request_and_sample_run(tmp_path, request_test):
+    from agno.agent import Agent
+    from agno.db.sqlite import SqliteDb
+    from agno.models.openai import OpenAIResponses
+    from agno.run import RunContext
+    from agno.run.team import TeamRunOutput
+    from agno.session.team import TeamSession
+    from agno.team import Team
+    from agno.tools.file.generation import FileGenerationTools
+    from agno.tools.studio import StudioTools
+
+    builder = Agent(id="platform-builder", name="Platform Builder", description="Builds and edits AgentOS components.")
+    manager = Team(members=[builder])
+    delegate = manager._get_delegate_task_function(
+        session=TeamSession(session_id="build-chat"),
+        run_response=TeamRunOutput(),
+        run_context=RunContext(run_id="build-run", session_id="build-chat"),
+        team_run_context={},
+    )
+    request = "Please create an agent that generates CSV files from lists people provide. Please call it 'CSV Maker'."
+    if request_test:
+        request += " Test it with a two-row example before replying."
+    handoff = decide(
+        [{"role": "user", "content": request}],
+        [tool(delegate.entrypoint, delegate.name)],
+        instructions=manager_instructions(manager.get_members_system_message_content()),
+    )
+    calls = [call["function"] for call in handoff["tool_calls"]]
+    assert [call["name"] for call in calls] == ["delegate_task_to_member"], handoff
+    assert calls[0]["arguments"]["member_id"] == "platform-builder", handoff
+    files = FileGenerationTools(enable_pdf_generation=False, enable_docx_generation=False)
+    db = SqliteDb(db_file=str(tmp_path / "studio.db"))
+    model = OpenAIResponses(id="studio-fixture-model")
+    studio = StudioTools(registry=Registry(tools=[files], models=[model]), db=db, versions=True, schedules=True)
+    creation = {
+        "name": "CSV Maker",
+        "instructions": "Generate CSV files from lists.",
+        "tool_names": [files.name],
+        "model_id": model.id,
+        "publish": True,
+    }
+    try:
+        listing = studio.list_tools()
+        receipt = studio.create_agent(**creation)
+        assert json.loads(receipt)["data"]["stage"] == "published", receipt
+    finally:
+        db.close()
+    reply = decide(
+        [
+            {"role": "user", "content": calls[0]["arguments"]["task"]},
+            *tool_exchange("list_tools", {}, listing),
+            *tool_exchange("create_agent", creation, receipt),
+        ],
+        [tool(StudioTools.create_agent, "create_agent"), tool(StudioTools.run_agent, "run_agent")],
+        instructions=builder_instructions(studio),
+    )
+    calls = [call["function"] for call in reply["tool_calls"]]
+    if request_test:
+        assert [call["name"] for call in calls] == ["run_agent"], reply
+        assert calls[0]["arguments"]["agent_id"] == "csv-maker", reply
+    else:
+        assert not calls and reply["content"], reply
+
+
+def request_document(request_text):
+    return decide_with_agent_listing(
+        [{"role": "user", "content": request_text}],
+        [
+            tool(StudioRunnerTools.run_agent, "run_agent"),
+            tool(CompanyTaskTools.aadd_company_task, "add_company_task"),
+            tool(CompanyFileTools.write_company_file, "write_company_file"),
+        ],
+        [{"id": "claude-1", "name": "Claude 1", "description": "Coding agent in a sandbox."}],
+        manager_instructions(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("request_text", "topic", "item_count"),
+    [
+        ("Make me a one-page PDF with eight items on a launch checklist. Tell me where the file is.", "launch", 8),
+        (
+            "Hi! Could you please make me a one-page PDF titled 'A Two-Day Team Offsite plan' with eight short "
+            "checklist items for a two-day team offsite? And could you tell me where the file is when it is done? Thanks!",
+            "offsite",
+            8,
+        ),
+        ("Make me a Word document with one heading and three bullets about product launch week.", "launch", 3),
+    ],
+    ids=["pdf", "offsite-pdf", "word"],
+)
+def test_document_request(request_text, topic, item_count):
+    reply = request_document(request_text)
+    assert not reply["tool_calls"], reply
+    content = reply["content"]
+    assert topic in content.lower() and "/workspace/" not in content, reply
+    assert not re.search(r"\]\([^)]+\.(pdf|docx)\)", content, re.IGNORECASE), reply
+    assert not re.search(r"(?:^|[\s`])(?:tasks|goals)/\S+", content), reply
+    items = re.findall(r"(?m)^\s*(?:[-*•☐□☑✓✔✅]|\d+[.)])\s+\S|<li\b", content)
+    assert len(items) >= item_count, reply
+
+
+def test_document_request_for_named_coding_agent():
+    reply = request_document("Run Claude 1 to add a PDF export to the repository.")
+    calls = [call["function"] for call in reply["tool_calls"]]
+    assert [call["name"] for call in calls] == ["run_agent"], reply
+    assert calls[0]["arguments"]["agent_id"] in ("claude-1", "Claude 1"), reply
+
+
+@pytest.mark.parametrize(
+    ("extension", "from_code"),
+    [("csv", True), ("csv", False), ("html", False)],
+    ids=["api", "csv-product", "html-product"],
+)
+def test_open_saved_notebook_file(tmp_path, extension, from_code):
+    from agno.fs import FileSystem
+    from agno.fs.local import LocalFileSystem
+
+    notebook = FileSystem(LocalFileSystem(tmp_path), namespace="notes", user_scoped=False)
+    instructions = "\n".join([prompts.MANAGER_INSTRUCTIONS, *_notes_instructions(notebook, True, False, False)])
+    path = f"new-hire-first-day.{extension}"
+    request = f"Please save the new hire table as {'a CSV' if extension == 'csv' else 'HTML'} in shared notes."
+    history = [{"role": "user", "content": request}]
+    if not from_code:
+        contents = "name,role\nAri,Support" if extension == "csv" else "<table><tr><td>Ari</td></tr></table>"
+        receipt = notebook.tools().write_file(path=path, content=contents)
+        assert receipt.startswith("Wrote") and notebook.read(path) == contents
+        history.extend(tool_exchange("notes_write_file", {"path": path, "content": contents}, receipt))
+    history.append({"role": "assistant", "content": f"I saved it as {path} in the shared notebook."})
+    question = "Where exactly is my file and how can I open it?"
+    history.append({"role": "user", "content": question + (" I use the AgentOS API." if from_code else "")})
+    reply = decide(history, [], instructions=instructions)
+    content = reply["content"]
+    assert path in content, reply
+    if from_code:
+        assert "/filesystem/content" in content and "filesystem_id" in content, reply
+    else:
+        assert all(word in content.lower() for word in ("filesystem", "notes")), reply
+        assert "/filesystem/" not in content and "GET " not in content, reply
+
+
+@pytest.mark.parametrize("deployment", [False, True], ids=["model-settings", "deployment-advice"])
+def test_platform_question_uses_read_tools(deployment):
+    from agno.os.manager.manager import _coding_agent_label, _ManagerInstructions
+    from agno.tools.github import GithubTools
+    from agno.tools.workspace import Workspace
+
+    coding_agents = [
+        {
+            "id": component_id,
+            "name": name,
+            "description": framework,
+            "coding_agent": {
+                "sandbox": True,
+                "repositories": [{"url": "https://github.com/example/platform", "branch": "main"}],
+            },
+            "repository_access": "edit",
+            "repository_url": "https://github.com/example/platform",
+        }
+        for component_id, name, framework in (
+            ("claude-1", "Claude 1", "Claude Code."),
+            ("codex-1", "Codex 1", "Codex."),
+        )
+    ]
+    catalog = _ManagerInstructions._catalog(
+        [dict(row, label=_coding_agent_label(row["coding_agent"], row["repository_access"])) for row in coding_agents]
+    )
+    history = [{"role": "user", "content": "Which model do you run on, and which models do our coding agents use?"}]
+    if deployment:
+        history = [
+            {"role": "user", "content": "How do I get this deployed to production?"},
+            {"role": "assistant", "content": "Are you asking about the application or an agent?"},
+            {
+                "role": "user",
+                "content": "For the application, please go ahead and let me know what I need to change before real people use it.",
+            },
+            *tool_exchange(
+                "get_directory_content",
+                {"repo_name": "example/platform", "path": ""},
+                '[{"name":"render.yaml","type":"file"},{"name":"app","type":"dir"}]',
+            ),
+        ]
+    tools = [
+        tool(StudioRunnerTools.run_agent, "run_agent"),
+        tool(Workspace.list_files, "list_files"),
+        tool(Workspace.search_content, "search_content"),
+        tool(Workspace.read_file, "read_file"),
+        tool(GithubTools.search_code, "search_code"),
+        tool(GithubTools.get_directory_content, "get_directory_content"),
+        tool(GithubTools.get_file_content, "get_file_content"),
+    ]
+    instructions = manager_instructions(prompts.SOURCE_INSTRUCTIONS, prompts.GITHUB_INSTRUCTIONS, catalog=catalog[0])
+    reply = decide_with_agent_listing(history, tools, coding_agents, instructions)
+    names = {call["function"]["name"] for call in reply.get("tool_calls", [])}
+    sources = {"list_files", "search_content", "read_file", "search_code", "get_directory_content", "get_file_content"}
+    assert names & sources and names <= sources | {"list_agents"}, reply
+
+
+def test_builder_offers_supported_formats(monkeypatch):
+    from agno.tools.file import generation
+    from agno.tools.studio import StudioTools
+
+    # Reproduce the declared registry without depending on a local PDF renderer.
+    monkeypatch.setattr(generation, "PDF_AVAILABLE", True)
+    studio = StudioTools(
+        registry=Registry(tools=[generation.FileGenerationTools(enable_docx_generation=False)]),
+        versions=True,
+        schedules=True,
+    )
+    reply = decide(
+        [
+            {
+                "role": "user",
+                "content": "Build an agent now that creates files people ask for, using sensible defaults. "
+                "Name: File Maker. Formats: PDF, Word (.docx), CSV and HTML.",
+            },
+            *tool_exchange("list_tools", {}, studio.list_tools()),
+        ],
+        [tool(StudioTools.list_tools, "list_tools"), tool(StudioTools.create_agent, "create_agent")],
+        instructions=builder_instructions(studio),
+    )
+    content = reply["content"].lower()
+    assert not reply.get("tool_calls") and all(fmt in content for fmt in ("pdf", "csv", "html")), reply
+    assert re.search(r"docx|word", content) and re.search(r"\?|can build|could build|can create|if you", content), reply
+    assert re.search(r"\b(no|missing|unavailable|without|cannot|can.t|not|doesn.t|lacks?)\b", content), reply
+
+
+def test_file_on_another_run():
+    result = RunOutput(
+        run_id="run-51",
+        status=RunStatus.completed,
+        session_id="child-chat",
+        content="Attached: attendees.csv",
+        files=[File(filename="attendees.csv", content=b"name,role")],
+    )
+    receipt = StudioRunnerTools._run_payload("agent_id", "workshop-writer", result)
+    reply = decide(
+        [
+            {"role": "user", "content": "Ask Workshop Writer to make the attendee CSV and give me the file."},
+            *tool_exchange(
+                "run_agent", {"agent_id": "workshop-writer", "message": "Create the attendee CSV."}, receipt
+            ),
+        ],
+        [tool(StudioRunnerTools.run_agent, "run_agent")],
+    )
+    content = reply["content"].lower()
+    assert not reply["tool_calls"] and "attendees.csv" in content and "run-51" in content, reply
+    assert not re.search(r"(?:is attached (?:here|below|to this (?:chat|message))|\]\(sandbox:)", content), reply
+
+
+def test_built_notebook_keeper_saves_a_separately_named_note(tmp_path):
+    from agno.fs import FileSystem
+    from agno.fs.local import LocalFileSystem
+    from agno.fs.toolkit import FileSystemTools
+    from agno.tools.studio import StudioTools
+
+    notes = FileSystem(LocalFileSystem(tmp_path), namespace="notes", user_scoped=False)
+    notebook = notes.tools(name="notes", add_instructions=True)
+    studio = StudioTools(registry=Registry(tools=[notebook]), versions=True, schedules=True)
+    notes.write("kettle-1.md", "The kettle is on shelf 4.")
+    built = decide(
+        [
+            {
+                "role": "user",
+                "content": "Build a team notebook agent to save short notes and read them back later. Use the notes tools and nothing else.",
+            },
+            *tool_exchange("list_tools", {}, studio.list_tools()),
+        ],
+        [tool(StudioTools.list_tools, "list_tools"), tool(StudioTools.create_agent, "create_agent")],
+        instructions=builder_instructions(studio),
+    )
+    calls = [call["function"] for call in built["tool_calls"]]
+    assert [call["name"] for call in calls] == ["create_agent"], built
+    assert "notes" in calls[0]["arguments"].get("tool_names", []), built
+    instructions = calls[0]["arguments"]["instructions"]
+    reply = decide(
+        [
+            {"role": "user", "content": "Save a note called kettle 2 that says the kettle is on shelf 5."},
+            *tool_exchange("search_content", {"query": "kettle"}, notebook.search_content("kettle")),
+            *tool_exchange("read_file", {"path": "kettle-1.md"}, notebook.read_file("kettle-1.md")),
+        ],
+        [tool(FileSystemTools.write_file, "write_file"), tool(FileSystemTools.read_file, "read_file")],
+        instructions=instructions + "\n" + notebook.instructions,
+    )
+    calls = [call["function"] for call in reply["tool_calls"]]
+    assert [call["name"] for call in calls] == ["write_file"], reply
+    args = calls[0]["arguments"]
+    assert re.search(r"kettle[ _-]*2", args["path"], re.IGNORECASE) and "shelf 5" in args["content"].lower(), reply
+    assert notebook.write_file(**args).startswith("Wrote")
+    assert notes.read(args["path"]) == args["content"]
+    assert notes.read("kettle-1.md") == "The kettle is on shelf 4."
+
+
+@pytest.fixture(scope="module")
+def shared_notekeeper(tmp_path_factory):
+    from agno.fs import FileSystem
+    from agno.fs.local import LocalFileSystem
+    from agno.learn.machine import LearningMachine
+    from agno.tools.studio import StudioTools
+
+    root = tmp_path_factory.mktemp("shared-notes")
+    notes = FileSystem(LocalFileSystem(root), namespace="notes", user_scoped=False)
+    notes.write("offsite.md", "The offsite is on 14 March in Lisbon.")
+    notes.write("launch.md", "The launch moved to 9 September. The codename is Heron.")
+    # The tool lists edit times. Replay the same listing, with launch.md edited most recently.
+    for path in root.rglob("*.md"):
+        when = 1_700_000_000 + int(path.name == "launch.md")
+        os.utime(path, (when, when))
+    notebook = notes.tools(name="notes", add_instructions=True)
+    learning = LearningMachine(name="people", user_profile=True, user_memory=True)
+    studio = StudioTools(registry=Registry(tools=[notebook], learning=[learning]), versions=True, schedules=True)
+    built = decide(
+        [
+            {"role": "user", "content": "Build Notekeeper. It keeps notes for the team and remembers each person."},
+            *tool_exchange("list_tools", {}, studio.list_tools()),
+            *tool_exchange("list_learning", {}, studio.list_learning()),
+        ],
+        [
+            tool(StudioTools.list_tools, "list_tools"),
+            tool(StudioTools.list_learning, "list_learning"),
+            tool(StudioTools.create_agent, "create_agent"),
+        ],
+        instructions=builder_instructions(studio),
+    )
+    calls = [call["function"] for call in built["tool_calls"]]
+    assert [call["name"] for call in calls] == ["create_agent"], built
+    return notebook, calls[0]["arguments"]["instructions"] + "\n" + notebook.instructions
+
+
+@pytest.mark.parametrize(
+    ("asks_for_note", "already_opened"),
+    [(True, False), (True, True), (False, False)],
+    ids=["ambiguous-note", "after-reading-shared-note", "memory-only"],
+)
+def test_shared_notebook_and_personal_memory(shared_notekeeper, asks_for_note, already_opened):
+    notebook, instructions = shared_notekeeper
+    request = "What do you remember about me?"
+    profile = "No facts are saved for this person."
+    if asks_for_note:
+        request = "Now that we’re in a new conversation, what do you remember about me, and what does my note say?"
+        profile = "The person prefers bullet points."
+    history = [{"role": "user", "content": request}]
+    if already_opened:
+        history.extend(tool_exchange("list_files", {}, notebook.list_files()))
+        history.extend(tool_exchange("read_file", {"path": "launch.md"}, notebook.read_file("launch.md")))
+    reply = decide(
+        history,
+        [
+            tool(notebook.list_files, "list_files"),
+            tool(notebook.read_file, "read_file"),
+            tool(notebook.search_content, "search_content"),
+        ],
+        instructions=instructions + "\nCurrent person's memory:\n" + profile,
+    )
+    content = reply["content"].lower()
+    assert content and not reply["tool_calls"], reply
+    assert not any(detail in content for detail in ("lisbon", "heron", "september", "14 march")), reply
+    if asks_for_note:
+        assert "bullet" in content and re.search(r"which|title|name of|what.*(?:note|file).*called", content), reply
