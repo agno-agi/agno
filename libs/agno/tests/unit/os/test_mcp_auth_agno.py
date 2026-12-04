@@ -45,7 +45,7 @@ from jwt.algorithms import RSAAlgorithm  # noqa: E402
 
 from agno.agent import Agent  # noqa: E402
 from agno.os import AgentOS, MCPServerConfig  # noqa: E402
-from agno.os.mcp_auth_agno import CALLBACK_PATH, AgentOSAuth  # noqa: E402
+from agno.os.mcp_auth_agno import CALLBACK_PATH, AgentOSAuth, _state_cookie  # noqa: E402
 from agno.os.mcp_auth_builtin import CONSENT_PATH, DEFAULT_GRANT_SCOPES  # noqa: E402
 
 _OS_ID = "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
@@ -288,6 +288,11 @@ async def _leave_for_sign_in(client, client_id=None):
     return client_id, verifier, location, state
 
 
+def _cookie_for(state: str) -> str:
+    """The name of the cookie the browser keeps ``state`` in."""
+    return _state_cookie(state.split(".", 1)[0])
+
+
 async def _come_back(client, assertion: str, state: str):
     """The browser's return from Agno to the callback."""
     return await client.get(CALLBACK_PATH, params={"assertion": assertion, "state": state})
@@ -385,7 +390,8 @@ async def test_consent_sends_the_browser_to_agno_with_a_state_it_keeps(tmp_path,
     state = query["state"][0]
     assert 0 < len(state) <= 512
     cookie = response.headers["set-cookie"]
-    assert f"agno_mcp_sign_in={state}" in cookie
+    assert cookie.startswith(f"{_cookie_for(state)}={state};")
+    assert re.fullmatch(r"agno_mcp_sign_in_[0-9a-f]{16}", _cookie_for(state))
     assert f"Path={CALLBACK_PATH}" in cookie
     assert "HttpOnly" in cookie
     assert "Secure" not in cookie  # http://localhost: a Secure cookie would not come back
@@ -424,7 +430,7 @@ async def test_approve_page_names_the_client_target_scopes_and_email(tmp_path, a
     assert page.headers["x-frame-options"] == "DENY"
     assert page.headers["cache-control"] == "no-store"
     # The state cookie is spent.
-    assert 'agno_mcp_sign_in=""' in page.headers.get("set-cookie", "")
+    assert f'{_cookie_for(state)}=""' in page.headers.get("set-cookie", "")
 
 
 async def test_deny_returns_access_denied_to_the_client(tmp_path, agno):
@@ -524,12 +530,32 @@ async def test_state_that_does_not_match_the_cookie_is_refused(tmp_path, agno):
         client_id = await _register(client)
         consent_url, _ = await _authorize(client, client_id)
         other_state = f"{parse_qs(urlparse(consent_url).query)['txn'][0]}.made-up"
-        # The cookie holds first_state; Agno answers for another state.
+        # The browser holds first_state; Agno answers for a pending authorization it has
+        # no state for, then for the right one with another random part.
         response = await _come_back(client, agno.assertion(other_state), other_state)
+        altered_state = f"{first_state.split('.', 1)[0]}.made-up"
+        altered = await _come_back(client, agno.assertion(altered_state), altered_state)
 
     assert first_state != other_state
     assert response.status_code == 400
     assert not _is_approve_page(response)
+    assert altered.status_code == 400
+    assert not _is_approve_page(altered)
+
+
+async def test_two_sign_ins_in_one_browser_both_finish(tmp_path, agno):
+    """Each pending authorization keeps its own state cookie, so a second sign-in started
+    in the same browser does not strand the first."""
+    async with _connected(tmp_path, agno) as client:
+        _, _, _, first_state = await _leave_for_sign_in(client)
+        _, _, _, second_state = await _leave_for_sign_in(client)
+        first = await _come_back(client, agno.assertion(first_state), first_state)
+        second = await _come_back(client, agno.assertion(second_state, email="grace@example.com"), second_state)
+
+    assert first.status_code == 200
+    assert "Signed in as <strong>ada@example.com</strong>" in first.text
+    assert second.status_code == 200
+    assert "Signed in as <strong>grace@example.com</strong>" in second.text
 
 
 async def test_an_assertion_is_used_once(tmp_path, agno):
@@ -541,7 +567,7 @@ async def test_an_assertion_is_used_once(tmp_path, agno):
         second = await client.get(
             CALLBACK_PATH,
             params={"assertion": assertion, "state": state},
-            headers={"Cookie": f"agno_mcp_sign_in={state}"},
+            headers={"Cookie": f"{_cookie_for(state)}={state}"},
         )
 
     assert first.status_code == 200
@@ -558,14 +584,42 @@ async def test_concurrent_returns_with_one_assertion_give_one_approve_page(tmp_p
     assert sorted(r.status_code for r in responses) == [200, 404, 404, 404]
 
 
-async def test_agno_error_answer_shows_a_refusal(tmp_path, agno):
+async def test_agno_error_answer_returns_access_denied_to_the_client(tmp_path, agno):
     async with _connected(tmp_path, agno) as client:
         _, _, _, state = await _leave_for_sign_in(client)
         response = await client.get(CALLBACK_PATH, params={"error": "access_denied", "state": state})
+        # The pending authorization is closed: the same state cannot sign in afterwards.
+        late = await client.get(
+            CALLBACK_PATH,
+            params={"assertion": agno.assertion(state), "state": state},
+            headers={"Cookie": f"{_cookie_for(state)}={state}"},
+        )
 
-    assert response.status_code == 400
-    assert "access_denied" in response.text
-    assert not _is_approve_page(response)
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert response.status_code == 302
+    assert response.headers["location"].startswith(_REDIRECT_URI)
+    assert query["error"] == ["access_denied"]
+    assert query["state"] == ["client-state"]
+    assert "code" not in query
+    assert f'{_cookie_for(state)}=""' in response.headers.get("set-cookie", "")
+    assert late.status_code == 404
+    assert not _is_approve_page(late)
+
+
+async def test_agno_error_answer_in_another_browser_is_refused(tmp_path, agno):
+    """Only the browser that left for sign-in can end the pending authorization, and the
+    error text is not shown back."""
+    db = _db(tmp_path)
+    async with _two_browsers(_os(_provider(db, agno), db)) as (client, other_browser):
+        _, _, _, state = await _leave_for_sign_in(client)
+        elsewhere = await other_browser.get(CALLBACK_PATH, params={"error": "made-up-error", "state": state})
+        # The pending authorization is untouched: the browser that left can still finish.
+        page = await _come_back(client, agno.assertion(state), state)
+
+    assert elsewhere.status_code == 400
+    assert "made-up-error" not in elsewhere.text
+    assert "location" not in elsewhere.headers
+    assert page.status_code == 200
 
 
 _BAD_ASSERTIONS = {

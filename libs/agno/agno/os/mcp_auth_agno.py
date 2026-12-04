@@ -13,12 +13,13 @@ The steps:
 1. ``/authorize`` stores a pending authorization and redirects to the consent page.
 2. The consent page redirects to ``sign_in_url`` with ``os_id``, ``redirect_uri`` (this
    AgentOS's ``CALLBACK_PATH``) and a ``state``. The same state goes into a cookie on the
-   browser.
+   browser, one cookie for each pending authorization.
 3. Agno redirects back to ``CALLBACK_PATH`` with ``assertion`` and ``state``, or with
    ``error`` and ``state`` when the person did not sign in.
-4. The callback checks the state against the cookie, checks the assertion against Agno's
-   key set for this AgentOS, claims the pending authorization, and shows an approve page
-   that names the email.
+4. The callback checks the state against the cookie. For an ``error`` it closes the
+   pending authorization and returns ``access_denied`` to the client. Otherwise it checks
+   the assertion against Agno's key set for this AgentOS, claims the pending
+   authorization, and shows an approve page that names the email.
 5. Approve mints the authorization code for that email. Deny returns ``access_denied``.
 
 The callback accepts an assertion only when it is an RS256 JWT signed by a key in
@@ -47,9 +48,11 @@ from agno.os.mcp_auth_builtin import (
     DEFAULT_TRANSACTION_TTL,
     _AgentOSAuthorizationServer,
     _constant_time_equals,
+    _hash,
     _Identified,
     _is_loopback_host,
     _normalize_email,
+    construct_redirect_uri,
 )
 from agno.utils.log import log_info, log_warning
 
@@ -99,6 +102,15 @@ def _https_url(value: str, name: str) -> str:
     if parts.hostname and (parts.scheme == "https" or (parts.scheme == "http" and _is_loopback_host(parts.hostname))):
         return value.rstrip("/")
     raise ValueError(f"{name} must be an https URL (http only on localhost), got {value!r}.")
+
+
+def _state_cookie(txn_id: str) -> str:
+    """The name of the cookie that holds the state for one pending authorization.
+
+    Each pending authorization has its own, so two sign-ins started in the same browser do
+    not overwrite each other's state.
+    """
+    return f"{_STATE_COOKIE}_{_hash(txn_id)[:16]}"
 
 
 class _AgnoKeySet:
@@ -286,7 +298,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             f"{self._sign_in_url}{separator}{query}", status_code=302, headers=self._consent_headers()
         )
         response.set_cookie(
-            _STATE_COOKIE,
+            _state_cookie(txn_id),
             state,
             max_age=DEFAULT_TRANSACTION_TTL,
             httponly=True,
@@ -298,24 +310,35 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
 
     async def _sign_in_callback(self, request: "Request") -> Any:
         """Check what Agno sent back and show the approve page for the verified email."""
+        from starlette.responses import RedirectResponse
+
         params = request.query_params
-        if "error" in params:
-            error = params.get("error", "")[:64]
-            log_warning(f"MCP sign-in on Agno did not complete: {error!r}")
-            return self._message_page(
-                "<h1>Sign-in on Agno did not complete.</h1>"
-                f"<p>Agno answered <code>{html.escape(error)}</code>.</p>{_RESTART_HTML}",
-                400,
-            )
         # The answer must come back to the browser that left for sign-in.
         state = params.get("state", "")
-        cookie_state = request.cookies.get(_STATE_COOKIE, "")
+        txn_id = state.split(".", 1)[0]
+        cookie_name = _state_cookie(txn_id)
+        cookie_state = request.cookies.get(cookie_name, "")
         if not state or not cookie_state or not _constant_time_equals(state, cookie_state):
             return self._refused("the state does not match the one this browser left with")
-        txn_id = state.split(".", 1)[0]
         payload = await self._run(self._load_transaction_sync, txn_id)
         if payload is None or _VERIFIED_EMAIL in payload:
             return self._message_page(_NOT_FOUND_HTML + _RESTART_HTML, 404)
+        secure_cookie = self._deployment_is_https()
+
+        if "error" in params:
+            # The person did not sign in. Close the pending authorization and tell the
+            # client, as Deny does, so it is not left waiting for an answer.
+            log_warning(f"MCP sign-in on Agno did not complete: {params.get('error', '')[:64]!r}")
+            closed = await self._run(self._consume_transaction_sync, txn_id)
+            if closed is None:
+                return self._message_page(_NOT_FOUND_HTML + _RESTART_HTML, 404)
+            denied = RedirectResponse(
+                construct_redirect_uri(closed["redirect_uri"], error="access_denied", state=closed.get("state")),
+                status_code=302,
+                headers=self._consent_headers(),
+            )
+            denied.delete_cookie(cookie_name, path=CALLBACK_PATH, secure=secure_cookie, httponly=True, samesite="lax")
+            return denied
 
         try:
             email = await self._verify_assertion(params.get("assertion", ""), state)
@@ -342,9 +365,8 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
 
         client_name = await self._display_name(consumed["client_id"])
         signed_in_html = f"<p>Signed in as <strong>{html.escape(email)}</strong></p>"
-        secure_cookie = self._deployment_is_https()
         response = self._render_page(approve_txn, consumed, client_name, signed_in_html, None, secure_cookie)
-        response.delete_cookie(_STATE_COOKIE, path=CALLBACK_PATH, secure=secure_cookie, httponly=True, samesite="lax")
+        response.delete_cookie(cookie_name, path=CALLBACK_PATH, secure=secure_cookie, httponly=True, samesite="lax")
         return response
 
     async def _verify_assertion(self, assertion: str, state: str) -> str:
