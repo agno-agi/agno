@@ -93,7 +93,5 @@ PLATFORM: List[str] = [
     "components:delete",
     "registry:read",
     "config:read",
-    # What Super Agent's source tools ask for, an agent's workspace tools in a run Super Agent
-    # starts, and the file browser
     "filesystem:read",
 ]
