@@ -392,7 +392,8 @@ class StudioRunnerTools(Toolkit):
             list_names = "/".join(f"list_{label}" for label in enabled)
             run_names = "/".join(f"run_{label[:-1]}" for label in enabled)
             instruction_lines = [
-                "Run components built in the Studio: discover what exists, then run by id.",
+                "List components to find out what is available. Run one by ID when it has work to do. "
+                "To answer which model it uses, look up its configuration or source definition.",
                 f"{list_names}: id, name, and description of every component this toolkit can run, newest first.",
                 f"{run_names}: send one message; the result carries run_id, session_id, status, and content. "
                 "Use the exact id from a list tool; a display name or its slug also resolves. An ambiguous "
@@ -2441,8 +2442,9 @@ class StudioRunnerTools(Toolkit):
         """List agents this runner can run, newest first.
 
         Reports the components stored in the platform database, preceded by any
-        code-defined agents this runner admits (an explicit list, or the
-        registry under include_all_components). What can be run can be found.
+        code-defined agents this runner admits (an explicit list, or the registry under
+        include_all_components). For model IDs, inspect the component configuration or
+        its definition in the platform source. A display name identifies the agent.
 
         Returns:
             str: JSON object with 'agents' (each has id, name and description; a coding agent also has
@@ -2859,7 +2861,7 @@ class StudioRunnerTools(Toolkit):
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
     ) -> str:
-        """Run an agent and return its result.
+        """Run an agent and return its text and run identifiers. Files stay on the agent's run.
 
         The run executes as the current user and continues that user's
         per-conversation session with this agent. A PAUSED status means the run
@@ -3057,7 +3059,7 @@ class StudioRunnerTools(Toolkit):
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
     ) -> str:
-        """Run an agent and return its result.
+        """Run an agent and return its text and run identifiers. Files stay on the agent's run.
 
         The run executes as the current user and continues that user's
         per-conversation session with this agent. A PAUSED status means the run
@@ -3256,8 +3258,9 @@ class StudioRunnerTools(Toolkit):
         """List agents this runner can run, newest first.
 
         Reports the components stored in the platform database, preceded by any
-        code-defined agents this runner admits (an explicit list, or the
-        registry under include_all_components). What can be run can be found.
+        code-defined agents this runner admits (an explicit list, or the registry under
+        include_all_components). For model IDs, inspect the component configuration or
+        its definition in the platform source. A display name identifies the agent.
 
         Returns:
             str: JSON object with 'agents' (each has id, name and description; a coding agent also has
@@ -3419,4 +3422,8 @@ class StudioRunnerTools(Toolkit):
             media["response_audio"] = 1
         if media:
             payload["media"] = media
+            payload["media_note"] = (
+                "These are attachment counts for the component run identified by run_id. "
+                "The attachments themselves have not been copied to this conversation."
+            )
         return json.dumps(payload, default=str)

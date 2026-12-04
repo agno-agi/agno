@@ -1907,7 +1907,8 @@ class StudioTools(Toolkit):
             source, functions: [{name, description, has_side_effects}]}. Only rows with
             buildable=true may be wired into a component; the others exist so
             stored components can be rebuilt, and requesting one returns
-            tool_not_allowed. Use exact names in tool_names arguments.
+            tool_not_allowed. For tool_names, use the row's top-level name. The nested function
+            names describe what that tool can do.
         """
         rows: List[Dict[str, Any]] = []
         for tool in self.registry.tools:
@@ -2539,7 +2540,8 @@ class StudioTools(Toolkit):
                 existing id.
             instructions (str): System instructions.
             model_id (Optional[str]): Exact model id from list_models. Omit for the default.
-            tool_names (Optional[List[str]]): Exact buildable names from list_tools.
+            tool_names (Optional[List[str]]): Top-level names of buildable rows from list_tools.
+                To attach a toolkit, pass its registered name once for all its functions.
                 Include EVERY tool the user asked for.
             description (Optional[str]): A description of the agent added at the
                 beginning of the system message.
@@ -4221,9 +4223,8 @@ class StudioTools(Toolkit):
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
     ) -> str:
-        """Run an agent as the current user. Omit version to run the live
-        published version; pass one to preview an exact version, drafts
-        included (a preview run is recorded and continuable like any run).
+        """Run as the current user. Omit version for the live agent or pass one to preview a draft or release.
+        Previews are recorded and can be continued. Test a new agent only on request.
 
         Args:
             agent_id (str): Id of the agent (a display name or its slug also resolves).
