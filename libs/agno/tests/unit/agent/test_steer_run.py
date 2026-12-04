@@ -1,0 +1,424 @@
+"""A message sent to a run while it executes is taken in after the current tool batch.
+
+Each test runs a real Agent or Team on a scripted model. The first tool steers its own run,
+so the steer arrives while a tool batch is running, in every execution mode.
+"""
+
+import json
+import uuid
+from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
+
+import pytest
+
+from agno.agent import _run as agent_run
+from agno.agent.agent import Agent
+from agno.db.in_memory import InMemoryDb
+from agno.models.base import Model
+from agno.models.response import ModelResponse, ModelResponseEvent
+from agno.run import RunStatus
+from agno.run import steer as steer_module
+from agno.run.steering_management import InMemoryRunSteeringManager, RunSteer
+from agno.team.team import Team
+from agno.tools import tool
+
+RUN_ID = "r1"
+SESSION_ID = "s1"
+STEER = "skip the report, just send the summary"
+
+PLAN = [[("first", {})], [("second", {})]]
+
+
+class _ScriptedModel(Model):
+    """Calls the first batch of the plan with a tool that has no result yet, then answers.
+
+    Records the messages each call was given.
+    """
+
+    def __init__(self, plan: List[List[tuple]]):
+        super().__init__(id="scripted", name="scripted", provider="test")
+        self._plan = plan
+        self.calls: List[List[tuple]] = []
+
+    def _next(self, args: tuple, kwargs: Dict[str, Any]) -> ModelResponse:
+        from agno.metrics import MessageMetrics
+
+        messages = kwargs.get("messages") or (args[0] if args else [])
+        self.calls.append([(m.role, m.content) for m in messages if m.role != "assistant"])
+        done = [m.tool_name for m in messages if m.role == "tool" and not m.from_history]
+        response = ModelResponse(role="assistant")
+        for batch in self._plan:
+            if any(name not in done for name, _ in batch):
+                response.tool_calls = [
+                    {
+                        "id": f"call_{uuid.uuid4().hex[:8]}",
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(call_args)},
+                    }
+                    for name, call_args in batch
+                ]
+                break
+        else:
+            response.content = "done"
+            response.event = ModelResponseEvent.assistant_response.value
+        response.response_usage = MessageMetrics(input_tokens=1, output_tokens=1, total_tokens=2)
+        return response
+
+    def invoke(self, *args, **kwargs) -> ModelResponse:
+        return self._next(args, kwargs)
+
+    async def ainvoke(self, *args, **kwargs) -> ModelResponse:
+        return self._next(args, kwargs)
+
+    def invoke_stream(self, *args, **kwargs) -> Iterator[ModelResponse]:
+        yield self._next(args, kwargs)
+
+    async def ainvoke_stream(self, *args, **kwargs) -> AsyncIterator[ModelResponse]:
+        yield self._next(args, kwargs)
+
+    def _parse_provider_response(self, response: Any, **kwargs) -> ModelResponse:
+        return response if isinstance(response, ModelResponse) else ModelResponse()
+
+    def _parse_provider_response_delta(self, response: Any) -> ModelResponse:
+        return response if isinstance(response, ModelResponse) else ModelResponse()
+
+
+@pytest.fixture(autouse=True)
+def manager(monkeypatch) -> InMemoryRunSteeringManager:
+    fresh = InMemoryRunSteeringManager()
+    monkeypatch.setattr(steer_module, "_steering_manager", fresh)
+    return fresh
+
+
+class _Scene:
+    """One component whose first tool steers the run and whose second tool looks at what is stored."""
+
+    def __init__(self, component_type: str = "agent", checkpoint: Optional[str] = None, plan: Any = None):
+        self.steers: List[RunSteer] = []
+        self.stored_at_second: Any = None
+        self.pending_at_second: List[RunSteer] = []
+        self.model = _ScriptedModel(PLAN if plan is None else plan)
+
+        @tool
+        def first() -> str:
+            """The batch that is running when the steer arrives."""
+            self.steers.append(Agent.steer_run(RUN_ID, STEER))
+            return "first done"
+
+        @tool
+        def second() -> str:
+            """The batch after the steer."""
+            self.stored_at_second = self.component.get_run_output(RUN_ID, SESSION_ID)
+            self.pending_at_second = steer_module.get_steering_manager().get_pending_steers(RUN_ID)
+            return "second done"
+
+        @tool(requires_confirmation=True)
+        def send_email() -> str:
+            """Needs a person's approval."""
+            return "email sent"
+
+        common: Dict[str, Any] = dict(
+            id="component-1",
+            model=self.model,
+            tools=[first, second, send_email],
+            db=InMemoryDb(),
+            checkpoint=checkpoint,
+            telemetry=False,
+        )
+        if component_type == "team":
+            member = Agent(id="member", name="Member", model=_ScriptedModel([]), telemetry=False)
+            self.component: Any = Team(members=[member], **common)
+        else:
+            self.component = Agent(**common)
+
+    @property
+    def steer(self) -> RunSteer:
+        assert len(self.steers) == 1
+        return self.steers[0]
+
+    def stored(self) -> Any:
+        return self.component.get_run_output(RUN_ID, SESSION_ID)
+
+    def assert_steered(self) -> None:
+        # The call after the first batch sees the steer as a user message, right after the tool result.
+        assert self.model.calls[1][-2:] == [("tool", "first done"), ("user", STEER)]
+        stored = self.stored()
+        assert stored.status == RunStatus.completed
+        assert [m.id for m in stored.messages].count(self.steer.id) == 1
+        steer_message = next(m for m in stored.messages if m.id == self.steer.id)
+        assert (steer_message.role, steer_message.content) == ("user", STEER)
+        assert steer_module.get_steering_manager().get_pending_steers(RUN_ID) == []
+
+
+# -- Every execution mode -----------------------------------------------------
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("checkpoint", [None, "tool-batch"])
+def test_run_takes_a_steer_in_after_the_tool_batch(component_type: str, checkpoint: Optional[str]):
+    scene = _Scene(component_type, checkpoint)
+
+    scene.component.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    scene.assert_steered()
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("checkpoint", [None, "tool-batch"])
+@pytest.mark.asyncio
+async def test_async_run_takes_a_steer_in_after_the_tool_batch(component_type: str, checkpoint: Optional[str]):
+    scene = _Scene(component_type, checkpoint)
+
+    await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    scene.assert_steered()
+
+
+def _assert_steered_event(scene: _Scene, events: List[Any], component_type: str) -> None:
+    prefix = "Team" if component_type == "team" else ""
+    names = [e.event for e in events]
+    steered = [e for e in events if e.event == f"{prefix}RunSteered"]
+    assert len(steered) == 1
+    assert (steered[0].steer_id, steered[0].content, steered[0].run_id) == (scene.steer.id, STEER, RUN_ID)
+    # Reported after the batch it waited for and before the model call it steers.
+    position = names.index(f"{prefix}RunSteered")
+    assert names[position - 1] == f"{prefix}ToolCallCompleted"
+    assert names[position + 1] == f"{prefix}ModelRequestStarted"
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+def test_stream_reports_the_steer(component_type: str):
+    scene = _Scene(component_type)
+
+    events = list(scene.component.run("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True, stream_events=True))
+
+    scene.assert_steered()
+    _assert_steered_event(scene, events, component_type)
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_async_stream_reports_the_steer(component_type: str):
+    scene = _Scene(component_type)
+
+    events = [
+        event
+        async for event in scene.component.arun(
+            "go", run_id=RUN_ID, session_id=SESSION_ID, stream=True, stream_events=True
+        )
+    ]
+
+    scene.assert_steered()
+    _assert_steered_event(scene, events, component_type)
+
+
+@pytest.mark.asyncio
+async def test_stream_without_events_still_takes_the_steer_in():
+    scene = _Scene()
+
+    events = [e async for e in scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True)]
+
+    scene.assert_steered()
+    assert "RunSteered" not in [e.event for e in events]
+
+
+def test_steered_event_is_stored_and_read_back():
+    scene = _Scene()
+    scene.component.store_events = True
+
+    list(scene.component.run("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True, stream_events=True))
+
+    stored = [e for e in scene.stored().events or [] if e.event == "RunSteered"]
+    assert [(e.steer_id, e.content) for e in stored] == [(scene.steer.id, STEER)]
+
+
+# -- With a checkpoint --------------------------------------------------------
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_the_checkpoint_after_the_batch_holds_the_steer(component_type: str):
+    scene = _Scene(component_type, checkpoint="tool-batch")
+
+    await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    # What a process killed during the second batch would leave behind.
+    stored = scene.stored_at_second
+    assert stored.status == RunStatus.running
+    assert [(m.role, m.content) for m in stored.messages if m.role in ("user", "tool")] == [
+        ("user", "go"),
+        ("tool", "first done"),
+        ("user", STEER),
+    ]
+    assert stored.last_checkpoint_at_message_index == len(stored.messages)
+    assert scene.pending_at_second == []
+
+
+@pytest.mark.asyncio
+async def test_a_steer_stays_pending_until_its_checkpoint_is_written(monkeypatch):
+    scene = _Scene(checkpoint="tool-batch")
+    real_checkpoint = agent_run.acheckpoint_run
+    failures = [1]
+
+    async def checkpoint_that_fails_once(*args, **kwargs):
+        if failures:
+            failures.pop()
+            raise ConnectionError("database unavailable")
+        await real_checkpoint(*args, **kwargs)
+
+    monkeypatch.setattr(agent_run, "acheckpoint_run", checkpoint_that_fails_once)
+
+    await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    # Not stored, so not acknowledged: a resumed run would find it again.
+    assert [s.id for s in scene.pending_at_second] == [scene.steer.id]
+    # The run still took it in, once, and acknowledged it at the next checkpoint.
+    scene.assert_steered()
+
+
+def _break_the_first_checkpoint(scene: _Scene, monkeypatch, how: str) -> None:
+    """Make the checkpoint after the first batch store nothing, without anything raising into the run.
+
+    "error": the database refuses the writes; the storage layer logs that and carries on.
+    "fenced": the save is dropped as a stale attempt's, which reports as handled.
+    """
+    db = scene.component.db
+    real_session, real_run = db.upsert_session, db.upsert_run
+    broken = [True]
+
+    def upsert_session(*args, **kwargs):
+        if broken[0]:
+            if how == "error":
+                raise ConnectionError("database unavailable")
+            return None
+        return real_session(*args, **kwargs)
+
+    def upsert_run(*args, **kwargs):
+        if broken[0]:
+            raise ConnectionError("database unavailable")
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(db, "upsert_session", upsert_session)
+    monkeypatch.setattr(db, "upsert_run", upsert_run)
+    if how == "fenced":
+        from agno.run import status_persist
+
+        async def adropped(*args, **kwargs):
+            return broken[0]
+
+        monkeypatch.setattr(status_persist, "persist_worker_owned_run", lambda *args, **kwargs: broken[0])
+        monkeypatch.setattr(status_persist, "apersist_worker_owned_run", adropped)
+
+    # The write works again from the second batch on.
+    real_get_pending = steer_module.get_steering_manager().get_pending_steers
+
+    def repair_after_reading(run_id):
+        pending = real_get_pending(run_id)
+        if scene.model.calls and len(scene.model.calls) >= 2:
+            broken[0] = False
+        return pending
+
+    monkeypatch.setattr(steer_module.get_steering_manager(), "get_pending_steers", repair_after_reading)
+    monkeypatch.setattr(steer_module.get_steering_manager(), "aget_pending_steers", _async(repair_after_reading))
+
+
+def _async(fn):
+    async def wrapper(*args, **kwargs):
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("how", ["error", "fenced"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.asyncio
+async def test_a_steer_stays_pending_when_its_checkpoint_was_not_stored(
+    component_type: str, how: str, mode: str, monkeypatch
+):
+    scene = _Scene(component_type, checkpoint="tool-batch")
+    _break_the_first_checkpoint(scene, monkeypatch, how)
+
+    if mode == "sync":
+        scene.component.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+    else:
+        await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    # Nothing raised, but the store never got the steer: a run resumed here must find it again.
+    assert scene.stored_at_second is None
+    assert [s.id for s in scene.pending_at_second] == [scene.steer.id]
+    # The run still took it in, once, and acknowledged it after the next checkpoint, which was stored.
+    scene.assert_steered()
+
+
+@pytest.mark.asyncio
+async def test_without_checkpointing_a_steer_is_acknowledged_when_taken_in():
+    scene = _Scene(checkpoint=None)
+
+    await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert scene.pending_at_second == []
+    assert scene.stored_at_second is None or scene.stored_at_second.status != RunStatus.completed
+
+
+# -- When a steer waits -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_steer_waits_while_the_run_is_paused_for_approval(manager):
+    scene = _Scene(checkpoint="tool-batch", plan=[[("send_email", {})], [("second", {})]])
+    steer = await Agent.asteer_run(RUN_ID, STEER)
+
+    paused = await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    # A user message cannot follow the tool call that waits for approval.
+    assert paused.status == RunStatus.paused
+    assert steer.id not in [m.id for m in scene.stored().messages]
+    assert [s.id for s in manager.get_pending_steers(RUN_ID)] == [steer.id]
+
+    requirements = paused.active_requirements
+    for requirement in requirements:
+        requirement.confirm()
+    done = await scene.component.acontinue_run(run_id=RUN_ID, session_id=SESSION_ID, requirements=requirements)
+
+    # The continued run takes it in at its next tool batch.
+    assert done.status == RunStatus.completed
+    assert [m.id for m in done.messages].count(steer.id) == 1
+    assert manager.get_pending_steers(RUN_ID) == []
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_no_tool_batch_never_takes_a_steer_in(manager):
+    scene = _Scene(plan=[])
+    steer = await Agent.asteer_run(RUN_ID, STEER)
+
+    done = await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert done.status == RunStatus.completed
+    assert steer.id not in [m.id for m in done.messages]
+    assert [s.id for s in manager.get_pending_steers(RUN_ID)] == [steer.id]
+
+
+@pytest.mark.asyncio
+async def test_steers_are_taken_in_the_order_they_were_sent():
+    scene = _Scene()
+    await Agent.asteer_run(RUN_ID, "sent before the run started")
+
+    await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert scene.model.calls[1][-3:] == [
+        ("tool", "first done"),
+        ("user", "sent before the run started"),
+        ("user", STEER),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_steer_for_another_run_is_left_alone(manager):
+    scene = _Scene()
+    other = await Agent.asteer_run("another-run", "not for this run")
+
+    await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    scene.assert_steered()
+    assert other.id not in [m.id for m in scene.stored().messages]
+    assert [s.id for s in manager.get_pending_steers("another-run")] == [other.id]

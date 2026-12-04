@@ -1,0 +1,69 @@
+import threading
+import time
+from typing import Dict, Iterable, List, Optional
+
+from agno.run.steering_management.base import BaseRunSteeringManager, RunSteer
+
+
+class InMemoryRunSteeringManager(BaseRunSteeringManager):
+    """In-memory steering manager: reaches runs executing in this process only.
+
+    Args:
+        ttl_seconds: How long a steer waits for its run. Defaults to 3600 (1 hour).
+            A steer sent to a run that never reaches another tool batch is dropped
+            after this long. Set to None to disable expiration.
+    """
+
+    DEFAULT_TTL_SECONDS = 60 * 60  # 1 hour, matching RedisRunSteeringManager
+    reaches_other_processes = False
+
+    def __init__(self, ttl_seconds: Optional[float] = DEFAULT_TTL_SECONDS):
+        self.ttl_seconds = ttl_seconds
+        self._steers: Dict[str, Dict[str, RunSteer]] = {}
+        # No await happens under the lock, so the async methods share it.
+        self._lock = threading.Lock()
+        self._clock = time.time
+
+    def _purge_expired(self) -> None:
+        """Drop expired steers. Must be called with the lock held."""
+        if self.ttl_seconds is None:
+            return
+        cutoff = self._clock() - self.ttl_seconds
+        for run_id in list(self._steers):
+            steers = self._steers[run_id]
+            for steer_id in [steer_id for steer_id, steer in steers.items() if steer.created_at <= cutoff]:
+                del steers[steer_id]
+            if not steers:
+                del self._steers[run_id]
+
+    def add_steer(self, run_id: str, steer: RunSteer) -> None:
+        with self._lock:
+            self._purge_expired()
+            self._steers.setdefault(run_id, {})[steer.id] = steer
+
+    async def aadd_steer(self, run_id: str, steer: RunSteer) -> None:
+        self.add_steer(run_id, steer)
+
+    def get_pending_steers(self, run_id: str) -> List[RunSteer]:
+        with self._lock:
+            # The common case, a run nobody steered, stays one dict lookup.
+            if run_id not in self._steers:
+                return []
+            self._purge_expired()
+            return list(self._steers.get(run_id, {}).values())
+
+    async def aget_pending_steers(self, run_id: str) -> List[RunSteer]:
+        return self.get_pending_steers(run_id)
+
+    def ack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        with self._lock:
+            steers = self._steers.get(run_id)
+            if steers is None:
+                return
+            for steer_id in steer_ids:
+                steers.pop(steer_id, None)
+            if not steers:
+                del self._steers[run_id]
+
+    async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        self.ack_steers(run_id, steer_ids)

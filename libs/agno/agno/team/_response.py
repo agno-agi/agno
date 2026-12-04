@@ -31,6 +31,7 @@ from agno.run import RunContext
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, RunOutput, RunOutputEvent
 from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
+from agno.run.steering_management.base import RunSteer
 from agno.run.team import (
     TEAM_RUN_OUTPUT_EVENT_TYPES,
     TeamRunEvent,
@@ -46,6 +47,7 @@ from agno.utils.events import (
     create_team_followups_started_event,
     create_team_model_request_completed_event,
     create_team_model_request_started_event,
+    create_team_run_steered_event,
     create_team_parser_model_response_completed_event,
     create_team_parser_model_response_started_event,
     create_team_reasoning_completed_event,
@@ -1000,6 +1002,7 @@ def _handle_model_response_stream(
     from agno.team._run import build_team_after_tool_results_callback
 
     full_model_response = ModelResponse()
+    steered: List[RunSteer] = []
     for model_response_event in call_model_stream_with_fallback(
         team.model,
         team.fallback_config,
@@ -1017,9 +1020,19 @@ def _handle_model_response_stream(
         compression_manager=team.compression_manager if team.compress_tool_results else None,
         **result_store_kwargs(team),
         after_tool_results=build_team_after_tool_results_callback(
-            team, run_response, session, run_messages, run_context
+            team, run_response, session, run_messages, run_context, steered=steered
         ),
     ):
+        # A steer the leader took in after the last tool batch, reported before the model call it steers.
+        while steered:
+            steer = steered.pop(0)
+            if stream_events:
+                yield handle_event(  # type: ignore
+                    create_team_run_steered_event(run_response, steer),
+                    run_response,
+                    events_to_skip=team.events_to_skip,
+                    store_events=team.store_events,
+                )
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:
@@ -1166,6 +1179,7 @@ async def _ahandle_model_response_stream(
     from agno.team._run import abuild_team_after_tool_results_callback
 
     full_model_response = ModelResponse()
+    steered: List[RunSteer] = []
     model_stream = acall_model_stream_with_fallback(
         team.model,
         team.fallback_config,
@@ -1183,10 +1197,20 @@ async def _ahandle_model_response_stream(
         compression_manager=team.compression_manager if team.compress_tool_results else None,
         **result_store_kwargs(team),
         after_tool_results=abuild_team_after_tool_results_callback(
-            team, run_response, session, run_messages, run_context
+            team, run_response, session, run_messages, run_context, steered=steered
         ),
     )  # type: ignore
     async for model_response_event in model_stream:
+        # A steer the leader took in after the last tool batch, reported before the model call it steers.
+        while steered:
+            steer = steered.pop(0)
+            if stream_events:
+                yield handle_event(  # type: ignore
+                    create_team_run_steered_event(run_response, steer),
+                    run_response,
+                    events_to_skip=team.events_to_skip,
+                    store_events=team.store_events,
+                )
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:

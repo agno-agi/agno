@@ -82,6 +82,10 @@ from agno.run.cancel import (
 from agno.run.concurrency import SSE_KEEPALIVE_INTERVAL_SECONDS, background_run_slot
 from agno.run.messages import RunMessages
 from agno.run.status_persist import apersist_run_transition
+from agno.run.steer import aack_steers, ack_steers, astored_steers, atake_steers, stored_steers, take_steers
+from agno.run.steer import asteer_run as asteer_run_global
+from agno.run.steer import steer_run as steer_run_global
+from agno.run.steering_management.base import RunSteer
 from agno.run.team import (
     RunCancelledEvent as TeamRunCancelledEvent,
 )
@@ -185,6 +189,11 @@ async def acancel_run(run_id: str) -> bool:
     for member_run_id in await aget_member_run_ids(run_id):
         await acancel_run(member_run_id)
     return result
+
+
+# A steer reaches the team leader; a member run is steered by its own run_id.
+steer_run = steer_run_global
+asteer_run = asteer_run_global
 
 
 async def _asetup_session(
@@ -5165,19 +5174,29 @@ def build_team_after_tool_results_callback(
     session: TeamSession,
     run_messages: "RunMessages",  # noqa: F821
     run_context: Optional[RunContext] = None,
-) -> Optional[Any]:
-    """Build the sync ``after_tool_results`` callback for ``team.checkpoint='tool-batch'``.
+    steered: Optional[List[RunSteer]] = None,
+) -> Any:
+    """Build the sync ``after_tool_results`` callback the team's model calls after each tool batch.
 
-    Returns ``None`` (the zero-cost path) when checkpointing is not enabled.
-    Otherwise returns a callback that syncs run_response with the in-flight
-    model_response and writes a checkpoint to the session.
+    The callback takes in the steers sent to the team run (see :mod:`agno.run.steer`):
+    each becomes a user message the leader's next model call sees. ``steered`` collects
+    them, for the caller to report.
+
+    With ``team.checkpoint='tool-batch'`` it then syncs run_response with the in-flight
+    model_response and writes a checkpoint to the session, steers included. A steer is
+    acknowledged only once the stored run is read back and holds it.
     """
-    if team.checkpoint != "tool-batch":
-        return None
+    checkpointing = team.checkpoint == "tool-batch"
 
     def _callback(model_response):
-        _sync_team_run_response_with_model_response(run_response, run_messages, model_response)
-        checkpoint_team_run(team, run_response, session, run_context)
+        taken = take_steers(run_response, run_messages.messages, delivered=steered)
+        if checkpointing:
+            _sync_team_run_response_with_model_response(run_response, run_messages, model_response)
+            checkpoint_team_run(team, run_response, session, run_context)
+            if team.db is not None:
+                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
+                taken = stored_steers(team.db, run_response.run_id, session.session_id, taken)
+        ack_steers(run_response.run_id, taken)
 
     return _callback
 
@@ -5188,14 +5207,20 @@ def abuild_team_after_tool_results_callback(
     session: TeamSession,
     run_messages: "RunMessages",  # noqa: F821
     run_context: Optional[RunContext] = None,
-) -> Optional[Any]:
+    steered: Optional[List[RunSteer]] = None,
+) -> Any:
     """Async variant of :func:`build_team_after_tool_results_callback`."""
-    if team.checkpoint != "tool-batch":
-        return None
+    checkpointing = team.checkpoint == "tool-batch"
 
     async def _callback(model_response):
-        _sync_team_run_response_with_model_response(run_response, run_messages, model_response)
-        await acheckpoint_team_run(team, run_response, session, run_context)
+        taken = await atake_steers(run_response, run_messages.messages, delivered=steered)
+        if checkpointing:
+            _sync_team_run_response_with_model_response(run_response, run_messages, model_response)
+            await acheckpoint_team_run(team, run_response, session, run_context)
+            if team.db is not None:
+                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
+                taken = await astored_steers(team.db, run_response.run_id, session.session_id, taken)
+        await aack_steers(run_response.run_id, taken)
 
     return _callback
 
