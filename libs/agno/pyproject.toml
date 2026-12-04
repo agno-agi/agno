@@ -63,7 +63,8 @@ dev = [
   "fakeredis",
   "xlwt",
   "types-greenlet",
-  "opentelemetry-sdk",
+  # Same limit as the os extra below.
+  "opentelemetry-sdk<1.46",
   "sqlalchemy",
   "aiosqlite",
   "greenlet",
@@ -78,14 +79,18 @@ dev = [
 ]
 
 # AgentOS server bundle
-os = ["fastapi", "python-multipart>=0.0.18", "jsonschema", "uvicorn", "websockets", "sqlalchemy[asyncio]", "PyJWT", "opentelemetry-sdk", "openinference-instrumentation-agno", "agno[scheduler]"]
+# OpenTelemetry stays below 1.46: FastAPI (up to 0.165.1) calls the 1.46 API in a way
+# it rejects, so every request to an AgentOS returns 500. The SDK pins the API to its
+# own version, so the limit on the SDK holds both. Remove it when FastAPI supports 1.46.
+os = ["fastapi", "python-multipart>=0.0.18", "jsonschema", "uvicorn", "websockets", "sqlalchemy[asyncio]", "PyJWT", "opentelemetry-sdk<1.46", "openinference-instrumentation-agno", "agno[scheduler]"]
 mcp = ["mcp>=2.1.0,<3.0.0", "fastmcp>=4.0.0,<5"]
 # Optional extra for fine-grained / relationship-based authorization (ReBAC) via OpenFGA.
 fga = ["openfga-sdk>=0.9"]
 scheduler = ["croniter>=1.3", "pytz>=2023.3"]
 
 # Dependencies for Telemetry
-opentelemetry = ["opentelemetry-sdk", "opentelemetry-exporter-otlp"]
+# Same limit as the os extra above.
+opentelemetry = ["opentelemetry-sdk<1.46", "opentelemetry-exporter-otlp"]
 weave = ["weave"]
 openlit = ["openlit", "agno[opentelemetry]"]
 arize = ["arize-phoenix", "agno[opentelemetry]", "opentelemetry-exporter-otlp-proto-grpc", "opentelemetry-distro"]
@@ -495,8 +500,9 @@ demo = [
     "nest_asyncio",
     "openai",
     "openinference-instrumentation-agno",
-    "opentelemetry-api",
-    "opentelemetry-sdk",
+    # Same limit as the os extra above.
+    "opentelemetry-api<1.46",
+    "opentelemetry-sdk<1.46",
     "pandas",
     "parallel-web>=1.0",
     "pgvector",
