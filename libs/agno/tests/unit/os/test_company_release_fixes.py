@@ -1749,4 +1749,6 @@ def test_the_page_save_tool_is_for_a_page_the_person_asked_to_save():
 
     for name in ("save_company_page", "asave_company_page"):
         described = " ".join(getattr(CompanyFileTools, name).__doc__.split())
-        assert "only when the person asked" in described and "said in passing" in described, described
+        assert "asks in this conversation to save or edit a wiki page" in described
+        assert "mentions a standing company rule in passing" in described
+        assert "Leave other passing remarks out of the wiki" in described

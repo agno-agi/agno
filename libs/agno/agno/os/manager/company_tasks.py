@@ -236,7 +236,9 @@ class CompanyTaskTools(Toolkit):
         context: _OptionalContext = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Add a Company Task the person asked for, already accepted, and start it when they asked for it to be done.
+        """Record work the person asked to track as a Company Task. Set start=true if they also asked to do it.
+
+        If they simply ask to run a named agent, team or workflow, use its run tool.
 
         Args:
             title: The Task's title.
@@ -262,14 +264,12 @@ class CompanyTaskTools(Toolkit):
         context: _OptionalContext = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Add a Company Task the person asked for, already accepted, and start it when they asked for it
-        to be done. The person's request is the acceptance: the Task is Ready, with that person recorded
-        as the one who accepted it, and the run does not pause.
+        """Record work the person asked to track as a Company Task. Set start=true if they also asked to do it.
 
-        Call this only for work the person asked for in this conversation, in their words: to add a
-        Task, or to do a task. When they ask you to do a task, call this with start true instead of
-        doing the work in the conversation or running a component. Work you suggest yourself is a
-        proposal: use propose_company_task.
+        If they simply ask to run a named agent, team or workflow, use its run tool. Use
+        propose_company_task for work you suggest. A request to record work in this conversation
+        normally creates a Ready Task with the requester recorded as the person who accepted it.
+
         When the work sends, publishes, pushes or spends, say what it involves and ask the person before
         calling this, unless the executor is a coding agent in a sandbox: its Task waits for the
         person's confirmation, which is the ask. A request gets a new Task, also when an existing Task

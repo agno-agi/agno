@@ -195,6 +195,13 @@ def test_the_tool_and_the_prompt_say_one_thing_about_what_a_run_is_given():
     assert "other than Mini Agent" not in COMPANY_INSTRUCTIONS
 
 
+def test_add_company_task_distinguishes_recording_work_from_running_a_component():
+    for entrypoint in (CompanyTaskTools.add_company_task, CompanyTaskTools.aadd_company_task):
+        description = " ".join(entrypoint.__doc__.split())
+        assert "Record work the person asked to track as a Company Task" in description
+        assert "If they simply ask to run a named agent, team or workflow, use its run tool" in description
+
+
 def test_moving_a_task_keeps_its_context_and_its_next_run_is_given_it(system):  # noqa: F811
     client, db, agent_os, queue = system
     project, earlier, attached = earlier_work(client, db)
