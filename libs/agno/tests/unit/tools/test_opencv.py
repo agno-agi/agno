@@ -1,5 +1,7 @@
 """Unit tests for OpenCVTools class."""
 
+import os
+import tempfile
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -598,3 +600,125 @@ class TestEdgeCases:
         # Setting should persist
         assert tools_with_preview.show_preview is True
         assert tools_without_preview.show_preview is False
+
+
+class _RecordingWriter:
+    """Minimal VideoWriter stand-in that writes real bytes to the temp file."""
+
+    def __init__(self, path, *args, **kwargs):
+        self.path = path
+        self.released = False
+
+    def isOpened(self):
+        return True
+
+    def write(self, frame):
+        with open(self.path, "ab") as video_file:
+            video_file.write(b"frame")
+
+    def release(self):
+        self.released = True
+
+
+class _FailingWriter(_RecordingWriter):
+    """VideoWriter stand-in that dies part way through the recording."""
+
+    def write(self, frame):
+        with open(self.path, "ab") as video_file:
+            video_file.write(b"partial")
+        raise RuntimeError("recorder failed mid-recording")
+
+
+@pytest.fixture
+def real_temp_files(mock_cv2):
+    """Track the temporary mp4 files that capture_video actually creates on disk."""
+    created = []
+    real_named_temporary_file = tempfile.NamedTemporaryFile
+
+    def tracking_named_temporary_file(*args, **kwargs):
+        temp_file = real_named_temporary_file(*args, **kwargs)
+        created.append(temp_file.name)
+        return temp_file
+
+    with patch("tempfile.NamedTemporaryFile", side_effect=tracking_named_temporary_file):
+        yield created
+
+    # Never leak a temp file, even when an assertion fails
+    for path in created:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
+class TestTemporaryVideoFileCleanup:
+    """The temporary mp4 must be removed on every exit path, not just on success."""
+
+    def test_temp_file_removed_on_success(self, real_temp_files, opencv_tools_no_preview, mock_agent, mock_cv2):
+        """A successful recording removes the temp file after reading it."""
+        mock_cv2.VideoWriter.side_effect = _RecordingWriter
+
+        with patch("agno.tools.opencv.time") as mock_time:
+            mock_time.time.side_effect = [0, 6, 6]
+            result = opencv_tools_no_preview.capture_video(mock_agent, duration=5)
+
+        assert "Video captured successfully" in result.content
+        assert len(real_temp_files) == 1
+        assert not os.path.exists(real_temp_files[0])
+
+    def test_temp_file_removed_when_frame_read_fails(
+        self, real_temp_files, opencv_tools_no_preview, mock_agent, mock_cv2
+    ):
+        """A failed frame read removes the temp file and releases the writer."""
+        mock_cv2.VideoCapture.return_value.read.return_value = (False, None)
+
+        result = opencv_tools_no_preview.capture_video(mock_agent, duration=1)
+
+        assert "Failed to capture video frame" in result.content
+        assert len(real_temp_files) == 1
+        assert not os.path.exists(real_temp_files[0])
+        mock_cv2.VideoWriter.return_value.release.assert_called_once()
+
+    def test_temp_file_removed_when_all_codecs_fail(
+        self, real_temp_files, opencv_tools_no_preview, mock_agent, mock_cv2
+    ):
+        """No usable codec still removes the temp file."""
+        mock_cv2.VideoWriter.return_value.isOpened.return_value = False
+
+        with patch("agno.tools.opencv.getattr") as mock_getattr:
+            mock_getattr.return_value.return_value = 123456
+            result = opencv_tools_no_preview.capture_video(mock_agent, duration=1)
+
+        assert "Failed to initialize video writer with any codec" in result.content
+        assert len(real_temp_files) == 1
+        assert not os.path.exists(real_temp_files[0])
+
+    def test_temp_file_removed_when_output_is_empty(
+        self, real_temp_files, opencv_tools_no_preview, mock_agent, mock_cv2
+    ):
+        """An empty output file is reported and then removed."""
+        with patch("agno.tools.opencv.time") as mock_time:
+            mock_time.time.side_effect = [0, 2, 2]
+            result = opencv_tools_no_preview.capture_video(mock_agent, duration=1)
+
+        assert "Video file was not created or is empty" in result.content
+        assert len(real_temp_files) == 1
+        assert not os.path.exists(real_temp_files[0])
+
+    def test_temp_file_removed_when_recording_raises(
+        self, real_temp_files, opencv_tools_no_preview, mock_agent, mock_cv2
+    ):
+        """An exception mid-recording removes the temp file and releases the writer."""
+        writers = []
+
+        def failing_writer(path, *args, **kwargs):
+            writer = _FailingWriter(path)
+            writers.append(writer)
+            return writer
+
+        mock_cv2.VideoWriter.side_effect = failing_writer
+
+        result = opencv_tools_no_preview.capture_video(mock_agent, duration=1)
+
+        assert "Error capturing video: recorder failed mid-recording" in result.content
+        assert len(real_temp_files) == 1
+        assert not os.path.exists(real_temp_files[0])
+        assert writers[0].released is True
