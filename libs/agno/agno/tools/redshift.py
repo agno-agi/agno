@@ -1,5 +1,6 @@
 import csv
 from os import getenv
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 try:
@@ -8,8 +9,15 @@ try:
 except ImportError:
     raise ImportError("`redshift_connector` not installed. Please install using `pip install redshift-connector`.")
 
+from agno.exceptions import PathSecurityError
 from agno.tools import Toolkit
 from agno.utils.log import log_debug, log_error, log_info
+from agno.utils.path_safety import safe_join_relative_path
+
+
+def _quote_ident(name: str) -> str:
+    """Quote a Redshift SQL identifier, escaping embedded double quotes."""
+    return '"' + name.replace('"', '""') + '"'
 
 
 class RedshiftTools(Toolkit):
@@ -281,10 +289,11 @@ class RedshiftTools(Toolkit):
                 summary_parts = [f"Summary for table: {table}\n"]
 
                 # Redshift uses schema.table format for fully qualified names
-                full_table_name = f'"{self.table_schema}"."{table}"'
+                full_table_name = f"{_quote_ident(self.table_schema)}.{_quote_ident(table)}"
 
                 for col in columns:
                     col_name = col[0]
+                    quoted_col = _quote_ident(col_name)
                     data_type = col[1]
 
                     query = None
@@ -305,20 +314,20 @@ class RedshiftTools(Toolkit):
                         query = f"""
                             SELECT
                                 COUNT(*) AS total_rows,
-                                COUNT("{col_name}") AS non_null_rows,
-                                MIN("{col_name}") AS min,
-                                MAX("{col_name}") AS max,
-                                AVG("{col_name}") AS average,
-                                STDDEV("{col_name}") AS std_deviation
+                                COUNT({quoted_col}) AS non_null_rows,
+                                MIN({quoted_col}) AS min,
+                                MAX({quoted_col}) AS max,
+                                AVG({quoted_col}) AS average,
+                                STDDEV({quoted_col}) AS std_deviation
                             FROM {full_table_name};
                         """
                     elif any(t in data_type.lower() for t in ["char", "varchar", "text", "uuid"]):
                         query = f"""
                             SELECT
                                 COUNT(*) AS total_rows,
-                                COUNT("{col_name}") AS non_null_rows,
-                                COUNT(DISTINCT "{col_name}") AS unique_values,
-                                AVG(LEN("{col_name}")) as avg_length
+                                COUNT({quoted_col}) AS non_null_rows,
+                                COUNT(DISTINCT {quoted_col}) AS unique_values,
+                                AVG(LEN({quoted_col})) as avg_length
                             FROM {full_table_name};
                         """
 
@@ -366,7 +375,12 @@ class RedshiftTools(Toolkit):
         """
         log_debug(f"Exporting table {table} to {path}")
 
-        full_table_name = f'"{self.table_schema}"."{table}"'
+        try:
+            safe_path = safe_join_relative_path(Path.cwd(), path)
+        except PathSecurityError as e:
+            return f"Error exporting table: {e}"
+
+        full_table_name = f"{_quote_ident(self.table_schema)}.{_quote_ident(table)}"
         stmt = f"SELECT * FROM {full_table_name};"
 
         try:
@@ -379,12 +393,13 @@ class RedshiftTools(Toolkit):
 
                 columns = [desc[0] for desc in cursor.description]
 
-                with open(path, "w", newline="", encoding="utf-8") as f:
+                safe_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(safe_path, "w", newline="", encoding="utf-8") as f:
                     writer = csv.writer(f)
                     writer.writerow(columns)
                     writer.writerows(cursor)
 
-            return f"Successfully exported table '{table}' to '{path}'."
+            return f"Successfully exported table '{table}' to '{safe_path}'."
         except (redshift_connector.Error, IOError) as e:
             if self._connection:
                 try:
