@@ -1,4 +1,4 @@
-"""Read-only routes over the Company file tree: a Task's files and the shared notes."""
+"""Read-only routes over a Task's files in the Company file tree."""
 
 from typing import Any, Awaitable, Dict, List
 
@@ -15,10 +15,7 @@ from agno.os.schema import PaginatedResponse, PaginationInfo
 
 
 def get_company_files_router(agent_os: Any) -> APIRouter:
-    """Build the file routes. tasks/ and notes/ are folders of the Company file system.
-
-    Without a Company database, notes/ is read from the same store in the AgentOS database.
-    """
+    """Build the file routes. A Task's files are a folder of the Company file tree."""
     router = APIRouter(
         prefix="/company",
         responses=MIGRATION_REQUIRED_RESPONSE,
@@ -27,8 +24,7 @@ def get_company_files_router(agent_os: Any) -> APIRouter:
     )
     auth = get_authentication_dependency(agent_os.settings)
     db = agent_os._company_db
-    notes_db = db if db is not None else agent_os.db
-    files = CompanyFiles(db, notes_db=notes_db)
+    files = CompanyFiles(db)
 
     def path_rules(folder: str) -> str:
         """What a path inside the folder must look like. The tree's limits count the folder's own name."""
@@ -60,11 +56,6 @@ def get_company_files_router(agent_os: Any) -> APIRouter:
         if task is None:
             raise HTTPException(404, "Task not found")
         return f"tasks/{task['id']}"
-
-    def notes_folder() -> str:
-        if notes_db is None:
-            raise HTTPException(503, "Company notes require a database")
-        return "notes"
 
     def named(folder: str, entry: Dict[str, Any]) -> Dict[str, Any]:
         """A file's details with its path inside the folder, which is the path the read route takes."""
@@ -114,17 +105,5 @@ def get_company_files_router(agent_os: Any) -> APIRouter:
     @router.get("/tasks/{task_id}/files/{path:path}", response_model=CompanyFileReadResponse)
     async def read_task_file(task_id: str, path: str, offset: int = Query(0, ge=0), _: bool = Depends(auth)):
         return await reading(await task_folder(task_id), path, offset)
-
-    @router.get("/notes", response_model=PaginatedResponse[WikiPageResponse])
-    async def list_notes(
-        limit: int = Query(20, ge=1, le=LIST_ENTRIES),
-        page: int = Query(1, ge=1),
-        _: bool = Depends(auth),
-    ):
-        return await listing(notes_folder(), limit, page)
-
-    @router.get("/notes/{path:path}", response_model=CompanyFileReadResponse)
-    async def read_note(path: str, offset: int = Query(0, ge=0), _: bool = Depends(auth)):
-        return await reading(notes_folder(), path, offset)
 
     return router
