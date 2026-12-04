@@ -178,3 +178,27 @@ def test_short_tail_stays_with_the_piece_before_it():
     pieces = _split_long(fence, 2000)
     assert len(pieces) == 2 and all(len(p) >= 500 for p in pieces)
     assert all(p.startswith("```python") and p.endswith("```") for p in pieces)
+
+
+def test_skipped_heading_level_does_not_nest_siblings():
+    """Regression for #12061: two H3 sections directly under an H1 are siblings, not parent and child."""
+    page = Document(content="# Setup\nIntro.\n\n### Linux\nLinux notes.\n\n### Windows\nWindows notes.")
+
+    chunks = PageMarkdownChunking(split_level=3).chunk(page)
+
+    assert [chunk.meta_data["breadcrumb"] for chunk in chunks] == ["Setup", "Setup › Linux", "Setup › Windows"]
+    assert chunks[-1].content.startswith("Setup: Intro.\n\nSetup › Windows\n\n### Windows")
+
+    # The trail is keyed by heading level, so a shallower heading pops the deeper ones it follows.
+    nested = PageMarkdownChunking(split_level=3).chunk(
+        Document(
+            content="# Setup\n\nIntro.\n\n### Linux\n\nLinux notes.\n\n## Deeper\n\nText.\n\n### Child\n\nChild text."
+        )
+    )
+
+    assert [chunk.meta_data["breadcrumb"] for chunk in nested] == [
+        "Setup",
+        "Setup › Linux",
+        "Setup › Deeper",
+        "Setup › Deeper › Child",
+    ]
