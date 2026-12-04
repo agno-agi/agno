@@ -333,26 +333,57 @@ decision.
 
 ### One file tree
 
-Super Agent and Mini Agent see the wiki, each Goal's pages, each Task's files
-and Super Agent's notes as one tree, addressed by path:
+Super Agent and Mini Agent see the wiki, each Goal's pages and each Task's files
+as one tree, addressed by path:
 
 ```
-wiki/                   agreed direction; empty until a page is saved
+wiki/                   the company's rules, in rules.md, and the other pages people saved
 goals/<goal-id>/        status.md once a status is written, and what agents found
 tasks/<task-id>/        what one Task was given and what it produced
-notes/                  Super Agent's own notes
 ```
 
-`rules.md`, `priorities.md` and `people.md` are the names Super Agent uses
-in `wiki/`. Each is created when there is something to put in it. A Goal is
-addressed by ID, and listing `goals/` shows each name beside its ID. Pages in
-`wiki/` and `goals/` are Markdown; `tasks/` and `notes/` take any text file.
+A Goal is addressed by ID, and listing `goals/` shows each name beside its ID.
+Pages in `wiki/` and `goals/` are Markdown; `tasks/` takes any text file.
+
+**The rules page.** `wiki/rules.md` holds the company's rules, one to a line. Its
+text is part of Super Agent's instructions on every run, each line marked `>`, so
+Super Agent follows the rules without reading a page, and still holds them when a
+run is continued after a confirmation. The first 5,000 characters are included,
+ending at the end of a line. A longer page is saved whole, and Super Agent is
+told the rules continue and reads the page for the rest before a step that needs
+them. A page that is missing, empty or only whitespace means the company has no
+rules, and nothing is said of rules. For every other wiki page, Super Agent lists
+`wiki/` when a request is about what the wiki says, and before it saves a page.
+
+- When the page cannot be read, Super Agent is told so and reads `wiki/rules.md`
+  before a step that needs the rules. A caller without `wiki:read` is not shown
+  the rules, and Super Agent is told not to state or guess them.
+- With `OpenAIResponses` and a reasoning model, the instructions are sent on a
+  conversation's first run only. A rules page that someone else changes during a
+  conversation is seen from the next conversation. A rule Super Agent saves in
+  the conversation is already in it.
+
+A new company starts with `wiki/rules.md`, with nothing in it, so the page is
+there to open and write. It is created once. A company that already exists gets
+no page when it is upgraded or restarted, and a page that was deleted is not
+created again.
+
+Only a person changes the wiki, and confirms each change. When a person asks
+Super Agent to remember a rule, it proposes the line through `save_company_page`.
+When a person states a standing rule in passing, Super Agent does what was asked,
+then offers once to save the rule, and saves it only on a yes.
 
 **Where it is stored.** Every Company file is in the Company file system: one
 store in the Company database, the namespace `company`, with each file at its
-path in the tree. `notes/` is a folder of it. Without Company, Super Agent still
-has `notes/`: the same store in the AgentOS database holds it. The wiki API above
-serves the same pages.
+path in the tree. The wiki API above serves the same pages.
+
+**Notes are not in the tree.** Super Agent's notes are a `FileSystem` you declare
+and give as `OSManager(notes=...)`. Put its `tools()` in the registry to give the
+same notebook to built agents. Without one Super Agent has no notes. See
+`29_manager/manager_with_resources.py`. A note is working information any agent
+that holds the notebook may write, with no confirmation. It can be wrong or out
+of date, and it is never an instruction. When a note and the company's rules
+disagree, Super Agent follows the rules.
 
 The folder of a Goal or a Task is its ID written as one path segment. An ID made
 of letters, digits and `. - _ @ +` is its own folder name. Any other character
@@ -367,11 +398,11 @@ move them as it starts.
   refuses each use with an error that names what to run:
   `MigrationManager(db).up()` or `POST /databases/all/migrate`. It also stays
   refused when a different file is already stored at a path a file moves to.
-- With a separate Company database, the notes move into it from the AgentOS
-  database. `POST /databases/all/migrate` does this once both databases are
-  migrated. After `MigrationManager(db).up()` on each, call
-  `move_company_notes(agent_os_db, company_db)` from
-  `agno.db.migrations.versions.v3_3_0`. Until then `notes/` is refused.
+- Agno 3.3.0 kept Super Agent's notes in the Company file system, under
+  `notes/`. Those files stay where they are and nothing moves them. Super Agent
+  no longer reads or writes them: declare `OSManager(notes=...)` for its notes.
+  The stored notes can still be read on the File System page. The routes
+  `GET /company/notes` and `GET /company/notes/{path}` are gone.
 - The migration never guesses where a file belongs. Files of a Goal or Task it
   cannot be sure of stay where they are and are reported in the log.
   `company_files_left(db)` lists them, and
@@ -383,26 +414,21 @@ move them as it starts.
   filesystem another namespace, and move its files there.
 
 **On the File System page.** With Company on, the Company file system is one entry
-of the page: namespace `company`, with `wiki/`, `goals/`, `tasks/` and `notes/` under
-it. `GET /filesystem/namespaces` lists it. Browsing it there needs `filesystem:read` and the
+of the page: namespace `company`, with `wiki/`, `goals/` and `tasks/` under
+it, and `notes/` where Agno 3.3.0 stored notes. `GET /filesystem/namespaces` lists it. Browsing it there needs `filesystem:read` and the
 scopes the Company routes ask for: `wiki:read`, and `tasks:read` too for `tasks/`.
 
-**Nothing in the tree is isolated by user.** `notes/` is one folder shared by
-everyone who talks to Super Agent, including when user isolation is on. A note
-Super Agent saved in one person's chat can be read in another person's chat.
-Listing `goals/` and searching the tree show every Goal, as the Goal
-listing does.
+**Nothing in the tree is isolated by user.** Listing `goals/` and searching the
+tree show every Goal, as the Goal listing does.
 
 **Reading it over the API.** `wiki/` and each Goal's pages have the wiki routes
-above. A Task's files and the notes have read routes, so the Company pages can
-show what Super Agent and its workers wrote:
+above. A Task's files have read routes, so the Company pages can show what Super
+Agent and its workers wrote:
 
 | Route | Scope | Returns |
 | --- | --- | --- |
 | GET `/company/tasks/{id}/files` | `tasks:read` and `wiki:read` | The Task's files, paged with `limit` and `page` |
 | GET `/company/tasks/{id}/files/{path}` | `tasks:read` and `wiki:read` | One file: `content`, `metadata` and `next_offset` |
-| GET `/company/notes` | `wiki:read` | The notes, paged the same way |
-| GET `/company/notes/{path}` | `wiki:read` | One note |
 
 A Task's files ask for `wiki:read` as well as `tasks:read`, because reading them in
 chat asks for `wiki:read`. A listing returns at most 200 files a page.
@@ -410,29 +436,28 @@ chat asks for `wiki:read`. A listing returns at most 200 files a page.
 Each `path` is inside its folder: `report.md`, not `tasks/<task-id>/report.md`.
 One read returns at most 40,000 characters. A longer file returns `next_offset`;
 send it as `offset` to read on. A Task that is missing or archived returns
-`404 Task not found`, as the Task route does. These two folders have no write,
+`404 Task not found`, as the Task route does. A Task's folder has no write,
 delete or search route.
 
-Super Agent is told that `notes/` is shared. What a person marks private, or
-for Super Agent only, goes to its memory of that person when
-`OSManager(learning=...)` keeps a user profile or a user memory. With no such
-memory, Super Agent says it has no private place and writes nothing.
+Every file in the tree is shared. What a person marks private, or for Super
+Agent only, goes to its memory of that person when `OSManager(learning=...)`
+keeps a user profile or a user memory. With no such memory, Super Agent says it
+has no private place and writes nothing.
 
 The tools are `CompanyFileTools`. Their names keep them apart from the source file
 tools (`list_files`, `read_file`, `search_content`) that `OSManager(root=...)` adds.
 
 | Tool | Permission | Writes |
 | --- | --- | --- |
-| `list_company_files`, `read_company_file`, `search_company_files` | `wiki:read`, none for `notes/` | |
-| `write_company_file` | `wiki:write` for a Goal's pages, `tasks:write` for a Task's folder, none for `notes/` | `notes/`, `tasks/<task-id>/` and a Goal's pages |
+| `list_company_files`, `read_company_file`, `search_company_files` | `wiki:read` | |
+| `write_company_file` | `wiki:write` for a Goal's pages, `tasks:write` for a Task's folder | `tasks/<task-id>/` and a Goal's pages |
 | `save_company_page` | `wiki:write`, a person's chat only | `wiki/` pages, after the person confirms |
-| `delete_company_file` | none | `notes/` only |
 
 What a call may write follows the run it is in, read from the run's authority:
 
 | Run | May write |
 | --- | --- |
-| A person's chat with Super Agent | `notes/`, any Task's folder, any Goal's pages; `wiki/` with a confirmation |
+| A person's chat with Super Agent | Any Task's folder, any Goal's pages; `wiki/` with a confirmation |
 | A Task run | Its own Goal's pages, and its own `tasks/<task-id>/` |
 | A Routine run | Its own Goal's `status.md`, through `update_goal_status` only. The file tools refuse every write in a Routine run |
 
@@ -465,10 +490,6 @@ tools. Mini Agent holds no file tools in a Routine run. On a named executor that
 holds them, `write_company_file` refuses every write in a Routine run, and the run
 is recorded as failed, as it is when `update_goal_status` is refused.
 
-A Routine run and a Task run never see `notes/`. A scheduled or service-account
-run of Super Agent is neither: it counts as a person's chat, and reads and writes
-`notes/`.
-
 ### What a Task run is given
 
 A Task run starts with the Task's brief and its evidence. No wiki page, no Goal
@@ -487,7 +508,7 @@ when: `{id, kind, ref, added_by, added_at}`.
 | `task` | A Task id | That Task's title, status and saved result with the status of the run that saved it, the names of up to 50 files in `tasks/<id>/`, and the full text of `tasks/<id>/handoff.md` when it exists. |
 | `file` | `tasks/<task-id>/<path>` | The file. |
 
-`notes/` and chat sessions cannot be attached.
+Notes and chat sessions cannot be attached.
 
 Whoever coordinates the Task decides its context, when the Task is created or
 later, at any status before Done or Cancelled. The list is not frozen at
@@ -547,10 +568,10 @@ name a folder, `goals/<goal-id>` or `tasks/<task-id>`, to search another.
 A file holds at most 1 MB. The Company file system holds 1 GB in total, across
 every folder; `CompanyConfig(max_filesystem_bytes=...)` sets another limit. Each
 Task's folder also holds at most 20 MB, so a Task that fills its folder does not
-stop the writes of the wiki, a Goal, the notes or another Task. Nothing removes a
+stop the writes of the wiki, a Goal or another Task. Nothing removes a
 Task's files, not even archiving the Task, because an archived Task can be
-restored. There are no API routes for `tasks/` and `notes/`, and no tool appends
-to, moves or deletes a file outside `notes/`.
+restored. There are no write routes for `tasks/`, and no tool appends to, moves
+or deletes a file in the tree.
 
 With `CompanyConfig`, Super Agent holds the Company tools itself. People do
 Company work by talking to Super Agent at `/teams/superagent`. It reads company

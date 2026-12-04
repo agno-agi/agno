@@ -108,7 +108,9 @@ def test_wiki_shared_reads_writes_and_versions(client):
 def test_company_namespace_and_decision_identity(client):
     assert client.get("/company/wiki", headers=headers("reader")).status_code == 200
     # Company pages are shared: members with wiki:write edit them, as admins do.
-    assert client.get("/company/wiki", headers=headers("reader")).json()["data"] == []
+    # A new company starts with its rules page, which holds nothing, and no other page.
+    listed = client.get("/company/wiki", headers=headers("reader")).json()["data"]
+    assert [(page["path"], page["size_bytes"]) for page in listed] == [("rules.md", 0)]
     body = {"content": "shared", "expected_version": 0}
     assert client.put("/company/wiki/status.md", json=body, headers=headers("alice")).status_code == 200
     body = {"content": "admin edit", "expected_version": 1}

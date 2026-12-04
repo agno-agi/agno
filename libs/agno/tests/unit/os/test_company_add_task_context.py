@@ -97,7 +97,8 @@ def test_asked_to_do_the_work_its_run_is_queued_with_what_was_attached(system): 
     [
         ({"kind": "wiki", "ref": "wiki/absent.md"}, "wiki/absent.md does not exist"),
         ({"kind": "task", "ref": "no-such-task"}, "Task not found: no-such-task"),
-        ({"kind": "file", "ref": "notes/ideas.md"}, "A file reference names a file a Task wrote"),
+        ({"kind": "file", "ref": "wiki/ideas.md"}, "A file reference names a file a Task wrote"),
+        ({"kind": "file", "ref": "notes/ideas.md"}, "is outside the company files"),
     ],
 )
 @pytest.mark.parametrize("start", [False, True])
