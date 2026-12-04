@@ -80,10 +80,46 @@ class MessageData:
 
     response_metrics: Optional[MessageMetrics] = None
 
+    # Streaming usage bookkeeping. Some OpenAI-compatible servers (vLLM with
+    # --enable-force-include-usage, anything using stream_options.continuous_usage_stats)
+    # repeat the running totals in every chunk instead of sending per-chunk deltas. Both
+    # readings are tracked here and resolved by Model._update_stream_usage_metrics.
+    stream_usage_sum: Optional[MessageMetrics] = None
+    stream_usage_last: Optional[MessageMetrics] = None
+    stream_usage_is_cumulative: bool = False
+
     # Data from the provider that we might need on subsequent messages
     response_provider_data: Optional[Dict[str, Any]] = None
 
     extra: Optional[Dict[str, Any]] = None
+
+
+_USAGE_COUNTER_FIELDS = (
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "audio_input_tokens",
+    "audio_output_tokens",
+    "audio_total_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+)
+
+
+def _usage_chunk_relation(previous: MessageMetrics, current: MessageMetrics) -> Optional[bool]:
+    """Classify a usage chunk relative to the previous one on the same stream.
+
+    Returns True when `current` looks like a running total that already includes `previous`
+    (every counter is non-decreasing and at least one grew), False when it can only be a
+    per-chunk delta (some counter moved backwards, e.g. prompt_tokens dropping to 0), and None
+    when the two chunks are identical and neither interpretation can be ruled out.
+    """
+    if any(getattr(current, f) < getattr(previous, f) for f in _USAGE_COUNTER_FIELDS):
+        return False
+    if any(getattr(current, f) > getattr(previous, f) for f in _USAGE_COUNTER_FIELDS):
+        return True
+    return None
 
 
 def _log_messages(messages: List[Message]) -> None:
@@ -1939,6 +1975,44 @@ class Model(ABC):
                     tc["id"] = str(uuid4())
             assistant_message.tool_calls = parsed_tool_calls
 
+    def _update_stream_usage_metrics(self, stream_data: MessageData, usage: MessageMetrics) -> None:
+        """Record a streamed usage chunk, resolving cumulative vs delta providers.
+
+        Some OpenAI-compatible endpoints (vLLM with ``--enable-force-include-usage``, or any
+        server using ``stream_options.continuous_usage_stats``) send the running total of the
+        stream on every chunk. Adding those up inflates the token counts by roughly the chunk
+        count, so both readings are tracked and the metrics are set to the cumulative value as
+        soon as that shape is detected. Providers that send per-chunk deltas keep the summed
+        value.
+        """
+        previous_sum = stream_data.stream_usage_sum
+        if stream_data.stream_usage_last is not None and not any(getattr(usage, f) for f in _USAGE_COUNTER_FIELDS):
+            # Some servers send a trailing all-zero usage frame; it must not reset the totals
+            # already collected in cumulative mode (and is a no-op for the delta sum).
+            return
+        stream_data.stream_usage_sum = usage if previous_sum is None else previous_sum + usage
+
+        previous_last = stream_data.stream_usage_last
+        stream_data.stream_usage_last = usage
+        if previous_last is not None:
+            relation = _usage_chunk_relation(previous_last, usage)
+            if relation is not None:
+                stream_data.stream_usage_is_cumulative = relation
+
+        effective = (
+            stream_data.stream_usage_last if stream_data.stream_usage_is_cumulative else stream_data.stream_usage_sum
+        )
+        if effective is None or stream_data.response_metrics is None:
+            return
+
+        # The stream metrics' token counters come only from usage chunks, so set them to the
+        # resolved usage instead of accumulating (the resolved value already accounts for it).
+        metrics = stream_data.response_metrics
+        for field_name in _USAGE_COUNTER_FIELDS:
+            setattr(metrics, field_name, getattr(effective, field_name))
+        if effective.cost is not None:
+            metrics.cost = effective.cost
+
     def _populate_stream_data(
         self, stream_data: MessageData, model_response_delta: ModelResponse
     ) -> Iterator[ModelResponse]:
@@ -1954,9 +2028,7 @@ class Model(ABC):
                 stream_data.response_metrics = MessageMetrics()
                 stream_data.response_metrics.start_timer()
             # Update Metrics with usage data from response
-            usage = model_response_delta.response_usage
-            # Use in-place addition to preserve timer automatically
-            stream_data.response_metrics += usage
+            self._update_stream_usage_metrics(stream_data, model_response_delta.response_usage)
 
         # Update stream_data content
         if model_response_delta.content is not None:
