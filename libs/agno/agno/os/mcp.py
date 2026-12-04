@@ -3362,7 +3362,10 @@ def _identity_bridge_kwargs(os: "AgentOS") -> Dict[str, Any]:
 
     config = getattr(os, "authorization_config", None)
     admin_scope = getattr(config, "admin_scope", None) if config is not None else None
-    user_isolation = bool(getattr(config, "user_isolation", False)) if config is not None else False
+    # User isolation has two spellings, AgentOS(user_isolation=True) and the older
+    # AuthorizationConfig(user_isolation=True). Either one turns it on, as on the parent
+    # AuthMiddleware: every tool reads this flag to decide whose data the caller may see.
+    user_isolation = getattr(os, "user_isolation", False) is True or bool(getattr(config, "user_isolation", False))
     # User directory: mcp_auth exempts /mcp from the parent AuthMiddleware, so the bridge
     # must re-apply the disabled-user kill-switch itself. The directory is a peer of authz
     # (AgentOS(user_directory=...)), so read it from there, not authorization_config.
