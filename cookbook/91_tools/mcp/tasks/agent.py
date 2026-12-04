@@ -34,6 +34,8 @@ async def run_agent(message: str) -> None:
         command=f"{sys.executable} {SERVER}",
         protocol_mode="auto",
         enable_tasks=True,
+        # Only this example's tool: quarterly_report asks for input, which needs an elicitation_handler
+        include_tools=["generate_report"],
         # The report takes about 20s: longer than a request, shorter than the task limit
         timeout_seconds=10,
         task_timeout_seconds=120,
