@@ -409,6 +409,11 @@ server. Tokens already issued keep working while os.agno.com is down. Only new
 sign-ins need it. A person removed from the Agno organization keeps access
 until their refresh token expires or the signing key is rotated.
 
+Tokens the built-in server issued do not work with `AgentOSAuth`, even on the
+same database and signing key, because their email was typed and not proven.
+After a move from `oauth_builtin.py` to `oauth_agno.py`, each person connects
+again and signs in.
+
 ### WorkOS AuthKit
 
 `oauth_authkit.py` leaves authorization to an AuthKit tenant:

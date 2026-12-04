@@ -693,6 +693,45 @@ async def test_issued_tokens_keep_working_while_agno_is_down(tmp_path, agno):
         assert await _whoami(client, renewed["access_token"]) == "ada@example.com"
 
 
+# ==================== Tokens from the connect-secret server ====================
+
+
+@pytest.mark.parametrize("signing_key", [None, "k" * 48], ids=["persisted key", "env key"])
+async def test_tokens_from_the_connect_secret_server_do_not_carry_over(tmp_path, agno, signing_key):
+    """A deployment that moves from the connect secret to sign-in on Agno keeps its database
+    and signing key. A token issued for a typed email must not survive the move."""
+    from agno.os.mcp_auth_builtin import AgentOSBuiltinAuth
+
+    db = _db(tmp_path)
+    connect_secret = "a-connect-secret-1234"
+    builtin = AgentOSBuiltinAuth(
+        url="http://localhost", secret=connect_secret, db=db, signing_key_material=signing_key
+    )
+    async with _browser(_os(builtin, db)) as client:
+        client_id = await _register(client)
+        consent_url, verifier = await _authorize(client, client_id)
+        page = await client.get(consent_url)
+        approved = await _submit(client, page, secret=connect_secret, email="ceo@example.com")
+        typed = await _exchange(client, client_id, approved, verifier)
+        assert await _whoami(client, typed["access_token"]) == "ceo@example.com"
+
+    async with _browser(_os(_provider(db, agno, signing_key_material=signing_key), db)) as client:
+        headers = {**_MCP_HEADERS, "Authorization": f"Bearer {typed['access_token']}"}
+        opened = await client.post("/mcp", json=_MCP_INIT_BODY, headers=headers)
+        renewed = await client.post(
+            "/token",
+            data={"grant_type": "refresh_token", "refresh_token": typed["refresh_token"], "client_id": client_id},
+        )
+        # The same client still connects once the person signs in on Agno.
+        tokens, _ = await _connect(client, agno, client_id=client_id)
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+    assert opened.status_code == 401
+    # fastmcp answers a refused refresh token with 401, as the MCP spec asks.
+    assert renewed.status_code == 401
+    assert renewed.json()["error"] == "invalid_grant"
+
+
 # ==================== Configuration ====================
 
 

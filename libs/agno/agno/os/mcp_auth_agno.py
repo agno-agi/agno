@@ -149,6 +149,10 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
     secret. Everything after sign-in (the approve page, codes, tokens, refresh rotation,
     signing keys) is the same as ``AgentOSBuiltinAuth``.
 
+    Tokens ``AgentOSBuiltinAuth`` issued do not work here, even on the same database and
+    signing key: their email was typed, not proven. A deployment that moves from the
+    connect secret to sign-in on Agno has each person connect again.
+
     Tokens this server has issued keep working while Agno is down. This AgentOS verifies
     them with its own signing key, and renewing them needs only its database. Agno is
     needed only to sign in.
@@ -171,6 +175,9 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         signing_key_material, server_name, max_clients, enable_cimd: As on
             ``AgentOSBuiltinAuth``.
     """
+
+    # Its own signing keys: a token for a typed email never verifies as a signed-in one.
+    _key_namespace = "|agno-sign-in"
 
     def __init__(
         self,
