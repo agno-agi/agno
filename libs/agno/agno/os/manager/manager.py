@@ -27,6 +27,7 @@ from agno.os.manager.prompts import (
     MANAGER_INSTRUCTIONS,
     MEMORY_INSTRUCTIONS,
     NO_PRIVATE_PLACE_INSTRUCTIONS,
+    NOTEBOOK_FILE_ACCESS_INSTRUCTIONS,
     NOTES_AND_RULES_INSTRUCTIONS,
     NOTES_INSTRUCTIONS,
     PERSON_INSTRUCTIONS,
@@ -466,7 +467,8 @@ def _notes_instructions(notes: Any, writes: bool, company: bool, remembers_peopl
     text = (NOTES_INSTRUCTIONS if shared else PERSONAL_NOTES_INSTRUCTIONS).format(
         access="read and write" if writes else "read"
     )
-    said = [text]
+    notebook = f"the {notes.namespace!r} notebook" if not notes._placeholders else "your notebook"
+    said = [text, NOTEBOOK_FILE_ACCESS_INSTRUCTIONS.format(notebook=notebook)]
     if company:
         said.append(NOTES_AND_RULES_INSTRUCTIONS)
     if shared and writes:
