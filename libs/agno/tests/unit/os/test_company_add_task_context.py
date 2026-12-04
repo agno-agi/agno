@@ -188,11 +188,10 @@ def test_the_tool_and_the_prompt_say_one_thing_about_what_a_run_is_given():
     assert "given only this brief" not in described and "CONTEXT_KINDS" not in described
     assert "With start true the" in described and "attach here: there is no later moment" in described
     assert "It brings file names, not file text" in described
-    # One bullet, directly after the one that says to add asked work accepted.
-    lines = COMPANY_INSTRUCTIONS.splitlines()
-    index = next(i for i, line in enumerate(lines) if line.startswith("- A Task run starts with only its brief"))
-    assert "pauses for the person's confirmation." in lines[index - 1]
-    assert "adding or proposing a Task" in lines[index + 1]
+    # The instructions say the same in one bullet: a run is given its brief and what is attached.
+    said = " ".join(COMPANY_INSTRUCTIONS.split())
+    assert "- A Task run starts with only its brief: it sees no wiki page, no Goal page and no earlier Task." in said
+    assert "Attach what it needs as context." in said
     assert "other than Mini Agent" not in COMPANY_INSTRUCTIONS
 
 

@@ -1107,7 +1107,9 @@ def test_the_prompt_says_what_a_finished_work_report_is():
     from agno.os.manager.prompts import MANAGER_INSTRUCTIONS
 
     assert f'A message that starts "{FINISHED_WORK_LABEL}"' in MANAGER_INSTRUCTIONS
-    assert "report what ended and what waits on the\n  person, and change nothing" in MANAGER_INSTRUCTIONS
+    assert "report what ended and what waits on the person, and change nothing" in " ".join(
+        MANAGER_INSTRUCTIONS.split()
+    )
 
 
 def test_the_note_carries_no_result_text(system):

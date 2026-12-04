@@ -166,8 +166,8 @@ def test_super_agent_is_told_where_to_read_who_the_person_is_and_how_to_use_it()
     from agno.os.manager.prompts import PERSON_INSTRUCTIONS
 
     said = " ".join(PERSON_INSTRUCTIONS.split())
-    assert 'comes right before each message under "Who you are talking to", from AgentOS' in said
-    assert 'Use it for "me", "my" and "who am I", and for whose word a company rule asks for.' in said
+    assert "Before each message, AgentOS tells you what is true now. The person did not write it" in said
+    assert '- "Who you are talking to": the person behind "me" and "my".' in said
     assert "Do not take a name written in a message over it." in said
     assert "When it says the user is unknown, say so and do not guess." in said
     # It describes the note and its use, and says nothing about what a person is permitted to do.

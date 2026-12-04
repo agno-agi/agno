@@ -840,9 +840,13 @@ def test_the_sync_tool_sends_nothing(system):  # noqa: F811
 
 def test_the_prompt_names_the_message_tool_for_a_reply_and_review_for_completing():
     assert "then start it with start_company_task" not in COMPANY_INSTRUCTIONS
-    bullet = next(part for part in COMPANY_INSTRUCTIONS.split("\n- ") if "message_company_task" in part)
-    assert "answers a finished Task's question" in bullet and "no confirmation" in bullet
-    assert "Completing a Task still goes through review_company_task" in " ".join(bullet.split())
+    # The instructions say what Super Agent does with a Task; each tool says when it is the one to call.
+    said = " ".join(COMPANY_INSTRUCTIONS.split())
+    assert "pass on the person's answer or changes, complete it or send it back" in said
+    assert "Do these when asked, with no confirmation of your own" in said
+    described = " ".join(CompanyTaskTools.amessage_company_task.__doc__.split())
+    assert "Call this when the person answers a finished Task's question" in described
+    assert "To complete a Task use review_company_task" in described
 
 
 # ----------------------------------------------------------------- in a Super Agent conversation

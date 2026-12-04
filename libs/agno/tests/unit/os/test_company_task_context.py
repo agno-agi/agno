@@ -150,7 +150,7 @@ def test_mini_agent_is_told_what_the_message_holds_and_to_leave_a_handoff():
 
 def test_super_agent_is_told_a_task_run_starts_with_its_brief_only():
     assert "A Task run starts with only its brief" in COMPANY_INSTRUCTIONS
-    assert "attach what it needs with context" in COMPANY_INSTRUCTIONS
+    assert "Attach what it needs as context." in COMPANY_INSTRUCTIONS
 
 
 def test_a_task_whose_goal_is_gone_is_still_refused_at_start(system):

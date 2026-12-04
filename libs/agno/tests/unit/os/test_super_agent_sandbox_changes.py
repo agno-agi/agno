@@ -681,7 +681,8 @@ def manager_of(tmp_path, agents, registry):
         telemetry=False,
     )
     tools = next(tool for tool in agent_os.manager.tools if isinstance(tool, BackgroundRunTools))
-    return db, tools, agent_os.manager.instructions.base
+    # What Super Agent reads is said as one list, so the sandbox line is a part of a section.
+    return db, tools, "\n".join(agent_os.manager.instructions.base)
 
 
 def test_the_tool_exists_only_on_an_agentos_with_a_sandbox(tmp_path, saved):

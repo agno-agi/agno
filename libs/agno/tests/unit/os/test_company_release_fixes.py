@@ -1668,7 +1668,7 @@ def super_agent_prompt(tmp_path, company=True, notes=True, **manager_options):
         files.close()
 
 
-SHARED = "The notebook is shared with everyone who uses this AgentOS"
+SHARED = "Everyone who uses this AgentOS shares it"
 
 
 @pytest.mark.parametrize("company", [True, False])
@@ -1688,7 +1688,8 @@ def test_super_agent_with_personal_memory_is_told_a_private_fact_goes_there(tmp_
     learning = True if stores is None else LearningMachine(**stores)
     prompt = super_agent_prompt(tmp_path, company=company, learning=learning)
     assert SHARED in prompt, prompt
-    assert "your memory of that person, never in a note" in prompt and "no private place" not in prompt
+    assert "your memory of that person, never in a note or any other shared place" in prompt
+    assert "no private place" not in prompt
     assert "your memory of that person, never a file" in prompt
 
 
@@ -1702,7 +1703,7 @@ def test_a_learning_machine_that_keeps_nothing_about_a_person_is_not_a_private_p
 @pytest.mark.parametrize("company", [True, False])
 def test_super_agent_with_no_notes_is_told_nothing_of_a_notebook(tmp_path, company):
     prompt = super_agent_prompt(tmp_path, company=company, notes=False)
-    assert "notebook" not in prompt and "Notes:" not in prompt and "notes_" not in prompt
+    assert "notebook" not in prompt and "Your notes:" not in prompt and "notes_" not in prompt
     assert "you have nowhere to keep it between conversations" in prompt
 
 
@@ -1724,13 +1725,19 @@ def test_the_file_tools_say_that_every_file_is_shared():
         # Recorded work and a list of waiting work both say how a person accepts it.
         "say a person accepts it by asking here or in the Company pages",
         # A fact or a decision said in passing is not a page to save.
-        "Save a page only when asked to",
-        # A standing rule said in passing gets one offer, and is saved only on a yes.
-        "then offer once, in one line, to save it as a rule in wiki/rules.md, and save it only on a yes",
-        # A Ready Task is not blocked by who runs it.
-        "A Ready Task is not blocked by its executor",
+        "Call it when asked to save or change a page, with only what the person states",
+        "Never save to the wiki otherwise",
+        # A standing rule said in passing is proposed once, through the save that the person confirms.
+        "Then propose the rule: call save_company_page to add it to wiki/rules.md as one line",
+        "Its confirmation is the offer, so ask nothing in words",
+        "After a no the page is as it was, and you never propose that rule again",
         # A Routine runs on Mini Agent or a named component, and never on Super Agent.
-        "run by Mini Agent or a named component, never by you",
+        "run on a schedule by Mini Agent or a named component, never by you",
+        # A Task goes where it belongs, and related Tasks filed alone are offered a Project.
+        "List the Goals and Projects first, so the Task sits where it belongs",
+        "offer once to move them into a Project",
+        # A status request is not only about Tasks.
+        "A status request covers the company's work and platform activity",
     ],
 )
 def test_super_agent_is_told_how_to_speak_about_company_work(tmp_path, told):

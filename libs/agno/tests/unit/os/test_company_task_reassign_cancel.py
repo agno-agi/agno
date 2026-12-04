@@ -1088,10 +1088,11 @@ def test_a_ready_task_changes_executor_through_the_api_too(system):
 def test_the_prompt_sends_nobody_to_the_company_pages_for_a_task():
     said = " ".join(COMPANY_INSTRUCTIONS.split())
     assert "Tasks are reassigned" not in said
-    assert "A Routine's instructions or times are changed in the" in said
-    assert "give that same Task to the right executor with reassign_company_task" in said
-    assert "Asked to cancel, drop or stop a Task, call cancel_company_task, also for a teammate's Task" in said
-    assert "asked to bring a cancelled one back, restore_company_task" in said
+    assert "Its instructions or times are changed in the Company pages" in said
+    # Reassigning, cancelling and restoring are done from the chat, with no confirmation of its own.
+    assert "give it to another executor, cancel it and bring it back" in said
+    assert "Do these when asked, with no confirmation of your own" in said
+    assert "never add a second Task for the same work" in said
     # A run is told to stop and ends later; the reply does not say it has stopped.
     assert "told to stop and ends at its next step: say that, not that it has stopped" in said
     assert "what was stopped" not in said
