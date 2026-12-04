@@ -1131,9 +1131,9 @@ def test_get_tool_calls_multiple_runs(shared_db):
     tool_calls = team_session.get_tool_calls()
 
     assert len(tool_calls) == 3
-    # Should be reversed (run2 before run1)
-    assert tool_calls[0]["id"] == "call2"
-    assert tool_calls[1]["id"] == "call3"
+    # Newest call first: run2 is newer than run1, and inside run2 call3 came after call2
+    assert tool_calls[0]["id"] == "call3"
+    assert tool_calls[1]["id"] == "call2"
     assert tool_calls[2]["id"] == "call1"
 
 
@@ -1161,11 +1161,11 @@ def test_get_tool_calls_with_limit(shared_db):
 
     team_session = create_session_with_runs(shared_db, session_id, runs)
 
-    # Get only 2 tool calls
+    # Get only the 2 latest tool calls
     tool_calls = team_session.get_tool_calls(num_calls=2)
 
     assert len(tool_calls) == 2
-    assert tool_calls[0]["id"] == "call1"
+    assert tool_calls[0]["id"] == "call3"
     assert tool_calls[1]["id"] == "call2"
 
 

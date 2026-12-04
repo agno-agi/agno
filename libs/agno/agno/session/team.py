@@ -287,21 +287,35 @@ class TeamSession:
         )
 
     def get_tool_calls(self, num_calls: Optional[int] = None) -> List[Dict[str, Any]]:
-        """Returns a list of tool calls from the messages"""
+        """Return the tool calls of the session, most recent first.
 
-        tool_calls = []
-        session_runs = self.runs
-        if session_runs is None:
-            return []
+        Runs are walked from the newest to the oldest, and the tool calls of a single run
+        are returned newest first as well, so the whole list is in reverse chronological
+        order. ``num_calls`` therefore always yields the N latest calls, even when several
+        of them were made in the same run.
 
-        for run_response in session_runs[::-1]:
-            if run_response and run_response.messages:
-                for message in run_response.messages or []:
-                    if message.tool_calls:
-                        for tool_call in message.tool_calls:
-                            tool_calls.append(tool_call)
-                            if num_calls and len(tool_calls) >= num_calls:
-                                return tool_calls
+        Args:
+            num_calls: Number of tool calls to return. If None, all tool calls are returned.
+
+        Returns:
+            A list of tool call dictionaries, newest first.
+        """
+        tool_calls: List[Dict[str, Any]] = []
+        for run_response in (self.runs or [])[::-1]:
+            if not run_response or not run_response.messages:
+                continue
+
+            run_tool_calls = [
+                tool_call
+                for message in run_response.messages or []
+                if message.tool_calls
+                for tool_call in message.tool_calls
+            ]
+
+            for tool_call in reversed(run_tool_calls):
+                tool_calls.append(tool_call)
+                if num_calls and len(tool_calls) >= num_calls:
+                    return tool_calls
         return tool_calls
 
     def get_team_history(self, team_id: Optional[str] = None, num_runs: Optional[int] = None) -> List[Tuple[str, str]]:
