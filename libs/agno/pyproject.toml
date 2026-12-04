@@ -63,7 +63,6 @@ dev = [
   "fakeredis",
   "xlwt",
   "types-greenlet",
-  # Same limit as the os extra below.
   "opentelemetry-sdk<1.46",
   "sqlalchemy",
   "aiosqlite",
@@ -87,7 +86,6 @@ fga = ["openfga-sdk>=0.9"]
 scheduler = ["croniter>=1.3", "pytz>=2023.3"]
 
 # Dependencies for Telemetry
-# Same limit as the os extra above.
 opentelemetry = ["opentelemetry-sdk<1.46", "opentelemetry-exporter-otlp"]
 weave = ["weave"]
 openlit = ["openlit", "agno[opentelemetry]"]
@@ -498,7 +496,6 @@ demo = [
     "nest_asyncio",
     "openai",
     "openinference-instrumentation-agno",
-    # Same limit as the os extra above.
     "opentelemetry-api<1.46",
     "opentelemetry-sdk<1.46",
     "pandas",
