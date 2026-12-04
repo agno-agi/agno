@@ -399,14 +399,14 @@ def resolve_mcp_auth(os: "AgentOS") -> Optional[AuthProvider]:
         return None
     if isinstance(raw, str):
         raise TypeError(
-            "mcp_auth takes an AuthProvider object, not a string. For the built-in authorization server "
-            "use mcp_auth=AgentOSBuiltinAuth.from_env() (from agno.os), or pass an external provider "
-            "(e.g. AuthKitProvider)."
+            "mcp_auth takes an AuthProvider object, not a string. For the AgentOS's own authorization server "
+            "use mcp_auth=AgentOSAuth.from_env() (sign-in with Agno) or AgentOSBuiltinAuth.from_env() (a connect "
+            "secret), both from agno.os, or pass an external provider (e.g. AuthKitProvider)."
         )
     if not isinstance(raw, AuthProvider):
         raise TypeError(
             f"mcp_auth must be a fastmcp AuthProvider, got {type(raw).__name__!r}. "
-            "See fastmcp.server.auth for the available providers, or AgentOSBuiltinAuth for the built-in one."
+            "See fastmcp.server.auth for the available providers, or AgentOSAuth and AgentOSBuiltinAuth in agno.os."
         )
     # The first-party authorization servers (AgentOSBuiltinAuth, AgentOSAuth) may be
     # constructed without a db (``.from_env()``); bind the AgentOS-level db so a template
