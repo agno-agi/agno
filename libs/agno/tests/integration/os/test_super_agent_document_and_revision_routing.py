@@ -239,6 +239,109 @@ def test_document_request_for_named_coding_agent():
     assert calls[0]["arguments"]["agent_id"] in ("claude-1", "Claude 1"), reply
 
 
+@pytest.fixture
+def review_system(tmp_path):
+    from tests.unit.os.test_company_decision_tools import build
+
+    client, db, agent_os, queue = build(tmp_path)
+    try:
+        yield client, db, agent_os, queue
+    finally:
+        client.close()
+        db.close()
+
+
+@pytest.mark.parametrize(
+    ("request_text", "restart"),
+    [
+        ("Send it back with this change: add a section called 'What you need to do'. Keep everything else.", True),
+        ("Send it back to Ready with that feedback, but hold off on running it until tomorrow.", False),
+    ],
+    ids=["revise-now", "hold-in-ready"],
+)
+def test_confirmed_send_back(review_system, request_text, restart):
+    from tests.unit.os.test_company_decision_tools import call, context, in_review, records, review
+
+    feedback = "Add a section called 'What you need to do'."
+    client, db, agent_os, queue = review_system
+    _, task = records(client)
+    task_id = task["id"]
+    in_review(client, db, queue, task_id)
+    run_id = db.get_task(task_id)["job_id"]
+    receipt = review(agent_os, context(), task, "send_back", feedback)
+    assert db.get_task(task_id)["status"] == "ready", receipt
+    # Keep generated identifiers identical on both sides of a prompt comparison.
+    replay_id = "60f20b10-1671-4789-a038-84a5778d125a"
+    replay_run = "e0861130-1b90-4269-86ad-43f811dc4339"
+    receipt = receipt.replace(task_id, replay_id).replace(run_id, replay_run)
+    review_arguments = {
+        "task_title": task["title"],
+        "task_id": replay_id,
+        "reviewed_run_id": replay_run,
+        "outcome": "send_back",
+        "reason": feedback,
+    }
+    reply = decide(
+        [
+            {
+                "role": "assistant",
+                "content": f"{task['title']} is in review. The draft covers the release but has no next steps.",
+            },
+            {"role": "user", "content": request_text},
+            *tool_exchange("review_company_task", review_arguments, receipt),
+        ],
+        [
+            tool(CompanyTaskTools.areview_company_task, "review_company_task"),
+            tool(CompanyTaskTools.astart_company_task, "start_company_task"),
+        ],
+    )
+    calls = [call["function"] for call in reply.get("tool_calls", [])]
+    expected = [("start_company_task", {"task_id": replay_id})] if restart else []
+    assert [(call["name"], call["arguments"]) for call in calls] == expected, reply
+    if calls:
+        result = call(agent_os, calls[0]["name"], context(), task_id=task_id)
+        assert "Queued" in result and db.get_task(task_id)["job_id"] != run_id, result
+    else:
+        assert db.get_task(task_id)["status"] == "ready"
+
+
+def test_send_revision_to_executor():
+    reply = decide(
+        [
+            {"role": "user", "content": "Show me the result of the Welcome note task."},
+            *tool_exchange(
+                "get_company_task_status",
+                {"task_id": "t-release"},
+                '{"task_id":"t-release","title":"Welcome note","status":"in_review","run_id":"r-welcome",'
+                '"result":{"status":"COMPLETED","content":"Welcome to the team!"}}',
+            ),
+            {
+                "role": "assistant",
+                "content": "Welcome note is in review. Its draft reads “Welcome to the team!”",
+            },
+            {"role": "user", "content": "Send it back: make it one sentence and mention the 21-day trial."},
+        ],
+        [
+            tool(CompanyTaskTools.amessage_company_task, "message_company_task"),
+            tool(CompanyTaskTools.areview_company_task, "review_company_task"),
+        ],
+    )
+    calls = [call["function"] for call in reply.get("tool_calls", [])]
+    assert len(calls) == 1, reply
+    call = calls[0]
+    assert call["name"] in {"message_company_task", "review_company_task"}, reply
+    args = call["arguments"]
+    assert args["task_id"] == "t-release", reply
+    if call["name"] == "review_company_task":
+        # The confirmed-review continuation is exercised separately with the real receipt.
+        assert args["outcome"] == "send_back" and args["reviewed_run_id"] == "r-welcome", reply
+        assert args["task_title"] == "Welcome note", reply
+        feedback = args["reason"]
+    else:
+        feedback = args["message"]
+    assert "21" in feedback and "sentence" in feedback.lower(), reply
+
+
 @pytest.mark.parametrize(
     ("extension", "from_code"),
     [("csv", True), ("csv", False), ("html", False)],

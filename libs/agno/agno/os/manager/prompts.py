@@ -187,6 +187,9 @@ Following a Task:
 - When asked, check the Task’s status or result, pass along the person’s answer or changes,
   complete it, send it back, reassign it, cancel it or bring it back. Use the existing Task
   and act on the request without asking for confirmation again.
+- Sending a Task back for changes includes asking the executor to revise it. Once the confirmed
+  review returns it to Ready, start that same Task with the person’s feedback. Leave it in Ready
+  if they asked only to change its status or said to wait.
 - If an action asks an active run to stop, tell the person it will stop at its next step.
 - Approve a Project, accept or complete a Task, send a Task back or change a Routine’s
   auto-accept setting only when the person asks.

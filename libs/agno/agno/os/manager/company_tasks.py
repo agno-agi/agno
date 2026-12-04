@@ -506,7 +506,7 @@ class CompanyTaskTools(Toolkit):
         return await self._decide(call)
 
     def start_company_task(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
-        """Start an accepted Company Task in the background and return its run.
+        """Start a Ready Company Task in the background, including a requested revision after send-back.
 
         Args:
             task_id: The accepted (Ready) Task to start.
@@ -514,7 +514,7 @@ class CompanyTaskTools(Toolkit):
         return "Starting a Task needs an asynchronous run. Start it from AgentOS instead."
 
     async def astart_company_task(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
-        """Start an accepted Company Task in the background and return its run.
+        """Start a Ready Company Task in the background, including a requested revision after send-back.
 
         The Task runs in its own session; this conversation continues, and the turn does not end:
         start each Task the person asked for, then answer. The result is a receipt, not the work.
@@ -1675,6 +1675,9 @@ class CompanyTaskTools(Toolkit):
     ) -> str:
         """Complete a Company Task in review, or send it back. The run pauses for the person to confirm.
 
+        Sending it back puts it in Ready. If the person requested revised work, use start_company_task
+        after the send-back succeeds. Leave it in Ready if they asked to hold it.
+
         Args:
             task_title: The Task's title, as stored.
             outcome: complete or send_back.
@@ -1703,8 +1706,9 @@ class CompanyTaskTools(Toolkit):
         Call this only when the person asked, in this conversation, to complete this Task or send it
         back, or when message_company_task's result says to send their message through it. Show them
         the saved result first when they have not seen it. complete moves the Task to
-        Done. send_back returns it to Ready with the same executor; the reason is given to the executor
-        on its next attempt, which starts when the person asks, with start_company_task. A Task that
+        Done. send_back returns it to Ready with the same executor, who gets the reason on the next
+        attempt. If the person asked for changes, call start_company_task on that Task as soon as
+        the send-back succeeds. If they only asked to move it to Ready or to wait, stop there. A Task that
         names no executor is sent back to Mini Agent: pass agent and miniagent, so the person confirms it.
 
         Args:
@@ -1784,7 +1788,8 @@ class CompanyTaskTools(Toolkit):
                 return f"Completed '{title}' (Task {task_id}). It is Done."
             return (
                 f"Sent '{title}' (Task {task_id}) back to Ready for {executor['executor_type']} "
-                f"{executor['executor_id']}. It is not started."
+                f"{executor['executor_id']}. It is not started. If the person asked for revised work, "
+                f"call start_company_task with task_id {task_id} now. If they asked to wait, leave it in Ready."
             )
 
         return await self._decide(call)
