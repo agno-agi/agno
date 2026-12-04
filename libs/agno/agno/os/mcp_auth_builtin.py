@@ -861,15 +861,13 @@ class AgentOSBuiltinAuth(OAuthProvider):
         from starlette.responses import HTMLResponse
 
         csrf_token = secrets.token_urlsafe(24)
-        server_name = html.escape(self._server_name or "AgentOS")
         if self._require_email:
             # What the person typed is put back so they can correct it: escaped, and dropped
             # when it is longer than any email.
             email_value = html.escape(typed_email) if len(typed_email) <= MAX_EMAIL_LENGTH else ""
             fields_html = (
-                f'<label>Your email<input type="email" name="email" value="{email_value}" '
+                f'<label>Email<input type="email" name="email" value="{email_value}" '
                 'autocomplete="email" required autofocus></label>\n'
-                f'<p class="hint">This is who you will be on {server_name}.</p>\n'
                 '<label>Connect secret<input type="password" name="secret" autocomplete="off"></label>'
             )
         else:
@@ -878,6 +876,7 @@ class AgentOSBuiltinAuth(OAuthProvider):
             )
         scopes_html = "".join(f"<li><code>{html.escape(s)}</code></li>" for s in self._grant_scopes)
         error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
+        server_name = html.escape(self._server_name or "AgentOS")
         body = f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>Connect to {server_name}</title>
 <style>
@@ -886,7 +885,6 @@ body {{ font-family: -apple-system, system-ui, sans-serif; background: #f5f5f5; 
 h1 {{ font-size: 1.15rem; }} code {{ background: #f0f0f0; padding: 1px 5px; border-radius: 4px; }}
 .uri {{ background: #fff8e1; border-radius: 6px; padding: .5rem; word-break: break-all; font-size: .85rem; }}
 input[type=email], input[type=password] {{ width: 100%; padding: .5rem; margin: .75rem 0; box-sizing: border-box; }}
-.hint {{ color: #555; font-size: .85rem; margin: -.4rem 0 .75rem; }}
 button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer; }}
 .approve {{ background: #111; color: #fff; }} .deny {{ background: #eee; }}
 .error {{ color: #b00020; }}

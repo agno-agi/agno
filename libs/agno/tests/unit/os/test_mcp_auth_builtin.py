@@ -1129,7 +1129,9 @@ async def test_sign_in_page_asks_for_email_above_the_secret(tmp_path):
     assert "required" in email_field.group(0)
     assert 'value=""' in email_field.group(0)
     assert page.text.index('name="email"') < page.text.index('name="secret"')
-    assert "This is who you will be on Acme OS." in page.text
+    assert '<label>Email<input type="email" name="email"' in page.text
+    # The field stands alone: no line of explanation under it.
+    assert 'class="hint"' not in page.text and ".hint" not in page.text
     # Deny must work with the email left empty, so the browser's required check is off for it.
     assert re.search(r'<button class="deny"[^>]*formnovalidate', page.text)
 
@@ -1550,14 +1552,13 @@ async def test_page_has_the_email_field_by_default_and_not_with_require_email_of
     db = _db(tmp_path)
     with_email = await _consent_page(_provider(db), db)
     assert 'name="email"' in with_email
-    assert "This is who you will be on" in with_email
+    assert "<label>Email<input" in with_email
     assert with_email.count("<input") == 4
 
     without_email = await _consent_page(_provider(db, require_email=False), db)
     assert 'name="email"' not in without_email
     assert 'type="email"' not in without_email
-    assert "Your email" not in without_email
-    assert "This is who you will be on" not in without_email
+    assert "<label>Email" not in without_email
     # The secret is the one visible field, and it has the focus.
     assert '<input type="password" name="secret" autocomplete="off" autofocus>' in without_email
     assert without_email.count("<input") == 3
