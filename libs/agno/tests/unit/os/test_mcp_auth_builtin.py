@@ -18,6 +18,9 @@ SQLAlchemy store code paths as Postgres):
      through every renewal; two emails through one client are two users; a missing,
      bad or reserved email is refused with a message and is not a failed login; a
      token with no email is still the ``__oauth__:<client_id>`` user.
+  6. ``require_email=False``: the page has no email field and a connection is the shared
+     ``__oauth__:<client_id>`` user; a token made under one setting keeps its user after
+     the setting is changed.
 """
 
 import pytest
@@ -1531,3 +1534,171 @@ async def test_email_user_with_auto_provision_off_is_not_created(tmp_path, monke
         tokens, _ = await _full_flow(client, email="ada@example.com")
         assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
         assert os.user_directory.get("ada@example.com") is None
+
+
+# ==================== require_email: the email field on or off ====================
+
+
+async def _consent_page(provider, db):
+    async with _http_client(_os(provider, db=db)) as client:
+        registration = await _register(client)
+        page, _, _, _ = await _start_authorization(client, registration.json()["client_id"])
+    return page.text
+
+
+async def test_page_has_the_email_field_by_default_and_not_with_require_email_off(tmp_path):
+    db = _db(tmp_path)
+    with_email = await _consent_page(_provider(db), db)
+    assert 'name="email"' in with_email
+    assert "This is who you will be on" in with_email
+    assert with_email.count("<input") == 4
+
+    without_email = await _consent_page(_provider(db, require_email=False), db)
+    assert 'name="email"' not in without_email
+    assert 'type="email"' not in without_email
+    assert "Your email" not in without_email
+    assert "This is who you will be on" not in without_email
+    # The secret is the one visible field, and it has the focus.
+    assert '<input type="password" name="secret" autocomplete="off" autofocus>' in without_email
+    assert without_email.count("<input") == 3
+    # Everything else on the page is the same.
+    for shared in ('name="txn"', 'name="csrf"', 'value="approve"', 'value="deny"', "Credentials will be sent to:"):
+        assert shared in with_email and shared in without_email
+
+
+async def test_require_email_off_connection_is_the_shared_client_user(tmp_path):
+    """With the email off, the secret alone connects, and everyone who connects from one
+    client is one user, ``__oauth__:<client_id>``, through renewals too."""
+    db = _db(tmp_path)
+    provider = _provider(db, require_email=False)
+    async with _http_client(_whoami_os(provider, db)) as client:
+        client_id = (await _register(client)).json()["client_id"]
+
+        # The form the page sends: no email field at all.
+        _, txn, csrf, verifier = await _start_authorization(client, client_id)
+        approved = await client.post(
+            CONSENT_PATH,
+            data={"txn": txn, "csrf": csrf, "secret": _SECRET, "action": "approve"},
+            follow_redirects=False,
+        )
+        assert approved.status_code == 302, approved.text
+        code = parse_qs(urlparse(approved.headers["location"]).query)["code"][0]
+        first = (await _exchange_code(client, client_id, code, verifier)).json()
+        assert await _whoami(client, first["access_token"]) == f"__oauth__:{client_id}"
+
+        # A second connection from the same client is the same user.
+        second = await _connect(client, client_id, email="")
+        assert await _whoami(client, second["access_token"]) == f"__oauth__:{client_id}"
+
+        renewed = await _refresh(client, client_id, first["refresh_token"])
+        assert await _whoami(client, renewed["access_token"]) == f"__oauth__:{client_id}"
+
+    verified = await provider.load_access_token(first["access_token"])
+    assert verified.claims["sub"] == f"__oauth__:{client_id}"
+    assert "email" not in verified.claims
+
+
+@pytest.mark.parametrize("sent_email", ["ada@example.com", "not-an-email", "sa:deploy"])
+async def test_require_email_off_ignores_an_email_sent_with_the_form(tmp_path, sent_email):
+    """The page has no email field, so whatever a client posts as one is not read: it does
+    not become the user, it is not stored, and a bad one is not refused."""
+    db = _db(tmp_path)
+    async with _http_client(_whoami_os(_provider(db, require_email=False), db)) as client:
+        client_id = (await _register(client)).json()["client_id"]
+        _, txn, csrf, verifier = await _start_authorization(client, client_id)
+        approved = await _approve(client, txn, csrf, email=sent_email)
+        assert approved.status_code == 302, approved.text
+
+        with db.db_engine.connect() as conn:
+            stored = [json.loads(row[0]) for row in conn.execute(text("SELECT payload FROM agno_mcp_oauth_codes"))]
+        assert len(stored) == 1 and "email" not in stored[0]
+
+        code = parse_qs(urlparse(approved.headers["location"]).query)["code"][0]
+        tokens = (await _exchange_code(client, client_id, code, verifier)).json()
+        assert await _whoami(client, tokens["access_token"]) == f"__oauth__:{client_id}"
+
+
+async def test_require_email_off_wrong_secret_is_refused_and_counted(tmp_path):
+    db = _db(tmp_path)
+    provider = _provider(db, require_email=False, max_login_failures_per_ip=2)
+    async with _http_client(_os(provider, db=db)) as client:
+        client_id = (await _register(client)).json()["client_id"]
+        _, txn, csrf, _ = await _start_authorization(client, client_id)
+
+        refused = await _approve(client, txn, csrf, secret="wrong", email="ada@example.com")
+        assert refused.status_code == 200
+        assert "Wrong connect secret" in refused.text
+        # The page shown again still has no email field, and nothing typed is put back.
+        assert 'name="email"' not in refused.text
+        assert "ada@example.com" not in refused.text
+        csrf = re.search(r'name="csrf" value="([^"]+)"', refused.text).group(1)
+        throttled = await _approve(client, txn, csrf, secret="wrong")
+        assert throttled.status_code == 429
+
+
+async def test_email_token_keeps_its_user_after_require_email_is_turned_off(tmp_path):
+    """A token made while the page asked for an email carries the email. After the setting
+    is turned off it still works and is still that person, through renewals. Only a new
+    sign-in gives the shared user."""
+    db = _db(tmp_path)
+    async with _http_client(_whoami_os(_provider(db), db)) as client:
+        tokens, client_id = await _full_flow(client, email="ada@example.com")
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+    async with _http_client(_whoami_os(_provider(db, require_email=False), db)) as client:
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+        renewed = await _refresh(client, client_id, tokens["refresh_token"])
+        assert await _whoami(client, renewed["access_token"]) == "ada@example.com"
+        again = await _refresh(client, client_id, renewed["refresh_token"])
+        assert await _whoami(client, again["access_token"]) == "ada@example.com"
+
+        new_sign_in = await _connect(client, client_id, email="ada@example.com")
+        assert await _whoami(client, new_sign_in["access_token"]) == f"__oauth__:{client_id}"
+        # The earlier connection is unchanged by the new one.
+        assert await _whoami(client, again["access_token"]) == "ada@example.com"
+
+
+async def test_shared_token_keeps_its_user_after_require_email_is_turned_on(tmp_path):
+    """A token made while the email was off carries none. After the setting is turned on it
+    still works and is still the shared user, through renewals. A new sign-in must give an
+    email and is that person."""
+    db = _db(tmp_path)
+    async with _http_client(_whoami_os(_provider(db, require_email=False), db)) as client:
+        tokens, client_id = await _full_flow(client)
+        assert await _whoami(client, tokens["access_token"]) == f"__oauth__:{client_id}"
+
+    async with _http_client(_whoami_os(_provider(db), db)) as client:
+        assert await _whoami(client, tokens["access_token"]) == f"__oauth__:{client_id}"
+        renewed = await _refresh(client, client_id, tokens["refresh_token"])
+        assert await _whoami(client, renewed["access_token"]) == f"__oauth__:{client_id}"
+
+        _, txn, csrf, _ = await _start_authorization(client, client_id)
+        refused = await _approve(client, txn, csrf, email="")
+        assert refused.status_code == 200
+        assert "Enter your email address" in refused.text
+
+        new_sign_in = await _connect(client, client_id, email="ada@example.com")
+        assert await _whoami(client, new_sign_in["access_token"]) == "ada@example.com"
+        assert await _whoami(client, renewed["access_token"]) == f"__oauth__:{client_id}"
+
+
+async def test_code_approved_under_one_setting_is_exchanged_under_the_other(tmp_path):
+    """The code holds what the page was given, so a setting changed between the approval and
+    the exchange does not change who the connection is."""
+    db = _db(tmp_path)
+    async with _http_client(_whoami_os(_provider(db), db)) as client:
+        client_id = (await _register(client)).json()["client_id"]
+        _, txn, csrf, verifier = await _start_authorization(client, client_id)
+        approved = await _approve(client, txn, csrf, email="ada@example.com")
+        code = parse_qs(urlparse(approved.headers["location"]).query)["code"][0]
+
+    async with _http_client(_whoami_os(_provider(db, require_email=False), db)) as client:
+        tokens = (await _exchange_code(client, client_id, code, verifier)).json()
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+
+def test_from_env_passes_require_email(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTOS_URL", "http://localhost")
+    monkeypatch.setenv("MCP_CONNECT_SECRET", _SECRET)
+    assert AgentOSBuiltinAuth.from_env(db=_db(tmp_path))._require_email is True
+    assert AgentOSBuiltinAuth.from_env(db=_db(tmp_path), require_email=False)._require_email is False

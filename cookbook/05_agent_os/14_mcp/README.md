@@ -378,6 +378,11 @@ share the secret only with people you trust to be any user. A connection made
 before the page asked for an email stays the `__oauth__:<client_id>` user until
 that person connects again.
 
+`AgentOSBuiltinAuth(require_email=False)` (also `from_env(require_email=False)`)
+turns the email off: the page asks for the secret only and every connection
+from one client is the shared `__oauth__:<client_id>` user. Use it for an
+AgentOS one person uses, or one whose connections are meant to share a user.
+
 ### WorkOS AuthKit
 
 `oauth_authkit.py` leaves authorization to an AuthKit tenant:

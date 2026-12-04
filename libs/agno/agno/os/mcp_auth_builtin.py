@@ -16,6 +16,9 @@ user with a broader role. Give the secret only to people who are trusted to be a
 of this AgentOS. An external provider (``AgentOS(mcp_auth=<provider>)``) is the way to
 proven identity.
 
+``require_email=False`` turns the email off: the page asks for the secret only, and every
+connection from one client is one shared user, ``__oauth__:<client_id>``.
+
 What the SDK/fastmcp provide vs what lives here:
 
 - The protocol layer is SDK-provided through ``OAuthProvider``: the HTTP endpoints
@@ -55,9 +58,11 @@ Security properties, deliberate and load-bearing:
   only after the secret is right, so a right secret with a bad email is not a failed login.
 - **The user id** is the typed email, trimmed and lower-cased. It is kept with the
   authorization code and then inside the signed access and refresh tokens, so every
-  renewal is the same person and no table holds it. A token issued before the page asked
-  for an email carries none and stays the ``__oauth__:<client_id>`` user until that person
-  connects again; rotating the signing key makes everyone connect again.
+  renewal is the same person and no table holds it. A token with no email in it (one
+  issued with ``require_email=False``, or before the page asked for an email) is the
+  ``__oauth__:<client_id>`` user. ``require_email`` decides what a new sign-in gives. A
+  token already issued keeps the user it was issued for, through its renewals, until that
+  person connects again; rotating the signing key makes everyone connect again.
 - **Revocation levers:** rotating the signing key invalidates every token it signed --
   access *and* refresh (both are JWTs under the same key) -- forcing re-consent; deleting
   a refresh-token row stops renewal for that client. Rotating the connect secret gates
@@ -143,8 +148,8 @@ CONSENT_PATH = "/mcp-auth/consent"
 
 _CSRF_COOKIE = "agno_mcp_consent"
 
-# user_id namespace for a connection whose token carries no email (one made before the
-# page asked for it); distinct from sa:<name> and JWT subs. Single source of truth in
+# user_id namespace for a connection whose token carries no email (the page did not ask
+# for one when it was made); distinct from sa:<name> and JWT subs. Single source of truth in
 # middleware.jwt so this minting and the reserved-principal guard can never drift (a
 # drift would let a human JWT impersonate a connected client).
 from agno.os.mcp_auth import INTERNAL_ISSUER_CLAIM  # noqa: E402
@@ -260,7 +265,8 @@ class AgentOSBuiltinAuth(OAuthProvider):
     The sign-in page asks for the connect secret and the person's email. The secret lets
     them in; the email becomes their user id on this AgentOS. The email is typed, not
     proven: anyone who holds the secret can connect as any email, so share the secret
-    only with people trusted to be any user here.
+    only with people trusted to be any user here. With ``require_email=False`` the page
+    asks for the secret only and everyone who connects from one client is one user.
 
     Args:
         url: The deployment's public origin (e.g. ``https://my-os.up.railway.app``), the
@@ -281,6 +287,13 @@ class AgentOSBuiltinAuth(OAuthProvider):
             persisted in the database so it survives redeploys and is shared across
             replicas. Rotating the key invalidates all outstanding access tokens.
         server_name: Display name on the consent page (defaults to the AgentOS name).
+        require_email: Ask for the person's email on the sign-in page and make it the
+            connection's user id (default). When False the page has no email field, an
+            email sent with the form is ignored, and every connection from one client is
+            the shared ``__oauth__:<client_id>`` user. Turn it off for an AgentOS that one
+            person uses, or one whose connections are meant to share one user. The setting
+            decides what a new sign-in gives: a token already issued keeps the user it was
+            issued for.
     """
 
     def __init__(
@@ -299,6 +312,7 @@ class AgentOSBuiltinAuth(OAuthProvider):
         max_login_failures_per_ip: int = 10,
         max_login_failures_global: int = 100,
         enable_cimd: bool = True,
+        require_email: bool = True,
     ):
         super().__init__(
             base_url=url,
@@ -346,6 +360,7 @@ class AgentOSBuiltinAuth(OAuthProvider):
         self._signing_key_material = signing_key_material
         self._server_name = server_name
         self._max_clients = max_clients
+        self._require_email = require_email
         self._max_pending_transactions = DEFAULT_MAX_PENDING_TRANSACTIONS
         # Verifiers, newest first: the current key issues, and any of the persisted
         # keys can verify -- so rotation is add-new-key, let old tokens drain, then
@@ -371,7 +386,9 @@ class AgentOSBuiltinAuth(OAuthProvider):
             self._cimd_manager = CIMDClientManager(enable_cimd=True, default_scope=" ".join(self._grant_scopes))
 
     @classmethod
-    def from_env(cls, db: Any = None, server_name: Optional[str] = None) -> "AgentOSBuiltinAuth":
+    def from_env(
+        cls, db: Any = None, server_name: Optional[str] = None, require_email: bool = True
+    ) -> "AgentOSBuiltinAuth":
         """Build from the deployment environment: ``AGENTOS_URL`` (the public
         origin), ``MCP_CONNECT_SECRET`` (the login secret), and optionally
         ``AGENTOS_MCP_SIGNING_KEY`` (env-primary signing key material).
@@ -400,6 +417,7 @@ class AgentOSBuiltinAuth(OAuthProvider):
             secret=secret,
             signing_key_material=getenv("AGENTOS_MCP_SIGNING_KEY"),
             server_name=server_name,
+            require_email=require_email,
         )
 
     def is_db_bound(self) -> bool:
@@ -843,12 +861,23 @@ class AgentOSBuiltinAuth(OAuthProvider):
         from starlette.responses import HTMLResponse
 
         csrf_token = secrets.token_urlsafe(24)
-        # What the person typed is put back so they can correct it: escaped, and dropped
-        # when it is longer than any email.
-        email_value = html.escape(typed_email) if len(typed_email) <= MAX_EMAIL_LENGTH else ""
+        server_name = html.escape(self._server_name or "AgentOS")
+        if self._require_email:
+            # What the person typed is put back so they can correct it: escaped, and dropped
+            # when it is longer than any email.
+            email_value = html.escape(typed_email) if len(typed_email) <= MAX_EMAIL_LENGTH else ""
+            fields_html = (
+                f'<label>Your email<input type="email" name="email" value="{email_value}" '
+                'autocomplete="email" required autofocus></label>\n'
+                f'<p class="hint">This is who you will be on {server_name}.</p>\n'
+                '<label>Connect secret<input type="password" name="secret" autocomplete="off"></label>'
+            )
+        else:
+            fields_html = (
+                '<label>Connect secret<input type="password" name="secret" autocomplete="off" autofocus></label>'
+            )
         scopes_html = "".join(f"<li><code>{html.escape(s)}</code></li>" for s in self._grant_scopes)
         error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
-        server_name = html.escape(self._server_name or "AgentOS")
         body = f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>Connect to {server_name}</title>
 <style>
@@ -871,9 +900,7 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
 <form method="post" action="{CONSENT_PATH}">
 <input type="hidden" name="txn" value="{html.escape(txn_id)}">
 <input type="hidden" name="csrf" value="{html.escape(csrf_token)}">
-<label>Your email<input type="email" name="email" value="{email_value}" autocomplete="email" required autofocus></label>
-<p class="hint">This is who you will be on {server_name}.</p>
-<label>Connect secret<input type="password" name="secret" autocomplete="off"></label>
+{fields_html}
 <button class="approve" type="submit" name="action" value="approve">Approve</button>
 <button class="deny" type="submit" name="action" value="deny" formnovalidate>Deny</button>
 </form></div></body></html>"""
@@ -967,9 +994,10 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             )
 
         # The secret is right, so this is not a failed login whatever the email is: a bad
-        # email shows the page again, with the pending authorization still open.
-        email = _normalize_email(typed_email)
-        if email is None:
+        # email shows the page again, with the pending authorization still open. When the
+        # page does not ask for an email, one sent with the form is ignored.
+        email = _normalize_email(typed_email) if self._require_email else None
+        if self._require_email and email is None:
             client_name = await self._display_name(payload["client_id"])
             return self._render_consent_page(
                 txn_id,
@@ -991,7 +1019,7 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         code = secrets.token_urlsafe(32)
         await self._run(self._store_code_sync, code, consumed, email)
         await self._run(self._mark_client_consumed_sync, consumed["client_id"])
-        log_info(f"MCP consent approved for client {consumed['client_id']} as user {email}")
+        log_info(f"MCP consent approved for client {consumed['client_id']}" + (f" as user {email}" if email else ""))
         return RedirectResponse(
             construct_redirect_uri(redirect_uri, code=code, state=state),
             status_code=302,
@@ -1000,9 +1028,9 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
 
     # ==================== Authorization codes ====================
 
-    def _store_code_sync(self, code: str, txn_payload: Dict[str, Any], email: str) -> None:
+    def _store_code_sync(self, code: str, txn_payload: Dict[str, Any], email: Optional[str]) -> None:
         now = int(time.time())
-        payload = {
+        payload: Dict[str, Any] = {
             "client_id": txn_payload["client_id"],
             "redirect_uri": txn_payload["redirect_uri"],
             "redirect_uri_provided_explicitly": txn_payload["redirect_uri_provided_explicitly"],
@@ -1010,9 +1038,10 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             "resource": txn_payload.get("resource"),
             # The grant is server-decided: the requested scopes never reach the code.
             "scopes": self._grant_scopes,
-            # Who approved: the tokens exchanged for this code are this user's.
-            _EMAIL_CLAIM: email,
         }
+        if email:
+            # Who approved: the tokens exchanged for this code are this user's.
+            payload[_EMAIL_CLAIM] = email
         self._require_db().store_mcp_oauth_code(
             code_hash=_hash(code), payload=json.dumps(payload), expires_at=now + self._auth_code_ttl, now=now
         )
@@ -1211,8 +1240,8 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         scopes = str(payload.get("scope", "")).split()
         # The user is the email given on the sign-in page. It is also set as the ``email``
         # claim, which is where the user directory reads a new user's email by default.
-        # A token with no email (issued before the page asked for one) is the
-        # server-assigned ``__oauth__:<client_id>`` user.
+        # A token with no email is the server-assigned ``__oauth__:<client_id>`` user.
+        # The token decides, not ``require_email``: that setting is for new sign-ins.
         email = self._email_of(payload)
         identity: Dict[str, Any] = (
             {"sub": email, _EMAIL_CLAIM: email} if email else {"sub": f"{_PRINCIPAL_PREFIX}{client_id}"}
