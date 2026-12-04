@@ -206,6 +206,15 @@ def _constant_time_equals(a: str, b: str) -> bool:
     return hmac.compare_digest(_hash(a), _hash(b))
 
 
+def _csrf_cookie(txn_id: str) -> str:
+    """The name of the CSRF cookie for one pending authorization's page.
+
+    Each pending authorization has its own, so two pages open in the same browser do not
+    overwrite each other's token, and a token for one does not approve another.
+    """
+    return f"{_CSRF_COOKIE}_{_hash(txn_id)[:16]}"
+
+
 def _is_loopback_host(host: Optional[str]) -> bool:
     return host is not None and host.lower() in {"localhost", "127.0.0.1", "::1"}
 
@@ -845,7 +854,7 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
 </form></div></body></html>"""
         response = HTMLResponse(body, headers=self._consent_headers())
         response.set_cookie(
-            _CSRF_COOKIE,
+            _csrf_cookie(txn_id),
             csrf_token,
             max_age=DEFAULT_TRANSACTION_TTL,
             httponly=True,
@@ -883,9 +892,10 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         if payload is None:
             return self._message_page(_NOT_FOUND_HTML, 404)
 
-        # CSRF double-submit: the form field must match the cookie set with the page.
+        # CSRF double-submit: the form field must match the cookie set with this pending
+        # authorization's page.
         csrf_form = str(form.get("csrf", ""))
-        csrf_cookie = request.cookies.get(_CSRF_COOKIE, "")
+        csrf_cookie = request.cookies.get(_csrf_cookie(txn_id), "")
         if not csrf_form or not csrf_cookie or not _constant_time_equals(csrf_form, csrf_cookie):
             log_warning("MCP consent POST rejected: CSRF token mismatch")
             return self._message_page("<h1>Invalid request.</h1>", 400)

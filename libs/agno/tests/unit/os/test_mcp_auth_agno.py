@@ -46,7 +46,7 @@ from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from agno.agent import Agent  # noqa: E402
 from agno.os import AgentOS, MCPServerConfig  # noqa: E402
 from agno.os.mcp_auth_agno import CALLBACK_PATH, AgentOSAuth, _state_cookie  # noqa: E402
-from agno.os.mcp_auth_builtin import CONSENT_PATH, DEFAULT_GRANT_SCOPES  # noqa: E402
+from agno.os.mcp_auth_builtin import CONSENT_PATH, DEFAULT_GRANT_SCOPES, _csrf_cookie  # noqa: E402
 
 _OS_ID = "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
 _SIGN_IN_URL = "https://os.agno.test/connect/mcp"
@@ -448,28 +448,31 @@ async def test_deny_returns_access_denied_to_the_client(tmp_path, agno):
 
 
 async def test_approve_without_signing_in_is_refused(tmp_path, agno):
-    """A pending authorization that did not go through sign-in cannot be approved, even
-    with a valid CSRF pair from another approve page and a typed email and secret."""
+    """A pending authorization that did not go through sign-in cannot be approved: not
+    with the CSRF token of another approve page, and not with a CSRF pair the caller made
+    up for it, whatever email and secret are typed."""
     async with _connected(tmp_path, agno) as client:
         client_id, _, _, state = await _leave_for_sign_in(client)
         signed_in_page = await _come_back(client, agno.assertion(state, email="mallory@example.com"), state)
-        csrf = _form_fields(signed_in_page)["csrf"]
         consent_url, _ = await _authorize(client, client_id)
         not_signed_in = parse_qs(urlparse(consent_url).query)["txn"][0]
-        response = await client.post(
+        typed = {"action": "approve", "email": "root@example.com", "secret": "a-connect-secret-1234"}
+        borrowed = await client.post(
             CONSENT_PATH,
-            data={
-                "txn": not_signed_in,
-                "csrf": csrf,
-                "action": "approve",
-                "email": "root@example.com",
-                "secret": "a-connect-secret-1234",
-            },
+            data={"txn": not_signed_in, "csrf": _form_fields(signed_in_page)["csrf"], **typed},
+        )
+        # A browser can set its own cookies, so the CSRF check alone must not be the gate.
+        made_up = await client.post(
+            CONSENT_PATH,
+            data={"txn": not_signed_in, "csrf": "made-up", **typed},
+            headers={"Cookie": f"{_csrf_cookie(not_signed_in)}=made-up"},
         )
 
     assert signed_in_page.status_code == 200
-    assert response.status_code == 404
-    assert "location" not in response.headers
+    assert borrowed.status_code == 400
+    assert "location" not in borrowed.headers
+    assert made_up.status_code == 404
+    assert "location" not in made_up.headers
 
 
 async def test_the_consent_url_id_cannot_approve_after_sign_in(tmp_path, agno):
@@ -547,10 +550,20 @@ async def test_two_sign_ins_in_one_browser_both_finish(tmp_path, agno):
     """Each pending authorization keeps its own state cookie, so a second sign-in started
     in the same browser does not strand the first."""
     async with _connected(tmp_path, agno) as client:
-        _, _, _, first_state = await _leave_for_sign_in(client)
-        _, _, _, second_state = await _leave_for_sign_in(client)
+        first_client, first_verifier, _, first_state = await _leave_for_sign_in(client)
+        second_client, second_verifier, _, second_state = await _leave_for_sign_in(client)
         first = await _come_back(client, agno.assertion(first_state), first_state)
         second = await _come_back(client, agno.assertion(second_state, email="grace@example.com"), second_state)
+        # Both approve pages are open. The first is approved after the second was served,
+        # so each needs its own CSRF token too.
+        first_approved = await _submit(client, first)
+        second_approved = await _submit(client, second)
+        assert first_approved.status_code == 302, first_approved.text
+        assert second_approved.status_code == 302, second_approved.text
+        first_tokens = await _exchange(client, first_client, first_approved, first_verifier)
+        second_tokens = await _exchange(client, second_client, second_approved, second_verifier)
+        assert await _whoami(client, first_tokens["access_token"]) == "ada@example.com"
+        assert await _whoami(client, second_tokens["access_token"]) == "grace@example.com"
 
     assert first.status_code == 200
     assert "Signed in as <strong>ada@example.com</strong>" in first.text
