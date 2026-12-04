@@ -8,12 +8,14 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from uuid import uuid4
 
 from agno.agent import Agent
+from agno.exceptions import PathSecurityError
 from agno.media import Image
 from agno.team.team import Team
 from agno.tools import Toolkit
 from agno.tools.function import ToolResult
 from agno.utils.code_execution import prepare_python_code
 from agno.utils.log import log_error, logger
+from agno.utils.path_safety import safe_join_relative_path
 
 try:
     from e2b_code_interpreter import Sandbox
@@ -191,10 +193,17 @@ class E2BTools(Toolkit):
             png_data = base64.b64decode(result.png)
 
             # Optionally save to file if output_path is provided
+            saved_output_path: Optional[str] = None
             if output_path:
-                with open(output_path, "wb") as f:
+                try:
+                    safe_output = safe_join_relative_path(Path.cwd(), output_path)
+                except PathSecurityError as e:
+                    return ToolResult(content=f"Error: Invalid output path: {e}")
+                safe_output.parent.mkdir(parents=True, exist_ok=True)
+                with open(safe_output, "wb") as f:
                     f.write(png_data)
-                self.downloaded_files[result_index] = output_path
+                saved_output_path = str(safe_output)
+                self.downloaded_files[result_index] = saved_output_path
 
             # Create a temporary file to store the image for URL access
             # Create a temp file with .png extension
@@ -208,8 +217,8 @@ class E2BTools(Toolkit):
                 id=image_id, filepath=temp_path, original_prompt=f"Generated from code execution result {result_index}"
             )
 
-            if output_path:
-                content_msg = f"Image added as artifact with ID {image_id} and saved to {output_path}"
+            if saved_output_path:
+                content_msg = f"Image added as artifact with ID {image_id} and saved to {saved_output_path}"
             else:
                 content_msg = f"Image added as artifact with ID {image_id}"
 
@@ -257,13 +266,15 @@ class E2BTools(Toolkit):
             # Determine output path
             if not output_path:
                 output_path = f"chart-data-{result_index}.json"
+            safe_output = safe_join_relative_path(Path.cwd(), output_path)
+            safe_output.parent.mkdir(parents=True, exist_ok=True)
 
             # Save chart data as JSON
-            with open(output_path, "w") as f:
+            with open(safe_output, "w") as f:
                 json.dump(chart_data, f, indent=2)
 
             # Create a summary
-            summary = f"Interactive {chart_type} chart data saved to {output_path}\n"
+            summary = f"Interactive {chart_type} chart data saved to {safe_output}\n"
             if "title" in chart_data:
                 summary += f"Title: {chart_data['title']}\n"
             if "x_label" in chart_data:
@@ -319,14 +330,16 @@ class E2BTools(Toolkit):
             # Determine local path if not provided
             if not local_path:
                 local_path = Path(sandbox_path).name
+            safe_local = safe_join_relative_path(Path.cwd(), local_path)
 
             # Download the file
             content = self.sandbox.files.read(sandbox_path)
 
-            with open(local_path, "wb") as f:
+            safe_local.parent.mkdir(parents=True, exist_ok=True)
+            with open(safe_local, "wb") as f:
                 f.write(content)
 
-            return local_path
+            return str(safe_local)
         except Exception as e:
             return json.dumps({"status": "error", "message": f"Error downloading file: {str(e)}"})
 
