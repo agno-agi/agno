@@ -1749,8 +1749,9 @@ def get_team_router(
         operation_id="fork_team_session",
         summary="Fork Team Session",
         description=(
-            "Deep-copy a team session into a new independent session. Every run is copied with a "
-            "fresh ``run_id``; the new session has a fresh ``session_id``. The original is "
+            "Deep-copy a team session into a new independent session. Copies all runs by default, "
+            "or only up through ``until_run_id`` (inclusive) when provided. Every copied run gets a "
+            "fresh ``run_id``; the new session gets a fresh ``session_id``. The original is "
             "untouched. Use to explore alternative conversation paths without mutating the "
             "source.\n\n"
             "Distinct from ``/continue?fork=true``: that creates a sibling **run** inside the "
@@ -1759,7 +1760,7 @@ def get_team_router(
         responses={
             200: {"description": "Session forked successfully"},
             400: {"description": "Source session is empty or missing", "model": BadRequestResponse},
-            404: {"description": "Team not found", "model": NotFoundResponse},
+            404: {"description": "Team or target run not found", "model": NotFoundResponse},
         },
         dependencies=[Depends(require_resource_access("teams", "run", "team_id"))],
     )
@@ -1768,6 +1769,7 @@ def get_team_router(
         session_id: str,
         request: Request,
         user_id: Optional[str] = None,
+        until_run_id: Optional[str] = None,
     ):
         if hasattr(request.state, "user_id") and request.state.user_id is not None:
             user_id = request.state.user_id
@@ -1810,11 +1812,17 @@ def get_team_router(
             new_session_id = await team.afork_session(  # type: ignore[union-attr]
                 source_session_id=session_id,
                 user_id=effective_user_id,
+                until_run_id=until_run_id,
             )
+        except RunNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
-        return {"session_id": new_session_id, "forked_from_session_id": session_id}
+        result: Dict[str, Any] = {"session_id": new_session_id, "forked_from_session_id": session_id}
+        if until_run_id is not None:
+            result["forked_from_run_id"] = until_run_id
+        return result
 
     @router.post(
         "/teams/{team_id}/sessions/{session_id}/compact",

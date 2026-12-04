@@ -1888,8 +1888,9 @@ def get_agent_router(
         operation_id="fork_agent_session",
         summary="Fork Agent Session",
         description=(
-            "Deep-copy a session into a new independent session. Every run is copied with a "
-            "fresh ``run_id``; the new session has a fresh ``session_id``. The original is "
+            "Deep-copy a session into a new independent session. Copies all runs by default, or "
+            "only up through ``until_run_id`` (inclusive) when provided. Every copied run gets a "
+            "fresh ``run_id``; the new session gets a fresh ``session_id``. The original is "
             "untouched. Use to explore alternative conversation paths without mutating the "
             "source.\n\n"
             "Distinct from ``/continue?fork=true``: that creates a sibling **run** inside the "
@@ -1898,7 +1899,7 @@ def get_agent_router(
         responses={
             200: {"description": "Session forked successfully"},
             400: {"description": "Source session is empty or missing", "model": BadRequestResponse},
-            404: {"description": "Agent not found", "model": NotFoundResponse},
+            404: {"description": "Agent or target run not found", "model": NotFoundResponse},
         },
         dependencies=[Depends(require_resource_access("agents", "run", "agent_id"))],
     )
@@ -1907,6 +1908,7 @@ def get_agent_router(
         session_id: str,
         request: Request,
         user_id: Optional[str] = None,
+        until_run_id: Optional[str] = None,
     ):
         if hasattr(request.state, "user_id") and request.state.user_id is not None:
             user_id = request.state.user_id
@@ -1949,11 +1951,17 @@ def get_agent_router(
             new_session_id = await agent.afork_session(  # type: ignore[union-attr]
                 source_session_id=session_id,
                 user_id=effective_user_id,
+                until_run_id=until_run_id,
             )
+        except RunNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
-        return {"session_id": new_session_id, "forked_from_session_id": session_id}
+        result: Dict[str, Any] = {"session_id": new_session_id, "forked_from_session_id": session_id}
+        if until_run_id is not None:
+            result["forked_from_run_id"] = until_run_id
+        return result
 
     @router.post(
         "/agents/{agent_id}/sessions/{session_id}/compact",

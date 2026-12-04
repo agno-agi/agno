@@ -7368,33 +7368,58 @@ def _maybe_append_input_message_team(
 # ---------------------------------------------------------------------------
 
 
-def _build_forked_team_session(source_session: TeamSession, new_user_id: Optional[str]) -> TeamSession:
+def _build_forked_team_session(
+    source_session: TeamSession,
+    new_user_id: Optional[str],
+    *,
+    until_run_id: Optional[str] = None,
+) -> TeamSession:
     """Deep-copy ``source_session`` into a brand-new ``TeamSession`` with a
     fresh ``session_id`` and fresh ``run_id``s for every copied run.
+
+    When ``until_run_id`` is provided, only runs up through ``until_run_id``
+    (inclusive, along with any member runs belonging to those runs) are copied.
+    If later runs are truncated, ``summary`` is cleared to avoid leaking
+    discarded future runs and ``session_state`` is restored from the cutoff run
+    when available.
 
     Lineage shape mirrors the agent:
     - ``session.session_data["forked_from_session_id"]``: the immediate parent
       session_id (overwritten on each re-fork).
+    - ``session.session_data["forked_from_run_id"]``: set to ``until_run_id``
+      when forking from a specific run (removed on full-session re-forks).
     - ``run.forked_from_session_id``: each run's **original** session_id, set
       only-if-empty so nested forks keep pointing at the root.
     """
     import copy
     import time as _time
 
+    from agno.agent._run import _rewrite_forked_runs, _select_runs_for_fork
+
     now = int(_time.time())
     new_session_id = str(uuid4())
-    forked_runs = copy.deepcopy(source_session.runs or [])
-
-    for run in forked_runs:
-        run.run_id = str(uuid4())
-        run.session_id = new_session_id
-        if not getattr(run, "forked_from_session_id", None):
-            run.forked_from_session_id = source_session.session_id
+    selected_runs, cutoff_run, truncated = _select_runs_for_fork(
+        source_session.runs or [],
+        source_session.session_id,
+        until_run_id,
+    )
+    forked_runs = copy.deepcopy(selected_runs)
+    _rewrite_forked_runs(
+        forked_runs,
+        source_session_id=source_session.session_id,
+        new_session_id=new_session_id,
+    )
 
     new_session_data = copy.deepcopy(source_session.session_data) or {}
     new_session_data["forked_from_session_id"] = source_session.session_id
+    if until_run_id is not None:
+        new_session_data["forked_from_run_id"] = until_run_id
+    else:
+        new_session_data.pop("forked_from_run_id", None)
     # A compaction's usage stays counted in the session it was made in, like the runs this session copied
     new_session_data.pop("compaction_metrics", None)
+    if truncated and cutoff_run is not None and getattr(cutoff_run, "session_state", None) is not None:
+        new_session_data["session_state"] = copy.deepcopy(cutoff_run.session_state)
 
     return TeamSession(
         session_id=new_session_id,
@@ -7405,7 +7430,7 @@ def _build_forked_team_session(source_session: TeamSession, new_user_id: Optiona
         session_data=new_session_data,
         metadata=copy.deepcopy(source_session.metadata),
         runs=forked_runs,
-        summary=copy.deepcopy(source_session.summary),
+        summary=None if truncated else copy.deepcopy(source_session.summary),
         created_at=now,
         updated_at=now,
     )
@@ -7463,6 +7488,7 @@ def fork_session_dispatch(
     *,
     source_session_id: Optional[str] = None,
     user_id: Optional[str] = None,
+    until_run_id: Optional[str] = None,
 ) -> str:
     """Branch a team session into a new independent session (sync)."""
     from agno.team._init import _has_async_db
@@ -7480,7 +7506,7 @@ def fork_session_dispatch(
     if not source_session.runs:
         raise ValueError("Source session has no runs to fork.")
 
-    new_session = _build_forked_team_session(source_session, new_user_id=user_id)
+    new_session = _build_forked_team_session(source_session, new_user_id=user_id, until_run_id=until_run_id)
     team.save_session(session=new_session)
 
     # Under v3 storage, save_session no longer writes runs — persist each
@@ -7505,6 +7531,7 @@ async def afork_session_dispatch(
     *,
     source_session_id: Optional[str] = None,
     user_id: Optional[str] = None,
+    until_run_id: Optional[str] = None,
 ) -> str:
     """Async variant of :func:`fork_session_dispatch`."""
     from agno.team._init import _has_async_db
@@ -7524,7 +7551,7 @@ async def afork_session_dispatch(
     if not source_session.runs:
         raise ValueError("Source session has no runs to fork.")
 
-    new_session = _build_forked_team_session(source_session, new_user_id=user_id)
+    new_session = _build_forked_team_session(source_session, new_user_id=user_id, until_run_id=until_run_id)
     if _has_async_db(team):
         await team.asave_session(session=new_session)
     else:
