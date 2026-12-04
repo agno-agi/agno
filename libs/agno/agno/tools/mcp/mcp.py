@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import inspect
 import time
 import weakref
@@ -178,6 +179,22 @@ def _wrap_elicitation_handler(handler: Callable[..., Any]) -> Callable[..., Any]
     return _handler
 
 
+@functools.lru_cache(maxsize=None)
+def _client_class() -> Any:
+    """fastmcp's Client without the extensions fastmcp-tasks registers process-wide.
+
+    Importing fastmcp-tasks makes every Client advertise tasks, so a toolkit that did not
+    enable tasks would have its calls run as tasks. Each toolkit passes the extensions it wants.
+    """
+    _import_fastmcp()
+    from fastmcp import Client
+
+    class _AgnoClient(Client):
+        _auto_internal_extensions = False
+
+    return _AgnoClient
+
+
 def _build_fastmcp_client(
     transport: str,
     params: dict,
@@ -185,6 +202,7 @@ def _build_fastmcp_client(
     timeout_seconds: float,
     protocol_mode: str,
     elicitation_handler: Optional[Callable[..., Any]] = None,
+    extensions: Optional[list] = None,
 ) -> Any:
     """Build a ``fastmcp.Client`` for one connection.
 
@@ -195,7 +213,6 @@ def _build_fastmcp_client(
     negotiates the newest era both sides support.
     """
     _import_fastmcp()
-    from fastmcp import Client
     from fastmcp.client.transports import SSETransport, StdioTransport, StreamableHttpTransport
 
     if transport == "streamable-http":
@@ -252,11 +269,12 @@ def _build_fastmcp_client(
         timeout = timeout.total_seconds()
     client_timeout = min(timeout_seconds, float(timeout)) if timeout is not None else float(timeout_seconds)
 
-    return Client(
+    return _client_class()(
         fastmcp_transport,
         timeout=client_timeout,
         mode=protocol_mode,
         elicitation_handler=elicitation_handler,
+        extensions=extensions,
     )
 
 
@@ -291,6 +309,8 @@ class MCPTools(Toolkit):
         header_provider: Optional[Callable[..., dict[str, Any]]] = None,
         protocol_mode: Literal["legacy", "auto"] = "legacy",
         elicitation_handler: Optional[Callable[..., Any]] = None,
+        enable_tasks: bool = False,
+        task_timeout_seconds: float = 300,
         **kwargs,
     ):
         """
@@ -334,6 +354,11 @@ class MCPTools(Toolkit):
                 context)``. Return the data to accept, or a ``fastmcp.client.elicitation.ElicitResult``
                 to decline or cancel. On "legacy" the handler runs inside the open tool call,
                 so it must answer within ``timeout_seconds``. Not supported with ``session``.
+            enable_tasks: If True, a tool the server runs as a task (MCP tasks extension) is
+                awaited up to ``task_timeout_seconds`` and cancelled on the server when the wait
+                ends early or the Agno run is cancelled. Requires ``protocol_mode="auto"`` and
+                ``pip install 'agno[mcp-tasks]'``. Not supported with ``session``.
+            task_timeout_seconds: How long to wait for a task to finish when ``enable_tasks`` is True.
         """
         # Extract these before super().__init__() to bypass early validation
         # (tools aren't available until build_tools() is called)
@@ -387,6 +412,19 @@ class MCPTools(Toolkit):
         self._elicitation_callback = (
             _wrap_elicitation_handler(elicitation_handler) if elicitation_handler is not None else None
         )
+
+        self.enable_tasks = enable_tasks
+        self.task_timeout_seconds = task_timeout_seconds
+        self._extensions: Optional[list] = None
+        if enable_tasks:
+            if session is not None:
+                raise ValueError("enable_tasks is not supported with a caller-supplied session.")
+            if protocol_mode != "auto":
+                raise ValueError('enable_tasks requires protocol_mode="auto": MCP tasks exist only on 2026-07-28.')
+            from agno.tools.mcp.tasks import build_tasks_extension
+
+            # The elicitation callback answers a task that asks the user for input
+            self._extensions = [build_tasks_extension(self._elicitation_callback, task_timeout_seconds)]
 
         if session is None and server_params is None:
             if transport == "sse" and url is None:
@@ -647,6 +685,7 @@ class MCPTools(Toolkit):
             self.timeout_seconds,
             self.protocol_mode,
             self._elicitation_callback,
+            self._extensions,
         )
         async with client as session:
             yield session
@@ -727,6 +766,7 @@ class MCPTools(Toolkit):
                 self.timeout_seconds,
                 self.protocol_mode,
                 self._elicitation_callback,
+                self._extensions,
             )
             session = await context.__aenter__()
 
@@ -890,6 +930,7 @@ class MCPTools(Toolkit):
             self.timeout_seconds,
             self.protocol_mode,
             self._elicitation_callback,
+            self._extensions,
         )
         self.session = await self._session_context.__aenter__()  # type: ignore[attr-defined]
         self._active_contexts.append(self._session_context)
