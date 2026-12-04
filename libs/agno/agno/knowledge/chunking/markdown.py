@@ -70,69 +70,86 @@ class MarkdownChunking(ChunkingStrategy):
         paragraphs = re.split(r"\n\n+", content)
 
         chunks: List[str] = []
-        current_chunk_content: List[str] = []
-        # Account for heading size in each chunk
-        heading_size = len(heading) + 2 if heading else 0  # +2 for "\n\n"
+        # The heading is repeated in every chunk for context; the body budget is what remains.
+        prefix = heading + "\n\n" if heading else ""
+        body_limit = self.chunk_size - len(prefix)
+        if prefix and body_limit < 1:
+            # A heading that alone fills chunk_size cannot be repeated. Emit it as its own chunk(s)
+            # so no source text is dropped and every chunk still respects chunk_size.
+            chunks.extend(self._split_oversized_text(heading, self.chunk_size))
+            prefix = ""
+            body_limit = self.chunk_size
+
+        current_paragraphs: List[str] = []
+        current_size = 0
 
         for para in paragraphs:
             para = para.strip()
             if not para:
                 continue
 
-            current_size = sum(len(p) for p in current_chunk_content) + len(current_chunk_content) * 2  # \n\n
-            para_size = len(para)
+            if len(para) > body_limit:
+                # A paragraph that cannot fit next to the heading is split on its own, so leftover
+                # words are never merged with a neighbouring paragraph past the limit.
+                if current_paragraphs:
+                    chunks.append(prefix + "\n\n".join(current_paragraphs))
+                    current_paragraphs = []
+                    current_size = 0
+                chunks.extend(self._split_oversized_text(para, body_limit, prefix))
+                continue
 
-            # Check if adding this paragraph would exceed chunk_size
-            if current_chunk_content and (heading_size + current_size + para_size + 2) > self.chunk_size:
-                # Save current chunk
-                chunk_text = (
-                    heading + "\n\n" + "\n\n".join(current_chunk_content)
-                    if heading
-                    else "\n\n".join(current_chunk_content)
-                )
-                chunks.append(chunk_text.strip())
-                current_chunk_content = []
+            added = len(para) + (2 if current_paragraphs else 0)
+            if current_paragraphs and len(prefix) + current_size + added > self.chunk_size:
+                chunks.append(prefix + "\n\n".join(current_paragraphs))
+                current_paragraphs = []
+                current_size = 0
+                added = len(para)
 
-            # If single paragraph exceeds chunk_size, split it further
-            if para_size + heading_size > self.chunk_size:
-                # Save any accumulated content first
-                if current_chunk_content:
-                    chunk_text = (
-                        heading + "\n\n" + "\n\n".join(current_chunk_content)
-                        if heading
-                        else "\n\n".join(current_chunk_content)
-                    )
-                    chunks.append(chunk_text.strip())
-                    current_chunk_content = []
+            current_paragraphs.append(para)
+            current_size += added
 
-                # Split the large paragraph by sentences or fixed size
-                available_size = self.chunk_size - heading_size
-                words = para.split()
-                current_words: List[str] = []
-                current_word_len = 0
+        # Add the remaining content
+        if current_paragraphs:
+            chunks.append(prefix + "\n\n".join(current_paragraphs))
 
-                for word in words:
-                    if current_word_len + len(word) + 1 > available_size and current_words:
-                        chunk_text = heading + "\n\n" + " ".join(current_words) if heading else " ".join(current_words)
-                        chunks.append(chunk_text.strip())
-                        current_words = []
-                        current_word_len = 0
-                    current_words.append(word)
-                    current_word_len += len(word) + 1
+        return [chunk.strip() for chunk in chunks] if chunks else [section]
 
-                if current_words:
-                    current_chunk_content.append(" ".join(current_words))
-            else:
-                current_chunk_content.append(para)
+    def _split_oversized_text(self, text: str, limit: int, prefix: str = "") -> List[str]:
+        """Split text into chunks of at most ``limit`` characters.
 
-        # add the remaining content
-        if current_chunk_content:
-            chunk_text = (
-                heading + "\n\n" + "\n\n".join(current_chunk_content) if heading else "\n\n".join(current_chunk_content)
-            )
-            chunks.append(chunk_text.strip())
+        Whitespace is the preferred split point. A single word longer than the limit - a CJK
+        paragraph, a URL, a generated id - has no whitespace to split on, so it is carved on
+        character boundaries instead. ``prefix`` is prepended to every chunk and is accounted
+        for outside ``limit``.
+        """
+        limit = max(1, limit)
+        chunks: List[str] = []
+        for paragraph in re.split(r"\n\n+", text):
+            paragraph = paragraph.strip()
+            if not paragraph:
+                continue
 
-        return chunks if chunks else [section]
+            current = ""
+            for word in paragraph.split():
+                while len(word) > limit:
+                    if current:
+                        chunks.append(current)
+                        current = ""
+                    chunks.append(word[:limit])
+                    word = word[limit:]
+
+                if current and len(current) + 1 + len(word) > limit:
+                    chunks.append(current)
+                    current = word
+                elif current:
+                    current = current + " " + word
+                else:
+                    current = word
+
+            if current:
+                chunks.append(current)
+
+        return [prefix + chunk for chunk in chunks]
 
     def _split_by_headings(self, content: str) -> List[str]:
         """
