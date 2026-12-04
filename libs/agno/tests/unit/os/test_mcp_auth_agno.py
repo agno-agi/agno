@@ -785,9 +785,7 @@ async def test_tokens_from_the_connect_secret_server_do_not_carry_over(tmp_path,
 
     db = _db(tmp_path)
     connect_secret = "a-connect-secret-1234"
-    builtin = AgentOSBuiltinAuth(
-        url="http://localhost", secret=connect_secret, db=db, signing_key_material=signing_key
-    )
+    builtin = AgentOSBuiltinAuth(url="http://localhost", secret=connect_secret, db=db, signing_key_material=signing_key)
     async with _browser(_os(builtin, db)) as client:
         client_id = await _register(client)
         consent_url, verifier = await _authorize(client, client_id)
@@ -836,6 +834,30 @@ def test_os_id_is_required(tmp_path, monkeypatch):
     monkeypatch.delenv("AGNO_OS_ID", raising=False)
     with pytest.raises(ValueError, match="AGNO_OS_ID"):
         AgentOSAuth(url="http://localhost", db=_db(tmp_path))
+
+
+async def test_url_comes_from_the_environment(tmp_path, agno, monkeypatch):
+    monkeypatch.setenv("AGENTOS_URL", "http://localhost")
+    db = _db(tmp_path)
+    provider = AgentOSAuth(os_id=agno.os_id, sign_in_url=_SIGN_IN_URL, api_url=agno.api_url, db=db)
+    async with _browser(_os(provider, db)) as client:
+        _, _, location, _ = await _leave_for_sign_in(client)
+        tokens, _ = await _connect(client, agno)
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+    assert parse_qs(urlparse(location).query)["redirect_uri"] == ["http://localhost/mcp-auth/agno/callback"]
+
+
+def test_url_argument_wins_over_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTOS_URL", "https://from-the-environment.example.com")
+    provider = AgentOSAuth(url="https://my-os.example.com", os_id=_OS_ID, db=_db(tmp_path))
+    assert str(provider.base_url).rstrip("/") == "https://my-os.example.com"
+
+
+def test_url_is_required(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENTOS_URL", raising=False)
+    with pytest.raises(ValueError, match="AGENTOS_URL"):
+        AgentOSAuth(os_id=_OS_ID, db=_db(tmp_path))
 
 
 async def test_default_sign_in_page_is_agno(tmp_path, monkeypatch):

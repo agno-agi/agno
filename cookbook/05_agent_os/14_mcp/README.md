@@ -403,6 +403,8 @@ then shows an approve page that names the verified email. Approve connects the
 client as that email, lower-cased. There is no connect secret.
 `AGNO_SIGN_IN_URL` and `AGNO_OS_API_URL` point the sign-in page and the key set at
 another Agno environment; both must be https, or http on localhost.
+`AgentOSAuth()` with no arguments reads the same variables. Only `from_env()`
+also reads `AGENTOS_MCP_SIGNING_KEY`.
 
 The database, signing key, routes and tokens work as they do for the built-in
 server. Tokens already issued keep working while os.agno.com is down. Only new

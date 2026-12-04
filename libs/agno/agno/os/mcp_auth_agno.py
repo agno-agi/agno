@@ -196,7 +196,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
     or the signing key is rotated.
 
     Args:
-        url: The deployment's public origin, the value of ``AGENTOS_URL``. Agno sends the
+        url: The deployment's public origin. Defaults to ``AGENTOS_URL``. Agno sends the
             browser back to ``<url>/mcp-auth/agno/callback``, so it must be exact.
         os_id: The id this AgentOS has on Agno. Defaults to ``AGNO_OS_ID``. Assertions must
             be issued for it.
@@ -216,7 +216,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
     def __init__(
         self,
         *,
-        url: str,
+        url: Optional[str] = None,
         os_id: Optional[str] = None,
         sign_in_url: Optional[str] = None,
         api_url: Optional[str] = None,
@@ -230,6 +230,12 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         max_clients: int = DEFAULT_MAX_CLIENTS,
         enable_cimd: bool = True,
     ):
+        url = url or getenv("AGENTOS_URL")
+        if not url:
+            raise ValueError(
+                "AgentOSAuth requires the deployment's public origin: set AGENTOS_URL (or pass url=), "
+                "e.g. https://my-os.up.railway.app. Agno sends the browser back there after sign-in."
+            )
         os_id = os_id or getenv("AGNO_OS_ID")
         if not os_id:
             raise ValueError(
@@ -262,17 +268,13 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         ``AGNO_OS_ID``, plus ``AGNO_SIGN_IN_URL``, ``AGNO_OS_API_URL`` and
         ``AGENTOS_MCP_SIGNING_KEY`` when they are set.
 
+        ``AgentOSAuth()`` reads the same variables except the signing key, which it takes
+        only as ``signing_key_material=``.
+
         The db is optional here: pass ``AgentOSAuth.from_env()`` straight to
         ``AgentOS(db=..., mcp_auth=...)`` and it binds to the AgentOS db.
         """
-        url = getenv("AGENTOS_URL")
-        if not url:
-            raise ValueError(
-                "AgentOSAuth.from_env() requires AGENTOS_URL: the deployment's public origin "
-                "(e.g. https://my-os.up.railway.app). Agno sends the browser back there after sign-in. "
-                "(Pass url=... to construct it directly instead.)"
-            )
-        return cls(url=url, db=db, signing_key_material=getenv("AGENTOS_MCP_SIGNING_KEY"), server_name=server_name)
+        return cls(db=db, signing_key_material=getenv("AGENTOS_MCP_SIGNING_KEY"), server_name=server_name)
 
     def get_routes(self, mcp_path: Optional[str] = None) -> "List[Route]":
         from starlette.routing import Route
