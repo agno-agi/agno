@@ -132,6 +132,62 @@ async def test_task_outlives_request_timeout(server):
     assert mark.read_text() == "finished"
 
 
+@pytest.fixture
+def request_timeouts(monkeypatch):
+    """Record the read timeout of each tasks/get and tasks/update the client sends."""
+    from mcp.client.session import ClientSession
+
+    recorded = []
+    send_request = ClientSession.send_request
+
+    async def recording_send_request(self, request, *args, **kwargs):
+        method = getattr(request, "method", None)
+        if method in ("tasks/get", "tasks/update"):
+            recorded.append((method, kwargs.get("request_read_timeout_seconds")))
+        return await send_request(self, request, *args, **kwargs)
+
+    monkeypatch.setattr(ClientSession, "send_request", recording_send_request)
+    return recorded
+
+
+@requires_fastmcp_tasks
+@pytest.mark.asyncio
+async def test_task_requests_keep_the_request_timeout(server, request_timeouts):
+    command, _ = server
+    async with MCPTools(
+        command=command, protocol_mode="auto", enable_tasks=True, timeout_seconds=1, task_timeout_seconds=30
+    ) as tools:
+        result = await tools.functions["slow"].entrypoint(seconds=3)
+    assert result.content == "slept 3.0"
+    polls = [timeout for method, timeout in request_timeouts if method == "tasks/get"]
+    assert polls
+    assert all(timeout is not None and timeout <= 1 for timeout in polls)
+
+
+@requires_fastmcp_tasks
+@pytest.mark.asyncio
+async def test_slow_answer_to_task_input_is_not_capped_by_request_timeout(server, request_timeouts):
+    command, _ = server
+
+    async def slow_handler(message, response_type, params, context):
+        # A person answering takes longer than one request may
+        await asyncio.sleep(2)
+        return {"name": "Agno"}
+
+    async with MCPTools(
+        command=command,
+        protocol_mode="auto",
+        enable_tasks=True,
+        timeout_seconds=1,
+        task_timeout_seconds=30,
+        elicitation_handler=slow_handler,
+    ) as tools:
+        result = await tools.functions["ask_name"].entrypoint()
+    assert result.content == "hello Agno"
+    assert [timeout for method, timeout in request_timeouts if method == "tasks/update"]
+    assert all(timeout is not None and timeout <= 1 for _, timeout in request_timeouts)
+
+
 @requires_fastmcp_tasks
 @pytest.mark.asyncio
 async def test_task_timeout_cancels_task_on_server(server):

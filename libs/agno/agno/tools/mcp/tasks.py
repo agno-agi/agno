@@ -35,12 +35,29 @@ async def _cancel_on_server(session: Any, task_id: str) -> None:
         log_warning(f"Could not cancel MCP task {task_id}: {e}")
 
 
+class _RequestTimeoutCappedSession:
+    """Forwards to a session, capping each request's read timeout at the request timeout."""
+
+    def __init__(self, session: Any, cap: Optional[float]) -> None:
+        self._session = session
+        self._cap = cap
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._session, name)
+
+    async def send_request(self, *args: Any, request_read_timeout_seconds: Optional[float] = None, **kwargs: Any) -> Any:
+        timeout = request_read_timeout_seconds
+        if self._cap is not None:
+            timeout = self._cap if timeout is None else min(self._cap, timeout)
+        return await self._session.send_request(*args, request_read_timeout_seconds=timeout, **kwargs)
+
+
 def build_tasks_extension(elicitation_handler: Optional[Callable[..., Any]], task_timeout_seconds: float) -> Any:
     """Build the client tasks extension for one MCPTools.
 
-    It waits up to ``task_timeout_seconds`` for a task instead of the request timeout, and sends
-    tasks/cancel when the wait ends early: on that timeout, when the Agno run is cancelled, or
-    when the call is cancelled.
+    It waits up to ``task_timeout_seconds`` for a task, while each tasks/get and tasks/update keeps
+    the request timeout. It sends tasks/cancel when the wait ends early: on that timeout, when the
+    Agno run is cancelled, or when the call is cancelled.
     """
     try:
         from fastmcp_tasks.client import TasksClientExtension
@@ -58,9 +75,13 @@ def build_tasks_extension(elicitation_handler: Optional[Callable[..., Any]], tas
         async def _resolve_task(self, create_result: Any, ctx: Any) -> Any:
             task_id = create_result.task_id
             log_debug(f"MCP tool '{ctx.tool_name}' is running as task {task_id}")
-            drive = asyncio.ensure_future(
-                super()._resolve_task(create_result, replace(ctx, read_timeout_seconds=task_timeout_seconds))
+            # fastmcp-tasks gives each request the whole remaining budget, so cap them at the request timeout
+            task_ctx = replace(
+                ctx,
+                session=_RequestTimeoutCappedSession(ctx.session, ctx.read_timeout_seconds),
+                read_timeout_seconds=task_timeout_seconds,
             )
+            drive = asyncio.ensure_future(super()._resolve_task(create_result, task_ctx))
             run_id = current_run_id.get()
             try:
                 while True:
