@@ -207,9 +207,7 @@ def _tool_id_needs_reformat(old_id: str, prefix: str, max_length: Optional[int])
     if max_length and len(old_id) > max_length:
         return True
     # When prefix is "" (e.g. Mistral), also reformat if ID contains non-alphanumeric chars
-    if prefix == "" and not old_id.isalnum():
-        return True
-    return False
+    return prefix == "" and not old_id.isalnum()
 
 
 def reformat_tool_call_ids(messages: List[Message], provider: str) -> List[Message]:
@@ -262,9 +260,12 @@ def reformat_tool_call_ids(messages: List[Message], provider: str) -> List[Messa
                 if not _tool_id_needs_reformat(old_id, prefix, max_length):
                     kept_ids.add(old_id)
                 existing_call_id = tc.get("call_id")
-                if existing_call_id and isinstance(existing_call_id, str):
-                    if not call_id_prefix or existing_call_id.startswith(call_id_prefix):
-                        kept_call_ids.add(existing_call_id)
+                if (
+                    existing_call_id
+                    and isinstance(existing_call_id, str)
+                    and (not call_id_prefix or existing_call_id.startswith(call_id_prefix))
+                ):
+                    kept_call_ids.add(existing_call_id)
 
     for msg in messages:
         if msg.role == "assistant" and msg.tool_calls:

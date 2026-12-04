@@ -930,10 +930,12 @@ class TestReformatToolCallIdsCollisions:
     def test_openai_responses_generated_call_id_skips_a_kept_call_id(self):
         kept_call_id = "call_" + "0" * 8
         msgs = [
-            _assistant_msg([
-                _make_tool_call("x-3"),
-                _make_tool_call("fc_00000001", call_id=kept_call_id),
-            ]),
+            _assistant_msg(
+                [
+                    _make_tool_call("x-3"),
+                    _make_tool_call("fc_00000001", call_id=kept_call_id),
+                ]
+            ),
             _tool_msg("x-3"),
         ]
 
