@@ -31,12 +31,9 @@ _ADDED_WORDS = {"the", "a", "an", "my", "our", "routine", "routines"}
 _ADDED_WORDS |= {"hourly", "daily", "nightly", "weekly", "monthly", "quarterly", "yearly"}
 # How long run_routine waits for AgentOS to record the run it started.
 RUN_START_WAIT_SECONDS = 10.0
-# The Routine runs started from chat that have not ended.
-_chat_runs: Set["asyncio.Task[Any]"] = set()
 
 
 def _settled(run: "asyncio.Task[Any]") -> None:
-    _chat_runs.discard(run)
     if not run.cancelled():
         # Read the error so asyncio does not log it as never retrieved.
         run.exception()
@@ -516,11 +513,15 @@ class ScheduleControlTools(Toolkit):
             db = caller.agent_os.db
             known = {row["id"] for row in (await _call(db, "get_schedule_runs", schedule.id, limit=20))[0]}
             request = _person_request(caller.app, caller.authority, caller.user_id, *route.method_path)
+            poller = getattr(caller.app.state, "scheduler_poller", None)
+            if poller is None:
+                # The scheduler holds the run and stops it at shutdown.
+                return "Not done: Scheduler is not running"
             saved = replace(caller.authority, enforce_tools=False) if caller.authority is not None else None
             with authorization_scope(lambda: saved):
                 # The route answers when the run ends, so the run goes on after this tool has answered.
                 run = asyncio.create_task(handler(schedule.id, request))
-            _chat_runs.add(run)
+            poller.track(run)
             run.add_done_callback(_settled)
             record: Optional[Dict[str, Any]] = None
             deadline = time.monotonic() + RUN_START_WAIT_SECONDS

@@ -829,8 +829,13 @@ class Executor:
 
 
 def executor(system, **options):
-    system.os._manager_app.state.scheduler_executor = Executor(system.db, **options)
-    return system.os._manager_app.state.scheduler_executor
+    from agno.scheduler import SchedulePoller
+
+    state = system.os._manager_app.state
+    state.scheduler_executor = Executor(system.db, **options)
+    # Not started, so it claims nothing. It holds the runs that chat starts.
+    state.scheduler_poller = SchedulePoller(db=system.db, executor=state.scheduler_executor)
+    return state.scheduler_executor
 
 
 writer = lambda user="sam": context(ROUTINE_WRITER, user=user)  # noqa: E731
@@ -855,18 +860,45 @@ def test_a_run_started_from_chat_goes_on_after_the_tool_has_answered(system):
     runs = executor(system, ends=False)
 
     async def chat():
-        from agno.os.manager.schedule_control import _chat_runs
-
+        held = system.os._manager_app.state.scheduler_poller._in_flight
         answer = await ScheduleControlTools(system.os).arun_routine(routine_id, _agno_run_context=writer())
-        going = list(_chat_runs)
+        going = list(held)
         runs.end.set()
         await asyncio.gather(*going)
-        return answer, going, list(_chat_runs)
+        return answer, going, list(held)
 
     answer, going, left = asyncio.run(chat())
 
     assert answer.startswith("Started") and len(going) == 1 and left == []
     assert runs.finished == [routine_id]
+
+
+def test_a_run_started_from_chat_is_stopped_when_the_scheduler_stops(system, monkeypatch):
+    from agno.os.manager import schedule_control
+    from agno.scheduler import ScheduleExecutor, SchedulePoller
+
+    class NeverEnds(ScheduleExecutor):
+        async def _call_endpoint(self, schedule):
+            await asyncio.Event().wait()
+
+    # This executor records no run ID, so the tool would wait its whole time for one.
+    monkeypatch.setattr(schedule_control, "RUN_START_WAIT_SECONDS", 0.5)
+    _, routine_id = system.routine()
+    state = system.os._manager_app.state
+    state.scheduler_executor = NeverEnds(base_url="http://testserver", internal_service_token="token")
+    state.scheduler_poller = SchedulePoller(db=system.db, executor=state.scheduler_executor)
+
+    async def serve():
+        answer = await ScheduleControlTools(system.os).arun_routine(routine_id, _agno_run_context=writer())
+        going = list(state.scheduler_poller._in_flight)
+        # AgentOS stops the scheduler at shutdown.
+        await state.scheduler_poller.stop()
+        return answer, going, system.db.get_schedule_runs(routine_id)[0][0]["status"]
+
+    answer, going, status = asyncio.run(serve())
+
+    assert answer.startswith("Started") and len(going) == 1 and going[0].cancelled()
+    assert status == "cancelled"
 
 
 def test_a_run_that_has_already_ended_is_reported_as_it_ended(system):
