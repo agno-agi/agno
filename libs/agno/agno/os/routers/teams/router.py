@@ -34,6 +34,7 @@ from agno.os.auth import (
     require_approval_resolved,
     require_resource_access,
 )
+from agno.os.authz.run_context import akeep_routine_authority
 from agno.os.checkpoints import build_run_checkpoint_snapshot, list_run_checkpoints
 from agno.os.event_streams import get_event_stream
 from agno.os.job_queue import (
@@ -1485,6 +1486,8 @@ def get_team_router(
         # per-request and remote teams resolve remotely, so both are exempt.
         if not factory and not isinstance(team, RemoteTeam):
             stamped_run = await team.aget_run_output(run_id, session_id=session_id, user_id=user_id)
+            # A run that a Company Routine started stays under the Routine's authority.
+            await akeep_routine_authority(request, os.db, stamped_run)
             stamped_version = stamped_component_version(stamped_run)
             if stamped_version is not None:
                 # Re-run the run-start preview gate before trusting the stamp:

@@ -161,8 +161,13 @@ async def test_chat_declarations_name_mini_agent(db, use_async, mode, tmp_path):
     )
     holder = chat if chat is not None else os.manager
     tools = next(tool for tool in holder.tools if isinstance(tool, CompanyTools))
-    for kind, cid in (("team", MANAGER_TEAM_ID), ("agent", BUILDER_ID)):
-        with pytest.raises(ValueError, match="only Mini Agent runs Routines"):
+    super_agent = "/teams/" + MANAGER_TEAM_ID + "/runs"
+    # Platform Builder runs no Routine. Super Agent runs one only where the AgentOS has it.
+    refusals = [("agent", BUILDER_ID, "Among framework components, Routines run on")]
+    if os.manager is None:
+        refusals.append(("team", MANAGER_TEAM_ID, "Super Agent unavailable"))
+    for kind, cid, refusal in refusals:
+        with pytest.raises(ValueError, match=refusal):
             await invoke(
                 tools,
                 "create_company_goal",
@@ -190,15 +195,34 @@ async def test_chat_declarations_name_mini_agent(db, use_async, mode, tmp_path):
         _agno_run_context=context(),
     )
     assert second["target_type"] == kind and second["target_id"] == cid
-    with pytest.raises(ValueError, match="only Mini Agent runs Routines"):
-        await invoke(
+    coordinated = {**declaration("team", MANAGER_TEAM_ID).model_dump(exclude={"auto_accept"}), "name": "coordinated"}
+    built = {**declaration("agent", BUILDER_ID).model_dump(exclude={"auto_accept"}), "name": "built"}
+    with pytest.raises(ValueError, match="Among framework components, Routines run on"):
+        await invoke(tools, "create_goal_routine", use_async, goal_id=goal["id"], **built, _agno_run_context=context())
+    goals = 1
+    if os.manager is None:
+        with pytest.raises(ValueError, match="Super Agent unavailable"):
+            await invoke(
+                tools, "create_goal_routine", use_async, goal_id=goal["id"], **coordinated, _agno_run_context=context()
+            )
+    else:
+        # A configured Super Agent is accepted by both chat tools, and the stored row names it.
+        third = await invoke(
+            tools, "create_goal_routine", use_async, goal_id=goal["id"], **coordinated, _agno_run_context=context()
+        )
+        assert third["target_type"] == "team" and third["target_id"] == MANAGER_TEAM_ID
+        assert third["endpoint"] == super_agent
+        watched = await invoke(
             tools,
-            "create_goal_routine",
+            "create_company_goal",
             use_async,
-            goal_id=goal["id"],
-            **{**declaration("team", MANAGER_TEAM_ID).model_dump(exclude={"auto_accept"}), "name": "coordinated"},
+            name="Coordinated",
+            routines=[declaration("team", MANAGER_TEAM_ID).model_dump()],
             _agno_run_context=context(),
         )
+        saved = os.db.get_schedule(watched["metadata"]["routine_ids"][0])
+        assert saved["endpoint"] == super_agent and saved["user_id"] == "ana"
+        goals = 2
     os._mini_agent = None
     with pytest.raises(ValueError, match="Mini Agent unavailable"):
         await invoke(
@@ -209,6 +233,6 @@ async def test_chat_declarations_name_mini_agent(db, use_async, mode, tmp_path):
             routines=[routine],
             _agno_run_context=context(),
         )
-    assert (await _call(db, "get_goals"))[1] == 1
+    assert (await _call(db, "get_goals"))[1] == goals
     if os.db is not db:
         os.db.close()

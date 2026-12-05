@@ -1,4 +1,4 @@
-"""Company Routines run on Mini Agent by default, and never on Super Agent."""
+"""Company Routines run on Mini Agent by default, and on Super Agent only when a Routine names it."""
 
 import asyncio
 import json
@@ -27,6 +27,7 @@ from agno.tools.studio_runner import StudioRunnerTools
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
 
 RUNNER_ENDPOINT = f"/agents/{MINI_AGENT_ID}/runs"
+SUPER_AGENT_ENDPOINT = f"/teams/{MANAGER_TEAM_ID}/runs"
 ROUTINE_SNAPSHOT = {
     "context": {"principal_id": None},
     "service_account": True,
@@ -81,6 +82,10 @@ def routine_authority():
     return _RoutineAuthorization(None, routine_id="routine", goal_id="sdk")
 
 
+def super_agent_routine_authority():
+    return _RoutineAuthorization(None, routine_id="routine", goal_id="sdk", endpoint=SUPER_AGENT_ENDPOINT)
+
+
 def build(tmp_path, manager=True, **kwargs):
     db = SqliteDb(db_file=str(tmp_path / "os.db"))
     return AgentOS(
@@ -120,8 +125,25 @@ def test_a_routine_naming_mini_agent_runs_on_it(tmp_path, manager):
 def test_no_other_framework_id_can_execute_a_routine(tmp_path, executor_id):
     os = build(tmp_path)
     for executor_type in ("agent", "team"):
-        with pytest.raises(ValueError, match="only Mini Agent runs Routines"):
+        if (executor_type, executor_id) == ("team", MANAGER_TEAM_ID):
+            continue
+        with pytest.raises(ValueError, match="Among framework components, Routines run on"):
             _routine_executor_endpoint(executor_type, executor_id, os.registry, agent_os=os)
+
+
+def test_a_routine_naming_super_agent_runs_on_it(tmp_path):
+    os = build(tmp_path)
+    assert _routine_executor_endpoint("team", MANAGER_TEAM_ID, os.registry, agent_os=os) == SUPER_AGENT_ENDPOINT
+    # Without Super Agent there is nothing to run it on, and a registry cannot stand in for the AgentOS.
+    without = build(tmp_path / "without", manager=False)
+    for agent_os in (without, None):
+        with pytest.raises(ValueError, match="Super Agent unavailable"):
+            _routine_executor_endpoint("team", MANAGER_TEAM_ID, os.registry, agent_os=agent_os)
+
+
+def test_a_routine_that_names_no_executor_runs_on_mini_agent():
+    routine = Routine(name="weekly-review", instructions="Review the Goal")
+    assert (routine.executor_type, routine.executor_id) == ("agent", MINI_AGENT_ID)
 
 
 def test_mini_agent_needs_company_and_a_model(tmp_path):
@@ -283,7 +305,7 @@ def test_super_agent_cannot_run_the_runner(tmp_path, use_async):
     assert os._mini_agent.model.calls == 0
 
 
-# ----------------------------------------------------------------- Super Agent never runs a Routine
+# ----------------------------------------------------------------- Super Agent runs only a Routine that names it
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -291,8 +313,35 @@ def test_super_agent_refuses_a_run_with_routine_authority(tmp_path, use_async):
     os = build(tmp_path)
     with authorization_scope(routine_authority):
         result = run(os.manager, use_async)
-    assert "Company Routines run on Mini Agent" in str(result.content)
+    assert "only when the Routine names it" in str(result.content)
     assert os.manager.model.calls == 0
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_super_agent_runs_a_routine_that_names_it(tmp_path, use_async):
+    os = build(tmp_path)
+    with authorization_scope(super_agent_routine_authority):
+        result = run(os.manager, use_async)
+    assert result.content == "answer"
+    assert os.manager.model.calls == 1
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_super_agent_is_told_a_routine_run_is_one(tmp_path, use_async):
+    os = build(tmp_path)
+    with authorization_scope(super_agent_routine_authority):
+        run(os.manager, use_async)
+    assert "This run is a Routine." in os.manager.model.system
+    run(os.manager, use_async)
+    assert "This run is a Routine." not in os.manager.model.system
+
+
+def test_the_routine_executor_survives_the_authority_snapshot():
+    snapshot = super_agent_routine_authority().snapshot()
+    assert snapshot["company_routine_endpoint"] == SUPER_AGENT_ENDPOINT
+    from agno.os.authz.run_context import restore_authorization
+
+    assert restore_authorization(None, snapshot).endpoint == SUPER_AGENT_ENDPOINT
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -310,8 +359,29 @@ def test_super_agent_refuses_a_routine_over_http(tmp_path):
         headers=internal_headers(os, ROUTINE_SNAPSHOT),
         data={"message": "go", "stream": "false"},
     )
-    assert "Company Routines run on Mini Agent" in response.text
+    assert "only when the Routine names it" in response.text
     assert os.manager.model.calls == 0
+    # A Routine on another executor cannot hand its run to Super Agent.
+    response = client.post(
+        f"/teams/{MANAGER_TEAM_ID}/runs",
+        headers=internal_headers(os, {**ROUTINE_SNAPSHOT, "company_routine_endpoint": RUNNER_ENDPOINT}),
+        data={"message": "go", "stream": "false"},
+    )
+    assert "only when the Routine names it" in response.text
+    assert os.manager.model.calls == 0
+
+
+def test_super_agent_runs_a_routine_that_names_it_over_http(tmp_path):
+    os = build(tmp_path)
+    client = TestClient(os.get_app())
+    response = client.post(
+        f"/teams/{MANAGER_TEAM_ID}/runs",
+        headers=internal_headers(os, {**ROUTINE_SNAPSHOT, "company_routine_endpoint": SUPER_AGENT_ENDPOINT}),
+        data={"message": "go", "stream": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["content"] == "answer"
+    assert os.manager.model.calls == 1
 
 
 # ----------------------------------------------------------------- listings

@@ -52,8 +52,12 @@ def restore_authorization(
             None if snapshot.get("company_routine_unscoped") else authority,
             routine_id=snapshot.get("company_routine_id"),
             goal_id=_snapshot_goal_id(snapshot),
+            endpoint=snapshot.get("company_routine_endpoint"),
         )
         routine_authority.context = authority.context
+        routine_authority.triggered = bool(snapshot.get("company_routine_triggered"))
+        if snapshot.get("company_confirmed_by") is not None:
+            routine_authority.confirmed_by = restore_authorization(app, snapshot["company_confirmed_by"])
         return routine_authority
     if snapshot.get("company_executor"):
         from agno.company.execution import _ExecutorAuthorization
@@ -67,7 +71,51 @@ def restore_authorization(
     return authority
 
 
+def _routine_mark(stored_run: Any) -> Optional[Dict[str, Any]]:
+    """The Company Routine a stored run names as the one that started it."""
+    from agno.db.schemas.scheduler import COMPANY_ROUTINE_METADATA_KEY
+
+    metadata = getattr(stored_run, "metadata", None)
+    mark = metadata.get(COMPANY_ROUTINE_METADATA_KEY) if isinstance(metadata, dict) else None
+    return mark if isinstance(mark, dict) else None
+
+
+async def acontinued_run_authority(app: Any, db: Any, stored_run: Any, caller: Any) -> Optional[RunAuthorization]:
+    """The authority a continued run holds when a Company Routine started it, or None for any other run."""
+    mark = _routine_mark(stored_run)
+    if mark is None:
+        return None
+    from agno.company.routines import _acontinued_routine_authority
+
+    return await _acontinued_routine_authority(app, db, mark, caller)
+
+
+def require_routine_authority(stored_run: Any, authority: Any) -> None:
+    """Refuse to continue a run that a Company Routine started under any authority but a Routine's."""
+    from agno.company.routines import _RoutineAuthorization
+
+    if _routine_mark(stored_run) is not None and not isinstance(authority, _RoutineAuthorization):
+        raise PermissionError("A Company Routine started this run, and it cannot be continued from here")
+
+
+async def akeep_routine_authority(request: Any, db: Any, stored_run: Any) -> None:
+    """Continue a run that a Company Routine started under the Routine's authority."""
+    from fastapi import HTTPException
+
+    try:
+        routine = await acontinued_run_authority(request.app, db, stored_run, _request_authorization(request))
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if routine is not None:
+        request.state.routine_authority = routine
+
+
 def request_authorization(request: Any) -> Optional[RunAuthorization]:
+    routine = getattr(request.state, "routine_authority", None)
+    return routine if routine is not None else _request_authorization(request)
+
+
+def _request_authorization(request: Any) -> Optional[RunAuthorization]:
     from agno.os.auth import _authorization_context, _provider_for
 
     if getattr(request.state, "is_internal_service", False):

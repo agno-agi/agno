@@ -18,7 +18,7 @@ from agno.os.routers.schedules.schema import (
     ScheduleUpdate,
 )
 from agno.os.schema import PaginatedResponse, PaginationInfo
-from agno.run.authorization import stamp_authorization
+from agno.run.authorization import AUTHORIZATION_KEY, stamp_authorization
 from agno.utils.log import log_info
 
 # Valid DB method names that _db_call can invoke
@@ -260,8 +260,6 @@ def get_schedule_router(
             "get_schedule_by_name", body.name, user_id=creator_user_id if defer_activation else scoped_user_id
         )
         if existing is not None:
-            from agno.run.authorization import AUTHORIZATION_KEY
-
             # Recover only the identical unfinished request, never a paused or edited schedule.
             stored_payload = existing.get("payload") or {}
             expected = body.model_dump()
@@ -630,10 +628,14 @@ def get_schedule_router(
             # A manual Company run uses and records the caller's authority. Keep the
             # saved owner and authority intact for future scheduled executions. A
             # caller with no identity (auth disabled) keeps the saved owner.
+            payload = stamp_authorization(existing.get("payload"))
+            if payload and payload.get(AUTHORIZATION_KEY) is not None:
+                # The run records that a person started it by hand.
+                payload[AUTHORIZATION_KEY] = {**payload[AUTHORIZATION_KEY], "company_routine_triggered": True}
             existing = {
                 **existing,
                 "user_id": resolve_run_user_id(request) or existing.get("user_id"),
-                "payload": stamp_authorization(existing.get("payload")),
+                "payload": payload,
             }
 
         executor = getattr(request.app.state, "scheduler_executor", None)

@@ -3105,8 +3105,14 @@ def stamp_component_version(kwargs: Dict[str, Any], version: Optional[int]) -> N
     No pinned version means no stamp, so unpinned runs keep their legacy shape
     unless the caller sent their own (now-sanitized) metadata.
     """
+    from agno.run.authorization import current_authorization
+
     inbound = kwargs.get("metadata")
     trusted = _take_trusted_run_metadata()
+    # A run that a Company Routine starts names the Routine.
+    run_mark = getattr(current_authorization(), "run_mark", None)
+    if run_mark is not None:
+        trusted.update(run_mark())
     if inbound is not None and not isinstance(inbound, dict):
         # Only a mapping can carry (or forge) the stamp. The run routes reject a
         # non-object ``metadata`` at the request seam, so this only guards callers

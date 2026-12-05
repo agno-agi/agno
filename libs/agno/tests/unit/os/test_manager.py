@@ -55,15 +55,19 @@ def test_routines_run_on_mini_agent_and_no_other_framework_agent(db):
     assert (
         _routine_executor_endpoint("agent", MINI_AGENT_ID, os.registry, agent_os=os) == f"/agents/{MINI_AGENT_ID}/runs"
     )
+    assert (
+        _routine_executor_endpoint("team", MANAGER_TEAM_ID, os.registry, agent_os=os)
+        == f"/teams/{MANAGER_TEAM_ID}/runs"
+    )
     for kind, target in [
-        ("team", MANAGER_TEAM_ID),
+        ("agent", MANAGER_TEAM_ID),
         ("agent", BUILDER_ID),
         ("team", "os-manager-internal"),
         ("agent", "company-manager-internal"),
         ("agent", "platform-builder-internal"),
         ("agent", "platform-manager-internal"),
     ]:
-        with pytest.raises(ValueError, match="only Mini Agent runs Routines"):
+        with pytest.raises(ValueError, match="Among framework components, Routines run on"):
             _routine_executor_endpoint(kind, target, os.registry, agent_os=os)
 
 

@@ -2733,8 +2733,10 @@ def build_mcp_server(
     )
     from fastmcp.server.middleware import Middleware
 
-    from agno.os.authz.run_context import request_authorization
-    from agno.run.authorization import authorization_scope
+    from contextlib import nullcontext
+
+    from agno.os.authz.run_context import acontinued_run_authority, request_authorization
+    from agno.run.authorization import authorization_scope, current_authorization
 
     class CallerAuthorizationMiddleware(Middleware):
         async def on_call_tool(self, context: Any, call_next: Any) -> Any:
@@ -3064,8 +3066,13 @@ def build_mcp_server(
         # resolve remotely, so both are exempt; the stamp lives on the run,
         # which is only readable with its session.
         roster = {"agents": os.agents, "teams": os.teams, "workflows": os.workflows}[component_type]
+        routine = None
         if session_id and not isinstance(component, BaseRemote) and find_factory_by_id(component_id, roster) is None:
             stamped_run = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
+            # A run that a Company Routine started stays under the Routine's authority.
+            routine = await acontinued_run_authority(
+                getattr(os, "_company_app", None), os.db, stamped_run, current_authorization()
+            )
             stamped_version = stamped_component_version(stamped_run)
             if stamped_version is not None:
                 component = await _resolve_run_component(
@@ -3081,7 +3088,7 @@ def build_mcp_server(
 
         async def continue_paused() -> Any:
             # Detach from FastMCP's tool-call span so the resumed run is its own root trace.
-            with _detached_trace_context():
+            with _detached_trace_context(), authorization_scope(lambda: routine) if routine else nullcontext():
                 return await run_service.continue_paused_run(
                     component,
                     run_id=run_id,
