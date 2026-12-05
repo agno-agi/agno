@@ -699,7 +699,7 @@ def test_a_tool_call_that_still_sends_the_earlier_name_runs(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("given", ["toolkit", "function", "method"])
-async def test_a_company_tool_published_over_mcp_offers_only_cron(tmp_path, given):
+async def test_a_company_tool_published_over_mcp_lists_only_cron_and_takes_either_name(tmp_path, given):
     pytest.importorskip("fastmcp")
     from fastmcp import Client
 
@@ -707,13 +707,21 @@ async def test_a_company_tool_published_over_mcp_offers_only_cron(tmp_path, give
     from agno.os.mcp import build_mcp_server
 
     db = SqliteDb(db_file=str(tmp_path / "routine.db"))
-    tools = CompanyTools(db, include_tools=["create_goal_routine"])
+    registry = Registry(agents=[Agent(id="reviewer", telemetry=False)])
+    tools = CompanyTools(db, include_tools=["create_goal_routine"], registry=registry)
     tool = {"toolkit": tools, "function": tools.functions["create_goal_routine"], "method": tools.create_goal_routine}
     os = AgentOS(agents=[Agent(id="reader", telemetry=False)], mcp=MCPConfig(tools=[tool[given]], default_tools=False))
+    goal = CompanyManager(db).create(name="SDK")
+    routine = dict(goal_id=goal["id"], executor_type="agent", executor_id="reviewer", instructions="Review.")
     async with Client(build_mcp_server(os)) as client:
         (published,) = await client.list_tools()
-    schema = json.dumps(published.model_dump(mode="json"))
-    assert '"cron"' in schema and "cron_expr" not in schema
+        schema = json.dumps(published.model_dump(mode="json"))
+        assert '"cron"' in schema and "cron_expr" not in schema
+        # A caller written against 3.3.0 still sends cron_expr.
+        await client.call_tool(published.name, {**routine, "name": "now", "cron": DAILY})
+        await client.call_tool(published.name, {**routine, "name": "earlier", "cron_expr": NIGHTLY})
+    stored = {row["name"].split(".")[-1]: row["cron_expr"] for row in db.get_schedules()[0]}
+    assert stored == {"now": DAILY, "earlier": NIGHTLY}
     db.close()
 
 
@@ -731,3 +739,42 @@ async def test_company_tools_leave_a_goals_own_metadata_as_it_is(tmp_path, use_a
         assert {key: read["metadata"][key] for key in metadata} == metadata
     finally:
         db.close()
+
+
+# -- Only null and the empty string count as not given --
+
+
+@pytest.mark.parametrize(
+    "names",
+    [{"cron": None, "cron_expr": False}, {"cron": False, "cron_expr": DAILY}, {"cron_expr": False}, {"cron": 0}],
+)
+def test_routine_create_checks_a_value_that_is_not_text(system, names):
+    client, _, _ = system
+    response = client.post("/company/routines", json=_routine_body(client, **names))
+    assert response.status_code == 422, response.text
+    assert client.get("/company/routines").json()["data"] == []
+
+
+@pytest.mark.parametrize("names", [{"cron": "", "cron_expr": DAILY}, {"cron": DAILY, "cron_expr": ""}])
+def test_routine_create_takes_an_empty_value_as_not_given(system, names):
+    client, _, _ = system
+    response = client.post("/company/routines", json=_routine_body(client, **names))
+    assert response.status_code == 201, response.text
+    assert response.json()["cron"] == DAILY
+
+
+# -- What a type checker is shown --
+
+
+def test_routine_typing_constructor_lists_every_field_and_the_earlier_name():
+    import ast
+
+    from agno.company import declarations
+
+    source = ast.parse(inspect.getsource(declarations.Routine))
+    constructor = next(
+        node for node in ast.walk(source) if isinstance(node, ast.FunctionDef) and node.name == "__init__"
+    )
+    assert [argument.arg for argument in constructor.args.kwonlyargs] == [*Routine.model_fields, "cron_expr"]
+    # The constructor exists for type checkers only.
+    assert "__init__" not in vars(Routine)

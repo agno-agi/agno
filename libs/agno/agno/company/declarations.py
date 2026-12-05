@@ -1,6 +1,6 @@
 """Validated declarations shared by code, YAML and blank-deployment setup."""
 
-from typing import Any, Dict, List, Literal, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Mapping, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
@@ -38,7 +38,9 @@ def _cron_under_one_name(data: Any) -> Any:
 
         data = dict(data)
         earlier = data.pop("cron_expr")
-        given = one_cron(data.get("cron") or None, earlier or None)
+        # Only null and the empty string count as not given; anything else is checked as a cron.
+        cron, earlier_given = (None if value in (None, "") else value for value in (data.get("cron"), earlier))
+        given = one_cron(cron, earlier_given)
         data["cron"] = given if given is not None else data.get("cron", earlier)
     return data
 
@@ -168,6 +170,23 @@ class Routine(BaseModel):
         if isinstance(data, dict) and data.get("auto_accept") is True:
             data = {**data, "auto_accept": AutoAccept()}
         return data
+
+    if TYPE_CHECKING:
+        # What a type checker is shown: the fields above, and cron_expr, the earlier name of cron.
+        def __init__(
+            self,
+            *,
+            name: str,
+            template: Optional[Literal["refresh", "intake", "summary"]] = None,
+            executor_type: Literal["agent", "team", "workflow"] = "agent",
+            executor_id: str = MINI_AGENT_ID,
+            cron: Optional[str] = None,
+            timezone: str = "UTC",
+            enabled: bool = True,
+            instructions: Optional[str] = None,
+            auto_accept: Union[bool, AutoAccept] = False,
+            cron_expr: Optional[str] = None,
+        ) -> None: ...
 
     @model_validator(mode="before")
     @classmethod
