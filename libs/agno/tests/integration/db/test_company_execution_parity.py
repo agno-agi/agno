@@ -376,6 +376,7 @@ async def test_execution_duplicate_context_history_and_attention(system, kind, i
         "proposals": 0,
         "in_review": 1,
         "failed": 0,
+        "needs_input": 0,
     }
     assert (await client.post(path + "/runs", json={"attempt": 3})).status_code == 409
     assert (
@@ -1030,7 +1031,7 @@ async def test_attention_clears_acted_on_failures_and_preserves_results(system, 
         response = await client.post(path + "/transitions", json=body)
         assert response.status_code == 200, response.text
         attention = (await client.get("/company/attention", params=goal_filter)).json()
-        assert attention == {"proposals": int(step == "backlog"), "in_review": 0, "failed": 0}
+        assert attention == {"proposals": int(step == "backlog"), "in_review": 0, "failed": 0, "needs_input": 0}
     assert (await client.get(path)).json()["result"] == {"status": result_status, "content": "Failure"}
     assert (await client.get("/company/attention")).json()["failed"] == 1
     failed = (await client.get("/company/tasks", params={"failed": "true", "limit": 1})).json()
@@ -1311,7 +1312,12 @@ async def test_cancellation_during_execution_projects_task_result(system, monkey
     assert saved["status"] == "in_review" and saved["result"]["status"] == "CANCELLED"
     assert (await client.get("/company/attention")).json()["failed"] == 1
     assert (await client.post(path + "/transitions", json={"target": "backlog", "reason": "Replan"})).status_code == 200
-    assert (await client.get("/company/attention")).json() == {"proposals": 1, "in_review": 0, "failed": 0}
+    assert (await client.get("/company/attention")).json() == {
+        "proposals": 1,
+        "in_review": 0,
+        "failed": 0,
+        "needs_input": 0,
+    }
     assert (await client.get(path)).json()["result"]["status"] == "CANCELLED"
 
 
@@ -1377,7 +1383,12 @@ async def test_changed_acceptance_during_enqueue_returns_conflict(system, monkey
     job = await worker.store.get_job(run_id)
     assert job["status"] == ("failed" if claimed else "cancelled")
     assert (await client.get(path)).json() == saved
-    assert (await client.get("/company/attention")).json() == {"proposals": 1, "in_review": 0, "failed": 0}
+    assert (await client.get("/company/attention")).json() == {
+        "proposals": 1,
+        "in_review": 0,
+        "failed": 0,
+        "needs_input": 0,
+    }
 
 
 @pytest.mark.asyncio

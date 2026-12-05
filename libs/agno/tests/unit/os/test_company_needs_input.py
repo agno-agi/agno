@@ -8,7 +8,7 @@ import pytest
 
 from agno.company.execution import ASK_A_PERSON_TOOL, _needs_input
 from agno.company.manager import AsyncCompanyManager, CompanyManager
-from agno.db.schemas.tasks import public_task, task_waiting_since
+from agno.db.schemas.tasks import NEEDS_INPUT_BLOCKER, public_task, task_run_id, task_waiting_since
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.os.routers.company.runs import _task_state
 from agno.registry._reserved import MINI_AGENT_ID
@@ -62,6 +62,39 @@ def test_the_question_ends_the_run_and_is_saved_on_the_result(system):
     assert task["transitions"][-1]["reason"].startswith("Run ended with a question for a person")
 
 
+def test_a_question_whose_call_failed_is_still_saved(system):
+    proposal = system.proposal(brief="Write the pricing page from the approved pricing source.")
+    system.accept(proposal["id"])
+    # The model left out what it did so far: the call fails, and it still ends the run.
+    task = system.execute(proposal["id"], [(ASK_A_PERSON_TOOL, {"question": QUESTION})])
+    assert system.mini.model.turns == 1
+    assert task["status"] == "in_review" and task["result"]["needs_input"] == QUESTION
+    assert public_task(task)["needs_input"]["question"] == QUESTION
+    assert listed(system, needs_input=True)["meta"]["total_count"] == 1
+
+
+def test_a_task_that_needs_input_starts_again_only_with_its_answer(system):
+    task = asking_task(system)
+    path = f"/company/tasks/{task['id']}"
+    refused = system.client.post(path + "/runs", headers=headers())
+    assert refused.status_code == 409 and refused.json()["detail"] == NEEDS_INPUT_BLOCKER
+    # Nothing was queued and the question still waits.
+    assert system.db.get_task(task["id"]) == task
+    assert asyncio.run(system.queue.store.get_job(task_run_id(task["id"], 2))) is None
+    # A listing offers the answer, not a plain start.
+    row = next(row for row in listed(system, needs_input=True)["data"] if row["id"] == task["id"])
+    options = {option["target"]: option for option in row["allowed_transitions"]}
+    assert options["in_progress"]["allowed"] is False and options["in_progress"]["reason"] == NEEDS_INPUT_BLOCKER
+    assert options["ready"]["allowed"] is True
+    answered = system.client.post(
+        path + "/transitions",
+        json={"target": "ready", "reason": "The 2026 rate card.", "attempt": 1},
+        headers=headers(),
+    )
+    assert answered.status_code == 200, answered.text
+    assert system.client.post(path + "/runs", headers=headers()).status_code == 202
+
+
 def test_a_run_that_asks_nothing_saves_no_question(system):
     proposal = system.proposal()
     system.accept(proposal["id"])
@@ -87,10 +120,10 @@ def test_only_a_mini_agent_run_is_read_for_a_question():
     assert _needs_input(mini, run, []) == QUESTION
     # A named executor that holds a tool of the same name is out of scope.
     assert _needs_input({"executor_type": "agent", "executor_id": "writer"}, run, []) is None
-    # A call that failed, or asked nothing, leaves no question.
+    # A call that failed ended the run too, so its question is kept. A call that asked nothing leaves none.
     failed = {"tools": [{**run["tools"][0], "tool_call_error": True}]}
     blank = {"tools": [{"tool_name": ASK_A_PERSON_TOOL, "tool_args": {"question": "  "}}]}
-    assert _needs_input(mini, failed, []) is None and _needs_input(mini, blank, []) is None
+    assert _needs_input(mini, failed, []) == QUESTION and _needs_input(mini, blank, []) is None
     assert _needs_input(mini, None, []) is None
     # A long question is cut.
     long = {"tools": [{"tool_name": ASK_A_PERSON_TOOL, "tool_args": {"question": "x" * 5000}}]}
@@ -157,6 +190,28 @@ def test_the_task_list_and_the_counts_find_the_task_that_asks(system):
     counts = system.client.get("/company/attention", headers=headers()).json()
     assert (counts["needs_input"], counts["in_review"], counts["failed"]) == (1, 0, 0)
     assert CompanyManager(system.db).attention()["needs_input"] == 1
+
+
+def test_the_goal_summary_lists_the_question_on_one_line():
+    from agno.company.summary import _summary_report
+
+    asking = {
+        "id": "task",
+        "title": "Write the pricing page",
+        "status": "in_review",
+        "result": {
+            "status": "COMPLETED",
+            "needs_input": "Which pricing source is approved?\n\n- the rate card\n- the wiki",
+        },
+        "transitions": [{"from": "ready", "target": "in_progress", "attempt": 1, "created_at": 1}],
+    }
+    finished = {"id": "other", "title": "Draft the notes", "status": "in_review", "result": {"status": "COMPLETED"}}
+    report = _summary_report({"name": "Goal"}, {}, [asking, finished], "Two Tasks wait.", "")
+    waiting = report.split("## Waiting on the owner\n\n")[1].split("\n\n")[0].splitlines()
+    assert waiting == [
+        "- Write the pricing page: needs input: Which pricing source is approved? - the rate card - the wiki",
+        "- Draft the notes: in_review",
+    ]
 
 
 def test_the_task_state_says_what_was_asked_and_since_when(system):
@@ -274,10 +329,32 @@ def test_waiting_since_is_the_last_change_of_status():
         {"from": "in_progress", "target": "in_review", "created_at": created + 180},
     ]
     assert task_waiting_since(task) == created + 180
+    # A Ready Task given to another executor is still Ready: its wait goes on.
+    ready = {"created_at": created, "transitions": [*task["transitions"][:1]]}
+    ready["transitions"].append({"from": "ready", "target": "ready", "worker_changed": {}, "created_at": created + 600})
+    assert task_waiting_since(ready) == created + 60
     # A move to another Project is in the history and does not restart the wait.
     task["transitions"].append({"action": "move", "reason": "Moved to another Project", "created_at": created + 900})
     assert task_waiting_since(task) == created + 180
     assert public_task(task)["waiting_since"] == created + 180
+
+
+def test_giving_a_ready_task_to_another_executor_leaves_the_wait_alone(system):
+    proposal = system.proposal()
+    system.accept(proposal["id"])
+    table = system.db._get_table(table_type="tasks")
+    history = [dict(entry) for entry in system.db.get_task(proposal["id"])["transitions"]]
+    history[-1]["created_at"] -= 3 * 3600
+    with system.db.Session() as session, session.begin():
+        session.execute(table.update().where(table.c.id == proposal["id"]).values(transitions=history))
+    given = system.client.post(
+        f"/company/tasks/{proposal['id']}/transitions",
+        json={"target": "ready", "reason": "The writer takes it", "executor_type": "agent", "executor_id": "writer"},
+        headers=headers(),
+    )
+    assert given.status_code == 200, given.text
+    assert given.json()["status"] == "ready" and given.json()["executor_id"] == "writer"
+    assert given.json()["waiting_since"] == history[-1]["created_at"]
 
 
 def test_an_edit_of_the_task_leaves_the_wait_alone(system):

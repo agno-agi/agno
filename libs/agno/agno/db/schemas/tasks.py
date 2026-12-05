@@ -113,6 +113,8 @@ def task_transition_blocker(task: Dict[str, Any], target: str, run_holding: bool
             return "Select a registered agent, team or workflow executor"
         if task["status"] == "in_review" and not attempted:
             return "A revision requires a previous Task attempt"
+        if task_needs_input(task) is not None:
+            return NEEDS_INPUT_BLOCKER
         return None
     if target not in TASK_TRANSITIONS.get(task["status"], set()):
         return f"Invalid task transition from {task['status']} to {target}"
@@ -303,11 +305,12 @@ def task_run_end_fields(existing: Dict[str, Any], result: Dict[str, Any]) -> Dic
 def task_waiting_since(task: Dict[str, Any]) -> Optional[int]:
     """When the Task entered its current status: its last change of status, or its creation when it has none.
 
-    An edit of the Task adds nothing to its history, and a move to another Project is in the history
-    without a change of status: neither restarts the wait.
+    An edit of the Task adds nothing to its history. A move to another Project and a Ready Task given to
+    another executor are in the history without a change of status. None of them restarts the wait.
     """
     for entry in reversed(task.get("transitions") or []):
-        if entry.get("target") and entry.get("created_at") is not None:
+        changed = entry.get("target") and entry.get("from") != entry["target"]
+        if changed and entry.get("created_at") is not None:
             return entry["created_at"]
     return task.get("created_at")
 
@@ -322,6 +325,7 @@ def task_attempt(task: Dict[str, Any]) -> Optional[int]:
 NEEDS_INPUT_MEANING = "its run asked a person a question, waiting for the answer"
 # What a person does with a Task that needs input, as a name for code and a label for a page.
 NEEDS_INPUT_ACTION = {"name": "answer_and_retry", "label": "Answer and retry"}
+NEEDS_INPUT_BLOCKER = "This Task needs input: answer its question, and the next attempt starts with the answer"
 
 
 def task_needs_input(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:

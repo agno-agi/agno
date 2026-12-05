@@ -150,9 +150,9 @@ def _summary_report(goal: Any, counts: Any, tasks: Any, narrative: str, previous
             failures.append("- " + task["title"] + " (" + task["id"] + "): " + status + ": " + error)
         elif task["status"] in {"backlog", "in_review"}:
             asked = task_needs_input(task)
-            waiting.append(
-                "- " + task["title"] + ": " + ("needs input: " + asked["question"] if asked else task["status"])
-            )
+            # The question is text a run wrote: it takes one line of the list.
+            state = "needs input: " + " ".join(asked["question"].split()) if asked else task["status"]
+            waiting.append("- " + task["title"] + ": " + state)
     changes = []
     for task_id, state in current.items():
         old = prior.get(task_id)

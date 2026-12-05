@@ -800,7 +800,8 @@ def _needs_input(task: Dict[str, Any], run: Optional[Dict[str, Any]], invoked: L
     if (task.get("executor_type"), task.get("executor_id")) != ("agent", MINI_AGENT_ID):
         return None
     for call in reversed((run or {}).get("tools") or []):
-        if call.get("tool_name") == ASK_A_PERSON_TOOL and not call.get("tool_call_error"):
+        # A call that failed, such as one with an argument missing, ended the run too: its question is kept.
+        if call.get("tool_name") == ASK_A_PERSON_TOOL:
             question = str((call.get("tool_args") or {}).get("question") or "").strip()
             if question:
                 return question[:_QUESTION_LENGTH]
