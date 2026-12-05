@@ -3,7 +3,6 @@
 from typing import Any, Dict, List, Literal, Mapping, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
-from pydantic.json_schema import SkipJsonSchema
 
 from agno.db.schemas.sources import validate_source_fields
 from agno.registry._reserved import MINI_AGENT_ID
@@ -29,6 +28,18 @@ def _renamed(data: Any, old: str, new: str) -> Any:
         if new in data:
             raise ValueError(f"Give {new} or {old}, not both")
         data = {new if key == old else key: value for key, value in data.items()}
+    return data
+
+
+def _cron_under_one_name(data: Any) -> Any:
+    """Read cron given as cron_expr, its earlier name; two different values are refused."""
+    if isinstance(data, dict) and "cron_expr" in data:
+        from agno.scheduler.cron import one_cron
+
+        data = dict(data)
+        earlier = data.pop("cron_expr")
+        given = one_cron(data.get("cron") or None, earlier or None)
+        data["cron"] = given if given is not None else data.get("cron", earlier)
     return data
 
 
@@ -140,8 +151,6 @@ class Routine(BaseModel):
     executor_type: Literal["agent", "team", "workflow"] = "agent"
     executor_id: str = Field(default=MINI_AGENT_ID, min_length=1)
     cron: Optional[str] = Field(default=None, description="Cron expression; omit or null for an on-demand Routine.")
-    # The earlier name of cron: still read, and left out of the schema a client or a model is given.
-    cron_expr: SkipJsonSchema[Optional[str]] = None
     timezone: str = "UTC"
     enabled: bool = Field(default=True, description="Initial enabled state; existing routines retain later edits.")
     instructions: Optional[str] = None
@@ -160,18 +169,34 @@ class Routine(BaseModel):
             data = {**data, "auto_accept": AutoAccept()}
         return data
 
+    @model_validator(mode="before")
+    @classmethod
+    def read_cron_expr(cls, data: Any) -> Any:
+        """cron_expr is the earlier name of cron."""
+        return _cron_under_one_name(data)
+
+    @property
+    def cron_expr(self) -> Optional[str]:
+        """The earlier name of cron."""
+        return self.cron
+
+    @cron_expr.setter
+    def cron_expr(self, value: Optional[str]) -> None:
+        self.cron = value
+
+    def model_copy(self, *, update: Optional[Mapping[str, Any]] = None, deep: bool = False) -> "Routine":
+        """A copy. ``cron_expr`` in ``update`` is the earlier name of ``cron``."""
+        return super().model_copy(update=_cron_under_one_name(dict(update or {})), deep=deep)
+
     @model_validator(mode="after")
     def validate_schedule(self):
-        from agno.scheduler.cron import one_cron, validate_cron_expr, validate_timezone
+        from agno.scheduler.cron import validate_cron_expr, validate_timezone
 
-        cron = one_cron(self.cron or None, self.cron_expr or None)
-        if cron is not None:
-            self.cron = self.cron_expr = cron
         if self.instructions is not None and not self.instructions.strip():
             raise ValueError("Routine instructions must be nonempty")
         if self.template is None and not self.instructions:
             raise ValueError("Routine instructions are required without a template")
-        if self.cron_expr is not None and not validate_cron_expr(self.cron_expr):
+        if self.cron and not validate_cron_expr(self.cron):
             raise ValueError("Invalid cron expression")
         if not validate_timezone(self.timezone):
             raise ValueError("Invalid timezone")

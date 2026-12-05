@@ -607,3 +607,127 @@ def test_super_agent_is_given_cron_and_never_the_earlier_name(tmp_path):
     takes_cron = {key for key, schema in schemas.items() if '"cron"' in schema}
     assert {("CompanyTools", "create_goal_routine"), ("CompanyTools", "create_company_goal")} <= takes_cron
     db.close()
+
+
+# -- A Routine changed after it is built --
+
+
+def _review(**names):
+    return Routine(name="review", executor_type="agent", executor_id="reader", instructions="Review.", **names)
+
+
+def test_routine_takes_a_later_write_under_either_name():
+    routine = _review(cron_expr=DAILY)
+    routine.cron_expr = NIGHTLY
+    assert routine.cron == routine.cron_expr == NIGHTLY
+    routine.cron = DAILY
+    assert routine.cron == routine.cron_expr == DAILY
+    # The changed Routine is still one a Goal accepts.
+    assert Goal(name="Docs", routines=[routine]).routines[0].cron == DAILY
+
+
+@pytest.mark.parametrize("names", ONE_VALUE)
+def test_routine_copy_takes_either_name(names):
+    copy = _review(cron=NIGHTLY).model_copy(update=names)
+    assert copy.cron == copy.cron_expr == DAILY
+
+
+def test_routine_copy_refuses_two_different_values():
+    with pytest.raises(ValueError, match=DIFFER):
+        _review(cron=DAILY).model_copy(update={"cron": DAILY, "cron_expr": NIGHTLY})
+
+
+def test_routine_copy_with_a_null_cron_is_on_demand():
+    assert _review(cron=DAILY).model_copy(update={"cron_expr": None}).cron is None
+
+
+def test_routine_holds_its_cron_once():
+    assert [key for key in _review(cron_expr=DAILY).model_dump() if "cron" in key] == ["cron"]
+    assert [key for key in Routine.model_json_schema()["properties"] if "cron" in key] == ["cron"]
+
+
+def test_a_routine_written_after_it_is_built_is_stored_with_the_new_cron(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "company.db"))
+    review = _review(cron_expr=DAILY)
+    review.cron_expr = NIGHTLY
+    company = CompanyConfig(goals=[Goal(name="Docs", routines=[review])])
+    os = AgentOS(db=db, agents=[Agent(id="reader", telemetry=False)], company=company, telemetry=False)
+    with TestClient(os.get_app()) as client:
+        routine = client.get("/company/routines").json()["data"][0]
+    assert routine["cron"] == routine["cron_expr"] == NIGHTLY
+    assert db.get_schedule(routine["id"])["cron_expr"] == NIGHTLY
+    db.close()
+
+
+# -- The other ways a tool reaches a model --
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_tool_method_given_on_its_own_offers_only_cron(tmp_path, use_async, strict):
+    from agno.tools.function import Function
+
+    db = SqliteDb(db_file=str(tmp_path / "routine.db"))
+    tools = CompanyTools(db)
+    method = tools.acreate_goal_routine if use_async else tools.create_goal_routine
+    function = Function.from_callable(method, strict=strict)
+    function.process_entrypoint(strict=strict)
+    schema = json.dumps(function.to_dict())
+    assert '"cron"' in schema and "cron_expr" not in schema
+    db.close()
+
+
+def test_a_tool_call_that_still_sends_the_earlier_name_runs(tmp_path):
+    from agno.tools.function import Function, FunctionCall
+
+    db = SqliteDb(db_file=str(tmp_path / "routine.db"))
+    tools = CompanyTools(db, registry=Registry(agents=[Agent(id="reviewer", telemetry=False)]))
+    goal = CompanyManager(db).create(name="SDK", user_id="alice")
+    given = {
+        "method": Function.from_callable(tools.create_goal_routine),
+        "toolkit": tools.functions["create_goal_routine"],
+    }
+    for name, function in given.items():
+        function.process_entrypoint(strict=False)
+        function._run_context = RunContext(run_id="human", session_id="session", user_id="alice")
+        routine = dict(name=name, executor_type="agent", executor_id="reviewer", instructions="Review.")
+        call = FunctionCall(function=function, arguments={"goal_id": goal["id"], **routine, "cron_expr": DAILY})
+        assert call.execute().status == "success", call.error
+        assert db.get_schedule(json.loads(call.result)["id"])["cron_expr"] == DAILY
+    db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("given", ["toolkit", "function", "method"])
+async def test_a_company_tool_published_over_mcp_offers_only_cron(tmp_path, given):
+    pytest.importorskip("fastmcp")
+    from fastmcp import Client
+
+    from agno.os import MCPConfig
+    from agno.os.mcp import build_mcp_server
+
+    db = SqliteDb(db_file=str(tmp_path / "routine.db"))
+    tools = CompanyTools(db, include_tools=["create_goal_routine"])
+    tool = {"toolkit": tools, "function": tools.functions["create_goal_routine"], "method": tools.create_goal_routine}
+    os = AgentOS(agents=[Agent(id="reader", telemetry=False)], mcp=MCPConfig(tools=[tool[given]], default_tools=False))
+    async with Client(build_mcp_server(os)) as client:
+        (published,) = await client.list_tools()
+    schema = json.dumps(published.model_dump(mode="json"))
+    assert '"cron"' in schema and "cron_expr" not in schema
+    db.close()
+
+
+# -- What is not a Routine keeps its own keys --
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_company_tools_leave_a_goals_own_metadata_as_it_is(tmp_path, use_async):
+    db, function = _routine_tool(tmp_path, "get_company_goal", use_async)
+    metadata = {"cron": "mine", "cron_expr": "also mine", "notes": {"cron_expr": "nested"}}
+    goal = CompanyManager(db).create(name="SDK", user_id="alice", metadata=metadata)
+    try:
+        read = await _call(function, goal_id=goal["id"])
+        assert {key: read["metadata"][key] for key in metadata} == metadata
+    finally:
+        db.close()

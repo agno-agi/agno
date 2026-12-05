@@ -237,7 +237,9 @@ _NO_SOURCE_NOTE = (
 
 
 def _with_source_note(row, routine, sources):
-    """A created Routine, with a note when it proposes Tasks from Sources and its Goal has none."""
+    """A created Routine as a tool result, with a note when it proposes Tasks from Sources and its Goal has none."""
+    # The stored row names its cron cron_expr; a tool result names it cron.
+    row = {"cron" if key == "cron_expr" else key: value for key, value in row.items()}
     if routine.template in (None, "intake") and sources == 0:
         return {**row, "note": _NO_SOURCE_NOTE}
     return row
@@ -2180,12 +2182,10 @@ def _public_json(value, **kwargs):
 
     def clean(item):
         if isinstance(item, dict):
-            # A stored Routine names its cron cron_expr; a tool result names it cron.
             return {
-                "cron" if key == "cron_expr" else key: clean(child)
+                key: clean(child)
                 for key, child in item.items()
                 if key not in {AUTHORIZATION_KEY, "_agno_company_acceptance"}
-                and not (key == "cron_expr" and "cron" in item)
             }
         if isinstance(item, list):
             return [clean(child) for child in item]

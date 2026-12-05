@@ -1630,6 +1630,7 @@ class Function(BaseModel):
                 and name not in FRAMEWORK_INJECTED_PARAMS
                 and name not in AGNO_INJECTED_PARAMS
                 and name not in framework_typed_params
+                and name not in getattr(c, "_agno_hidden_params", ())
             }
 
             # Parse docstring for parameters

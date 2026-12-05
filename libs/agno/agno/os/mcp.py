@@ -399,6 +399,11 @@ def _mcp_hidden_params(
             if param.kind is inspect.Parameter.VAR_KEYWORD:
                 hidden[param_name] = _Hidden(bind=None, always=False)
 
+    # A name the tool keeps out of a model's schema stays out of this one; its default stands.
+    for param_name in getattr(fn, "_agno_hidden_params", ()):
+        if param_name in sig.parameters:
+            hidden[param_name] = _Hidden(bind=None, always=False)
+
     by_name = (() if toolkit is not None else ("user_id",)) + (IDENTITY_INJECTED_PARAMS if reserved_names else ())
     for param_name in by_name:
         if param_name not in sig.parameters:
