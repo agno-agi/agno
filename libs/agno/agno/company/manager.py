@@ -1137,21 +1137,27 @@ class CompanyManager:
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
-        return self.db.create_source(
-            {
-                "id": str(uuid4()),
-                "goal_id": goal_id,
-                "type": type,
-                "reference": reference,
-                "credential_ref": None,
-                "user_id": user_id,
-                "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
-                "created_at": int(time.time()),
-                "updated_at": None,
-                "deleted_at": None,
-            },
-            reuse=True,
-        )
+        row: Dict[str, Any] = {
+            "id": str(uuid4()),
+            "goal_id": goal_id,
+            "type": type,
+            "reference": reference,
+            "credential_ref": None,
+            "user_id": user_id,
+            "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
+            "created_at": int(time.time()),
+            "updated_at": None,
+            "deleted_at": None,
+        }
+        try:
+            return self.db.create_source(row, reuse=True)
+        except ValueError:
+            if type != "slack":
+                raise
+            from agno.company.slack_source import unbound_slack_config
+
+            # A channel the Goal declares in code is stored by name only; asking for it again returns that Source.
+            return self.db.create_source({**row, "config": unbound_slack_config(row["config"])}, reuse=True)
 
     def get_source(self, source_id: str, user_id: Optional[str] = None, include_deleted: bool = False):
         """Read a configured Source."""
@@ -2291,21 +2297,27 @@ class AsyncCompanyManager:
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
-        return await self.db.create_source(
-            {
-                "id": str(uuid4()),
-                "goal_id": goal_id,
-                "type": type,
-                "reference": reference,
-                "credential_ref": None,
-                "user_id": user_id,
-                "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
-                "created_at": int(time.time()),
-                "updated_at": None,
-                "deleted_at": None,
-            },
-            reuse=True,
-        )
+        row: Dict[str, Any] = {
+            "id": str(uuid4()),
+            "goal_id": goal_id,
+            "type": type,
+            "reference": reference,
+            "credential_ref": None,
+            "user_id": user_id,
+            "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
+            "created_at": int(time.time()),
+            "updated_at": None,
+            "deleted_at": None,
+        }
+        try:
+            return await self.db.create_source(row, reuse=True)
+        except ValueError:
+            if type != "slack":
+                raise
+            from agno.company.slack_source import unbound_slack_config
+
+            # A channel the Goal declares in code is stored by name only; asking for it again returns that Source.
+            return await self.db.create_source({**row, "config": unbound_slack_config(row["config"])}, reuse=True)
 
     async def get_source(self, source_id: str, user_id: Optional[str] = None, include_deleted: bool = False):
         """Read a configured Source."""

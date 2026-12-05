@@ -243,7 +243,7 @@ def test_with_several_slack_bots_a_source_says_which_workspace_it_reads(slack):
         assert not [method for method, _ in FakeSlack.tokens if method.startswith("conversations.")]
         # A Source bound to a workspace is read with that workspace's bot, and only with it.
         page = browse_source(source(team_id="T0ACME"), "run-1", slack=both)
-        assert page["data"] == [{"path": slack.report, "link": link(slack.report)}]
+        assert [entry["path"] for entry in page["data"]] == [slack.report]
         assert {token for method, token in FakeSlack.tokens if method.startswith("conversations.")} == {"xoxb-test"}
         assert bind_slack_channel("#bugs", {"team_id": "T0OTHER"}, both) == {
             "channel_id": "C9BUGS",
@@ -251,6 +251,13 @@ def test_with_several_slack_bots_a_source_says_which_workspace_it_reads(slack):
         }
         with pytest.raises(ValueError, match="workspace T0GONE, and none of the Slack bots"):
             browse_source(source(team_id="T0GONE"), "run-1", slack=both)
+
+
+def test_a_new_source_that_names_another_workspace_than_the_bot_is_in_is_refused(slack):
+    # One bot, in T0ACME. A request for #bugs in another workspace does not get this workspace's #bugs.
+    with pytest.raises(ValueError, match="#bugs in another Slack workspace than the Slack interface is in"):
+        bind_slack_channel("#bugs", {"team_id": "T0OTHER"}, ACCESS)
+    assert bind_slack_channel("#bugs", {"team_id": "T0ACME"}, ACCESS) == {"channel_id": "C0BUGS", "team_id": "T0ACME"}
 
 
 def test_a_source_stays_bound_to_its_channel_when_names_change(slack):
@@ -281,8 +288,11 @@ def test_a_source_stays_bound_to_its_channel_when_names_change(slack):
 def test_the_index_lists_threads_people_started_in_the_window(slack):
     page = browse_source(source(), "run-1", slack=ACCESS)
     # The bot's own post, the join event, the reply sent to the channel and the old message are left out.
-    assert page["data"] == [{"path": slack.report, "link": link(slack.report)}]
-    assert page["total_count"] == 1 and page["next_offset"] is None and "note" not in page
+    # Each entry says how the thread starts and how many replies it has, so chatter is skipped without a read.
+    assert page["data"] == [{"path": slack.report, "link": link(slack.report), "preview": VAGUE, "replies": 2}]
+    assert page["total_count"] == 1 and page["next_offset"] is None
+    # The page says a thread that is plainly chatter needs no read: each read is one of the run's tool calls.
+    assert "plainly not a report needs no read" in page["note"] and "one tool call" in page["note"]
     listed = next(arguments for method, arguments in FakeSlack.calls if method == "users.conversations")
     assert listed["types"] == "public_channel,private_channel"
     history = next(arguments for method, arguments in FakeSlack.calls if method == "conversations.history")
@@ -291,6 +301,46 @@ def test_the_index_lists_threads_people_started_in_the_window(slack):
     # A longer window reaches the older message.
     wider = browse_source(source(lookback_hours=96), "run-1", slack=ACCESS)
     assert [entry["path"] for entry in wider["data"]] == [slack.report, slack.old]
+
+
+def test_a_post_with_no_text_is_not_listed_so_a_scan_does_not_fail_on_it(slack):
+    # An integration posts blocks with an empty text, as a deploy or alert bot does.
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "Deploy finished"}}]
+    silent = {"type": "message", "subtype": "bot_message", "bot_id": "B0DEPLOY", "text": "", "blocks": blocks}
+    FakeSlack.history["C0BUGS"].insert(0, {**silent, "ts": ts(40)})
+    # The same kind of post with a person's reply under it is a thread to read.
+    answered = {**silent, "ts": ts(30), "thread_ts": ts(30), "reply_count": 1}
+    FakeSlack.history["C0BUGS"].insert(0, answered)
+    reply = {"type": "message", "user": "U0BOB", "text": "this deploy broke export", "ts": ts(20)}
+    FakeSlack.threads[answered["ts"]] = [answered, {**reply, "thread_ts": answered["ts"]}]
+    page = browse_source(source(), "run-1", slack=ACCESS)
+    assert [entry["path"] for entry in page["data"]] == [answered["ts"], slack.report]
+    assert page["data"][0]["preview"] == "" and page["data"][0]["replies"] == 1
+    # Every listed path reads, so a Routine that reads each one does not end failed.
+    for entry in page["data"]:
+        assert browse_source(source(), "run-1", path=entry["path"], slack=ACCESS)["content"]
+    assert (
+        "bob: this deploy broke export"
+        in browse_source(source(), "run-1", path=answered["ts"], slack=ACCESS)["content"]
+    )
+
+
+def test_the_index_preview_is_one_short_line(slack):
+    long = {"type": "message", "user": "U0BOB", "text": "export fails\n" + "again and again " * 30, "ts": ts(45)}
+    FakeSlack.history["C0BUGS"].insert(0, long)
+    (first, _) = browse_source(source(), "run-1", slack=ACCESS)["data"]
+    assert first["preview"].startswith("export fails again and again") and len(first["preview"]) == 160
+    assert first["replies"] == 0
+
+
+def test_a_reply_cannot_be_read_as_a_thread_of_its_own(slack):
+    # Slack answers for a reply's timestamp with that reply. Alice replied under the bot's own post.
+    reply = {"type": "message", "user": "U0ALICE", "text": "yes, and fix the import too", "ts": ts(280, 7)}
+    FakeSlack.threads[reply["ts"]] = [{**reply, "thread_ts": slack.offer}]
+    with pytest.raises(ValueError, match="cannot be read as evidence"):
+        browse_source(source(), "run-1", path=reply["ts"], slack=ACCESS)
+    with pytest.raises(ValueError, match="cannot be read as evidence"):
+        read_source(source(), "run-1", links=[link(reply["ts"])], slack=ACCESS)
 
 
 def test_the_window_selects_by_when_a_thread_started_not_by_its_latest_reply(slack):
@@ -422,6 +472,28 @@ def managers(tmp_path, use_async, access=ACCESS):
 
 
 @pytest.mark.parametrize("use_async", [False, True])
+def test_an_agent_adding_a_channel_the_goal_declares_gets_the_declared_source(tmp_path, slack, use_async):
+    db, call = managers(tmp_path, use_async)
+
+    async def run():
+        goal = await call("create", name="Product quality")
+        # A Source declared in code is stored by name, with no channel ID.
+        declared = {**source(), "id": "declared", "goal_id": goal["id"], "user_id": None}
+        stored = {**declared, "created_at": int(time.time()), "updated_at": None, "deleted_at": None}
+        await db.create_source(stored) if use_async else db.create_source(stored)
+        asked = dict(goal_id=goal["id"], type="slack", reference="#bugs", executor_type="team", run_id="run-1")
+        row = await call("add_source", executor_id="superagent", **asked)
+        assert row["id"] == "declared" and row["config"] == {}
+        # Other settings for the same channel are still a conflict.
+        with pytest.raises(ValueError, match="already uses this reference with conflicting configuration"):
+            await call("add_source", executor_id="superagent", config={"lookback_hours": 48}, **asked)
+        rows = await db.get_sources(goal_id=goal["id"]) if use_async else db.get_sources(goal_id=goal["id"])
+        assert rows[1] == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("use_async", [False, True])
 def test_one_thread_is_one_backlog_task_however_often_it_is_scanned(tmp_path, slack, use_async):
     db, call = managers(tmp_path, use_async)
 
@@ -505,6 +577,29 @@ def policy(tmp_path):
 
 def chat():
     return signed_in_chat(scopes=SOURCE_SCOPES)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_adding_in_chat_a_channel_the_goal_declares_in_code_returns_that_source(policy, use_async):
+    goal = policy.manager.create(name="Product quality", user_id="alice")
+    # A Source declared in code is stored by name, with no channel ID.
+    declared = {**source(lookback_hours=48), "id": "declared", "goal_id": goal["id"], "user_id": None}
+    policy.db.create_source({**declared, "created_at": int(time.time()), "updated_at": None, "deleted_at": None})
+    tools = company_tools(policy)
+
+    def add(**arguments):
+        arguments = {"_agno_agent": Agent(id="superagent"), "_agno_run_context": chat(), **arguments}
+        if use_async:
+            return asyncio.run(tools.aadd_goal_source(goal["id"], "#bugs", **arguments))
+        return tools.add_goal_source(goal["id"], "#bugs", **arguments)
+
+    row = json.loads(add(config={"lookback_hours": 48}))
+    assert row["id"] == "declared" and row["reads"].startswith("Only threads started in #bugs in the last 48 hours")
+    assert policy.db.get_sources(goal_id=goal["id"])[1] == 1
+    # Other settings for the same channel are still a conflict, and nothing is added.
+    with pytest.raises(ValueError, match="already uses this reference with conflicting configuration"):
+        add()
+    assert policy.db.get_sources(goal_id=goal["id"])[1] == 1
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -738,6 +833,20 @@ def test_a_policy_that_names_the_slack_source_accepts_its_proposals(policy, slac
     assert record["status"] != "backlog" and receipts(record), outcome
     # The acceptance read the thread again through the Slack interface on AgentOS.
     assert ("conversations.replies", {"channel": "C0BUGS", "ts": slack.report, "limit": 200}) in FakeSlack.calls
+
+
+def test_archiving_the_slack_source_does_not_release_its_proposals(policy, slack):
+    goal_id = policy.manager.create(name="Docs", user_id="alice")["id"]
+    routine_id = policy.api_routine(goal_id).json()["id"]
+    saved, task = slack_proposal(policy, goal_id, routine_id, slack)
+    assert policy.outcome(policy.tick(), task["id"])["status"] == "skipped"
+    # Someone removes the noisy Source while its proposal waits in Backlog.
+    assert policy.manager.delete_source(saved["id"])
+    outcome = policy.outcome(policy.tick(), task["id"])
+    assert outcome["status"] == "skipped"
+    assert outcome["reason"].startswith("A proposal from a Slack channel waits for a person to accept it")
+    record = policy.db.get_task(task["id"])
+    assert record["status"] == "backlog" and not receipts(record)
 
 
 def test_a_channel_whose_approval_is_withdrawn_stops_acceptance(policy, slack):

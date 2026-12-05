@@ -692,7 +692,8 @@ async def _from_slack(task, manager):
     """Whether any of a Task's evidence was read from a Slack channel."""
     for item in task.get("evidence") or []:
         source_id = item.get("source_id") if isinstance(item, dict) else None
-        source = await _manager_call(manager, "get_source", source_id) if source_id else None
+        # An archived Source still says where the evidence came from.
+        source = await _manager_call(manager, "get_source", source_id, include_deleted=True) if source_id else None
         if source and source["type"] == "slack":
             return True
     return False

@@ -7,7 +7,8 @@
    channels whose members expect that. A channel that is not on the list is never read.
 2. Invite the Slack bot to the channel. A channel the bot is not in cannot be read.
 3. The Routine runs on Mini Agent. It lists the threads started in the last lookback_hours,
-   one document per thread with the replies it has, and reads them. A reply to a thread that
+   each with the start of its first message, and reads the ones that may hold work: one
+   document per thread with the replies it has. A reply to a thread that
    started before that window is not seen, however often the Routine runs. The bot's own
    messages and the threads it started are left out.
 4. For a thread that reports something to fix, it proposes a Task. The Task's evidence link
@@ -65,7 +66,8 @@ db = PostgresDb(
 model = OpenAIResponses(id="gpt-5.6-luna")
 
 INSTRUCTIONS = (
-    "Use the intake skill. Read every thread of the Goal's Slack Source. For each thread in which "
+    "Use the intake skill. List the threads of the Goal's Slack Source and read the ones that may "
+    "report something broken; a thread that is plainly chatter needs no read. For each thread in which "
     "someone reports something broken, propose one Task with intake_goal_source, with the thread's "
     "link as its evidence and the thread's path as its proposal_key. Skip jokes, questions and "
     "complaints with nothing to fix. Put the Tasks in a Project named 'Reported bugs': reuse it when "

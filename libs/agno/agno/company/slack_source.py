@@ -23,6 +23,7 @@ _PERMALINK = re.compile(r"https://[^/\s?#]+/archives/([A-Z0-9]+)/p(\d{10})(\d{6}
 # Joins, renames, pins and other channel events are not messages a person wrote.
 _READ_SUBTYPES = {None, "bot_message", "file_share", "thread_broadcast"}
 _CHANNEL_TTL_SECONDS = 300
+_PREVIEW_CHARS = 160
 # Where Super Agent's scheduled checks post when their setting names no channel.
 _REPORTING_CHANNEL_ENV = "AGENTOS_PROACTIVE_CHANNEL"
 
@@ -316,7 +317,10 @@ def _recent_parents(workspace: _Workspace, channel_id: str, hours: int) -> List[
         )
         for message in page.get("messages") or []:
             # A reply also sent to the channel belongs to its thread.
-            if _readable(workspace, message) and message.get("thread_ts") in (None, message.get("ts")):
+            if not _readable(workspace, message) or message.get("thread_ts") not in (None, message.get("ts")):
+                continue
+            # A post with no text and no replies has nothing to read.
+            if _text(message) or message.get("reply_count"):
                 parents.append(message)
         cursor = (page.get("response_metadata") or {}).get("next_cursor")
         if not page.get("has_more") or not cursor:
@@ -335,7 +339,9 @@ def _thread(
         page = _call(workspace.client.conversations_replies, channel=channel_id, ts=ts, limit=MAX_REPLIES)
         messages = page.get("messages") or []
         more = bool(page.get("has_more"))
-    if not messages or messages[0].get("ts") != ts or not _readable(workspace, messages[0]):
+    first = messages[0] if messages else {}
+    # Slack answers for a reply's timestamp too; only a thread's first message opens a document.
+    if first.get("ts") != ts or first.get("thread_ts") not in (None, ts) or not _readable(workspace, first):
         return None
     lines = []
     for message in messages:
@@ -360,20 +366,33 @@ def bind_slack_channel(
 ) -> Dict[str, Any]:
     """A new Source's config, bound to the workspace and channel its name stands for today."""
     access = _current(access)
-    workspace = _workspace(access, reference, (config or {}).get("team_id"))
-    kept = {key: value for key, value in (config or {}).items() if key not in ("channel_id", "team_id")}
-    channel_id = _channel(workspace, access, reference, {})
+    team_id = (config or {}).get("team_id")
+    workspace = _workspace(access, reference, team_id)
+    kept = unbound_slack_config(config)
+    # A workspace the request names must be the one the bot is in.
+    channel_id = _channel(workspace, access, reference, {"team_id": team_id} if team_id else {})
     return {**kept, "channel_id": channel_id, **({"team_id": workspace.team_id} if workspace.team_id else {})}
 
 
-def slack_index(source: Dict[str, Any], access: Optional[SlackAccess]) -> List[Dict[str, str]]:
-    """List the threads started in the channel within the window, newest first, without their text."""
+def unbound_slack_config(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A Slack Source's config as a declaration in code stores it: without the channel and workspace."""
+    return {key: value for key, value in (config or {}).items() if key not in ("channel_id", "team_id")}
+
+
+def slack_index(source: Dict[str, Any], access: Optional[SlackAccess]) -> List[Dict[str, Any]]:
+    """List the threads started in the channel within the window, newest first, each with how it starts."""
     access = _current(access)
     config = source.get("config") or {}
     workspace = _workspace(access, source["reference"], config.get("team_id"))
     channel_id = _channel(workspace, access, source["reference"], config)
     return [
-        {"path": message["ts"], "link": workspace.link(channel_id, message["ts"])}
+        {
+            "path": message["ts"],
+            "link": workspace.link(channel_id, message["ts"]),
+            # Enough to tell a report from chatter without reading the thread.
+            "preview": " ".join(_text(message).split())[:_PREVIEW_CHARS],
+            "replies": int(message.get("reply_count") or 0),
+        }
         for message in _recent_parents(workspace, channel_id, _lookback_hours(source))
     ]
 
@@ -386,10 +405,13 @@ def describe(source: Dict[str, Any]) -> str:
     )
 
 
-def slack_index_note(source: Dict[str, Any], entries: List[Dict[str, str]]) -> Dict[str, str]:
-    """What an empty index means: the channel was read and nobody posted, not that the read failed."""
+def slack_index_note(source: Dict[str, Any], entries: List[Dict[str, Any]]) -> Dict[str, str]:
+    """What the index means: how to use the previews, or that an empty one was read and nobody posted."""
     if entries:
-        return {}
+        return {
+            "note": "Each preview is the start of a thread's first message. A thread that is plainly not a "
+            "report needs no read. Read a thread before proposing work from it. Each read is one tool call."
+        }
     hours = _lookback_hours(source)
     return {"note": f"{source['reference']} was read: no thread was started in the last {hours} hours."}
 

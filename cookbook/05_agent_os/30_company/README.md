@@ -1142,7 +1142,8 @@ timestamp. `21_slack_channel_source.py` runs it.
   takes no `credential_ref`.
 - The bot must be a member of the channel: invite it. A channel it is not in fails the read.
 - One thread is one Task: a later scan that proposes work from the same thread gets the
-  Task that exists, whatever key the model gives.
+  Task that exists, whatever key the model gives. The Routine is told to cite one thread
+  per proposal.
 - A read that finds no thread says the channel was read and nobody posted. A read Slack
   refuses, as for a missing permission, is an error and fails the Routine run.
 - The bot's own messages are left out, and a thread the bot started is not a document, so
@@ -1152,6 +1153,10 @@ timestamp. `21_slack_channel_source.py` runs it.
   reply to a thread that started before the window is not seen, however often the Routine
   runs: keep the window longer than the time people take to answer. `lookback_hours` is not
   how often a Routine runs. At most 200 threads are listed, and 200 replies read per thread.
+- The index gives, for each thread, the start of its first message and its reply count, so
+  the Routine reads only the threads that may hold work. Each thread it reads is one tool
+  call, and a run stops at the tool call limit (96 by default). A post with no text and no
+  replies, as some integrations send, is not listed.
 - The read uses only the bot token. The signing secret is what the Slack interface needs
   to accept events from Slack.
 - With several Slack bots attached to AgentOS, a Source says which workspace it reads:
@@ -1162,7 +1167,8 @@ timestamp. `21_slack_channel_source.py` runs it.
   `agno/os/interfaces/slack/manifest.json` lists all four. An app installed without one
   of them must add it and be reinstalled to the workspace; the read says which is missing.
 - A person in a conversation can add an approved channel through Super Agent: "Add #bugs
-  as a Source of this Goal". A Routine or Task run cannot add one.
+  as a Source of this Goal". A Routine or Task run cannot add one. Asking for a channel the
+  Goal already declares in code returns that Source.
 - A Routine created in chat on a Goal that reads a Slack channel only proposes: its
   auto-accept is stored off.
 - A proposal whose evidence comes from a Slack channel waits for a person, also where the

@@ -1828,7 +1828,10 @@ class CompanyTools(Toolkit):
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.
-        A Slack channel's index lists the threads started within its window, newest first; each path is one thread.
+        A Slack channel's index lists the threads started within its window, newest first, each
+        with the start of its first message and its reply count; each path is one thread. Read
+        the threads that may hold work. Propose one Task per thread, with that thread as its
+        only evidence link.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare
@@ -2045,7 +2048,10 @@ class CompanyTools(Toolkit):
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.
-        A Slack channel's index lists the threads started within its window, newest first; each path is one thread.
+        A Slack channel's index lists the threads started within its window, newest first, each
+        with the start of its first message and its reply count; each path is one thread. Read
+        the threads that may hold work. Propose one Task per thread, with that thread as its
+        only evidence link.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare
