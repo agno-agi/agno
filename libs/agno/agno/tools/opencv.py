@@ -1,3 +1,5 @@
+import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable, List
@@ -159,6 +161,10 @@ class OpenCVTools(Toolkit):
         Returns:
             ToolResult: A ToolResult containing the captured video or error message.
         """
+        cap = None
+        out = None
+        temp_filepath = None
+
         try:
             log_debug("Initializing webcam for video capture...")
             cap = cv2.VideoCapture(0)
@@ -194,13 +200,9 @@ class OpenCVTools(Toolkit):
                     ("XVID", "Xvid"),  # Another fallback
                 ]
 
-                import os
-                import tempfile
-
                 with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as temp_file:
                     temp_filepath = temp_file.name
 
-                out = None
                 successful_codec = None
 
                 for codec_fourcc, codec_name in codecs_to_try:
@@ -272,8 +274,9 @@ class OpenCVTools(Toolkit):
                     if time.time() - start_time >= duration:
                         break
 
-                # Release video writer
+                # Release video writer before reading the file back
                 out.release()
+                out = None
 
                 # Verify the file was created and has content
                 temp_path = Path(temp_filepath)
@@ -285,9 +288,6 @@ class OpenCVTools(Toolkit):
                 # Read the video file and encode to base64
                 with open(temp_filepath, "rb") as video_file:
                     video_bytes = video_file.read()
-
-                # Clean up temporary file
-                os.unlink(temp_filepath)
 
                 media_id = str(uuid4())
 
@@ -310,8 +310,21 @@ class OpenCVTools(Toolkit):
                 )
 
             finally:
-                if "cap" in locals():
+                # Release every resource that was opened, and always remove the temp file
+                if cap is not None:
                     cap.release()
+                if out is not None:
+                    try:
+                        out.release()
+                    except Exception as e:
+                        log_debug(f"Failed to release video writer: {e}")
+                if temp_filepath is not None:
+                    try:
+                        os.unlink(temp_filepath)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as e:
+                        log_debug(f"Failed to remove temporary video file {temp_filepath}: {e}")
                 cv2.destroyAllWindows()
                 log_debug("Video capture resources released")
 
