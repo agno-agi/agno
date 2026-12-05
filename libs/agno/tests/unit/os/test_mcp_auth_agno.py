@@ -34,6 +34,7 @@ import re  # noqa: E402
 import secrets  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
+import uuid  # noqa: E402
 from contextlib import asynccontextmanager  # noqa: E402
 from functools import lru_cache  # noqa: E402
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
@@ -767,6 +768,30 @@ async def test_key_sets_held_are_bounded(tmp_path, agno, monkeypatch):
     assert agno.reads == {_OS_ID: 2, second: 1, third: 1}
 
 
+async def test_made_up_os_ids_do_not_each_read_a_key_set(tmp_path, agno, monkeypatch):
+    """The os id comes from an assertion not yet verified. A run of made-up ids is cut off
+    after a few reads, and does not push out the key set of the AgentOS in use."""
+    monkeypatch.setattr("agno.os.mcp_auth_agno.NEW_KEY_SETS_PER_MINUTE", 3)
+    monkeypatch.setattr("agno.os.mcp_auth_agno.KEY_SETS_HELD", 2)
+    async with _connected(tmp_path, agno) as client:
+        await _connect(client, agno)
+        _, _, _, state = await _leave_for_sign_in(client)
+        statuses = []
+        for _ in range(12):
+            forged = agno.assertion(state, key=_rsa_key(2), os_id=str(uuid.uuid4()))
+            statuses.append((await _come_back(client, forged, state)).status_code)
+        requests_after_forgeries = agno.requests
+        # The AgentOS already seen still signs in, from the key set held for it.
+        tokens, _ = await _connect(client, agno)
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+    assert set(statuses) == {503}
+    # One read for the real AgentOS, then two made-up ids before the limit.
+    assert requests_after_forgeries == 3
+    assert agno.requests == 3
+    assert agno.key_set_reads == 1
+
+
 async def test_key_set_is_reused_then_read_again_for_a_new_key(tmp_path, agno, monkeypatch):
     monkeypatch.setattr("agno.os.mcp_auth_agno.KEY_SET_MIN_REFETCH", 0.0)
     async with _connected(tmp_path, agno) as client:
@@ -1056,6 +1081,81 @@ async def test_security_key_with_verification_keys_starts(tmp_path, agno, monkey
         _, _, location, _ = await _leave_for_sign_in(client)
 
     assert parse_qs(urlparse(location).query)["key"] == [_contract_thumbprint(agno.key)]
+
+
+# ==================== JWT auth installed by hand ====================
+
+
+def _jwt_middleware_kwargs(agent_os: AgentOS, **kwargs: Any) -> Dict[str, Any]:
+    """The arguments for a JWTMiddleware added by hand, with the OAuth routes left open."""
+    return {"excluded_route_paths": agent_os.mcp_auth_exempt_paths(), **kwargs}
+
+
+async def test_jwt_middleware_on_a_base_app_limits_sign_in_to_its_keys(tmp_path, agno):
+    """A JWTMiddleware added by hand keeps its keys in its own arguments. Sign-in follows
+    them as it follows AgentOS's own JWT auth: the REST API asks for a token, so sign-in
+    must not stay open to any Agno account."""
+    from fastapi import FastAPI
+
+    from agno.os.middleware import JWTMiddleware
+
+    agno.others[_OTHER_OS_ID] = _rsa_key(2)
+    db = _db(tmp_path)
+    base_app = FastAPI()
+    agent_os = _os(_provider(db, agno), db, base_app=base_app)
+    base_app.add_middleware(
+        JWTMiddleware, **_jwt_middleware_kwargs(agent_os, verification_keys=[_pem(agno.key)], algorithm="RS256")
+    )
+    async with _browser(agent_os) as client:
+        rest = await client.get("/agents")
+        _, _, location, state = await _leave_for_sign_in(client)
+        # Another registration of this address, signed with the key Agno publishes for it.
+        outsider = await _come_back(client, agno.assertion(state, key=_rsa_key(2), os_id=_OTHER_OS_ID), state)
+        tokens, _ = await _connect(client, agno)
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+    assert rest.status_code == 401
+    assert parse_qs(urlparse(location).query)["key"] == [_contract_thumbprint(agno.key)]
+    assert outsider.status_code == 400
+    assert not _is_approve_page(outsider)
+    assert agno.requests == 0
+
+
+async def test_jwt_middleware_added_after_get_app_is_seen_when_the_app_starts(tmp_path, agno):
+    from agno.os.middleware import JWTMiddleware
+
+    db = _db(tmp_path)
+    agent_os = _os(_provider(db, agno), db)
+    app = agent_os.get_app()
+    app.add_middleware(
+        JWTMiddleware, **_jwt_middleware_kwargs(agent_os, verification_keys=[_pem(agno.key)], algorithm="RS256")
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            _, _, location, _ = await _leave_for_sign_in(client)
+
+    assert parse_qs(urlparse(location).query)["key"] == [_contract_thumbprint(agno.key)]
+
+
+def test_jwt_middleware_by_hand_with_no_rsa_key_is_refused(tmp_path, agno):
+    """With only an HMAC secret no sign-in could be verified, and falling back to the open
+    mode would let any Agno account past a REST API that asks for a token."""
+    from fastapi import FastAPI
+
+    from agno.os.middleware import JWTMiddleware
+
+    db = _db(tmp_path)
+    base_app = FastAPI()
+    agent_os = _os(_provider(db, agno), db, base_app=base_app)
+    base_app.add_middleware(
+        JWTMiddleware,
+        **_jwt_middleware_kwargs(
+            agent_os, verification_keys=["an-hmac-secret-of-at-least-32-bytes"], algorithm="HS256"
+        ),
+    )
+    with pytest.raises(ValueError, match="RSA"):
+        agent_os.get_app()
 
 
 # ==================== Configuration ====================

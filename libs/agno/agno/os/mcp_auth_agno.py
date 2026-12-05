@@ -26,8 +26,8 @@ The steps:
 Who can sign in follows the JWT auth the AgentOS already has:
 
 - With verification keys (``JWT_VERIFICATION_KEY``, ``JWT_JWKS_FILE``, the keys of
-  ``AgentOS(authorization=...)``, or ``verification_keys=``), ``key`` carries their
-  thumbprints. Agno signs only for an AgentOS registered with one of those keys, in an
+  ``AgentOS(authorization=...)`` or of a ``JWTMiddleware`` added to the app by hand, or
+  ``verification_keys=``), ``key`` carries their thumbprints. Agno signs only for an AgentOS registered with one of those keys, in an
   organization the person belongs to, and the assertion must verify with one of the keys
   held here. The callback makes no call to Agno.
 - Without verification keys, Agno signs for the AgentOS registered at this address in one
@@ -49,7 +49,8 @@ import secrets
 import time
 import uuid
 from os import getenv
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from collections import deque
+from typing import TYPE_CHECKING, Any, Deque, Dict, List, Optional, Sequence, Union
 from urllib.parse import urlencode, urlsplit
 
 from agno.os.mcp_auth_builtin import (
@@ -94,9 +95,14 @@ KEY_SET_MAX_AGE = 5 * 60
 # that failed. Anyone can start a sign-in, so without this each made-up key id, and each
 # sign-in while Agno is down, would be a request to Agno.
 KEY_SET_MIN_REFETCH = 10.0
-# How many key sets are held at once, least recently used dropped first. The os id that
-# picks a key set comes from an assertion not yet verified, so each made-up id adds one.
+# How many key sets are held at once. One Agno publishes no keys for is dropped first, then
+# the least recently used. The os id that picks a key set comes from an assertion not yet
+# verified, so each made-up id adds one.
 KEY_SETS_HELD = 16
+# How many key sets for os ids not held here may be read in a minute, across all of them.
+# Each key set limits its own reads, but a made-up os id has no key set yet, so without
+# this each one would still be a request to Agno.
+NEW_KEY_SETS_PER_MINUTE = 5
 # The sign-in page takes at most this many key thumbprints.
 MAX_SIGN_IN_KEYS = 8
 
@@ -183,6 +189,11 @@ class _AgnoKeySet:
         # Made on first use, inside the running event loop.
         self._lock: Optional[asyncio.Lock] = None
 
+    @property
+    def has_keys(self) -> bool:
+        """Whether a read has found Agno publishing at least one key at this URL."""
+        return bool(self._keys)
+
     def _holds_current(self, kid: str) -> bool:
         age = None if self._read_at is None else time.monotonic() - self._read_at
         return age is not None and age < KEY_SET_MAX_AGE and kid in self._keys
@@ -256,7 +267,8 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             browser back to ``<url>/mcp-auth/agno/callback``, so it must be exact.
         verification_keys: JWT verification keys to trust, added to ``JWT_VERIFICATION_KEY``,
             ``JWT_JWKS_FILE`` and, once AgentOS resolves this provider, the keys of
-            ``AgentOS(authorization=...)``.
+            ``AgentOS(authorization=...)`` and of any ``JWTMiddleware`` added to the app
+            by hand.
         sign_in_url: The page on Agno where the person signs in. Defaults to
             ``AGNO_SIGN_IN_URL``, then ``https://os.agno.com/connect/mcp``.
         api_url: Agno's API. Defaults to ``AGNO_OS_API_URL``, then
@@ -317,6 +329,8 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         # Agno's published key sets decide, held in ``_key_sets`` by os id.
         self._trusted_keys = self._keys_from(self._given_keys)
         self._key_sets: Dict[str, _AgnoKeySet] = {}
+        # When a key set was last read for an os id not held, newest last.
+        self._new_key_set_reads: Deque[float] = deque()
 
     @staticmethod
     def _keys_from(*validators: JWTValidator) -> Dict[str, Any]:
@@ -332,7 +346,8 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             raise ValueError(
                 "AgentOSAuth: the JWT verification keys of this AgentOS include no RSA public key, and Agno "
                 "signs MCP sign-ins with RS256, so no sign-in could be verified. Add this AgentOS's public "
-                "key from Agno to JWT_VERIFICATION_KEY or JWT_JWKS_FILE."
+                "key from Agno to JWT_VERIFICATION_KEY or JWT_JWKS_FILE, or pass it as "
+                "AgentOSAuth(verification_keys=[...])."
             )
         if len(keys) > MAX_SIGN_IN_KEYS:
             raise ValueError(
@@ -341,18 +356,26 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             )
         return keys
 
-    def bind_agentos(self, jwt_validator: Optional[JWTValidator], security_key: Optional[str]) -> None:
+    def bind_agentos(
+        self,
+        jwt_validator: Optional[JWTValidator],
+        security_key: Optional[str],
+        middleware_validators: Sequence[JWTValidator] = (),
+    ) -> None:
         """Take the AgentOS's JWT verification keys and check sign-in against its auth.
 
         AgentOS calls this when it resolves ``mcp_auth``, with the validator its JWT auth
-        uses (None without JWT auth) and its ``OS_SECURITY_KEY``. Calling it again replaces
-        what an earlier call gave.
+        uses (None without JWT auth) and its ``OS_SECURITY_KEY``, and again with the app it
+        built, when ``middleware_validators`` hold the keys of any ``JWTMiddleware``
+        installed by hand. Calling it again replaces what an earlier call gave.
 
         Raises ValueError when the AgentOS has a security key and no verification keys. Its
         REST API would then take only the shared key, while MCP sign-in would not be limited
         to the organization that owns the AgentOS.
         """
-        validators = [self._given_keys] + ([jwt_validator] if jwt_validator is not None else [])
+        validators = [self._given_keys, *middleware_validators]
+        if jwt_validator is not None:
+            validators.append(jwt_validator)
         self._trusted_keys = self._keys_from(*validators)
         if security_key and not self._trusted_keys:
             raise ValueError(
@@ -530,11 +553,28 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             os_id = str(uuid.UUID(os_id))
         except (TypeError, ValueError, AttributeError):
             raise _SignInRefused("the assertion's os_id is not a UUID") from None
-        key_set = self._key_sets.pop(os_id, None) or _AgnoKeySet(f"{self._api_url}/operating-systems/{os_id}/jwks.json")
+        key_set = self._key_sets.pop(os_id, None)
+        if key_set is None:
+            key_set = _AgnoKeySet(f"{self._api_url}/operating-systems/{os_id}/jwks.json")
+            # A first read for an os id counts against one limit for all of them.
+            now = time.monotonic()
+            while self._new_key_set_reads and now - self._new_key_set_reads[0] >= 60:
+                self._new_key_set_reads.popleft()
+            if len(self._new_key_set_reads) >= NEW_KEY_SETS_PER_MINUTE:
+                raise _KeySetUnavailable(
+                    f"{key_set.url}: too many sign-ins named an AgentOS not seen here before, "
+                    "and it is too soon to ask Agno about another"
+                )
+            self._new_key_set_reads.append(now)
         self._key_sets[os_id] = key_set  # now the most recently used
-        while len(self._key_sets) > KEY_SETS_HELD:
-            del self._key_sets[next(iter(self._key_sets))]
-        key = await key_set.get(kid)
+        try:
+            key = await key_set.get(kid)
+        finally:
+            while len(self._key_sets) > KEY_SETS_HELD:
+                # One Agno publishes no keys for goes first, so made-up os ids cannot push
+                # out the key sets in use.
+                keyless = next((held for held, kept in self._key_sets.items() if not kept.has_keys), None)
+                del self._key_sets[keyless if keyless is not None else next(iter(self._key_sets))]
         if key is None:
             raise _SignInRefused(f"the assertion is signed with a key Agno does not publish: {kid[:64]!r}")
         return key

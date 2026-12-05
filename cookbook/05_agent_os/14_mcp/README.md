@@ -404,9 +404,10 @@ is no connect secret.
 
 Who can sign in follows the AgentOS's JWT auth:
 
-- With JWT verification keys (`JWT_VERIFICATION_KEY`, `JWT_JWKS_FILE`, or the
-  keys in `AgentOS(authorization=Authorization(verification_keys=...))`), the
-  sign-in page gets their thumbprints. Agno signs only for the AgentOS
+- With JWT verification keys (`JWT_VERIFICATION_KEY`, `JWT_JWKS_FILE`, the
+  keys in `AgentOS(authorization=Authorization(verification_keys=...))`, or the
+  keys of a `JWTMiddleware` you add to the app yourself), the sign-in page gets
+  their thumbprints. Agno signs only for the AgentOS
   registered with one of those keys, in an organization the person belongs to.
   AgentOS verifies the assertion with its own keys and makes no call to Agno.
 - Without them, Agno signs for the AgentOS registered at this address in one of
