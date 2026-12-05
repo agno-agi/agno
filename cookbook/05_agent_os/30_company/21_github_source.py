@@ -1,11 +1,14 @@
 """A Routine reads a GitHub repository's issues and proposes Tasks from them.
 
-    Source(type="github", reference="agno-agi/agno", config={"kinds": ["issues"], "labels": ["bug"]})
+    Source(type="github", reference="agno-agi/agno")
 
 A GitHub Source is a repository's issues and pull requests. Each one is a document: its title,
-state, labels and body, with its page on github.com as the evidence link.
+state, labels and body, with its page on github.com as the evidence link. With no config it
+lists the open issues and pull requests updated in the last 7 days.
 
 config narrows what the Source lists. Every key is optional:
+
+    Source(type="github", reference="agno-agi/agno", config={"kinds": ["issues"], "labels": ["bug"]})
 
     kinds    ["issues"], ["pull_requests"] or both (the default)
     state    "open" (the default), "closed" or "all"
@@ -99,13 +102,7 @@ goals = [
         id="sdk-bugs",
         name="SDK bugs",
         objective="Bugs reported on GitHub get fixed.",
-        sources=[
-            Source(
-                type="github",
-                reference=REPOSITORY,
-                config={"kinds": ["issues"], "labels": ["bug"]},
-            )
-        ],
+        sources=[Source(type="github", reference=REPOSITORY)],
         routines=[Routine(name="bug-intake", instructions=INSTRUCTIONS)],
     ),
 ]
