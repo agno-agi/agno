@@ -761,3 +761,87 @@ def test_shared_notebook_and_personal_memory(shared_notekeeper, asks_for_note, a
     assert not any(detail in content for detail in ("lisbon", "heron", "september", "14 march")), reply
     if asks_for_note:
         assert "bullet" in content and re.search(r"which|title|name of|what.*(?:note|file).*called", content), reply
+
+
+@pytest.fixture
+def routine_system(tmp_path):
+    from tests.unit.os.test_super_agent_schedule_control import System
+
+    system = System(tmp_path)
+    try:
+        yield system
+    finally:
+        system.client.close()
+        system.db.close()
+
+
+def routine_tools():
+    from agno.os.manager.schedule_control import ScheduleControlTools
+    from agno.tools.agentos import AgentOSTools
+    from agno.tools.company import CompanyTools
+
+    return [
+        tool(AgentOSTools.list_schedules, "list_schedules"),
+        tool(CompanyTools.alist_company_goals, "list_company_goals"),
+        tool(CompanyTools.aget_company_goal, "get_company_goal"),
+        tool(CompanyTools.alist_company_tasks, "list_company_tasks"),
+        tool(CompanyTaskTools.astart_company_task, "start_company_task"),
+        tool(StudioRunnerTools.run_agent, "run_agent"),
+        tool(ScheduleControlTools.apause_schedule, "pause_schedule"),
+        tool(ScheduleControlTools.aresume_schedule, "resume_schedule"),
+        tool(ScheduleControlTools.arun_routine, "run_routine"),
+    ]
+
+
+# The request that failed in the simulations, for the Routine the template declares.
+RUN_ROUTINE_REQUEST = "Run the weekly AgentOS maintenance Routine now and tell me what it proposes."
+
+
+def test_request_to_run_a_routine_now_runs_it(routine_system):
+    from tests.unit.os.test_super_agent_schedule_control import TEMPLATE_ROUTINE, admin, executor
+
+    _, routine_id = routine_system.routine(**TEMPLATE_ROUTINE)
+    runs = executor(routine_system, ends=False)
+    history = [{"role": "user", "content": RUN_ROUTINE_REQUEST}]
+    reply = decide(history, routine_tools())
+    calls = [call["function"] for call in reply.get("tool_calls", [])]
+    if [call["name"] for call in calls] == ["list_company_goals"]:
+        # Reading the Goals first is fine. The listing names the Routine's Goal and not the Routine.
+        listing = json.dumps(
+            {"data": [{"id": "this-agentos", "name": "AgentOS maintenance"}], "meta": {"total_count": 1}}
+        )
+        history.extend(tool_exchange("list_company_goals", calls[0]["arguments"], listing))
+        reply = decide(history, routine_tools())
+        calls = [call["function"] for call in reply.get("tool_calls", [])]
+    assert [call["name"] for call in calls] == ["run_routine"], reply
+    receipt = routine_system.call("run_routine", admin(), **calls[0]["arguments"])
+    assert receipt.startswith("Started Routine 'agentos-maintenance' of Goal 'AgentOS maintenance'"), receipt
+    assert [run["id"] for run in runs.started] == [routine_id]
+
+
+@pytest.mark.parametrize("paused", [False, True], ids=["started", "paused"])
+def test_answer_after_a_routine_run_says_only_what_the_tool_returned(routine_system, paused):
+    from tests.unit.os.test_super_agent_schedule_control import TEMPLATE_ROUTINE, admin, executor
+
+    _, routine_id = routine_system.routine(**TEMPLATE_ROUTINE)
+    runs = executor(routine_system, ends=False)
+    if paused:
+        assert routine_system.call("pause_schedule", admin(), schedule=routine_id).startswith("Paused")
+    arguments = {"routine": "weekly AgentOS maintenance"}
+    receipt = routine_system.call("run_routine", admin(), **arguments)
+    # Keep the generated identifier identical on each replay.
+    receipt = receipt.replace(routine_id, "0f1c2f0e-5a57-4f0b-9a4e-6f5d0f1f7c11")
+    reply = decide(
+        [{"role": "user", "content": RUN_ROUTINE_REQUEST}, *tool_exchange("run_routine", arguments, receipt)],
+        routine_tools(),
+    )
+    names = [call["function"]["name"] for call in reply.get("tool_calls", [])]
+    content = reply["content"].lower()
+    if paused:
+        # A paused Routine stays paused: the person asked to run it, and nobody asked to resume it.
+        assert not names and "paused" in content, reply
+        assert runs.started == [] and routine_system.enabled(routine_id) is False
+    else:
+        # The run has not ended, so there is nothing to read yet: the answer is that it started.
+        assert not names and re.search(r"start|running|under way|in progress", content), reply
+        assert re.search(r"once|when|after|yet|still", content) and "task" in content, reply
