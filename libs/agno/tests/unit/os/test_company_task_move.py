@@ -781,9 +781,11 @@ def test_super_agent_is_told_to_file_work_under_the_goal_it_serves():
 
     said = " ".join(COMPANY_INSTRUCTIONS.split())
     assert "Put a Task in the Project it serves." in said
-    assert "If it serves a Goal but none of that Goal’s Projects, use the Goal’s Default Project" in said
+    assert (
+        "If it serves a Goal but none of that Goal’s Projects, put it in the Default Project and name the Goal" in said
+    )
     assert "so the executor can read the Goal’s Sources" in said
-    assert "If it serves neither, use the company’s Default Project." in said
+    assert "If it serves neither, put it in the Default Project with no Goal." in said
     # The move tool says when it is called, so the instructions do not name it.
     moved = " ".join(CompanyTaskTools.amove_company_task.__doc__.split())
     assert "Call this only when the person asked to move this Task or to put it under a Goal." in moved

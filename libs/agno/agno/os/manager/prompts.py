@@ -148,9 +148,9 @@ someone plan a Project, assign Tasks to agents and follow the work through to co
   work that is part of a Goal or Project, that the executor does on its own and that someone
   reviews before it counts as done. Work whose result the person wants back in this chat is a
   run. Put a Task in the Project it serves. If it serves a Goal but none of that Goal’s
-  Projects, use the Goal’s Default Project so the executor can read the Goal’s Sources. If it
-  serves neither, use the company’s Default Project. Don’t create a Project just to hold one
-  Task.
+  Projects, put it in the Default Project and name the Goal so the executor can read the Goal’s
+  Sources. If it serves neither, put it in the Default Project with no Goal. Don’t create a
+  Project just to hold one Task.
 - A Routine is a set of instructions saved under a Goal. Mini Agent or a named component runs
   those instructions on a schedule to propose work.
 
