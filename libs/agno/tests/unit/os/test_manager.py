@@ -2739,7 +2739,7 @@ def test_super_agent_sends_a_broken_component_to_the_builder_and_reports_a_run_h
     assert "Run an agent or team only if the person asks." in " ".join(BUILDER_INSTRUCTIONS.split())
     # Work for an agent that a person asks to have done is still recorded and started.
     company = " ".join(COMPANY_INSTRUCTIONS.split())
-    assert "add the Task as accepted. Start it only if they also asked you to do the work." in company
+    assert "add it as accepted. Start it only if they also asked you to do the work." in company
 
 
 @pytest.mark.parametrize("limit", [7, 0, None])

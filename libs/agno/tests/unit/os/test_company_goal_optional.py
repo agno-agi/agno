@@ -399,7 +399,7 @@ def test_super_agent_is_told_where_a_single_task_goes():
     said = " ".join(COMPANY_INSTRUCTIONS.split())
     assert "A Goal is optional" in said
     assert "Use a Project for a target with a number or a date." in said
-    assert "If it serves neither, use the company’s Default Project." in said
+    assert "If it serves neither, put it in the Default Project with no Goal." in said
     assert "Don’t create a Project just to hold one Task." in said
 
 
