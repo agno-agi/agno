@@ -939,6 +939,44 @@ async def test_tokens_from_the_connect_secret_server_do_not_carry_over(tmp_path,
     assert renewed.json()["error"] == "invalid_grant"
 
 
+@pytest.mark.parametrize("signing_key", [None, "k" * 48], ids=["persisted key", "env key"])
+@pytest.mark.parametrize("turned", ["on", "off"])
+async def test_tokens_do_not_survive_turning_jwt_auth_on_or_off(tmp_path, agno, signing_key, turned):
+    """With JWT auth off, any registration of this address can sign in. Turning it on limits
+    sign-in to the organization that owns the AgentOS, so a token issued before must stop
+    working, on the same database and signing key. The same holds the other way."""
+    agno.others[_OTHER_OS_ID] = _rsa_key(2)
+    db = _db(tmp_path)
+    keys = {"verification_keys": [_pem(agno.key)]}
+    before, after = ({}, keys) if turned == "on" else (keys, {})
+
+    async with _browser(_os(_provider(db, agno, signing_key_material=signing_key, **before), db)) as client:
+        if turned == "on":
+            # An account outside the organization, through its own registration of the address.
+            earlier, client_id = await _connect(
+                client, agno, email="outsider@example.com", key=_rsa_key(2), os_id=_OTHER_OS_ID
+            )
+            assert await _whoami(client, earlier["access_token"]) == "outsider@example.com"
+        else:
+            earlier, client_id = await _connect(client, agno)
+            assert await _whoami(client, earlier["access_token"]) == "ada@example.com"
+
+    async with _browser(_os(_provider(db, agno, signing_key_material=signing_key, **after), db)) as client:
+        headers = {**_MCP_HEADERS, "Authorization": f"Bearer {earlier['access_token']}"}
+        opened = await client.post("/mcp", json=_MCP_INIT_BODY, headers=headers)
+        renewed = await client.post(
+            "/token",
+            data={"grant_type": "refresh_token", "refresh_token": earlier["refresh_token"], "client_id": client_id},
+        )
+        # Signing in again under the new setting still works, with the same client.
+        tokens, _ = await _connect(client, agno, client_id=client_id)
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+    assert opened.status_code == 401
+    assert renewed.status_code == 401
+    assert renewed.json()["error"] == "invalid_grant"
+
+
 # ==================== JWT auth on: the AgentOS's own keys ====================
 
 

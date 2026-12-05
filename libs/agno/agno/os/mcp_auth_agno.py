@@ -260,7 +260,8 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
 
     With JWT auth off, any Agno account that has this address registered can connect under
     its own email. Turning on JWT auth limits sign-in to the organization that owns the
-    AgentOS.
+    AgentOS, and ends the connections made while it was off: tokens issued then stop
+    working, and each person signs in again. The same happens when JWT auth is turned off.
 
     Args:
         url: The deployment's public origin. Defaults to ``AGENTOS_URL``. Agno sends the
@@ -278,9 +279,6 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         signing_key_material, server_name, max_clients, enable_cimd: As on
             ``AgentOSBuiltinAuth``.
     """
-
-    # Its own signing keys: a token for a typed email never verifies as a signed-in one.
-    _key_namespace = "|agno-sign-in"
 
     def __init__(
         self,
@@ -376,7 +374,12 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         validators = [self._given_keys, *middleware_validators]
         if jwt_validator is not None:
             validators.append(jwt_validator)
+        namespace = self._key_namespace()
         self._trusted_keys = self._keys_from(*validators)
+        if self._key_namespace() != namespace:
+            # The signing keys follow who may sign in, so they are loaded again.
+            with self._ready_lock:
+                self._issuers_ready = False
         if security_key and not self._trusted_keys:
             raise ValueError(
                 "AgentOSAuth: OS_SECURITY_KEY is set but JWT auth is off, so MCP sign-in on Agno would not be "
@@ -384,6 +387,15 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
                 "(JWT_VERIFICATION_KEY, JWT_JWKS_FILE or AgentOS(authorization=...)) with this AgentOS's key "
                 "from Agno."
             )
+
+    def _key_namespace(self) -> str:
+        """Its own signing keys, and separate ones for each way people may sign in.
+
+        A token ``AgentOSBuiltinAuth`` issued for a typed email never verifies here. Nor
+        does one issued while sign-in was open to any registration of this address, once
+        verification keys limit it to the organization that owns the AgentOS.
+        """
+        return "|agno-sign-in" if self._trusted_keys else "|agno-sign-in|open"
 
     @classmethod
     def from_env(cls, db: Any = None, server_name: Optional[str] = None) -> "AgentOSAuth":

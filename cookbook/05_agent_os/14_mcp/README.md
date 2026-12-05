@@ -417,6 +417,9 @@ Who can sign in follows the AgentOS's JWT auth:
   registered can connect under its own email. With `OS_SECURITY_KEY` set and no
   JWT keys, AgentOS refuses to start and asks you to turn on JWT auth.
 
+Turning JWT auth on or off ends the connections made under the other setting:
+their tokens stop working and each person signs in again.
+
 `AGNO_SIGN_IN_URL` and `AGNO_OS_API_URL` point the sign-in page and the key sets at
 another Agno environment; both must be https, or http on localhost.
 `AgentOSAuth()` with no arguments reads the same variables. Only `from_env()`

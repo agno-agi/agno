@@ -304,11 +304,6 @@ class _AgentOSAuthorizationServer(OAuthProvider):
     The arguments are documented on ``AgentOSBuiltinAuth``.
     """
 
-    # Mixed into the signing-key derivation, so a token one kind of server issued never
-    # verifies under another kind that shares its database and key material. Empty for
-    # the connect-secret server, whose tokens predate the namespace and must keep working.
-    _key_namespace = ""
-
     def __init__(
         self,
         *,
@@ -457,12 +452,19 @@ class _AgentOSAuthorizationServer(OAuthProvider):
             self._issuers = self._load_issuers()
             self._issuers_ready = True
 
+    def _key_namespace(self) -> str:
+        """Mixed into the signing-key derivation, so a token issued one way never verifies
+        under a server that identifies people another way and shares its database and key
+        material. Empty for the connect-secret server, whose tokens predate the namespace
+        and must keep working."""
+        return ""
+
     def _build_issuer(self, material: str, kid: str) -> Tuple[str, "JWTIssuer"]:
         salt = str(self.base_url).rstrip("/")
         issuer = JWTIssuer(
             issuer=salt,
             audience=str(self._get_resource_url(self._mcp_path or "/mcp")),
-            signing_key=derive_jwt_key(high_entropy_material=material, salt=salt + self._key_namespace),
+            signing_key=derive_jwt_key(high_entropy_material=material, salt=salt + self._key_namespace()),
         )
         return kid, issuer
 
