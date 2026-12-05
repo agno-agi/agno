@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from agno.knowledge.embedder.base import (
     Embedder,
@@ -17,6 +18,8 @@ try:
 except ImportError:
     raise ImportError("`voyageai` not installed. Please install using `pip install voyageai`")
 
+_DEFAULT_EMBEDDINGS_URL = "https://api.voyageai.com/v1/embeddings"
+
 
 @dataclass
 class VoyageAIEmbedder(Embedder):
@@ -24,28 +27,37 @@ class VoyageAIEmbedder(Embedder):
     dimensions: int = 1024
     request_params: Optional[Dict[str, Any]] = None
     api_key: Optional[str] = None
-    base_url: str = "https://api.voyageai.com/v1/embeddings"
+    base_url: str = _DEFAULT_EMBEDDINGS_URL
     max_retries: Optional[int] = None
     timeout: Optional[float] = None
     client_params: Optional[Dict[str, Any]] = None
     voyage_client: Optional[VoyageClient] = None
     async_client: Optional[AsyncVoyageClient] = None
 
-    @property
-    def client(self) -> VoyageClient:
-        if self.voyage_client:
-            return self.voyage_client
-
+    def _get_client_params(self) -> Dict[str, Any]:
         _client_params: Dict[str, Any] = {}
         if self.api_key is not None:
             _client_params["api_key"] = self.api_key
+        # The SDK chooses its default host from the API key and appends /embeddings itself.
+        if self.base_url and self.base_url != _DEFAULT_EMBEDDINGS_URL:
+            base_url = self.base_url.rstrip("/")
+            if urlsplit(base_url).path.endswith("/embeddings"):
+                base_url = base_url.removesuffix("/embeddings")
+            _client_params["base_url"] = base_url
         if self.max_retries is not None:
             _client_params["max_retries"] = self.max_retries
         if self.timeout is not None:
             _client_params["timeout"] = self.timeout
         if self.client_params:
             _client_params.update(self.client_params)
-        self.voyage_client = VoyageClient(**_client_params)
+        return _client_params
+
+    @property
+    def client(self) -> VoyageClient:
+        if self.voyage_client:
+            return self.voyage_client
+
+        self.voyage_client = VoyageClient(**self._get_client_params())
         return self.voyage_client
 
     @property
@@ -53,16 +65,7 @@ class VoyageAIEmbedder(Embedder):
         if self.async_client:
             return self.async_client
 
-        _client_params: Dict[str, Any] = {}
-        if self.api_key is not None:
-            _client_params["api_key"] = self.api_key
-        if self.max_retries is not None:
-            _client_params["max_retries"] = self.max_retries
-        if self.timeout is not None:
-            _client_params["timeout"] = self.timeout
-        if self.client_params:
-            _client_params.update(self.client_params)
-        self.async_client = AsyncVoyageClient(**_client_params)
+        self.async_client = AsyncVoyageClient(**self._get_client_params())
         return self.async_client
 
     def _response(self, text: str) -> EmbeddingsObject:
