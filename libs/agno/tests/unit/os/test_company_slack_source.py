@@ -1,4 +1,4 @@
-"""A Slack channel as a Goal Source: recent threads of a channel an operator approved, one document each."""
+"""A Slack channel as a Goal Source: the threads started lately in a channel the bot is in, one document each."""
 
 import asyncio
 import json
@@ -9,13 +9,16 @@ import pytest
 from slack_sdk.errors import SlackApiError
 
 from agno.agent import Agent
-from agno.company import AsyncCompanyManager, CompanyManager, Source, slack_source
+from agno.company import AsyncCompanyManager, CompanyManager, Goal, Source, slack_source
+from agno.company.bootstrap import arehydrate_goal
 from agno.company.config import CompanyConfig
 from agno.company.declarations import AutoAccept, Routine
 from agno.company.routines import _routine_failure, _RoutineAuthorization
 from agno.company.slack_source import SlackAccess, bind_slack_channel, slack_access
 from agno.company.sources import browse_source, read_source
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
+from agno.os.interfaces.slack.context import EventContext
+from agno.os.interfaces.slack.executor import _run_kwargs
 from agno.run import RunContext
 from agno.run.authorization import authorization_scope
 from tests.unit.os.test_company_policy_path import SCOPES, PolicySystem, company_tools, receipts
@@ -29,8 +32,8 @@ OFFER = "I can fix the export bug. Accept?"
 INTERFACES = [SimpleNamespace(type="slack", token="xoxb-test", ssl=None)]
 # A second bot, in another workspace, with a #bugs of its own.
 OTHER = SimpleNamespace(type="slack", token="xoxb-other", ssl=None)
-# The operator approved #bugs. The bot is also a member of #random and #agentos.
-ACCESS = SlackAccess(interfaces=INTERFACES, channels=["#bugs"])
+# The bot is a member of #bugs, #random and #agentos, and of no other channel.
+ACCESS = SlackAccess(interfaces=INTERFACES)
 SOURCE_SCOPES = [*SCOPES, "sources:write", "sources:read"]
 
 
@@ -145,7 +148,7 @@ def link(thread, channel="C0BUGS"):
     return f"https://acme.slack.com/archives/{channel}/p{thread.replace('.', '')}"
 
 
-# ----------------------------------------------------------------- the declaration and the approval
+# ----------------------------------------------------------------- the declaration and the channel
 
 
 def test_a_slack_source_is_a_channel_name_and_a_number_of_hours():
@@ -153,8 +156,10 @@ def test_a_slack_source_is_a_channel_name_and_a_number_of_hours():
     assert Source(type="slack", reference="#bugs", config={"lookback_hours": 48}).config == {"lookback_hours": 48}
     bound = {"channel_id": "C0BUGS", "team_id": "T0ACME"}
     assert Source(type="slack", reference="#bugs", config=bound).config == bound
-    for reference in ("bugs", "C0BUGS", "#two words", "https://acme.slack.com/archives/C0BUGS"):
-        with pytest.raises(ValueError, match="channel name such as #bugs"):
+    # A channel is also given by its ID, as a Slack conversation knows the channel it is in.
+    assert Source(type="slack", reference="C0BUGS").reference == "C0BUGS"
+    for reference in ("bugs", "D0DIRECT", "#two words", "https://acme.slack.com/archives/C0BUGS"):
+        with pytest.raises(ValueError, match="channel name such as #bugs, or a channel ID"):
             Source(type="slack", reference=reference)
     for hours in (0, 169, True, "24", 1.5):
         with pytest.raises(ValueError, match="lookback_hours must be a whole number"):
@@ -167,74 +172,81 @@ def test_a_slack_source_is_a_channel_name_and_a_number_of_hours():
         Source(type="slack", reference="#bugs", credential_ref="SLACK_TOKEN")
 
 
-def test_an_operator_approves_source_channels_by_name_or_id():
-    assert CompanyConfig().slack_source_channels == []
-    # An empty entry, as from an environment variable that is not set, is no channel.
-    assert CompanyConfig(slack_source_channels=["#bugs", " C0BUGS ", ""]).slack_source_channels == ["#bugs", "C0BUGS"]
-    for wrong in (["bugs"], ["#two words"], ["https://acme.slack.com/archives/C0BUGS"]):
-        with pytest.raises(ValueError, match="channel name such as #bugs or a channel ID"):
-            CompanyConfig(slack_source_channels=wrong)
-    for wrong in ("#bugs", [1]):
-        with pytest.raises(TypeError, match="list of channel names or IDs"):
-            CompanyConfig(slack_source_channels=wrong)
-    # AgentOS gives the reader its interfaces, the approved channels, and the channel Super Agent reports to.
+def test_the_channel_is_declared_once_on_the_source_and_company_config_has_no_channel_list():
+    assert not hasattr(CompanyConfig(), "slack_source_channels")
+    with pytest.raises(TypeError):
+        CompanyConfig(slack_source_channels=["#bugs"])
+    # AgentOS gives the reader its interfaces and the channel Super Agent reports to, and nothing else.
     reports = SimpleNamespace(config=SimpleNamespace(proactive=SimpleNamespace(channel="#agentos")))
-    agent_os = SimpleNamespace(company=CompanyConfig(slack_source_channels=["#bugs"]), _manager=reports)
-    agent_os.interfaces = INTERFACES
+    agent_os = SimpleNamespace(company=CompanyConfig(), _manager=reports, interfaces=INTERFACES)
     access = slack_access(agent_os)
-    assert (access.interfaces, list(access.channels), list(access.excluded)) == (INTERFACES, ["#bugs"], ["#agentos"])
+    assert (access.interfaces, list(access.excluded)) == (INTERFACES, ["#agentos"])
     assert list(slack_access(SimpleNamespace(company=CompanyConfig(), _manager=None, interfaces=[])).excluded) == []
 
 
-@pytest.mark.parametrize("approved", [[], ["#bugs"], ["C0BUGS"], ["#not-a-channel-the-bot-sees"]])
-def test_a_channel_the_operator_did_not_approve_is_not_read(slack, approved):
-    # The bot is a member of #random and can read it. That is not consent to put its text on the Company board.
-    access = SlackAccess(interfaces=INTERFACES, channels=approved)
-    with pytest.raises(ValueError, match="#random is not approved as a Source.*slack_source_channels in CompanyConfig"):
-        browse_source(source("#random"), "run-1", slack=access)
-    with pytest.raises(ValueError, match="#random is not approved as a Source"):
-        browse_source(source("#random"), "run-1", path=slack.chatter, slack=access)
-    with pytest.raises(ValueError, match="#random is not approved as a Source"):
-        read_source(source("#random"), "run-1", links=[link(slack.chatter, "C0RANDOM")], slack=access)
-    with pytest.raises(ValueError, match="#random is not approved as a Source"):
-        bind_slack_channel("#random", None, access)
+@pytest.mark.parametrize("reference", ["#bugs", "#random", "C0RANDOM"])
+def test_a_channel_the_bot_is_a_member_of_is_read_by_name_or_by_id(slack, reference):
+    page = browse_source(source(reference), "run-1", slack=ACCESS)
+    assert page["total_count"] == 1
+    name, bound = bind_slack_channel(reference, None, ACCESS)
+    channel_id = "C0BUGS" if reference == "#bugs" else "C0RANDOM"
+    # A new Source is stored under the channel's name, bound to its ID and workspace.
+    assert (name, bound) == (
+        "#bugs" if reference == "#bugs" else "#random",
+        {"channel_id": channel_id, "team_id": "T0ACME"},
+    )
+
+
+def test_a_channel_the_bot_has_not_joined_is_refused_with_the_next_step(slack):
+    # Asked for by a person: what to do, and to ask again.
+    with pytest.raises(ValueError, match="^Invite me to #secret, then ask me again.$"):
+        bind_slack_channel("#secret", None, ACCESS)
+    with pytest.raises(ValueError, match="^Invite me to that channel, then ask me again.$"):
+        bind_slack_channel("C0SECRET", None, ACCESS)
+    # Read by a Routine, as for a Source declared in code or a bot that was removed from the channel.
+    for reference in ("#secret", "C0SECRET"):
+        with pytest.raises(ValueError, match="The Slack bot is not in .*Invite it to the channel"):
+            browse_source(source(reference), "run-1", slack=ACCESS)
+        with pytest.raises(ValueError, match="The Slack bot is not in .*Invite it to the channel"):
+            browse_source(source(reference), "run-1", path=slack.chatter, slack=ACCESS)
     assert not [method for method, _ in FakeSlack.calls if method.startswith("conversations.")]
-
-
-@pytest.mark.parametrize("approved", [["#bugs"], ["C0BUGS"]])
-def test_an_approved_channel_is_read_whether_approved_by_name_or_by_id(slack, approved):
-    page = browse_source(source(), "run-1", slack=SlackAccess(interfaces=INTERFACES, channels=approved))
-    assert [entry["path"] for entry in page["data"]] == [slack.report]
+    # Once the bot is invited, the same request works without a restart.
+    FakeSlack.channels.append({"id": "C0SECRET", "name": "secret", "name_normalized": "secret"})
+    assert bind_slack_channel("#secret", None, ACCESS)[1]["channel_id"] == "C0SECRET"
 
 
 @pytest.mark.parametrize("reporting", ["#agentos", "agentos", "C0AGENT"])
 def test_the_channel_super_agent_reports_to_is_never_a_source(slack, reporting):
-    # The operator approved it by mistake, and the Source names it by name or is bound to its ID.
-    access = SlackAccess(interfaces=INTERFACES, channels=["#bugs", "#agentos", "C0AGENT"], excluded=[reporting])
+    # The bot is a member of it, and the Source names it by name, by ID, or is bound to its ID.
+    access = SlackAccess(interfaces=INTERFACES, excluded=[reporting])
     for config in ({}, {"channel_id": "C0AGENT"}):
         with pytest.raises(ValueError, match="#agentos is the channel Super Agent posts its own reports to"):
             browse_source(source("#agentos", **config), "run-1", slack=access)
-    with pytest.raises(ValueError, match="posts its own reports to"):
-        bind_slack_channel("#agentos", None, access)
+    # A channel given by its ID is named in the refusal.
+    with pytest.raises(ValueError, match="#agentos is the channel Super Agent posts its own reports to"):
+        browse_source(source("C0AGENT"), "run-1", slack=access)
+    for reference in ("#agentos", "C0AGENT"):
+        with pytest.raises(ValueError, match="posts its own reports to"):
+            bind_slack_channel(reference, None, access)
     assert browse_source(source(), "run-1", slack=access)["total_count"] == 1
 
 
 def test_the_reports_channel_is_excluded_in_the_workspace_the_reports_go_to(slack):
     # Reports go to #bugs of the other workspace. This workspace's #bugs is another channel and is read.
-    elsewhere = SlackAccess(interfaces=INTERFACES, channels=["#bugs"], excluded=["#bugs", "C9BUGS"], reporter=OTHER)
+    elsewhere = SlackAccess(interfaces=INTERFACES, excluded=["#bugs", "C9BUGS"], reporter=OTHER)
     assert browse_source(source(), "run-1", slack=elsewhere)["total_count"] == 1
-    here = SlackAccess(interfaces=INTERFACES, channels=["#bugs"], excluded=["#bugs"], reporter=INTERFACES[0])
+    here = SlackAccess(interfaces=INTERFACES, excluded=["#bugs"], reporter=INTERFACES[0])
     with pytest.raises(ValueError, match="#bugs is the channel Super Agent posts its own reports to"):
         browse_source(source(), "run-1", slack=here)
 
 
 def test_with_several_slack_bots_a_source_says_which_workspace_it_reads(slack):
     # Two interfaces that share one bot token are one bot.
-    twice = SlackAccess(interfaces=[*INTERFACES, SimpleNamespace(type="slack", token="xoxb-test")], channels=["#bugs"])
+    twice = SlackAccess(interfaces=[*INTERFACES, SimpleNamespace(type="slack", token="xoxb-test")])
     assert browse_source(source(), "run-1", slack=twice)["total_count"] == 1
     for interfaces in ([INTERFACES[0], OTHER], [OTHER, INTERFACES[0]]):
         FakeSlack.tokens.clear()
-        both = SlackAccess(interfaces=interfaces, channels=["#bugs"])
+        both = SlackAccess(interfaces=interfaces)
         # No bot is picked for a Source that does not say its workspace, in whichever order they are attached.
         with pytest.raises(ValueError, match="Several Slack bots are attached.*workspace of #bugs is not known"):
             browse_source(source(), "run-1", slack=both)
@@ -245,10 +257,8 @@ def test_with_several_slack_bots_a_source_says_which_workspace_it_reads(slack):
         page = browse_source(source(team_id="T0ACME"), "run-1", slack=both)
         assert [entry["path"] for entry in page["data"]] == [slack.report]
         assert {token for method, token in FakeSlack.tokens if method.startswith("conversations.")} == {"xoxb-test"}
-        assert bind_slack_channel("#bugs", {"team_id": "T0OTHER"}, both) == {
-            "channel_id": "C9BUGS",
-            "team_id": "T0OTHER",
-        }
+        bound = {"channel_id": "C9BUGS", "team_id": "T0OTHER"}
+        assert bind_slack_channel("#bugs", {"team_id": "T0OTHER"}, both) == ("#bugs", bound)
         with pytest.raises(ValueError, match="workspace T0GONE, and none of the Slack bots"):
             browse_source(source(team_id="T0GONE"), "run-1", slack=both)
 
@@ -257,11 +267,13 @@ def test_a_new_source_that_names_another_workspace_than_the_bot_is_in_is_refused
     # One bot, in T0ACME. A request for #bugs in another workspace does not get this workspace's #bugs.
     with pytest.raises(ValueError, match="#bugs in another Slack workspace than the Slack interface is in"):
         bind_slack_channel("#bugs", {"team_id": "T0OTHER"}, ACCESS)
-    assert bind_slack_channel("#bugs", {"team_id": "T0ACME"}, ACCESS) == {"channel_id": "C0BUGS", "team_id": "T0ACME"}
+    bound = {"channel_id": "C0BUGS", "team_id": "T0ACME"}
+    assert bind_slack_channel("#bugs", {"team_id": "T0ACME"}, ACCESS) == ("#bugs", bound)
 
 
 def test_a_source_stays_bound_to_its_channel_when_names_change(slack):
-    bound = bind_slack_channel("#bugs", {"lookback_hours": 48, "channel_id": "C0RANDOM"}, ACCESS)
+    # A channel ID sent with the request does not choose the channel: the name does.
+    _, bound = bind_slack_channel("#bugs", {"lookback_hours": 48, "channel_id": "C0RANDOM"}, ACCESS)
     assert bound == {"lookback_hours": 48, "channel_id": "C0BUGS", "team_id": "T0ACME"}
     # #bugs is renamed, and another channel takes the name.
     FakeSlack.channels = [
@@ -269,17 +281,13 @@ def test_a_source_stays_bound_to_its_channel_when_names_change(slack):
         {"id": "C0RANDOM", "name": "bugs", "name_normalized": "bugs"},
     ]
     slack_source._workspaces.clear()
-    # Approved by name, the approval now stands for the other channel, so the bound Source reads nothing.
-    with pytest.raises(ValueError, match="#bugs is not approved as a Source"):
-        browse_source(source(**bound), "run-1", slack=ACCESS)
-    # Approved by ID, the Source keeps reading the channel it was bound to.
-    by_id = SlackAccess(interfaces=INTERFACES, channels=["C0BUGS"])
-    assert [entry["link"] for entry in browse_source(source(**bound), "run-1", slack=by_id)["data"]] == [
+    # The bound Source keeps reading the channel it was bound to, not the one that has its name now.
+    assert [entry["link"] for entry in browse_source(source(**bound), "run-1", slack=ACCESS)["data"]] == [
         link(slack.report)
     ]
     # A Source bound in another workspace is not read with this one's token.
     with pytest.raises(ValueError, match="in another Slack workspace"):
-        browse_source(source(**{**bound, "team_id": "T0OTHER"}), "run-1", slack=by_id)
+        browse_source(source(**{**bound, "team_id": "T0OTHER"}), "run-1", slack=ACCESS)
 
 
 # ----------------------------------------------------------------- reading
@@ -427,12 +435,11 @@ def test_an_empty_scan_says_the_channel_was_read_and_a_refused_read_fails(slack)
 
 def test_what_a_person_is_told_when_slack_cannot_be_read():
     with pytest.raises(ValueError, match="needs a Slack interface on AgentOS"):
-        browse_source(source(), "run-1", slack=SlackAccess(interfaces=[], channels=["#bugs"]))
+        browse_source(source(), "run-1", slack=SlackAccess(interfaces=[]))
     with pytest.raises(ValueError, match="needs a Slack interface on AgentOS"):
         browse_source(source(), "run-1")
-    approved = SlackAccess(interfaces=INTERFACES, channels=["#bugs", "#private-plans"])
     with pytest.raises(ValueError, match="The Slack bot is not in #private-plans. Invite it"):
-        browse_source(source("#private-plans"), "run-1", slack=approved)
+        browse_source(source("#private-plans"), "run-1", slack=ACCESS)
     FakeSlack.refuse = {"users.conversations": {"error": "missing_scope", "needed": "groups:read"}}
     slack_source._workspaces.clear()
     with pytest.raises(ValueError, match="lacks the groups:read permission.*reinstall the app"):
@@ -494,6 +501,24 @@ def test_an_agent_adding_a_channel_the_goal_declares_gets_the_declared_source(tm
 
 
 @pytest.mark.parametrize("use_async", [False, True])
+def test_a_channel_given_by_its_id_is_stored_under_its_name(tmp_path, slack, use_async):
+    db, call = managers(tmp_path, use_async)
+
+    async def run():
+        goal = await call("create", name="Product quality")
+        created = await call("create_source", goal_id=goal["id"], type="slack", reference="C0BUGS")
+        assert (created["reference"], created["config"]) == ("#bugs", {"channel_id": "C0BUGS", "team_id": "T0ACME"})
+        asked = dict(goal_id=goal["id"], type="slack", executor_type="team", executor_id="superagent", run_id="run-1")
+        added = await call("add_source", reference="C0RANDOM", **asked)
+        assert (added["reference"], added["config"]["channel_id"]) == ("#random", "C0RANDOM")
+        # The same channel asked for by name is the Source that exists.
+        assert (await call("add_source", reference="#random", **asked))["id"] == added["id"]
+        assert (await call("list_sources", goal_id=goal["id"]))[1] == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("use_async", [False, True])
 def test_one_thread_is_one_backlog_task_however_often_it_is_scanned(tmp_path, slack, use_async):
     db, call = managers(tmp_path, use_async)
 
@@ -530,21 +555,21 @@ def test_one_thread_is_one_backlog_task_however_often_it_is_scanned(tmp_path, sl
 
 
 @pytest.mark.parametrize("use_async", [False, True])
-def test_an_unapproved_channel_creates_no_source_and_no_task(tmp_path, slack, use_async):
+def test_a_channel_the_bot_has_not_joined_creates_no_source_and_no_task(tmp_path, slack, use_async):
     db, call = managers(tmp_path, use_async)
 
     async def run():
         goal = await call("create", name="Product quality")
-        with pytest.raises(ValueError, match="#random is not approved as a Source"):
-            await call("create_source", goal_id=goal["id"], type="slack", reference="#random")
+        with pytest.raises(ValueError, match="Invite me to #secret, then ask me again."):
+            await call("create_source", goal_id=goal["id"], type="slack", reference="#secret")
         assert (await call("list_sources", goal_id=goal["id"]))[1] == 0
-        # A Source row for #random that is there all the same, as from a declaration in code, reads nothing.
-        row = {**source("#random"), "id": "declared", "goal_id": goal["id"], "user_id": None}
+        # A Source declared in code for it is stored all the same, and reads nothing until the bot is invited.
+        row = {**source("#secret"), "id": "declared", "goal_id": goal["id"], "user_id": None}
         row = {**row, "created_at": int(time.time()), "updated_at": None, "deleted_at": None}
         created = db.create_source(row)
         if use_async:
             await created
-        thread = link(slack.chatter, "C0RANDOM")
+        thread = link(slack.chatter, "C0SECRET")
         proposal = {
             "title": "Fix the login page",
             "brief": "Alice reports the login page is down.",
@@ -552,9 +577,9 @@ def test_an_unapproved_channel_creates_no_source_and_no_task(tmp_path, slack, us
             "evidence_links": [thread],
             "evidence_hashes": {thread: "0" * 64},
         }
-        with pytest.raises(ValueError, match="#random is not approved as a Source"):
+        with pytest.raises(ValueError, match="The Slack bot is not in #secret"):
             await call("browse_source", source_id="declared", run_id="run-1")
-        with pytest.raises(ValueError, match="#random is not approved as a Source"):
+        with pytest.raises(ValueError, match="The Slack bot is not in #secret"):
             await call("intake", source_id="declared", run_id="run-1", proposal=proposal)
         assert (await call("list_tasks", goal_id=goal["id"]))[1] == 0
 
@@ -566,10 +591,9 @@ def test_an_unapproved_channel_creates_no_source_and_no_task(tmp_path, slack, us
 
 @pytest.fixture
 def policy(tmp_path):
-    """A deployment with a Slack interface, where the operator approved #bugs."""
+    """A deployment with a Slack interface and no setting that names a channel."""
     value = PolicySystem(tmp_path)
     value.os.interfaces.extend(INTERFACES)
-    value.os.company.slack_source_channels.append("#bugs")
     value.manager.slack = slack_access(value.os)
     yield value
     value.db.close()
@@ -603,7 +627,7 @@ def test_adding_in_chat_a_channel_the_goal_declares_in_code_returns_that_source(
 
 
 @pytest.mark.parametrize("use_async", [False, True])
-def test_super_agent_adds_an_approved_channel_by_name_for_a_person_in_chat(policy, use_async):
+def test_super_agent_adds_a_channel_by_name_for_a_person_in_chat(policy, use_async):
     goal = policy.manager.create(name="Product quality", user_id="alice")
     tools = company_tools(policy)
     agent = Agent(id="superagent")
@@ -629,11 +653,11 @@ def test_super_agent_adds_an_approved_channel_by_name_for_a_person_in_chat(polic
     assert [item["reads"] for item in listed] == [row["reads"]]
     # The same request again, with the type named, returns the Source that exists.
     assert json.loads(add("#bugs", type="slack", config={"lookback_hours": 48}))["id"] == row["id"]
-    # A channel the bot can read and the operator did not approve is refused before anything is saved.
-    with pytest.raises(ValueError, match="#random is not approved as a Source"):
-        add("#random")
-    with pytest.raises(ValueError, match="#random is not approved as a Source"):
-        add("#random", type="slack")
+    # A channel the bot has not joined is refused before anything is saved, with what to do next.
+    with pytest.raises(ValueError, match="^Invite me to #secret, then ask me again.$"):
+        add("#secret")
+    with pytest.raises(ValueError, match="^Invite me to #secret, then ask me again.$"):
+        add("#secret", type="slack")
     # A run with no person present cannot open a channel to itself.
     with pytest.raises(PermissionError, match="Only a calling human may add a Slack channel Source"):
         add("#bugs", routine_context())
@@ -706,17 +730,159 @@ def test_a_slack_monitor_created_in_chat_only_proposes(policy, slack):
     assert stored_policy(policy, plain["id"])[0] == AutoAccept().model_dump()
 
 
-def test_the_source_api_binds_an_approved_channel_and_refuses_any_other(policy):
+def test_the_source_api_binds_a_channel_the_bot_is_in_and_refuses_one_it_is_not(policy):
     goal = policy.manager.create(name="Product quality", user_id="alice")
-    body = {"goal_id": goal["id"], "type": "slack", "reference": "#random"}
+    body = {"goal_id": goal["id"], "type": "slack", "reference": "#secret"}
     refused = policy.client.post("/company/sources", json=body, headers=headers(SOURCE_SCOPES))
-    assert refused.status_code >= 400 and "not approved as a Source" in refused.text, refused.text
+    assert refused.status_code == 422 and "Invite me to #secret, then ask me again." in refused.text, refused.text
     assert policy.db.get_sources(goal_id=goal["id"])[1] == 0
     # A channel ID sent with the request does not choose the channel: the name does.
     body = {"goal_id": goal["id"], "type": "slack", "reference": "#bugs", "config": {"channel_id": "C0RANDOM"}}
     created = policy.client.post("/company/sources", json=body, headers=headers(SOURCE_SCOPES))
     assert created.status_code == 201, created.text
     assert created.json()["config"] == {"channel_id": "C0BUGS", "team_id": "T0ACME"}
+    # A channel given by its ID is stored under its name.
+    body = {"goal_id": goal["id"], "type": "slack", "reference": "C0RANDOM"}
+    by_id = policy.client.post("/company/sources", json=body, headers=headers(SOURCE_SCOPES))
+    assert by_id.status_code == 201, by_id.text
+    assert (by_id.json()["reference"], by_id.json()["config"]["channel_id"]) == ("#random", "C0RANDOM")
+
+
+# ----------------------------------------------------------------- the three ways to set a channel up
+
+
+def proposal_from(manager, source_id, thread_ts, run_id="run-1"):
+    """What a Routine run does with one thread: read it, then propose a Task with it as evidence."""
+    thread = manager.browse_source(source_id, run_id, path=thread_ts)
+    proposal = {
+        "title": "Fix the 500 on large exports",
+        "brief": "Bob reports that " + SENTENCE + ".",
+        "proposal_key": thread_ts,
+        "evidence_links": [thread["link"]],
+        "evidence_hashes": {thread["link"]: thread["content_hash"]},
+    }
+    return manager.intake(source_id=source_id, run_id=run_id, proposal=proposal)
+
+
+def slack_conversation(channel="C0BUGS", name="bugs", team="T0ACME"):
+    """A signed-in chat as the Slack interface starts it: its own metadata and context for a message in a channel."""
+    event = EventContext(
+        run_id="chat-run",
+        session_id="chat-session",
+        channel=channel,
+        thread_ts="1796500000.000100",
+        message_ts="1796500000.000100",
+        owner="U0ALICE",
+        user_id="alice",
+        entity_id="superagent",
+        team_id=team,
+        channel_name=name,
+        event={"user": "U0ALICE"},
+    )
+    started = _run_kwargs(event, SimpleNamespace(entity=object()), ((), (), (), ()))
+    context = chat()
+    context.metadata, context.dependencies = started["metadata"], started["dependencies"]
+    assert context.dependencies["Slack channel_id"] == channel and context.metadata["slack_team_id"] == team
+    return context
+
+
+def monitor(policy, reference, context, name="Bug watch"):
+    """What Super Agent calls for "monitor this": one Goal with the channel as its Source and a Routine that reads it."""
+    routine = Routine(name="watch", instructions="Read the channel and propose fixes.", cron_expr="0 * * * *")
+    call = company_tools(policy).acreate_company_goal(
+        name,
+        sources=[Source(type="slack", reference=reference)],
+        routines=[routine],
+        _agno_agent=Agent(id="superagent"),
+        _agno_run_context=context,
+    )
+    return json.loads(asyncio.run(call))
+
+
+def test_a_channel_declared_on_a_source_in_python_needs_no_other_setting(policy, slack):
+    # company = CompanyConfig(model=model, goals=goals), and the channel on the Goal's Source.
+    declared = Goal(id="product-quality", name="Product quality", sources=[Source(type="slack", reference="#bugs")])
+    row = asyncio.run(
+        arehydrate_goal(policy.db, declared, policy.os.registry, schedule_db=policy.db, agent_os=policy.os)
+    )
+    (saved,) = policy.db.get_sources(goal_id=row["id"])[0]
+    assert (saved["type"], saved["reference"], saved["config"]) == ("slack", "#bugs", {})
+    manager = CompanyManager(policy.db, slack=slack_access(policy.os))
+    index = manager.browse_source(saved["id"], "run-1")
+    assert [entry["path"] for entry in index["data"]] == [slack.report]
+    task = proposal_from(manager, saved["id"], slack.report)
+    assert task["status"] == "backlog" and [item["link"] for item in task["evidence"]] == [link(slack.report)]
+
+
+def test_monitor_this_channel_in_slack_uses_the_conversations_channel_and_workspace(policy, slack):
+    # Asked in #bugs. Super Agent gives the channel ID it has in its context.
+    here = slack_conversation()
+    created = monitor(policy, here.dependencies["Slack channel_id"], here)
+    (saved,) = policy.db.get_sources(goal_id=created["id"])[0]
+    assert (saved["type"], saved["reference"]) == ("slack", "#bugs")
+    stored = {key: value for key, value in saved["config"].items() if key != "metadata"}
+    assert stored == {"channel_id": "C0BUGS", "team_id": "T0ACME"}
+    assert created["sources"][0]["reads"].startswith("Only threads started in #bugs in the last 24 hours")
+    # The normal setup: a Goal, its Source and a Routine on a schedule, whose proposals wait for a person.
+    (routine_id,) = created["metadata"]["routine_ids"]
+    assert policy.db.get_schedule(routine_id)["cron_expr"] == "0 * * * *"
+    assert stored_policy(policy, routine_id) == (False, None)
+    task = proposal_from(CompanyManager(policy.db, slack=slack_access(policy.os)), saved["id"], slack.report)
+    assert task["status"] == "backlog" and [item["link"] for item in task["evidence"]] == [link(slack.report)]
+    # The channel's name from the context is the same channel.
+    by_name = company_tools(policy).add_goal_source(
+        created["id"], here.dependencies["Slack channel"], _agno_agent=Agent(id="superagent"), _agno_run_context=here
+    )
+    assert json.loads(by_name)["id"] == saved["id"]
+
+
+def test_monitor_this_channel_picks_the_bot_of_the_conversations_workspace(policy, slack):
+    # Two bots are attached. The conversation is in the other workspace, in its own #bugs.
+    policy.os.interfaces.append(OTHER)
+    there = slack_conversation(channel="C9BUGS", team="T0OTHER")
+    created = monitor(policy, "C9BUGS", there)
+    (saved,) = policy.db.get_sources(goal_id=created["id"])[0]
+    stored = {key: value for key, value in saved["config"].items() if key != "metadata"}
+    assert (saved["reference"], stored) == ("#bugs", {"channel_id": "C9BUGS", "team_id": "T0OTHER"})
+    # The synchronous tool, given only the channel ID, takes it for a Slack channel of the same workspace.
+    again = company_tools(policy).add_goal_source(
+        created["id"], "C9BUGS", _agno_agent=Agent(id="superagent"), _agno_run_context=there
+    )
+    assert json.loads(again)["id"] == saved["id"]
+    # From a conversation that is not in Slack, no bot is picked.
+    with pytest.raises(ValueError, match="Several Slack bots are attached"):
+        monitor(policy, "#bugs", chat(), name="Another watch")
+
+
+@pytest.mark.parametrize("elsewhere", ["web chat", "another Slack channel"])
+def test_monitor_a_named_channel_from_another_conversation(policy, slack, elsewhere):
+    # "Monitor #bugs", said in the web chat or in #random.
+    context = chat() if elsewhere == "web chat" else slack_conversation(channel="C0RANDOM", name="random")
+    created = monitor(policy, "#bugs", context)
+    (saved,) = policy.db.get_sources(goal_id=created["id"])[0]
+    stored = {key: value for key, value in saved["config"].items() if key != "metadata"}
+    assert (saved["reference"], stored) == ("#bugs", {"channel_id": "C0BUGS", "team_id": "T0ACME"})
+    (routine_id,) = created["metadata"]["routine_ids"]
+    assert stored_policy(policy, routine_id) == (False, None)
+    task = proposal_from(CompanyManager(policy.db, slack=slack_access(policy.os)), saved["id"], slack.report)
+    assert task["status"] == "backlog"
+
+
+@pytest.mark.parametrize("reference", ["#secret", "C0SECRET"])
+def test_monitoring_a_channel_the_bot_has_not_joined_says_to_invite_it_and_saves_nothing(policy, slack, reference):
+    asked = "#secret" if reference == "#secret" else "that channel"
+    with pytest.raises(ValueError, match=f"^Invite me to {asked}, then ask me again.$"):
+        monitor(policy, reference, slack_conversation(channel="C0RANDOM", name="random"))
+    assert policy.db.get_goals()[1] == 0 and policy.db.get_sources()[1] == 0
+    assert not [method for method, _ in FakeSlack.calls if method.startswith("conversations.")]
+
+
+def test_monitor_this_channel_in_the_reports_channel_is_refused(policy, slack, monkeypatch):
+    # Asked in #agentos, where Super Agent posts its own reports.
+    reports_on(policy.os, monkeypatch)
+    with pytest.raises(ValueError, match="#agentos is the channel Super Agent posts its own reports to"):
+        monitor(policy, "C0AGENT", slack_conversation(channel="C0AGENT", name="agentos"))
+    assert policy.db.get_goals()[1] == 0 and policy.db.get_sources()[1] == 0
 
 
 def reports_on(agent_os, monkeypatch, channel="#agentos"):
@@ -733,8 +899,7 @@ def reports_on(agent_os, monkeypatch, channel="#agentos"):
 def test_the_reports_channel_named_only_in_the_environment_gives_no_task_and_no_history_read(
     policy, slack, monkeypatch, resolved
 ):
-    # The operator put #agentos on the approved list by mistake, and a person posted a report there.
-    policy.os.company.slack_source_channels.append("#agentos")
+    # The bot is a member of #agentos, and a person posted a report there.
     reports_on(policy.os, monkeypatch)
     if resolved:
         # What the reports resolved at startup: their interface and the channel's ID. The channel is then renamed.
@@ -742,7 +907,6 @@ def test_the_reports_channel_named_only_in_the_environment_gives_no_task_and_no_
             channel="#agentos", channel_id="C0AGENT", interface=INTERFACES[0], problem=None
         )
         FakeSlack.channels[2] = {"id": "C0AGENT", "name": "agent-reports", "name_normalized": "agent-reports"}
-        policy.os.company.slack_source_channels.append("#agent-reports")
         monkeypatch.setenv("AGENTOS_PROACTIVE_CHANNEL", "#agent-reports-old-name")
     name = "#agent-reports" if resolved else "#agentos"
     goal = policy.manager.create(name="Product quality", user_id="alice")
@@ -775,7 +939,7 @@ def test_the_reports_channel_named_only_in_the_environment_gives_no_task_and_no_
         manager.intake(source_id="declared", run_id="run-1", proposal=proposal)
     assert policy.db.get_tasks(goal_id=goal["id"])[1] == 0
     assert not [method for method, _ in FakeSlack.calls if method.startswith("conversations.")]
-    # With the reports off, the same channel is an approved channel like any other.
+    # With the reports off, the same channel is a channel like any other.
     policy.os._manager.config.proactive = None
     assert (
         CompanyManager(policy.db, slack=slack_access(policy.os)).browse_source("declared", "run-1")["total_count"] == 1
@@ -845,17 +1009,5 @@ def test_archiving_the_slack_source_does_not_release_its_proposals(policy, slack
     outcome = policy.outcome(policy.tick(), task["id"])
     assert outcome["status"] == "skipped"
     assert outcome["reason"].startswith("A proposal from a Slack channel waits for a person to accept it")
-    record = policy.db.get_task(task["id"])
-    assert record["status"] == "backlog" and not receipts(record)
-
-
-def test_a_channel_whose_approval_is_withdrawn_stops_acceptance(policy, slack):
-    goal_id = policy.manager.create(name="Docs", user_id="alice")["id"]
-    saved = policy.manager.create_source(goal_id=goal_id, type="slack", reference="#bugs")
-    created = policy.api_routine(goal_id, policy={"source_ids": [saved["id"]]})
-    _, task = slack_proposal(policy, goal_id, created.json()["id"], slack, saved)
-    # The operator takes #bugs off the list. The Task that was proposed is not accepted by a policy.
-    policy.os.company.slack_source_channels.clear()
-    policy.outcome(policy.tick(), task["id"])
     record = policy.db.get_task(task["id"])
     assert record["status"] == "backlog" and not receipts(record)

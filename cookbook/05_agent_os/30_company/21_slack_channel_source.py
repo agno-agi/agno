@@ -2,10 +2,10 @@
 
     Source(type="slack", reference="#bugs", config={"lookback_hours": 24})
 
-1. Approve the channel: CompanyConfig(slack_source_channels=["#bugs"]). What people write in
-   an approved channel reaches Task titles and briefs on the Company board, so approve only
-   channels whose members expect that. A channel that is not on the list is never read.
-2. Invite the Slack bot to the channel. A channel the bot is not in cannot be read.
+1. Name the channel once, on the Goal's Source. CompanyConfig takes no list of channels.
+2. Invite the Slack bot to the channel. A channel the bot is a member of can be a Source; one
+   it is not in cannot be read. What people write there reaches Task titles and briefs on the
+   Company board.
 3. The Routine runs on Mini Agent. It lists the threads started in the last lookback_hours,
    each with the start of its first message, and reads the ones that may hold work: one
    document per thread with the replies it has. A reply to a thread that
@@ -17,8 +17,10 @@
    by a Routine's auto-accept, unless the policy's source_ids names the Source.
 6. The next scan proposes nothing new for the same thread: one thread is one Task.
 
-The channel is read with the token of the Slack interface on AgentOS. A person can also add
-an approved channel in chat: "Add #bugs as a Source of the Product quality Goal."
+The channel is read with the token of the Slack interface on AgentOS. The same setup works
+from chat: "Monitor this channel" in the channel itself, or "Monitor #bugs" anywhere else.
+Super Agent asks how often to check when you have not said, and creates the Goal, its Source
+and a Routine. When the bot is not in the channel it says: "Invite me to #bugs, then ask me again."
 
 Slack scopes: channels:history and channels:read for a public channel, groups:history and
 groups:read for a private one. agno/os/interfaces/slack/manifest.json lists all four.
@@ -92,8 +94,7 @@ goals = [
 agent_os = AgentOS(
     id=OS_ID,
     db=db,
-    # The operator approves the channels a Source may read. Being in a channel is not enough.
-    company=CompanyConfig(model=model, goals=goals, slack_source_channels=[CHANNEL]),
+    company=CompanyConfig(model=model, goals=goals),
     manager=OSManager(model=model, access_docs=False),
     queue=QueueConfig(durable=True, db=db, poll_interval=0.5),
     scheduler=True,

@@ -6,7 +6,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from agno.knowledge.document import Document
 
@@ -30,23 +30,21 @@ _REPORTING_CHANNEL_ENV = "AGENTOS_PROACTIVE_CHANNEL"
 
 @dataclass
 class SlackAccess:
-    """What Slack Sources may read: the interfaces holding the token, the approved channels, the channels never read.
+    """How Slack Sources read: the interfaces holding the bot token, and the channels never read.
 
-    reporter is the Slack interface Super Agent's reports are posted through. With it, the excluded
-    channels are excluded in that interface's workspace; without it, in every workspace.
+    A channel the bot is a member of can be a Source. reporter is the Slack interface Super Agent's
+    reports are posted through. With it, the excluded channels are excluded in that interface's
+    workspace; without it, in every workspace.
     """
 
     interfaces: Optional[Sequence[Any]] = None
-    channels: Sequence[str] = ()
     excluded: Sequence[str] = ()
     reporter: Any = None
 
 
 def slack_access(agent_os: Any, interfaces: Optional[Sequence[Any]] = None) -> SlackAccess:
-    """What Slack Sources may read on this AgentOS, as it is configured right now."""
-    company = getattr(agent_os, "company", None)
+    """How Slack Sources read on this AgentOS, as it is configured right now."""
     manager = getattr(agent_os, "_manager", None)
-    channels = getattr(company, "slack_source_channels", None)
     excluded: List[str] = []
     reporter = None
     # The channel Super Agent's scheduled checks post to is never a Source.
@@ -59,7 +57,6 @@ def slack_access(agent_os: Any, interfaces: Optional[Sequence[Any]] = None) -> S
         reporter = getattr(resolved, "interface", None)
     return SlackAccess(
         interfaces=interfaces if interfaces is not None else getattr(agent_os, "interfaces", None),
-        channels=channels if channels is not None else (),
         excluded=excluded,
         reporter=reporter,
     )
@@ -70,34 +67,17 @@ def _current(access: Any) -> Optional[SlackAccess]:
     return access() if callable(access) else access
 
 
-def validate_slack_channels(channels: Any) -> List[str]:
-    """Check the channels an operator approves as Sources: each a name such as #bugs, or a channel ID."""
-    if channels is None:
-        return []
-    if isinstance(channels, str) or not isinstance(channels, (list, tuple)):
-        raise TypeError("slack_source_channels must be a list of channel names or IDs")
-    approved = []
-    for channel in channels:
-        if not isinstance(channel, str):
-            raise TypeError("slack_source_channels must be a list of channel names or IDs")
-        channel = channel.strip()
-        # An empty entry, as from an environment variable that is not set, is no channel.
-        if not channel:
-            continue
-        if not (_CHANNEL_NAME.fullmatch(channel) or _CHANNEL_ID.fullmatch(channel)):
-            raise ValueError(
-                f"slack_source_channels takes a channel name such as #bugs or a channel ID, got {channel!r}"
-            )
-        approved.append(channel)
-    return approved
+def is_slack_channel(reference: str) -> bool:
+    """Whether a reference is a channel name such as #bugs, or a channel ID."""
+    return bool(_CHANNEL_NAME.fullmatch(reference) or _CHANNEL_ID.fullmatch(reference))
 
 
 def validate_slack_source_fields(fields: Dict[str, Any]) -> None:
-    """Check a Slack Source: a channel name, no credential, the hours to read back, and the channel it is bound to."""
+    """Check a Slack Source: a channel, no credential, the hours to read back, and the channel it is bound to."""
     if "reference" in fields:
         reference = fields["reference"]
-        if not isinstance(reference, str) or not _CHANNEL_NAME.fullmatch(reference):
-            raise ValueError("A Slack Source reference is a channel name such as #bugs")
+        if not isinstance(reference, str) or not is_slack_channel(reference):
+            raise ValueError("A Slack Source reference is a channel name such as #bugs, or a channel ID")
     if fields.get("credential_ref") is not None:
         raise ValueError("A Slack Source reads with the Slack interface on AgentOS; leave credential_ref out")
     config = fields.get("config")
@@ -130,6 +110,14 @@ def _call(method: Any, **kwargs: Any) -> Any:
         if error == "thread_not_found":
             raise ValueError("Slack thread not found in this Source's channel") from exc
         raise ValueError(f"Slack read failed: {error}") from exc
+
+
+class _NotJoined(ValueError):
+    """The bot is not a member of the channel a Source names."""
+
+    def __init__(self, channel: str):
+        super().__init__(f"The Slack bot is not in {channel}. Invite it to the channel, then read again")
+        self.channel = channel
 
 
 class _Workspace:
@@ -170,13 +158,22 @@ class _Workspace:
         return self.channels
 
     def channel_id(self, reference: str) -> str:
-        """Find a channel by name among the channels the bot is a member of."""
+        """Find a channel by name or ID among the channels the bot is a member of."""
+        if _CHANNEL_ID.fullmatch(reference):
+            # A bot invited a moment ago is found by listing again.
+            if reference in self._member_channels().values() or reference in self._member_channels(True).values():
+                return reference
+            raise _NotJoined("that channel")
         name = reference.lstrip("#").lower()
-        # A bot invited a moment ago is found by listing again.
         channel_id = self._member_channels().get(name) or self._member_channels(refresh=True).get(name)
         if channel_id is None:
-            raise ValueError(f"The Slack bot is not in #{name}. Invite it to the channel, then read again")
+            raise _NotJoined(f"#{name}")
         return channel_id
+
+    def channel_name(self, channel_id: str) -> str:
+        """The #name of a channel the bot is a member of; the ID itself for any other."""
+        names = [name for name, found in self._member_channels().items() if found == channel_id]
+        return "#" + names[0] if names else channel_id
 
     def channel_ids(self, channels: Sequence[str]) -> Set[str]:
         """The IDs of channels given by name or ID; a name the bot does not see is no channel."""
@@ -274,20 +271,16 @@ def _never_read(workspace: _Workspace, access: SlackAccess) -> Set[str]:
 
 
 def _channel(workspace: _Workspace, access: Optional[SlackAccess], reference: str, config: Dict[str, Any]) -> str:
-    """The ID of the channel a Source reads, once an operator has approved that channel."""
+    """The ID of the channel a Source reads: one the bot is a member of, and not the one it reports to."""
     team_id = config.get("team_id")
     if team_id and workspace.team_id and team_id != workspace.team_id:
         raise ValueError(f"This Source reads {reference} in another Slack workspace than the Slack interface is in")
     # A Source bound to a channel ID keeps reading that channel when the channel is renamed.
     channel_id = config.get("channel_id") or workspace.channel_id(reference)
     if access is not None and channel_id in _never_read(workspace, access):
-        raise ValueError(f"{reference} is the channel Super Agent posts its own reports to, so it cannot be a Source")
-    if access is None or channel_id not in workspace.channel_ids(access.channels):
-        # Being in a channel is not consent to its text reaching the Company board.
-        raise ValueError(
-            f"{reference} is not approved as a Source. Whoever runs this AgentOS approves a channel "
-            f"by adding it to slack_source_channels in CompanyConfig"
-        )
+        # A channel given by its ID is named in the refusal.
+        name = workspace.channel_name(channel_id) if _CHANNEL_ID.fullmatch(reference) else reference
+        raise ValueError(f"{name} is the channel Super Agent posts its own reports to, so it cannot be a Source")
     return channel_id
 
 
@@ -363,15 +356,18 @@ def _lookback_hours(source: Dict[str, Any]) -> int:
 
 def bind_slack_channel(
     reference: str, config: Optional[Dict[str, Any]], access: Optional[SlackAccess]
-) -> Dict[str, Any]:
-    """A new Source's config, bound to the workspace and channel its name stands for today."""
+) -> Tuple[str, Dict[str, Any]]:
+    """A new Source's #name and config, bound to the workspace and channel its name or ID stands for today."""
     access = _current(access)
     team_id = (config or {}).get("team_id")
     workspace = _workspace(access, reference, team_id)
-    kept = unbound_slack_config(config)
-    # A workspace the request names must be the one the bot is in.
-    channel_id = _channel(workspace, access, reference, {"team_id": team_id} if team_id else {})
-    return {**kept, "channel_id": channel_id, **({"team_id": workspace.team_id} if workspace.team_id else {})}
+    try:
+        # A workspace the request names must be the one the bot is in.
+        channel_id = _channel(workspace, access, reference, {"team_id": team_id} if team_id else {})
+    except _NotJoined as exc:
+        raise ValueError(f"Invite me to {exc.channel}, then ask me again.") from None
+    bound = {"channel_id": channel_id, **({"team_id": workspace.team_id} if workspace.team_id else {})}
+    return workspace.channel_name(channel_id), {**unbound_slack_config(config), **bound}
 
 
 def unbound_slack_config(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:

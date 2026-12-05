@@ -23,8 +23,6 @@ class CompanyConfig:
     description: Optional[str] = None
     # The size limit of the Company file system: every file under wiki/, goals/ and tasks/.
     max_filesystem_bytes: int = COMPANY_FILESYSTEM_BYTES
-    # Slack channels a Goal Source may read, by name or ID; their text reaches the board and Super Agent's reports.
-    slack_source_channels: List[str] = field(default_factory=list)
 
     def __init__(
         self,
@@ -39,7 +37,6 @@ class CompanyConfig:
         products: Optional[List["Goal"]] = None,
         *,
         max_filesystem_bytes: int = COMPANY_FILESYSTEM_BYTES,
-        slack_source_channels: Optional[List[str]] = None,
     ) -> None:
         # products is the 3.2.0 name of goals. dataclasses.replace(config, products=...) passes the goals
         # of the config it copies along with the new products, so products is used when both are given.
@@ -52,7 +49,6 @@ class CompanyConfig:
         self.name = name
         self.description = description
         self.max_filesystem_bytes = max_filesystem_bytes
-        self.slack_source_channels = slack_source_channels  # type: ignore[assignment]
         self.__post_init__()
 
     @property
@@ -82,6 +78,3 @@ class CompanyConfig:
             or self.max_filesystem_bytes < 1
         ):
             raise ValueError("max_filesystem_bytes must be a positive integer")
-        from agno.company.slack_source import validate_slack_channels
-
-        self.slack_source_channels = validate_slack_channels(self.slack_source_channels)

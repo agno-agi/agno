@@ -195,12 +195,22 @@ _SLACK_PROPOSAL_ONLY = (
 
 
 def _chat_source_type(reference, type, run_context):
-    """The type of a Source added from chat: the one named, else slack for a # reference and website for any other."""
-    type = _empty_to_none(type) or ("slack" if reference.startswith("#") else "website")
+    """The type of a Source added from chat: the one named, else slack for a channel and website for any other."""
+    from agno.company.slack_source import is_slack_channel
+
+    type = _empty_to_none(type) or ("slack" if is_slack_channel(reference) else "website")
     if type == "slack":
         # An automated run acts on text it read, and a channel holds a team's messages.
         _require_human_creation(run_context, "add a Slack channel Source")
     return type
+
+
+def _in_conversation_workspace(type, config, run_context):
+    """A Slack channel asked for in a Slack conversation is in that conversation's workspace, unless one is named."""
+    team_id = (getattr(run_context, "metadata", None) or {}).get("slack_team_id")
+    if type != "slack" or not team_id:
+        return config
+    return {"team_id": team_id, **(config or {})}
 
 
 def _reads_slack(sources):
@@ -636,7 +646,12 @@ class CompanyTools(Toolkit):
             objective: Goal objective; null leaves it unspecified.
             sources: Source declarations as in config; null adds no Sources. Websites and Slack
                 channels only: {"type": "slack", "reference": "#bugs"}, with no config unless the
-                person asks for one. Tell the person what each one reads from reads in the result's sources.
+                person asks for one. For the channel this Slack conversation is in, the reference
+                is the Slack channel_id from your context. To monitor a channel, give it as the
+                Source with a Routine that reads it; ask how often to check when the person has
+                not said. When the Slack bot is not in the channel, the refusal is what to tell
+                the person, in its own words: "Invite me to #bugs, then ask me again." Tell the
+                person what each one reads from reads in the result's sources.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
@@ -768,7 +783,12 @@ class CompanyTools(Toolkit):
             objective: Goal objective; null leaves it unspecified.
             sources: Source declarations as in config; null adds no Sources. Websites and Slack
                 channels only: {"type": "slack", "reference": "#bugs"}, with no config unless the
-                person asks for one. Tell the person what each one reads from reads in the result's sources.
+                person asks for one. For the channel this Slack conversation is in, the reference
+                is the Slack channel_id from your context. To monitor a channel, give it as the
+                Source with a Routine that reads it; ask how often to check when the person has
+                not said. When the Slack bot is not in the channel, the refusal is what to tell
+                the person, in its own words: "Invite me to #bugs, then ask me again." Tell the
+                person what each one reads from reads in the result's sources.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
@@ -1751,24 +1771,28 @@ class CompanyTools(Toolkit):
     ) -> str:
         """Save a website or a Slack channel as a Source. Local Sources must be added by a human.
 
-        A Slack channel is given by name, such as #bugs. Each read returns the threads started within
-        its window, one document per thread with its replies. A reply to a thread started before the
-        window is not read. It must be a channel this AgentOS is approved to read and the Slack bot
-        is a member of, and only a person in the conversation may add one. Tell the person what
-        it reads from reads in the result.
+        A Slack channel is given by name, such as #bugs, or by channel ID. For the channel this
+        Slack conversation is in, give the Slack channel_id from your context. Each read returns
+        the threads started within its window, one document per thread with its replies. A reply
+        to a thread started before the window is not read. The Slack bot must be a member of the
+        channel; when it is not, the refusal is what to tell the person, in its own words: "Invite
+        me to #bugs, then ask me again." Only a person in the conversation may add one. Tell the
+        person what it reads from reads in the result.
         Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
-            reference: The page URL for a website; the channel name starting with #, such as #bugs, for Slack.
+            reference: The page URL for a website; the channel name starting with #, such as #bugs,
+                or the channel ID, for Slack.
             config: Optional reader settings; null uses the default configuration. A Slack channel
                 takes {"lookback_hours": N}: a thread is read while its first message is at most N
                 hours old, so replies that come later are seen. Leave it out for the default, 24,
                 unless the person asks for another window; it is not how often a Routine runs.
-            type: "website" or "slack"; null means slack for a reference that starts with #, else website.
+            type: "website" or "slack"; null means slack for a channel name or channel ID, else website.
         """
         _permission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
         type = _chat_source_type(reference, type, _agno_run_context)
+        config = _in_conversation_workspace(type, config, _agno_run_context)
         row = self._sync().add_source(
             goal_id=goal_id,
             type=type,
@@ -1971,24 +1995,28 @@ class CompanyTools(Toolkit):
     ) -> str:
         """Save a website or a Slack channel as a Source. Local Sources must be added by a human.
 
-        A Slack channel is given by name, such as #bugs. Each read returns the threads started within
-        its window, one document per thread with its replies. A reply to a thread started before the
-        window is not read. It must be a channel this AgentOS is approved to read and the Slack bot
-        is a member of, and only a person in the conversation may add one. Tell the person what
-        it reads from reads in the result.
+        A Slack channel is given by name, such as #bugs, or by channel ID. For the channel this
+        Slack conversation is in, give the Slack channel_id from your context. Each read returns
+        the threads started within its window, one document per thread with its replies. A reply
+        to a thread started before the window is not read. The Slack bot must be a member of the
+        channel; when it is not, the refusal is what to tell the person, in its own words: "Invite
+        me to #bugs, then ask me again." Only a person in the conversation may add one. Tell the
+        person what it reads from reads in the result.
         Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
-            reference: The page URL for a website; the channel name starting with #, such as #bugs, for Slack.
+            reference: The page URL for a website; the channel name starting with #, such as #bugs,
+                or the channel ID, for Slack.
             config: Optional reader settings; null uses the default configuration. A Slack channel
                 takes {"lookback_hours": N}: a thread is read while its first message is at most N
                 hours old, so replies that come later are seen. Leave it out for the default, 24,
                 unless the person asks for another window; it is not how often a Routine runs.
-            type: "website" or "slack"; null means slack for a reference that starts with #, else website.
+            type: "website" or "slack"; null means slack for a channel name or channel ID, else website.
         """
         await _apermission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
         type = _chat_source_type(reference, type, _agno_run_context)
+        config = _in_conversation_workspace(type, config, _agno_run_context)
         row = await self._async().add_source(
             goal_id=goal_id,
             type=type,

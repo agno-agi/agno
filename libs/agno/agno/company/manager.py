@@ -243,7 +243,7 @@ class CompanyManager:
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
-        # What Slack Sources may read: the token's interface and the approved channels.
+        # How Slack Sources read: the interfaces holding the bot token, and the channels never read.
         self.slack = slack
         self.schedule_db = schedule_db if schedule_db is not None else db
 
@@ -1093,7 +1093,7 @@ class CompanyManager:
         if type == "slack":
             from agno.company.slack_source import bind_slack_channel
 
-            fields["config"] = bind_slack_channel(reference, config, self.slack)
+            fields["reference"], fields["config"] = bind_slack_channel(reference, config, self.slack)
         goal = self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
@@ -1132,7 +1132,7 @@ class CompanyManager:
         if type == "slack":
             from agno.company.slack_source import bind_slack_channel
 
-            config = bind_slack_channel(reference, config, self.slack)
+            reference, config = bind_slack_channel(reference, config, self.slack)
         goal = self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
@@ -1395,7 +1395,7 @@ class AsyncCompanyManager:
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
-        # What Slack Sources may read: the token's interface and the approved channels.
+        # How Slack Sources read: the interfaces holding the bot token, and the channels never read.
         self.slack = slack
         self.schedule_db = schedule_db if schedule_db is not None else db
 
@@ -2253,7 +2253,8 @@ class AsyncCompanyManager:
         if type == "slack":
             from agno.company.slack_source import bind_slack_channel
 
-            fields["config"] = await asyncio.to_thread(bind_slack_channel, reference, config, self.slack)
+            bound = await asyncio.to_thread(bind_slack_channel, reference, config, self.slack)
+            fields["reference"], fields["config"] = bound
         goal = await self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
@@ -2292,7 +2293,7 @@ class AsyncCompanyManager:
         if type == "slack":
             from agno.company.slack_source import bind_slack_channel
 
-            config = await asyncio.to_thread(bind_slack_channel, reference, config, self.slack)
+            reference, config = await asyncio.to_thread(bind_slack_channel, reference, config, self.slack)
         goal = await self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
