@@ -32,6 +32,15 @@ class CompanyBridge:
     def app(self) -> Any:
         return getattr(self.agent_os, "_company_app", None)
 
+    async def thread_offer(self, channel: str, thread_ts: str) -> Optional[Dict[str, Any]]:
+        """The proactive offer this thread started with, as a run is given it, or None."""
+        agent_os = self.agent_os
+        if agent_os is None:
+            return None
+        from agno.os.manager.proactive import _athread_offer
+
+        return await _athread_offer(agent_os, channel, thread_ts)
+
     @property
     def db(self) -> Any:
         return getattr(self.agent_os, "_company_db", None)

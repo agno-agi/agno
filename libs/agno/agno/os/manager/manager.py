@@ -33,7 +33,6 @@ from agno.os.manager.prompts import (
     PERSON_INSTRUCTIONS,
     PERSONAL_NOTES_INSTRUCTIONS,
     PRIVATE_MEMORY_INSTRUCTIONS,
-    PROACTIVE_INSTRUCTIONS,
     READING_INSTRUCTIONS,
     REMEMBER_INSTRUCTIONS,
     REMEMBER_KNOWLEDGE,
@@ -157,7 +156,7 @@ class _ManagerInstructions:
         # Whether this model is sent the linked-work block. When it is not, the sentences that
         # describe the block are left out too.
         self.linked_work: Any = None
-        # Returns what to say about proactive checks while they can run, else None.
+        # Returns what to say about proactive offers, or None when they are not turned on.
         self.proactive: Any = None
 
     def _said(self, parts: List[str], run_context: Any = None) -> List[str]:
@@ -809,11 +808,10 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         team.add_datetime_to_context = True
     team.instructions.linked_work = block_is_sent  # type: ignore[union-attr]
     if config.proactive is not None:
-        from agno.os.manager.proactive import _off_reason
+        from agno.os.manager.proactive import _instructions
 
-        proactive_instructions = PROACTIVE_INSTRUCTIONS.format(channel=config.proactive.channel or "")
-        # Said only while the checks can run: Slack is attached after Super Agent is built.
-        team.instructions.proactive = lambda: proactive_instructions if _off_reason(agent_os) is None else None  # type: ignore[union-attr]
+        # Said at each run: Slack is attached, and the channel is looked up, after Super Agent is built.
+        team.instructions.proactive = lambda: _instructions(agent_os)  # type: ignore[union-attr]
     registry.reserve_component_ids(RESERVED_MEMBER_IDS | {config.id})
     registry.exclude_components([team, builder])
     return _Manager(config=config, team=team, builder=builder)

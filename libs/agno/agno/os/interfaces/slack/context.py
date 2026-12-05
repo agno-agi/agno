@@ -164,8 +164,8 @@ class EventContext:
     display_name: Optional[str] = None
     channel_name: Optional[str] = None
     action_token: Optional[str] = None
-    # The bot's own message that started the thread, when this reply opens the sender's conversation
-    thread_parent: Optional[str] = None
+    # The proactive offer the thread started with, when the reply is under one
+    thread_offer: Optional[Dict[str, Any]] = None
     authority: Any = None
     streaming_message_ts: List[str] = field(default_factory=list)
     stopped: bool = False
@@ -234,31 +234,23 @@ async def resolve_context(
     return event_context
 
 
-async def resolve_thread_parent(event_context: EventContext, client: Any, ctx: SlackContext) -> None:
-    """Give a reply under one of this bot's top-level messages that message, when the sender has no conversation there.
-
-    The bot posts a top-level message when nobody asked, as a proactive check or a Goal summary
-    does. No conversation holds that message, so the run that answers the first reply is told it.
-    """
-    if event_context.thread_ts == event_context.message_ts or not (ctx.bot_id or ctx.bot_user_id):
+async def resolve_thread_offer(event_context: EventContext, ctx: SlackContext) -> None:
+    """Give a reply under a proactive offer that offer, from the receipt AgentOS kept when it posted."""
+    company = ctx.company
+    if company is None or event_context.thread_ts == event_context.message_ts:
         return
-    # Slack names the author of the thread's first message on most replies.
-    author = event_context.event.get("parent_user_id")
-    if author and ctx.bot_user_id and author != ctx.bot_user_id:
+    key = f"offer:{event_context.channel}:{event_context.thread_ts}"
+    # A thread that did not start with an offer never becomes one.
+    if ctx.lookup_cache.get(key) == "":
         return
-    text = await ctx.lookup_cache.own_thread_parent(
-        client, event_context.channel, event_context.thread_ts, ctx.bot_id, ctx.bot_user_id
-    )
-    if not text:
+    try:
+        offer = await company.thread_offer(event_context.channel, event_context.thread_ts)
+    except Exception as exc:
+        log_warning(f"Could not read the offer for thread {event_context.thread_ts}: {exc}")
         return
-    if hasattr(ctx.entity, "aget_session"):
-        try:
-            session = await ctx.entity.aget_session(session_id=event_context.session_id, user_id=event_context.user_id)
-        except Exception:
-            session = None
-        if session is not None and getattr(session, "runs", None):
-            return
-    event_context.thread_parent = text
+    if offer is None:
+        ctx.lookup_cache.set(key, "")
+    event_context.thread_offer = offer
 
 
 async def event_context_from_run(

@@ -937,8 +937,8 @@ provider calls were made.
 
 **Status:** PASS, with a local stand-in for Slack
 
-**Description:** `OSManager(proactive=Proactive(cron, timezone, channel))` with Company, the scheduler and a Slack interface on Super Agent. The example adds one proposed Task, "Upgrade to Agno 3.3.1". Ran it with `gpt-5.6-luna` and started two checks with `POST /schedules/agno-super-agent-proactive/trigger`. The Slack Web API was a local stand-in that records each call, because no working Slack credentials were on this machine.
+**Description:** `OSManager(proactive=True)` with `AGENTOS_PROACTIVE_CHANNEL=#agentos`, Company, the scheduler and a Slack interface on Super Agent. The example adds one proposed Task, "Upgrade to Agno 3.3.2". Ran it with `gpt-5.6-luna` and started two checks with `POST /schedules/agno-super-agent-proactive/trigger`. The Slack Web API was a local stand-in that records each call, because no working Slack credentials were on this machine. Ran with `.venv/bin/python`: `.venvs/demo` on this machine has no `slack_bolt`.
 
-**Result:** The first check returned `posted: true` and made one `chat.postMessage` call with `channel` `#agentos` and `markdown_text` "Upgrade to Agno 3.3.1 — decision needed: accept or decline the proposed Task." The second check returned `content: NOTHING`, `posted: false`, and made no Slack call. Not run against a real Slack workspace.
+**Result:** At startup the channel name was resolved with `auth.test` and `conversations.list`. The first check returned `waiting: 1, new: 1, posted: 1, model_runs: 1` and made one `chat.postMessage` call to the channel's ID: two sentences about the proposed upgrade, then "Reply in this thread: <@U0BOT> **start it**". The second check returned `new: 0, posted: 0, model_runs: 0` and made no Slack call. Not run against a real Slack workspace.
 
 ---

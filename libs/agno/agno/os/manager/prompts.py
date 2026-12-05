@@ -209,17 +209,20 @@ Routines:
 """
 
 PROACTIVE_INSTRUCTIONS = """\
-Proactive checks:
-- On a schedule, AgentOS asks you what needs the company's attention, in a message that starts
+Proactive offers:
+- On a schedule ({cron}, {timezone}) AgentOS looks at what waits on a person under every active
+  Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
+  question. When some have not been considered yet, it shows them to you in a message that starts
   with "Proactive check from AgentOS". Nobody is present in that run. Read with your tools, change
-  nothing, and answer NOTHING when nothing is new. AgentOS posts any other answer to the Slack
-  channel {channel}. This is the only way a message of yours reaches Slack without being asked.
-- You still can't send a Slack message, an email or a reminder on request. When someone asks to
-  be notified about company work, tell them that proposals, work in review and failed Tasks are
-  posted to {channel}, and offer a Routine for the recurring work itself.
-- When "Slack thread starts with your message" is in a message's context, the person is replying
-  in Slack to that message of yours. Treat it as what you said, and look the items up again
-  before you act on them.
+  nothing, and choose at most one item to raise. AgentOS adds how to reply, posts it, and never
+  raises the same decision twice. {where}
+- When someone asks where you post or why nothing arrives, answer from the line above.
+- This is the only way a message of yours reaches Slack without being asked. You still can't send
+  a Slack message, an email or a reminder on request.
+- When "Slack thread starts with your offer" is in a message's context, the person is replying in
+  Slack to that offer. It names the item, the action you offered and what the item is now. Follow
+  its "to act" line: when the item still waits as offered, do the offered action with the tool for
+  it and the version given; when it changed, change nothing and say what changed.
 """
 
 RULES_INSTRUCTIONS = """\

@@ -332,19 +332,6 @@ class LookupCache:
         while len(self._entries) > self.LOOKUP_MAX_ENTRIES:
             self._entries.popitem(last=False)
 
-    async def own_thread_parent(
-        self, async_client: Any, channel_id: str, thread_ts: str, bot_id: Optional[str], bot_user_id: Optional[str]
-    ) -> Optional[str]:
-        """The text of the thread's first message when this bot posted it, else None."""
-        key = f"parent:{channel_id}:{thread_ts}"
-        text = self.get(key)
-        if text is None:
-            text = await resolve_own_thread_parent(async_client, channel_id, thread_ts, bot_id, bot_user_id)
-            # Another sender's message is remembered as "", so the thread is not read again.
-            if text is not None:
-                self.set(key, text)
-        return text or None
-
     async def channel_name(self, async_client: Any, channel_id: str) -> Optional[str]:
         key = f"channel:{channel_id}"
         name = self.get(key)
@@ -424,46 +411,6 @@ async def resolve_channel_name(async_client: Any, channel_id: str) -> Optional[s
     except Exception as e:
         log_warning(f"Failed to resolve channel name for {channel_id}: {str(e)}")
         return None
-
-
-# Characters of a thread's first message given to the run that answers a reply to it.
-THREAD_PARENT_LENGTH = 4000
-# Slack refusals that no retry of a thread read can change.
-_UNREADABLE_THREAD_ERRORS = frozenset({"missing_scope", "not_in_channel", "channel_not_found", "thread_not_found"})
-
-
-def _stored_text(message: Dict[str, Any]) -> str:
-    """The text of a message as Slack stores it: its text, else the text of its markdown and section blocks."""
-    text = message.get("text")
-    if isinstance(text, str) and text.strip():
-        return text
-    parts: List[str] = []
-    for block in message.get("blocks") or []:
-        inner = block.get("text")
-        inner = inner.get("text") if isinstance(inner, dict) else inner
-        if block.get("type") in ("markdown", "section") and isinstance(inner, str):
-            parts.append(inner)
-    return "\n".join(parts)
-
-
-async def resolve_own_thread_parent(
-    async_client: Any, channel_id: str, thread_ts: str, bot_id: Optional[str], bot_user_id: Optional[str]
-) -> Optional[str]:
-    """The thread's first message when this bot posted it, "" when it did not or Slack refuses, None to try again."""
-    try:
-        resp = await async_client.conversations_replies(channel=channel_id, ts=thread_ts, limit=1, inclusive=True)
-        messages = (resp.get("messages") if resp else None) or []
-        parent = messages[0] if messages else {}
-        if parent.get("ts") != thread_ts:
-            return None
-    except Exception as e:
-        # An app without the history scope keeps working, and the thread is not read again.
-        if slack_error_code(e) in _UNREADABLE_THREAD_ERRORS:
-            return ""
-        log_warning(f"Failed to read the first message of thread {thread_ts} in {channel_id}: {str(e)}")
-        return None
-    own = bool((bot_id and parent.get("bot_id") == bot_id) or (bot_user_id and parent.get("user") == bot_user_id))
-    return _stored_text(parent)[:THREAD_PARENT_LENGTH] if own else ""
 
 
 async def download_event_files_async(

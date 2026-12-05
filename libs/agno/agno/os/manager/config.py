@@ -16,30 +16,30 @@ MANAGER_TEAM_NAME = "Super Agent"
 
 @dataclass
 class Proactive:
-    """Have Super Agent check on a schedule what needs the company's attention, and post to Slack when something does.
+    """Have Super Agent offer the company's waiting work in Slack, without being asked.
 
-    Each check is a run of Super Agent in a new conversation with nobody present: it reads, and
-    changes nothing. When nothing is new it posts nothing. Otherwise its answer is posted to the
-    channel, and a person who replies in the thread and mentions the bot talks to Super Agent about it.
+    OSManager(proactive=True) is this with every default. On a schedule AgentOS reads what waits on
+    a person under every active Goal: a proposed Task, a Task in review, a failed Task. Each new
+    item gets one read-only run of Super Agent, and then one post in the channel that says what a
+    reply will do. Nothing new means no model run and no post. A person who replies in the thread
+    and mentions the bot talks to Super Agent about that item.
 
-    Needs the scheduler, Company, a channel and a Slack interface that serves Super Agent. Without
-    one of them AgentOS starts and no check runs.
+    Needs the scheduler, Company, a channel and one Slack interface that serves Super Agent.
+    Without one of them AgentOS starts and says what is missing.
 
     Args:
-        cron: When to check, as a 5-field cron expression, e.g. "0 9-18 * * 1-5".
+        channel: The Slack channel to post to, by name ("#agentos") or by ID. The bot must be a
+            member. Defaults to the AGENTOS_PROACTIVE_CHANNEL environment variable.
+        cron: When to check, as a 5-field cron expression. Defaults to every 15 minutes.
         timezone: The timezone the cron is read in. Defaults to UTC.
-        channel: The Slack channel to post to: a public channel's name ("#agentos") or a channel's
-            ID. A private channel needs its ID. The bot must be a member of the channel, and
-            needs the channel's history scope to read its own message when someone replies.
-            None or empty, as from an environment variable that is not set, leaves the checks off.
-        interface: The prefix of the Slack interface to post through, e.g. "/slack". Only needed
+        interface: The prefix of the Slack interface to post through, e.g. "/slack". Required
             when more than one Slack interface serves Super Agent.
         instructions: Extra instructions for the check, e.g. what to leave out of the channel.
     """
 
-    cron: str
-    timezone: str = "UTC"
     channel: Optional[str] = None
+    cron: str = "*/15 * * * *"
+    timezone: str = "UTC"
     interface: Optional[str] = None
     instructions: Optional[str] = None
 
@@ -112,8 +112,9 @@ class OSManager:
         report_finished_work: Tell a conversation when a Task or background run it started has
             finished, without waiting for the person's next message. Each report is a
             model run. Enabled by default; pass False to disable.
-        proactive: Check on a schedule what needs the company's attention and post it to a Slack
-            channel. Off by default; pass a Proactive to turn it on. Each check is a model run.
+        proactive: Offer the company's waiting work in a Slack channel without being asked. Off by
+            default. True posts to the channel in AGENTOS_PROACTIVE_CHANNEL; pass a Proactive to
+            name the channel or the schedule. A model runs only when an item is new.
     """
 
     name: str = MANAGER_TEAM_NAME
@@ -132,7 +133,7 @@ class OSManager:
     tool_call_limit: Optional[int] = 96
     member_tool_call_limit: Optional[int] = 96
     report_finished_work: bool = True
-    proactive: Optional[Proactive] = None
+    proactive: Union[bool, Proactive, None] = False
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
@@ -144,8 +145,12 @@ class OSManager:
 
             if not isinstance(self.notes, FileSystem):
                 raise TypeError("OSManager.notes must be a FileSystem")
-        if self.proactive is not None and not isinstance(self.proactive, Proactive):
-            raise TypeError("OSManager.proactive must be a Proactive")
+        if self.proactive is True:
+            self.proactive = Proactive()
+        elif self.proactive is False or self.proactive is None:
+            self.proactive = None
+        elif not isinstance(self.proactive, Proactive):
+            raise TypeError("OSManager.proactive must be True, False or a Proactive")
 
         for name in ("tool_call_limit", "member_tool_call_limit"):
             value = getattr(self, name)
