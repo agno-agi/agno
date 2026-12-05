@@ -718,10 +718,12 @@ class CompanyManager:
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
         has_goal=False lists only records with no Goal, and True only records with one.
+        needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
@@ -738,6 +740,7 @@ class CompanyManager:
             sort_by=sort_by,
             sort_order=sort_order,
             has_goal=has_goal,
+            needs_input=needs_input,
         )
 
     def update_task(
@@ -945,7 +948,9 @@ class CompanyManager:
         counts: Dict[str, Any] = {}
         for name, filters in (
             ("proposals", {"status": "backlog"}),
-            ("in_review", {"status": "in_review"}),
+            # A Task whose run asked a person a question is counted as needing input, not as finished work.
+            ("in_review", {"status": "in_review", "needs_input": False}),
+            ("needs_input", {"needs_input": True}),
             ("failed", {"failed": True}),
         ):
             _, counts[name] = self.list_tasks(goal_id=goal_id, limit=1, **filters)
@@ -1848,10 +1853,12 @@ class AsyncCompanyManager:
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
         has_goal=False lists only records with no Goal, and True only records with one.
+        needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
@@ -1868,6 +1875,7 @@ class AsyncCompanyManager:
             sort_by=sort_by,
             sort_order=sort_order,
             has_goal=has_goal,
+            needs_input=needs_input,
         )
 
     async def update_task(
@@ -2083,7 +2091,9 @@ class AsyncCompanyManager:
         counts: Dict[str, Any] = {}
         for name, filters in (
             ("proposals", {"status": "backlog"}),
-            ("in_review", {"status": "in_review"}),
+            # A Task whose run asked a person a question is counted as needing input, not as finished work.
+            ("in_review", {"status": "in_review", "needs_input": False}),
+            ("needs_input", {"needs_input": True}),
             ("failed", {"failed": True}),
         ):
             _, counts[name] = await self.list_tasks(goal_id=goal_id, limit=1, **filters)

@@ -9,7 +9,7 @@ status intact. Only the last archive event may authorize a cascading restore.
 import time
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func, literal, or_, select, union_all
+from sqlalchemy import and_, func, literal, or_, select, union_all
 
 from agno.db.schemas.company import validate_company_details
 from agno.db.schemas.goals import _UNSET_OBJECTIVE, ObjectiveChanged, same_text
@@ -199,6 +199,16 @@ def require_move(
         },
     ]
     return changed
+
+
+def needs_input_filter(tasks: Any, wanted: bool) -> Any:
+    """Tasks in review whose result holds a question for a person, or with False every other Task."""
+    from agno.db.schemas.tasks import NEEDS_INPUT_KEY
+
+    question = tasks.c.result[NEEDS_INPUT_KEY].as_string()
+    if wanted:
+        return and_(tasks.c.status == "in_review", question.is_not(None))
+    return or_(tasks.c.status != "in_review", question.is_(None))
 
 
 def existing_task_proposal(sess: Any, tasks: Any, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
