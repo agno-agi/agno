@@ -6,6 +6,7 @@ import pytest
 
 from agno.knowledge.document import Document
 from agno.vectordb.qdrant import Qdrant
+from qdrant_client.http.models import UpdateStatus
 
 
 @pytest.fixture
@@ -433,6 +434,26 @@ def test_delete_by_content_id(qdrant_db, sample_documents, mock_qdrant_client):
         mock_delete_by_content_id.return_value = False
         result = qdrant_db.delete_by_content_id("nonexistent_content_id")
         assert result is False
+
+
+def test_delete_by_content_id_zero_count_still_sends_delete(qdrant_db, mock_qdrant_client):
+    """A zero count must not skip the delete: inserts use wait=False, so a pending
+    point is invisible to count() but must still be removed by the idempotent filter delete."""
+    mock_qdrant_client.count.return_value = Mock(count=0)
+    mock_qdrant_client.delete.return_value = Mock(status=UpdateStatus.COMPLETED)
+
+    result = qdrant_db.delete_by_content_id("doc-1")
+
+    assert result is True
+    mock_qdrant_client.delete.assert_called_once()
+
+
+def test_delete_by_content_id_exception_propagates(qdrant_db, mock_qdrant_client):
+    """A failed delete must not be swallowed as False; the caller needs to know."""
+    mock_qdrant_client.delete.side_effect = OSError("Qdrant unreachable")
+
+    with pytest.raises(OSError):
+        qdrant_db.delete_by_content_id("doc-1")
 
 
 def test_delete_by_name_multiple_documents(qdrant_db, mock_qdrant_client):
