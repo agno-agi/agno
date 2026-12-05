@@ -794,3 +794,237 @@ def test_manager_disambiguates_before_confirmation_and_rechecks_access(system, a
         else:
             result = os.manager.continue_run(run_response=paused, user_id="ada")
     assert "schedules:delete" in result.content and system.enabled(sam) and system.enabled(lee)
+
+
+class Executor:
+    """Stands in for the scheduler's executor: it records the run, then ends it or leaves it going."""
+
+    def __init__(self, db, ends=True, status="success", error=None):
+        self.db, self.ends, self.status, self.error = db, ends, status, error
+        self.started = []
+        self.finished = []
+        self.end = None
+
+    async def execute(self, schedule, db, release_schedule=True):
+        from agno.scheduler.run_id import new_schedule_run_id
+
+        self.started.append(schedule)
+        run = {
+            "id": new_schedule_run_id(),
+            "schedule_id": schedule["id"],
+            "attempt": 1,
+            "triggered_at": 1,
+            "status": "running",
+            "run_id": "run-1",
+            "session_id": "session-1",
+            "user_id": schedule.get("user_id"),
+            "created_at": 1,
+        }
+        self.db.create_schedule_run(run)
+        if not self.ends:
+            self.end = asyncio.Event()
+            await self.end.wait()
+        self.finished.append(schedule["id"])
+        return {**run, "status": self.status, "error": self.error}
+
+
+def executor(system, **options):
+    system.os._manager_app.state.scheduler_executor = Executor(system.db, **options)
+    return system.os._manager_app.state.scheduler_executor
+
+
+writer = lambda user="sam": context(ROUTINE_WRITER, user=user)  # noqa: E731
+
+
+def test_a_person_with_the_routine_permissions_runs_a_routine_and_the_tool_does_not_wait(system):
+    _, routine_id = system.routine()
+    runs = executor(system, ends=False)
+
+    answer = system.call("run_routine", writer(), routine="review")
+
+    assert answer.startswith(f"Started Routine 'review' of Goal 'Docs' ({routine_id}), run run-1."), answer
+    assert "has not ended" in answer and "from before this run" in answer, answer
+    assert "listed as Tasks under Goal 'Docs'" in answer and "when the run ends" in answer, answer
+    # The run is the caller's, as it is when the caller triggers the Routine over the API.
+    assert [(run["id"], run["user_id"]) for run in runs.started] == [(routine_id, "sam")]
+    assert runs.finished == []
+
+
+def test_a_run_started_from_chat_goes_on_after_the_tool_has_answered(system):
+    _, routine_id = system.routine()
+    runs = executor(system, ends=False)
+
+    async def chat():
+        from agno.os.manager.schedule_control import _chat_runs
+
+        answer = await ScheduleControlTools(system.os).arun_routine(routine_id, _agno_run_context=writer())
+        going = list(_chat_runs)
+        runs.end.set()
+        await asyncio.gather(*going)
+        return answer, going, list(_chat_runs)
+
+    answer, going, left = asyncio.run(chat())
+
+    assert answer.startswith("Started") and len(going) == 1 and left == []
+    assert runs.finished == [routine_id]
+
+
+def test_a_run_that_has_already_ended_is_reported_as_it_ended(system):
+    _, routine_id = system.routine()
+    executor(system)
+    ran = system.call("run_routine", admin(), routine=routine_id)
+    assert ran.startswith("Ran Routine 'review' of Goal 'Docs'") and "has ended" in ran, ran
+    assert "list_company_tasks" in ran, ran
+
+    executor(system, status="failed", error="the executor refused the run")
+    failed = system.call("run_routine", admin(), routine=routine_id)
+    assert "ended as failed: the executor refused the run" in failed and not failed.startswith("Started"), failed
+
+
+def test_a_routine_is_run_by_the_name_a_person_says(system):
+    _, weekly = system.routine(name="weekly-maintenance")
+    runs = executor(system)
+
+    for said in ("weekly-maintenance", "Weekly Maintenance", "the maintenance Routine", weekly):
+        assert system.call("run_routine", admin(), routine=said).startswith("Ran Routine 'weekly-maintenance'"), said
+    assert [run["id"] for run in runs.started] == [weekly] * 4
+    missing = system.call("run_routine", admin(), routine="the billing Routine")
+    assert missing.startswith("Not done: no Routine has the ID or the name"), missing
+
+    # A name that is exactly a Routine's name means that Routine.
+    _, exact = system.routine(name="maintenance", goal="Site")
+    assert f"({exact})" in system.call("run_routine", admin(), routine="maintenance")
+
+
+def test_two_routines_that_match_the_name_are_not_run_and_the_person_is_asked_which(system):
+    _, weekly = system.routine(name="weekly-maintenance")
+    _, monthly = system.routine(name="monthly-maintenance", goal="Site")
+    runs = executor(system)
+
+    answer = system.call("run_routine", admin(), routine="the maintenance Routine")
+
+    assert answer.startswith("Not done: 2 Routines match") and "which one to run" in answer, answer
+    assert f"{weekly} is Routine 'weekly-maintenance' of Goal 'Docs'" in answer
+    assert f"{monthly} is Routine 'monthly-maintenance' of Goal 'Site'" in answer
+    assert runs.started == []
+
+
+def test_a_person_who_may_not_trigger_a_routine_over_the_api_does_not_run_it_in_chat(system):
+    _, routine_id = system.routine()
+    runs = executor(system)
+    route = f"/company/routines/{routine_id}/trigger"
+
+    # No routines:write: the route's own permissions.
+    assert system.client.post(route, headers=headers(MEMBER, user="sam")).status_code == 403
+    refused = system.call("run_routine", member(), routine="review")
+    assert refused.startswith("Not done") and "routines:write" in refused, refused
+
+    # The Routine permissions, and no permission to run its executor.
+    cannot_run = [scope for scope in ROUTINE_WRITER if scope != "agents:run"]
+    assert system.client.post(route, headers=headers(cannot_run, user="sam")).status_code == 403
+    refused = system.call("run_routine", context(cannot_run, user="sam"), routine="review")
+    assert refused.startswith("Not done"), refused
+
+    # A person who cannot read Routines is not told this one exists.
+    hidden = system.call("run_routine", context(["schedules:read"], user="sam"), routine="review")
+    assert hidden.startswith("Not done: no Routine has") and routine_id not in hidden, hidden
+    assert runs.started == []
+
+
+def test_a_paused_routine_is_not_run_and_the_person_is_told_what_paused_it(system):
+    goal_id, routine_id = system.routine()
+    runs = executor(system)
+    assert system.call("pause_schedule", admin(), schedule=routine_id).startswith("Paused")
+
+    answer = system.call("run_routine", writer(), routine="review")
+
+    assert answer.startswith(f"Not done: Routine 'review' of Goal 'Docs' ({routine_id}) is paused"), answer
+    assert "A person paused it" in answer and "Resume it only if they ask" in answer
+    assert runs.started == [] and system.enabled(routine_id) is False
+
+    # A Routine AgentOS paused with its Goal stays paused when the Goal is restored.
+    ada = headers(ADMIN, user="ada")
+    assert system.call("resume_schedule", admin(), schedule=routine_id).startswith("Resumed")
+    assert system.client.delete("/company/goals/" + goal_id, headers=ada).status_code == 204
+    archived = system.call("run_routine", admin(), routine=routine_id)
+    assert archived.startswith("Not done") and "does not run while its Goal is archived" in archived, archived
+    assert system.client.post(f"/company/goals/{goal_id}/restore", headers=ada).status_code == 200
+    restored = system.call("run_routine", admin(), routine=routine_id)
+    assert "is paused" in restored and "AgentOS paused it when its Goal was archived" in restored, restored
+    assert runs.started == [] and system.enabled(routine_id) is False
+
+
+def test_a_routine_with_auto_accept_is_run_only_by_the_person_who_authorized_it(system):
+    goal_id, routine_id = system.routine()
+    ada = headers(ADMIN, user="ada")
+    policy = {"auto_accept": {"default_executor": "reader"}}
+    turned_on = system.client.patch(f"/company/routines/{routine_id}", json=policy, headers=ada)
+    assert turned_on.status_code == 200, turned_on.text
+    assert system.db.get_schedule(routine_id)["payload"]["metadata"]["auto_accept"]
+    runs = executor(system)
+    route = f"/company/routines/{routine_id}/trigger"
+
+    assert system.client.post(route, headers=headers(ROUTINE_WRITER, user="sam")).status_code == 403
+    refused = system.call("run_routine", writer(), routine=routine_id)
+    assert refused == "Not done: Only the user who authorized automatic acceptance may run this Routine"
+    assert runs.started == []
+    assert system.call("run_routine", context(ROUTINE_WRITER, user="ada"), routine=routine_id).startswith("Ran")
+
+
+def test_without_authorization_a_person_runs_a_routine(tmp_path):
+    from agno.run import RunContext
+
+    built = System(tmp_path, authorization=False)
+    try:
+        _, routine_id = built.routine()
+        runs = executor(built)
+        nobody = RunContext(run_id="r", session_id="s", user_id="sam", authorization=None)
+        assert built.call("run_routine", nobody, routine="review").startswith("Ran Routine 'review'")
+        assert [run["id"] for run in runs.started] == [routine_id]
+    finally:
+        built.db.close()
+
+
+def test_only_a_routine_is_run(system):
+    system.persons_schedule(user="sam", name="nightly")
+    system.orphan()
+    runs = executor(system)
+
+    assert system.call("run_routine", member(), routine="nightly").startswith("Not done: no Routine has")
+    assert "names no Goal, so it cannot run" in system.call("run_routine", admin(), routine="orphan")
+    automation = system.call("run_routine", admin(), routine=COMPANY_AUTOMATION_SCHEDULE_ID)
+    assert automation.startswith("Not done: no Routine has"), automation
+    assert runs.started == []
+
+
+@pytest.mark.parametrize("caller", ["routine-run", "task-run", "service-account", "scheduler"])
+def test_only_a_person_runs_a_routine(system, caller):
+    _, routine_id = system.routine()
+    runs = executor(system)
+
+    answer = system.call("run_routine", automated_callers()[caller], routine=routine_id)
+
+    assert answer.startswith("Not done") and runs.started == [], answer
+
+
+def test_a_routine_is_not_run_where_the_scheduler_is_not_running(system):
+    _, routine_id = system.routine()
+
+    answer = system.call("run_routine", admin(), routine=routine_id)
+
+    assert answer == "Not done: Scheduler is not running"
+    assert system.db.get_schedule_runs(routine_id)[1] == 0
+
+
+def test_run_routine_is_offered_with_company_and_needs_an_asynchronous_run(system, tmp_path):
+    tools = ScheduleControlTools(system.os)
+    assert (
+        "run_routine" in tools.get_async_functions()
+        and not tools.get_async_functions()["run_routine"].requires_confirmation
+    )
+    assert tools.run_routine("review", _agno_run_context=admin()).startswith("Running a Routine needs an asynchronous")
+
+    db = SqliteDb(db_file=str(tmp_path / "no-company.db"))
+    plain = AgentOS(db=db, agents=[Agent(id="reader", db=db, telemetry=False)], telemetry=False)
+    assert "run_routine" not in ScheduleControlTools(plain).get_async_functions()
+    db.close()
