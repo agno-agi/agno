@@ -881,54 +881,137 @@ def test_a_run_that_has_already_ended_is_reported_as_it_ended(system):
     assert "ended as failed: the executor refused the run" in failed and not failed.startswith("Started"), failed
 
 
-def test_a_routine_is_run_by_the_name_a_person_says(system):
-    _, weekly = system.routine(name="weekly-maintenance")
+# The Routine the template declares, and how people ask for it.
+TEMPLATE_ROUTINE = dict(name="agentos-maintenance", cron="0 9 * * 1", goal="AgentOS maintenance")
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "the weekly AgentOS maintenance Routine",
+        "weekly AgentOS maintenance",
+        "the maintenance Routine",
+        "the weekly maintenance",
+        "agentos maintenance",
+        "AgentOS Maintenance",
+        "agentos-maintenance",
+    ],
+)
+def test_a_routine_is_run_by_the_name_a_person_says(system, said):
+    _, routine_id = system.routine(**TEMPLATE_ROUTINE)
+    system.routine(name="docs-review", goal="Docs")
     runs = executor(system)
 
-    for said in ("weekly-maintenance", "Weekly Maintenance", "the maintenance Routine", weekly):
-        assert system.call("run_routine", admin(), routine=said).startswith("Ran Routine 'weekly-maintenance'"), said
-    assert [run["id"] for run in runs.started] == [weekly] * 4
-    missing = system.call("run_routine", admin(), routine="the billing Routine")
-    assert missing.startswith("Not done: no Routine has the ID or the name"), missing
+    answer = system.call("run_routine", admin(), routine=said)
 
-    # A name that is exactly a Routine's name means that Routine.
-    _, exact = system.routine(name="maintenance", goal="Site")
-    assert f"({exact})" in system.call("run_routine", admin(), routine="maintenance")
+    assert answer.startswith(f"Ran Routine 'agentos-maintenance' of Goal 'AgentOS maintenance' ({routine_id})"), answer
+    assert [run["id"] for run in runs.started] == [routine_id]
 
 
-def test_two_routines_that_match_the_name_are_not_run_and_the_person_is_asked_which(system):
-    _, weekly = system.routine(name="weekly-maintenance")
-    _, monthly = system.routine(name="monthly-maintenance", goal="Site")
+@pytest.mark.parametrize("said", ["the billing Routine", "the docs maintenance Routine", "the weekly Routine", "the"])
+def test_words_that_are_in_no_routine_name_run_nothing(system, said):
+    system.routine(**TEMPLATE_ROUTINE)
     runs = executor(system)
 
-    answer = system.call("run_routine", admin(), routine="the maintenance Routine")
+    answer = system.call("run_routine", admin(), routine=said)
 
-    assert answer.startswith("Not done: 2 Routines match") and "which one to run" in answer, answer
-    assert f"{weekly} is Routine 'weekly-maintenance' of Goal 'Docs'" in answer
-    assert f"{monthly} is Routine 'monthly-maintenance' of Goal 'Site'" in answer
+    assert answer.startswith("Not done: no Routine has the ID or the name"), answer
     assert runs.started == []
 
 
-def test_a_person_who_may_not_trigger_a_routine_over_the_api_does_not_run_it_in_chat(system):
+@pytest.mark.parametrize(
+    ("names", "said", "meant"),
+    [
+        # Nothing said tells them apart.
+        (("weekly-maintenance", "monthly-maintenance"), "the maintenance Routine", None),
+        (("agentos-maintenance", "docs-maintenance"), "the weekly maintenance", None),
+        (("agentos-maintenance", "agentos-maintenance"), "the weekly AgentOS maintenance Routine", None),
+        # One name holds more of what was said.
+        (("weekly-maintenance", "monthly-maintenance"), "the weekly maintenance Routine", 0),
+        (("agentos-maintenance", "docs-maintenance"), "the weekly AgentOS maintenance Routine", 0),
+        # One name was said whole.
+        (("maintenance", "agentos-maintenance"), "the maintenance Routine", 0),
+        (("maintenance", "agentos-maintenance"), "the AgentOS maintenance Routine", 1),
+    ],
+)
+def test_one_of_two_routines_is_run_only_when_what_was_said_tells_them_apart(system, names, said, meant):
+    ids = [system.routine(name=name, goal=goal)[1] for name, goal in zip(names, ("Docs", "Site"))]
+    runs = executor(system)
+
+    answer = system.call("run_routine", admin(), routine=said)
+
+    if meant is None:
+        assert answer.startswith("Not done: 2 Routines match") and "which one to run" in answer, answer
+        for routine_id, name, goal in zip(ids, names, ("Docs", "Site")):
+            assert f"{routine_id} is Routine '{name}' of Goal '{goal}'" in answer, answer
+        assert runs.started == []
+    else:
+        assert answer.startswith(f"Ran Routine '{names[meant]}'") and f"({ids[meant]})" in answer, answer
+        assert [run["id"] for run in runs.started] == [ids[meant]]
+
+
+def test_a_persons_schedule_with_the_same_words_does_not_hide_the_routine(system):
+    _, routine_id = system.routine(**TEMPLATE_ROUTINE)
+    system.persons_schedule(user="ada", name="weekly maintenance")
+    runs = executor(system)
+
+    assert system.call("run_routine", admin(), routine="weekly maintenance").startswith("Ran Routine")
+    assert [run["id"] for run in runs.started] == [routine_id]
+
+
+@pytest.mark.parametrize("missing", ["routines:write", "schedules:write", "agents:run"])
+def test_a_person_who_may_not_trigger_a_routine_over_the_api_does_not_run_it_in_chat(system, missing):
+    # The route needs routines:write and schedules:write, and the caller must be allowed to run the executor.
     _, routine_id = system.routine()
     runs = executor(system)
-    route = f"/company/routines/{routine_id}/trigger"
+    scopes = [scope for scope in ROUTINE_WRITER if scope != missing]
 
-    # No routines:write: the route's own permissions.
-    assert system.client.post(route, headers=headers(MEMBER, user="sam")).status_code == 403
-    refused = system.call("run_routine", member(), routine="review")
-    assert refused.startswith("Not done") and "routines:write" in refused, refused
+    over_the_api = system.client.post(f"/company/routines/{routine_id}/trigger", headers=headers(scopes, user="sam"))
+    in_chat = system.call("run_routine", context(scopes, user="sam"), routine="review")
 
-    # The Routine permissions, and no permission to run its executor.
-    cannot_run = [scope for scope in ROUTINE_WRITER if scope != "agents:run"]
-    assert system.client.post(route, headers=headers(cannot_run, user="sam")).status_code == 403
-    refused = system.call("run_routine", context(cannot_run, user="sam"), routine="review")
-    assert refused.startswith("Not done"), refused
+    assert over_the_api.status_code == 403, over_the_api.text
+    assert in_chat.startswith("Not done") and missing.split(":")[0] in in_chat, in_chat
+    assert runs.started == [] and system.db.get_schedule_runs(routine_id)[1] == 0
 
-    # A person who cannot read Routines is not told this one exists.
+
+def test_a_person_who_cannot_read_routines_is_not_told_one_exists(system):
+    _, routine_id = system.routine()
+    runs = executor(system)
+
     hidden = system.call("run_routine", context(["schedules:read"], user="sam"), routine="review")
+
     assert hidden.startswith("Not done: no Routine has") and routine_id not in hidden, hidden
     assert runs.started == []
+
+
+def test_a_run_started_in_chat_has_the_authority_of_one_started_over_the_api(system):
+    from agno.company.routines import _RoutineAuthorization
+    from agno.os.authz.run_context import restore_authorization
+    from agno.run.authorization import AUTHORIZATION_KEY
+
+    _, routine_id = system.routine()
+    runs = executor(system)
+    over_the_api = system.client.post(
+        f"/company/routines/{routine_id}/trigger", headers=headers(ROUTINE_WRITER, user="sam")
+    )
+    assert over_the_api.status_code == 200, over_the_api.text
+    assert system.call("run_routine", writer(), routine=routine_id).startswith("Ran")
+
+    api, chat = [run["payload"][AUTHORIZATION_KEY] for run in runs.started]
+    for key in ("enforce_tools", "service_account"):
+        assert chat[key] == api[key], key
+    for key in ("principal_id", "scopes"):
+        assert chat["context"][key] == api["context"][key], key
+    assert [run["user_id"] for run in runs.started] == ["sam", "sam"]
+
+    # The scheduler runs the Routine under this authority: the person's permissions and no more, checked on every tool.
+    routine_run = restore_authorization(system.os._manager_app, {**chat, "company_routine": True})
+    assert isinstance(routine_run, _RoutineAuthorization) and routine_run.enforce_tools is True
+    assert routine_run.context.scopes == ROUTINE_WRITER
+    with pytest.raises(PermissionError):
+        routine_run.require("agent_os", "admin")
+    with pytest.raises(PermissionError):
+        routine_run.require("schedules", "write")
 
 
 def test_a_paused_routine_is_not_run_and_the_person_is_told_what_paused_it(system):

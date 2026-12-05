@@ -624,38 +624,41 @@ def routine_tools():
     ]
 
 
-RUN_ROUTINE_REQUEST = "Run the weekly maintenance Routine now and tell me what it proposes."
+# The request that failed in the simulations, for the Routine the template declares.
+RUN_ROUTINE_REQUEST = "Run the weekly AgentOS maintenance Routine now and tell me what it proposes."
 
 
 def test_request_to_run_a_routine_now_runs_it(routine_system):
-    from tests.unit.os.test_super_agent_schedule_control import admin, executor
+    from tests.unit.os.test_super_agent_schedule_control import TEMPLATE_ROUTINE, admin, executor
 
-    _, routine_id = routine_system.routine(name="weekly-maintenance")
+    _, routine_id = routine_system.routine(**TEMPLATE_ROUTINE)
     runs = executor(routine_system, ends=False)
     history = [{"role": "user", "content": RUN_ROUTINE_REQUEST}]
     reply = decide(history, routine_tools())
     calls = [call["function"] for call in reply.get("tool_calls", [])]
     if [call["name"] for call in calls] == ["list_company_goals"]:
         # Reading the Goals first is fine. The listing names the Routine's Goal and not the Routine.
-        listing = json.dumps({"data": [{"id": "g-docs", "name": "Docs"}], "meta": {"total_count": 1}})
+        listing = json.dumps(
+            {"data": [{"id": "this-agentos", "name": "AgentOS maintenance"}], "meta": {"total_count": 1}}
+        )
         history.extend(tool_exchange("list_company_goals", calls[0]["arguments"], listing))
         reply = decide(history, routine_tools())
         calls = [call["function"] for call in reply.get("tool_calls", [])]
     assert [call["name"] for call in calls] == ["run_routine"], reply
     receipt = routine_system.call("run_routine", admin(), **calls[0]["arguments"])
-    assert receipt.startswith("Started Routine 'weekly-maintenance' of Goal 'Docs'"), receipt
+    assert receipt.startswith("Started Routine 'agentos-maintenance' of Goal 'AgentOS maintenance'"), receipt
     assert [run["id"] for run in runs.started] == [routine_id]
 
 
 @pytest.mark.parametrize("paused", [False, True], ids=["started", "paused"])
 def test_answer_after_a_routine_run_says_only_what_the_tool_returned(routine_system, paused):
-    from tests.unit.os.test_super_agent_schedule_control import admin, executor
+    from tests.unit.os.test_super_agent_schedule_control import TEMPLATE_ROUTINE, admin, executor
 
-    _, routine_id = routine_system.routine(name="weekly-maintenance")
+    _, routine_id = routine_system.routine(**TEMPLATE_ROUTINE)
     runs = executor(routine_system, ends=False)
     if paused:
         assert routine_system.call("pause_schedule", admin(), schedule=routine_id).startswith("Paused")
-    arguments = {"routine": "weekly maintenance"}
+    arguments = {"routine": "weekly AgentOS maintenance"}
     receipt = routine_system.call("run_routine", admin(), **arguments)
     # Keep the generated identifier identical on each replay.
     receipt = receipt.replace(routine_id, "0f1c2f0e-5a57-4f0b-9a4e-6f5d0f1f7c11")

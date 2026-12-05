@@ -26,6 +26,9 @@ AUTOMATION_PAUSED_EFFECT = (
     "and start Tasks."
 )
 _ADMIN_ONLY = "Only an administrator can {action} it. Ask an administrator to ask here."
+# Words a person adds when they name a Routine. Its name need not hold them.
+_ADDED_WORDS = {"the", "a", "an", "my", "our", "routine", "routines"}
+_ADDED_WORDS |= {"hourly", "daily", "nightly", "weekly", "monthly", "quarterly", "yearly"}
 # How long run_routine waits for AgentOS to record the run it started.
 RUN_START_WAIT_SECONDS = 10.0
 # The Routine runs started from chat that have not ended.
@@ -249,10 +252,28 @@ class ScheduleControlTools(Toolkit):
         return re.sub(r"[\s-]+", " ", name.casefold()).strip()
 
     @staticmethod
-    def _says(given: str, name: str) -> bool:
-        """Whether every word the person said is in the name: "the maintenance Routine" for "weekly-maintenance"."""
-        said = set(re.findall(r"[^\W_]+", given.casefold())) - {"the", "routine"}
-        return bool(said) and said <= set(re.findall(r"[^\W_]+", name.casefold()))
+    def _meant(given: str, routines: List[Schedule]) -> List[Schedule]:
+        """The Routines a person means by words that are no Routine's exact name.
+
+        "The weekly AgentOS maintenance Routine" means agentos-maintenance: every word said is in
+        the name, apart from words a person adds, such as "the", "weekly" and "Routine". Several
+        Routines can fit. Those whose names hold the most of what was said are kept, and of those
+        the ones whose whole name was said. More than one is left for the person to choose from.
+        """
+
+        def words(text: str) -> Set[str]:
+            return set(re.findall(r"[^\W_]+", text.casefold()))
+
+        said = words(given)
+        needed = said - _ADDED_WORDS
+        named = [(routine, words(_routine_name(routine))) for routine in routines]
+        named = [(routine, name) for routine, name in named if needed and needed <= name]
+        if not named:
+            return []
+        most = max(len(said & name) for _, name in named)
+        named = [(routine, name) for routine, name in named if len(said & name) == most]
+        whole = [routine for routine, name in named if name <= said]
+        return whole or [routine for routine, _ in named]
 
     @staticmethod
     def _owner(schedule: Schedule) -> Tuple[str, Optional[str]]:
@@ -278,6 +299,9 @@ class ScheduleControlTools(Toolkit):
                 schedules = await manager.alist_all()
             except Exception as exc:
                 raise LookupError("Could not read the schedule list. Try again.") from exc
+            if action == "trigger":
+                # Only a schedule Company manages is a Routine.
+                schedules = [s for s in schedules if _kind(s) in ("routine", "company")]
             spoken = self._spoken(given)
             matches = [
                 s
@@ -290,9 +314,8 @@ class ScheduleControlTools(Toolkit):
                 )
             ]
             if action == "trigger" and not matches:
-                matches = [s for s in schedules if caller.visible(s) and self._says(given, _routine_name(s))]
+                matches = self._meant(given, [s for s in schedules if caller.visible(s) and _kind(s) == "routine"])
         if action == "trigger":
-            # Only a schedule Company manages is a Routine.
             matches = [s for s in matches if _kind(s) in ("routine", "company")]
 
         accessible = []
@@ -512,7 +535,7 @@ class ScheduleControlTools(Toolkit):
             return f"Not done: {exc.detail}"
         except (LookupError, PermissionError, ValueError) as exc:
             return f"Not done: {exc}"
-        where = f"listed as Tasks under Goal '{goal.get('name')}' ({_goal_id(schedule)})"
+        where = f"listed as Tasks under Goal '{goal.get('name')}' (goal_id {_goal_id(schedule)})"
         if record is None:
             return (
                 f"{what} was asked to run, and AgentOS has not recorded the run yet. Tell the person it may not "
