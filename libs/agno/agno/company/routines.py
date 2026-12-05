@@ -273,11 +273,10 @@ def _require_template_runs_on(executor_type: Any, executor_id: Any, template: An
         )
 
 
-def _runs_template_as_written(payload: Dict[str, Any]) -> bool:
-    """Whether a stored Routine's instructions are its template's own text."""
-    metadata = payload.get("metadata") or {}
-    skill = load_routine_skills().get_skill(metadata.get("template") or "")
-    return skill is not None and payload.get("message") == _routine_message(metadata["goal_id"], skill.instructions)
+def _calls_template_tool(payload: Dict[str, Any]) -> bool:
+    """Whether a stored Routine's instructions name its template's tool, as every version of the template does."""
+    tool = _NOT_ON_SUPER_AGENT.get((payload.get("metadata") or {}).get("template") or "")
+    return tool is not None and tool in (payload.get("message") or "")
 
 
 def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: Any, *, agent_os: Any = None) -> str:
@@ -445,6 +444,8 @@ class _RoutineAuthorization(_ExecutorAuthorization):
         self.scheduled = True
         # The person who confirmed a waiting tool call. The rest of the run needs their permission too.
         self.confirmed_by: Optional[RunAuthorization] = None
+        # A person started this run by hand, with their own permissions.
+        self.triggered = False
 
     @property
     def reads_other_sessions(self) -> bool:
@@ -457,7 +458,8 @@ class _RoutineAuthorization(_ExecutorAuthorization):
         """The run metadata that names this Routine."""
         from agno.db.schemas.scheduler import COMPANY_ROUTINE_METADATA_KEY
 
-        return {COMPANY_ROUTINE_METADATA_KEY: {"id": self.routine_id, "endpoint": self.endpoint}}
+        mark = {"id": self.routine_id, "endpoint": self.endpoint, **({"triggered": True} if self.triggered else {})}
+        return {COMPANY_ROUTINE_METADATA_KEY: mark}
 
     def require(self, resource: str, action: str, resource_id: Optional[str] = None) -> None:
         super().require(resource, action, resource_id)
@@ -480,6 +482,8 @@ class _RoutineAuthorization(_ExecutorAuthorization):
         }
         if self.confirmed_by is not None:
             snapshot["company_confirmed_by"] = self.confirmed_by.snapshot()
+        if self.triggered:
+            snapshot["company_routine_triggered"] = True
         return snapshot
 
 
@@ -498,7 +502,7 @@ def _routine_snapshot(schedule_id: Any, user_id: Any, endpoint: Any, payload: Di
 
 
 async def _acontinued_routine_authority(app: Any, db: Any, mark: Dict[str, Any], caller: Any) -> Any:
-    """The authority a Routine's run holds once caller continues it: the Routine's own, and caller's permission too."""
+    """The authority a Routine's run holds once caller continues it."""
     from agno.os.authz.run_context import restore_authorization
 
     if isinstance(caller, _RoutineAuthorization):
@@ -508,7 +512,14 @@ async def _acontinued_routine_authority(app: Any, db: Any, mark: Dict[str, Any],
         raise PermissionError(
             "A Company Routine started this run and the Routine cannot be read, so it cannot continue"
         )
-    snapshot = _routine_snapshot(row["id"], row.get("user_id"), mark.get("endpoint"), row.get("payload") or {})
+    payload = row.get("payload") or {}
+    if mark.get("triggered"):
+        # A person started this run by hand, so it goes on with the authority of the person who confirms.
+        goal_id = (payload.get("metadata") or {}).get("goal_id")
+        present = _RoutineAuthorization(caller, routine_id=row["id"], goal_id=goal_id, endpoint=mark.get("endpoint"))
+        present.triggered = True
+        return present
+    snapshot = _routine_snapshot(row["id"], row.get("user_id"), mark.get("endpoint"), payload)
     authority = restore_authorization(app, snapshot, saved=True)
     if isinstance(authority, _RoutineAuthorization):
         authority.confirmed_by = caller

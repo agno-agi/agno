@@ -90,7 +90,7 @@ def tools(seen):
 
 
 @asynccontextmanager
-async def system(tmp_path, monkeypatch, *, authorization=True, durable=False):
+async def system(tmp_path, monkeypatch, *, authorization=True, durable=False, agui=False):
     # The scripted model stands in for a provider that is sent the message before the person's.
     monkeypatch.setattr(linked_work, "_delivers", lambda model: True)
     seen = []
@@ -106,6 +106,10 @@ async def system(tmp_path, monkeypatch, *, authorization=True, durable=False):
         user_isolation=authorization,
         telemetry=False,
     )
+    if agui:
+        from agno.os.interfaces.agui import AGUI
+
+        os.interfaces.append(AGUI(team=os.manager, prefix="/sa"))
     app = os.get_app()
     worker = None
     if durable:
@@ -290,6 +294,31 @@ async def test_a_run_whose_routine_is_gone_cannot_continue(tmp_path, monkeypatch
         assert s.seen == []
 
 
+async def trigger(s, row, steps):
+    """A person runs the Routine now, through the Routine API."""
+    s.os.manager.model = Recording(steps)
+    s.client._transport.app.state.scheduler_executor = s.executor
+    response = await s.client.post(f"/company/routines/{row['id']}/trigger", headers=s.headers, json={})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_a_run_triggered_by_hand_keeps_that_persons_permissions_after_confirmation(tmp_path, monkeypatch):
+    async with system(tmp_path, monkeypatch) as s:
+        # The Routine is saved without sources:write. Alice triggers and confirms it with a token that holds it.
+        goal, row = await super_agent_routine(s, scopes=without("sources:write"))
+        result = await trigger(
+            s, row, [("note_authority", {}), ("record_reading", {"value": "42"}), ("note_authority", {})]
+        )
+        assert result["status"] == "paused", result
+        run = await approve(s, result)
+        assert run["status"] == "COMPLETED", run
+        before, after = s.seen
+        assert before == after
+        assert after["kind"] == "_RoutineAuthorization" and after["goal_id"] == goal["id"]
+        assert (after["writes_sources"], after["changes_schedules"], after["principal"]) == (True, False, "alice")
+
+
 # ----------------------------------------------------------------- the service behind MCP and A2A
 
 
@@ -340,6 +369,21 @@ async def test_the_mcp_continue_tool_keeps_the_routines_limits(tmp_path, monkeyp
         assert (s.seen[0]["routine_id"], s.seen[0]["goal_id"]) == (row["id"], goal["id"])
         assert s.seen[0]["changes_schedules"] is False
         assert len(model.offered) == 3 and not any(OTHER_SESSIONS & offered for offered in model.offered)
+
+
+async def test_agui_does_not_continue_a_routine_run(tmp_path, monkeypatch):
+    async with system(tmp_path, monkeypatch, authorization=False, agui=True) as s:
+        _, row = await super_agent_routine(s)
+        _, result = await run_routine(s, row, [("record_reading", {"value": "42"}), ("note_authority", {})])
+        assert result["status"] == "paused", result
+        call_id = result["requirements"][0]["tool_execution"]["tool_call_id"]
+        answer = {"id": "m1", "role": "tool", "toolCallId": call_id, "content": json.dumps({"accepted": True})}
+        body = {"threadId": result["session_id"], "runId": "r1", "state": {}, "messages": [answer], "tools": []}
+        forwarded = {"forwardedProps": {"user_id": "alice"}, "context": []}
+        response = await s.client.post("/sa/agui", json={**body, **forwarded})
+        assert response.status_code == 200, response.text
+        assert "A Company Routine started this run" in response.text
+        assert s.seen == []
 
 
 async def test_the_continue_service_leaves_a_persons_own_chat_alone(tmp_path, monkeypatch):
@@ -510,10 +554,35 @@ async def test_api_refuses_to_move_a_template_routine_to_super_agent(tmp_path, m
         said = f"Say what changed. Skip the {_NOT_ON_SUPER_AGENT[template]} tool."
         response = await s.client.patch(path, headers=s.headers, json={**move, "instructions": said})
         assert response.status_code == 200 and response.json()["endpoint"] == SUPER_AGENT_ENDPOINT, response.text
-        # And it moves back and forth after that.
+        # Stored instructions that name the tool are sent again with a later move.
         back = {"executor_type": "agent", "executor_id": MINI_AGENT_ID}
         assert (await s.client.patch(path, headers=s.headers, json=back)).status_code == 200
+        assert (await s.client.patch(path, headers=s.headers, json=move)).status_code == 422
+        # Instructions that do not name it move back and forth.
+        plain = {**move, "instructions": "Say what changed."}
+        assert (await s.client.patch(path, headers=s.headers, json=plain)).status_code == 200
+        assert (await s.client.patch(path, headers=s.headers, json=back)).status_code == 200
         assert (await s.client.patch(path, headers=s.headers, json=move)).status_code == 200
+
+
+async def test_api_refuses_to_move_a_routine_stored_with_an_earlier_template_text(tmp_path, monkeypatch):
+    async with system(tmp_path, monkeypatch) as s:
+        goal = CompanyManager(s.db).create(name="Customer renewals", user_id="alice")
+        body = {"goal_id": goal["id"], **routine("refresh", executor=("agent", MINI_AGENT_ID))}
+        row = (await s.client.post("/company/routines", headers=s.headers, json=body)).json()
+        # As a Routine created on 3.3.0 is stored: the template's text had these lines then.
+        stored = s.db.get_schedule(row["id"])["payload"]
+        earlier = stored["message"].replace(
+            "Maintenance only deletes recognized generated pages older than the\nwindow.",
+            "Keep brief.md and status.md; maintenance only deletes recognized generated\npages older than the window.",
+        )
+        assert earlier != stored["message"] and "refresh_company_goal" in earlier
+        s.db.update_schedule(row["id"], payload={**stored, "message": earlier})
+        move = {"executor_type": "team", "executor_id": MANAGER_TEAM_ID}
+        response = await s.client.patch("/company/routines/" + row["id"], headers=s.headers, json=move)
+        assert response.status_code == 422, response.text
+        assert "Super Agent cannot run the refresh template" in response.text
+        assert s.db.get_schedule(row["id"])["endpoint"] == "/agents/" + MINI_AGENT_ID + "/runs"
 
 
 async def test_api_moves_an_intake_routine_to_super_agent(tmp_path, monkeypatch):

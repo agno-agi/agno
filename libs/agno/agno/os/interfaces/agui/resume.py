@@ -170,6 +170,12 @@ async def resume_paused_run(
         raise ValueError(f"No paused run matching the provided tool results found in session {session_id}")
     if not paused_run.requirements:
         raise ValueError(f"Run {paused_run.run_id} has no requirements to resume")
+    if isinstance(entity, Team):
+        from agno.os.authz.run_context import require_routine_authority
+        from agno.run.authorization import current_authorization
+
+        # A team run that a Company Routine started continues only under the Routine's authority.
+        require_routine_authority(paused_run, current_authorization())
 
     requirements = resolve_requirements_from_tool_messages(paused_run.requirements, tool_messages)
 

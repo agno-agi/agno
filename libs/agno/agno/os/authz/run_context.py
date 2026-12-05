@@ -55,6 +55,7 @@ def restore_authorization(
             endpoint=snapshot.get("company_routine_endpoint"),
         )
         routine_authority.context = authority.context
+        routine_authority.triggered = bool(snapshot.get("company_routine_triggered"))
         if snapshot.get("company_confirmed_by") is not None:
             routine_authority.confirmed_by = restore_authorization(app, snapshot["company_confirmed_by"])
         return routine_authority
