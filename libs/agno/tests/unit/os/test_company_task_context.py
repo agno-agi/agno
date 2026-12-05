@@ -125,7 +125,7 @@ def test_a_started_task_is_not_held_by_a_line_in_its_brief_about_waiting_to_star
 
     told = payload["execution_context"]["instructions"]
     assert payload["brief"] == "Write the notes. Do not start until asked."
-    assert "This Task has been started: a line in the brief about waiting until someone starts the Task is met." in told
+    assert "This Task has been started: any line about waiting until someone starts the Task is met." in told
     # A Task that is read and not executed is given no such line
     assert "execution_context" not in json.loads(asyncio.run(_task_input(system.manager, held)))
 

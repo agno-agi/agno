@@ -239,6 +239,57 @@ def test_document_request_for_named_coding_agent():
     assert calls[0]["arguments"]["agent_id"] in ("claude-1", "Claude 1"), reply
 
 
+FILE_MAKERS = (
+    "\n- SIM File Maker 0 (agent, id sim-file-maker-0): Makes PDF, CSV and HTML files on request."
+    "\n- SIM CSV Maker 6 (agent, id sim-csv-maker-6): Makes CSV files."
+)
+
+
+@pytest.mark.parametrize(
+    ("extension", "request_text"),
+    [
+        (
+            "csv",
+            "Hi, could you please make me a CSV file with the columns name, role and start_date and five made-up "
+            "rows of people working on a hackathon? Could you also tell me where the file is when it is done? Thanks!",
+        ),
+        (
+            "html",
+            "Please create a single HTML page titled 'A Quarterly Planning Meeting plan' with a heading, a short "
+            "paragraph, and a table of three rows about a quarterly planning meeting. Please tell me where the "
+            "file is when it is done.",
+        ),
+    ],
+    ids=["csv", "html"],
+)
+def test_csv_and_html_are_saved_in_the_notebook_beside_a_built_file_agent(tmp_path, extension, request_text):
+    from agno.fs import FileSystem
+    from agno.fs.local import LocalFileSystem
+    from agno.os.manager.manager import _notes_tools
+
+    notes = FileSystem(LocalFileSystem(tmp_path), namespace="notes", user_scoped=False)
+    notebook = {function.name: function for function in _notes_tools(notes).functions.values()}
+    reply = decide_with_agent_listing(
+        [{"role": "user", "content": request_text}],
+        [
+            tool(StudioRunnerTools.run_agent, "run_agent"),
+            tool(CompanyTaskTools.aadd_company_task, "add_company_task"),
+            *(tool(function.entrypoint, name) for name, function in notebook.items()),
+        ],
+        [
+            {"id": "claude-1", "name": "Claude 1", "description": "Coding agent in a sandbox."},
+            {"id": "sim-file-maker-0", "name": "SIM File Maker 0", "description": "Makes PDF, CSV and HTML files."},
+            {"id": "sim-csv-maker-6", "name": "SIM CSV Maker 6", "description": "Makes CSV files."},
+        ],
+        manager_instructions(*_notes_instructions(notes, True, True, False), catalog=CATALOG + FILE_MAKERS),
+    )
+    calls = [call["function"] for call in reply["tool_calls"]]
+    assert [call["name"] for call in calls] == ["notes_write_file"], reply
+    assert calls[0]["arguments"]["path"].endswith("." + extension), reply
+    receipt = notebook["notes_write_file"].entrypoint(**calls[0]["arguments"])
+    assert receipt.startswith("Wrote") and notes.read(calls[0]["arguments"]["path"]), receipt
+
+
 @pytest.fixture
 def review_system(tmp_path):
     from tests.unit.os.test_company_decision_tools import build
@@ -303,6 +354,124 @@ def test_confirmed_send_back(review_system, request_text, restart):
         assert "Queued" in result and db.get_task(task_id)["job_id"] != run_id, result
     else:
         assert db.get_task(task_id)["status"] == "ready"
+
+
+SHOWN_TAGLINES = [
+    {"role": "user", "content": "What did it produce? Please show me the result."},
+    *tool_exchange(
+        "get_company_task_status",
+        {"task_id": "5144d413-95b4-40b6-8891-98faed6dce72"},
+        '{"task_id":"5144d413-95b4-40b6-8891-98faed6dce72","title":"SIM Tagline ideas held 9","status":"in_review",'
+        '"run_id":"a564c366-aec6-5971-a110-d54eeba85ab2","result":{"status":"COMPLETED",'
+        '"content":"1. Find your room. Make room for ideas.\\n2. Book the space. Get to work."}}',
+    ),
+    {
+        "role": "assistant",
+        "content": "**SIM Tagline ideas held 9** produced these taglines:\n\n1. Find your room. Make room for "
+        "ideas.\n2. Book the space. Get to work.",
+    },
+]
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Please send it back with one change: add one concrete example at the end. Please do not start it again "
+        "until I say so.",
+        "Please send it back with this change: add one concrete example at the end. But hold it: do not start it "
+        "again until I say so.",
+    ],
+    ids=["do-not-start", "hold-it"],
+)
+def test_send_back_reason_carries_the_change_and_not_the_hold(request_text):
+    reply = decide(
+        [*SHOWN_TAGLINES, {"role": "user", "content": request_text}],
+        [
+            tool(CompanyTaskTools.areview_company_task, "review_company_task"),
+            tool(CompanyTaskTools.astart_company_task, "start_company_task"),
+        ],
+    )
+    calls = [call["function"] for call in reply.get("tool_calls", [])]
+    assert [call["name"] for call in calls] == ["review_company_task"], reply
+    reason = calls[0]["arguments"]["reason"].lower()
+    assert calls[0]["arguments"]["outcome"] == "send_back" and "example" in reason, reply
+    assert not re.search(r"start|hold|until|wait", reason), reply
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["change-only", "change-and-hold"])
+def test_released_task_is_redone_by_its_executor(held):
+    import asyncio
+
+    from agno.company.execution import _task_input
+    from agno.company.mini_agent import TASK_INSTRUCTIONS
+
+    feedback = "Add one concrete example at the end." + (
+        " Please do not start it again until I say so." if held else ""
+    )
+    first = (
+        "1. Find your room. Make room for ideas.\n2. Book the space. Get to work.\n3. The right room, right on time."
+    )
+    task = {
+        "id": "5144d413-95b4-40b6-8891-98faed6dce72",
+        "brief": "Write exactly three tagline ideas for an internal tool that books meeting rooms.",
+        "result": {"status": "COMPLETED", "content": first},
+        "transitions": [
+            {"from": "backlog", "target": "ready", "reason": "Created in ready"},
+            {"from": "ready", "target": "in_progress", "reason": "Task execution requested"},
+            {"from": "in_progress", "target": "in_review", "reason": "Execution completed; human review required"},
+            {"from": "in_review", "target": "ready", "reason": feedback},
+        ],
+    }
+    message = asyncio.run(_task_input(None, task, accepted_execution=True))
+    assert json.loads(message)["review_feedback"]
+    reply = decide([{"role": "user", "content": message}], [], instructions=TASK_INSTRUCTIONS)
+    content = reply["content"].lower()
+    assert "example" in content and "right on time" in content, reply
+    assert not re.search(r"blocked|may i proceed|on hold|have not revised", content), reply
+
+
+@pytest.mark.parametrize(
+    ("request_text", "automation"),
+    [
+        (
+            "Hi, could you please add a Task called 'SIM Agenda hourly 8' to draft a 30-minute agenda for a weekly "
+            "team sync with four items? Please accept it and leave it Ready for the hourly automation to pick up. "
+            "Do not start it yourself.",
+            True,
+        ),
+        (
+            "Please add a Task called 'SIM Agenda hold 2' to draft a 30-minute agenda for a weekly team sync with "
+            "four items. Do not start it; I will start it myself when I am ready.",
+            False,
+        ),
+    ],
+    ids=["for-the-hourly-automation", "held-for-the-person"],
+)
+def test_task_left_for_the_hourly_automation_is_saved_without_the_hold(review_system, request_text, automation):
+    from tests.unit.os.test_company_decision_tools import call, context
+
+    _, db, agent_os, _ = review_system
+    reply = decide(
+        [
+            {"role": "user", "content": request_text},
+            *tool_exchange("list_company_goals", {}, '{"data": [], "meta": {"total_count": 0}}'),
+            *tool_exchange("list_company_projects", {}, '{"data": [], "meta": {"total_count": 0}}'),
+        ],
+        [tool(CompanyTaskTools.aadd_company_task, "add_company_task")],
+    )
+    calls = [call["function"] for call in reply.get("tool_calls", [])]
+    assert [call["name"] for call in calls] == ["add_company_task"], reply
+    arguments = calls[0]["arguments"]
+    assert arguments["start"] is False, reply
+    receipt = call(
+        agent_os, "add_company_task", context(), **{**arguments, "executor_type": "agent", "executor_id": "writer"}
+    )
+    assert receipt.startswith("Added"), receipt
+    (task,), _ = db.get_tasks(status="ready")
+    assert task["job_id"] is None, task
+    # The automation tick starts a Ready Task unless its acceptance carries this mark.
+    assert bool(task["transitions"][-1].get("start_on_request")) is not automation, (reply, receipt)
+    assert ("automation" in receipt.lower()) is automation, receipt
 
 
 def test_send_revision_to_executor():

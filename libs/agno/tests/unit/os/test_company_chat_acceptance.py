@@ -567,6 +567,18 @@ def test_a_task_added_to_be_started_later_is_not_picked_up_by_the_automation_tic
     assert policy.db.get_task(held["id"])["status"] == "in_progress"
 
 
+def test_a_task_left_for_the_automation_is_picked_up_by_its_next_tick(policy):  # noqa: F811
+    tools = CompanyTaskTools(policy.os)
+    added = asyncio.run(
+        tools.aadd_company_task("Hourly", "Do it.", False, leave_for_automation=True, _agno_run_context=policy_chat())
+    )
+    assert added.endswith("Company automation starts it on its next hourly run."), added
+    left = only_task(policy.db)
+    assert left["status"] == "ready" and "start_on_request" not in left["transitions"][-1]
+    assert policy.outcome(policy.tick(), left["id"]) is not None
+    assert policy.db.get_task(left["id"])["status"] == "in_progress"
+
+
 def test_a_task_asked_to_be_done_is_not_held(policy):  # noqa: F811
     tools = CompanyTaskTools(policy.os)
     asyncio.run(tools.aadd_company_task("Now", "Do it.", True, _agno_run_context=policy_chat()))
