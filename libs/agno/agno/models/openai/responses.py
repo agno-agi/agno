@@ -526,7 +526,10 @@ class OpenAIResponses(Model):
             mime_type = file.mime_type
             if not mime_type:
                 source_path = str(file.filepath) if file.filepath else filename
-                mime_type = mimetypes.guess_type(source_path)[0] or "application/octet-stream"
+                if source_path.lower().endswith(".csv"):
+                    mime_type = "text/csv"
+                else:
+                    mime_type = mimetypes.guess_type(source_path)[0] or "application/octet-stream"
 
             encoded = base64.b64encode(content_bytes).decode("utf-8")
             file_data = f"data:{mime_type};base64,{encoded}"
