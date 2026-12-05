@@ -261,29 +261,15 @@ AuthKit login was not claimed because no configured tenant was available.
 
 ### oauth_agno.py
 
-**Status:** NOT RUN (against os.agno.com; the whole flow passed in both modes against a stand-in control plane)
+**Status:** PASS (local Agno stand-in, 2026-12-05)
 
-**Test mode:** LOCAL SERVER, STAND-IN CONTROL PLANE (2026-12-04, branch `feat/mcp-agno-sign-in`, after `AGNO_OS_ID` was removed)
+**Description:** Ran the cookbook app with SQLite in both JWT modes. The local
+control plane signed assertions with an RSA key and served its public key set.
 
-**Description:** Served the checked-in file with uvicorn on a free localhost port,
-with `AGENTOS_URL` set to that origin, `AGNO_OS_API_URL` pointing at a stand-in
-that serves an OS key set over HTTP and signs assertions with a real RSA key,
-and `AGNO_SIGN_IN_URL=https://os.agno.test/connect/mcp`. No OS id was set. A
-script played the connector client and the browser: DCR, `/authorize`, the
-consent redirect, the return to `/mcp-auth/agno/callback` with an assertion for
-`Ada@Example.com`, Approve, the PKCE token exchange, then `tools/list` with the
-bearer. It ran twice: with JWT auth off, and with `JWT_VERIFICATION_KEY` set to
-the stand-in's public key.
-
-**Result:** All checks passed in both modes. Unauthenticated `/mcp` got the 401
-challenge. With JWT auth off, the sign-in redirect carried only `redirect_uri`
-and `state`, and the callback read the key set for the assertion's `os_id`
-once. With JWT auth on, the redirect also carried `key`, equal to the SHA-256
-thumbprint of the key's DER SubjectPublicKeyInfo, and the callback made no call
-to the stand-in. Both showed "Signed in as ada@example.com", and `/mcp`
-accepted the token and listed the eight default tools. This run did not sign in
-on the real os.agno.com, because its `/connect/mcp` page is still in
-development in a separate change.
+**Result:** Client registration, consent, PKCE exchange, refresh and an authenticated
+MCP `tools/list` request passed in both modes. The renewed token retained the
+verified account ID `Ada@Example.com`. Production Agno and hosted connector
+clients still need an end-to-end release check.
 
 ---
 

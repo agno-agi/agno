@@ -399,7 +399,7 @@ is needed. The consent page sends the person to `https://os.agno.com/connect/mcp
 to sign in. Agno sends the browser back to `/mcp-auth/agno/callback` with a
 one-minute assertion for that callback URL, signed with the key of the AgentOS
 Agno matched. AgentOS checks it, then shows an approve page that names the
-verified email. Approve connects the client as that email, lower-cased. There
+verified email. Approve connects the client with the same case-sensitive user ID as their API token. There
 is no connect secret.
 
 Who can sign in follows the AgentOS's JWT auth:
@@ -415,10 +415,15 @@ Who can sign in follows the AgentOS's JWT auth:
   `https://os-api.agno.com/api/v1/operating-systems/<os_id>/jwks.json`, where
   `os_id` comes from the assertion. Any Agno account that has this address
   registered can connect under its own email. With `OS_SECURITY_KEY` set and no
-  JWT keys, AgentOS refuses to start and asks you to turn on JWT auth.
+  JWT keys, the AgentOS still starts and MCP sign-in returns 503. Sign-in also needs
+  an RSA key when REST uses JWT authentication. An explicit REST JWKS file takes
+  precedence over the environment file.
 
-Turning JWT auth on or off ends the connections made under the other setting:
-their tokens stop working and each person signs in again.
+Use a root origin such as `https://agentos.example.com` for `AGENTOS_URL`.
+Path-prefixed deployments cannot use Agno sign-in yet.
+
+After changing the sign-in method or trusted RSA key set, reconnect the client.
+Pending approvals, codes, and tokens are scoped to the policy that issued them.
 
 `AGNO_SIGN_IN_URL` and `AGNO_OS_API_URL` point the sign-in page and the key sets at
 another Agno environment; both must be https, or http on localhost.
@@ -427,8 +432,10 @@ also reads `AGENTOS_MCP_SIGNING_KEY`.
 
 The database, signing key, routes and tokens work as they do for the built-in
 server. Tokens already issued keep working while os.agno.com is down. Only new
-sign-ins need it. A person removed from the Agno organization keeps access
-until their refresh token expires or the signing key is rotated.
+sign-ins need it. A connection requires a fresh Agno sign-in within 30 days of
+the previous sign-in, even if the client refreshes regularly. A shorter
+`refresh_token_ttl` shortens this window. With a user directory, disabling the
+user locally blocks MCP access immediately.
 
 Tokens the built-in server issued do not work with `AgentOSAuth`, even on the
 same database and signing key, because their email was typed and not proven.
