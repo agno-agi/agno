@@ -168,24 +168,29 @@ class PerformanceResult:
         if console is None:
             console = Console()
 
+        show_runtime = measure_runtime and bool(self.run_times)
+        show_memory = measure_memory and bool(self.memory_usages)
+
         # Create runs table
         results_table = Table(title="Individual Runs", show_header=True, header_style="bold magenta")
         results_table.add_column("Run #", style="cyan")
-        if measure_runtime:
+        if show_runtime:
             results_table.add_column("Time (seconds)", style="green")
-        if measure_memory:
+        if show_memory:
             results_table.add_column("Memory (MiB)", style="yellow")
 
         # Add rows
-        for i in range(len(self.run_times) or len(self.memory_usages)):
-            if measure_runtime and measure_memory:
-                results_table.add_row(str(i + 1), f"{self.run_times[i]:.6f}", f"{self.memory_usages[i]:.6f}")
-            elif measure_runtime:
-                results_table.add_row(str(i + 1), f"{self.run_times[i]:.6f}")
-            elif measure_memory:
-                results_table.add_row(str(i + 1), f"{self.memory_usages[i]:.6f}")
-            else:
-                results_table.add_row(str(i + 1))
+        num_rows = max(
+            len(self.run_times) if show_runtime else 0,
+            len(self.memory_usages) if show_memory else 0,
+        )
+        for i in range(num_rows):
+            row = [str(i + 1)]
+            if show_runtime:
+                row.append(f"{self.run_times[i]:.6f}")
+            if show_memory:
+                row.append(f"{self.memory_usages[i]:.6f}")
+            results_table.add_row(*row)
 
         console.print(results_table)
 
