@@ -9,8 +9,12 @@ def validate_source_fields(fields: Dict[str, Any]) -> None:
     unknown = set(fields) - {"goal_id", "type", "reference", "credential_ref", "config"}
     if unknown:
         raise ValueError(f"Unsupported source fields: {sorted(unknown)}")
-    if "type" in fields and fields["type"] not in {"git", "markdown", "website"}:
-        raise ValueError("Source type must be git, markdown or website")
+    if "type" in fields and fields["type"] not in {"git", "markdown", "website", "slack"}:
+        raise ValueError("Source type must be git, markdown, website or slack")
+    if fields.get("type") == "slack":
+        from agno.company.slack_source import validate_slack_source_fields
+
+        return validate_slack_source_fields(fields)
     if "reference" in fields:
         reference = fields["reference"]
         if not isinstance(reference, str) or not reference.strip():

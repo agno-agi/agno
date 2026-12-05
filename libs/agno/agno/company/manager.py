@@ -18,9 +18,11 @@ from agno.utils.log import log_error
 
 
 def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[str], run_id: Optional[str]) -> None:
-    """An identified agent or team may add website Sources only."""
-    if type != "website":
-        raise PermissionError("Agents may add only website Sources; local repository and path Sources require a human")
+    """An identified agent or team may add website and Slack channel Sources only."""
+    if type not in ("website", "slack"):
+        raise PermissionError(
+            "Agents may add only website and Slack channel Sources; local repository and path Sources require a human"
+        )
     if executor_type not in {"agent", "team"} or not executor_id or not run_id:
         raise ValueError("Adding a Source requires the calling agent or team and run identity")
 
@@ -230,11 +232,18 @@ class CompanyManager:
     """
 
     def __init__(
-        self, db: BaseDb, registry: Any = None, schedule_db: Any = None, automation_history_retention_days: int = 30
+        self,
+        db: BaseDb,
+        registry: Any = None,
+        schedule_db: Any = None,
+        automation_history_retention_days: int = 30,
+        interfaces: Any = None,
     ):
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
+        # A Slack Source reads with the Slack interface among these.
+        self.interfaces = interfaces
         self.schedule_db = schedule_db if schedule_db is not None else db
 
     def create(
@@ -1109,7 +1118,7 @@ class CompanyManager:
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Add a website discovered by an identified agent or team without widening an existing Source."""
+        """Add a website or Slack channel for an identified agent or team without widening an existing Source."""
         from agno.company.playbook import _require_goal_scope
         from agno.db.schemas.sources import validate_source_fields
 
@@ -1193,7 +1202,7 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return read_source(source, run_id, links=links)
+        return read_source(source, run_id, links=links, interfaces=self.interfaces)
 
     def browse_source(
         self,
@@ -1216,7 +1225,7 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars)
+        return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.interfaces)
 
     def intake(
         self,
@@ -1361,10 +1370,13 @@ class AsyncCompanyManager:
         registry: Any = None,
         schedule_db: Any = None,
         automation_history_retention_days: int = 30,
+        interfaces: Any = None,
     ):
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
+        # A Slack Source reads with the Slack interface among these.
+        self.interfaces = interfaces
         self.schedule_db = schedule_db if schedule_db is not None else db
 
     async def create(
@@ -2247,7 +2259,7 @@ class AsyncCompanyManager:
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Add a website discovered by an identified agent or team without widening an existing Source."""
+        """Add a website or Slack channel for an identified agent or team without widening an existing Source."""
         from agno.company.playbook import _require_goal_scope
         from agno.db.schemas.sources import validate_source_fields
 
@@ -2331,7 +2343,7 @@ class AsyncCompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or await self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return await aread_source(source, run_id, links=links)
+        return await aread_source(source, run_id, links=links, interfaces=self.interfaces)
 
     async def browse_source(
         self,
@@ -2354,7 +2366,9 @@ class AsyncCompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or await self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars)
+        return await abrowse_source(
+            source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.interfaces
+        )
 
     async def intake(
         self,

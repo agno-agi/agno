@@ -46,7 +46,7 @@ def _public_source(source: Dict[str, Any]) -> Dict[str, Any]:
 _OptionalString = Annotated[Optional[str], BeforeValidator(_empty_to_none)]
 _OptionalInt = Annotated[Optional[int], BeforeValidator(_empty_to_none)]
 _OptionalBool = Annotated[Optional[bool], BeforeValidator(_empty_to_none)]
-_OptionalSourceConfig = Annotated[Optional[Dict[str, List[str]]], BeforeValidator(_empty_to_none)]
+_OptionalSourceConfig = Annotated[Optional[Dict[str, Any]], BeforeValidator(_empty_to_none)]
 _OptionalContext = Annotated[Optional[List[ContextRef]], BeforeValidator(_empty_to_none)]
 
 # What each kind of context reference brings into a Task run. The tools that take references share it.
@@ -170,13 +170,31 @@ def _require_edited(edited, stage):
     return edited
 
 
+_SLACK_SOURCE_NOTE = "Proposals from a Slack channel wait for a person to accept them, also where auto-accept is on."
+
+
+def _chat_source_type(type, reference, run_context):
+    """The type of a Source added from chat: a reference that starts with # is a Slack channel."""
+    type = _empty_to_none(type) or ("slack" if reference.startswith("#") else "website")
+    if type == "slack":
+        # An automated run acts on text it read, and a channel holds a team's messages.
+        _require_human_creation(run_context, "add a Slack channel Source")
+    return type
+
+
+def _slack_wait(note, sources):
+    """A Routine's auto-accept note, saying that proposals from a Slack channel wait for a person."""
+    slack = any((source["type"] if isinstance(source, dict) else source.type) == "slack" for source in sources)
+    return f"{note} {_SLACK_SOURCE_NOTE}" if slack else note
+
+
 def _chat_sources(sources, agent, team, run_context):
     from agno.company.manager import _validate_agent_source
 
     executor = team if team is not None else agent
     for source in sources:
         if source.id or source.credential_ref:
-            raise ValueError("Chat website Sources cannot set id or credential_ref; add them through the Source API")
+            raise ValueError("Chat Sources cannot set id or credential_ref; add them through the Source API")
         _validate_agent_source(
             source.type,
             "team" if team is not None else "agent",
@@ -402,6 +420,7 @@ class CompanyTools(Toolkit):
             registry=self.registry,
             schedule_db=self._schedule_db,
             automation_history_retention_days=self._automation_history_retention_days,
+            interfaces=self.interfaces,
         )
 
     def _async(self):
@@ -411,6 +430,7 @@ class CompanyTools(Toolkit):
                 registry=self.registry,
                 schedule_db=self._schedule_db,
                 automation_history_retention_days=self._automation_history_retention_days,
+                interfaces=self.interfaces,
             )
         return _AsyncSyncManager(
             CompanyManager(
@@ -418,6 +438,7 @@ class CompanyTools(Toolkit):
                 registry=self.registry,
                 schedule_db=self._schedule_db,
                 automation_history_retention_days=self._automation_history_retention_days,
+                interfaces=self.interfaces,
             )
         )
 
@@ -584,11 +605,12 @@ class CompanyTools(Toolkit):
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Create a Goal for the calling human, optionally with website Sources and Routines.
+        """Create a Goal for the calling human, optionally with website or Slack channel Sources and Routines.
 
         Args:
             objective: Goal objective; null leaves it unspecified.
-            sources: Source declarations as in config; null adds no Sources. Websites only.
+            sources: Source declarations as in config; null adds no Sources. Websites and Slack
+                channels only: {"type": "slack", "reference": "#bugs"}.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
@@ -627,6 +649,7 @@ class CompanyTools(Toolkit):
                     goal_id,
                     source.reference,
                     config=source.config,
+                    type=source.type,
                     _agno_agent=_agno_agent,
                     _agno_team=_agno_team,
                     _agno_run_context=_agno_run_context,
@@ -637,7 +660,10 @@ class CompanyTools(Toolkit):
         except Exception:
             manager.discard_goal(goal_id, source_ids=source_ids, schedule_ids=schedule_ids, user_id=identity)
             raise
-        notes = {routine.name: _auto_accept_left_off(leave_auto_accept_off) for routine, _ in plans}
+        notes = {
+            routine.name: _slack_wait(_auto_accept_left_off(leave_auto_accept_off), goal.sources)
+            for routine, _ in plans
+        }
         return _public_json(_with_auto_accept_notes(manager.get(goal_id), notes))
 
     @requires_permission()
@@ -689,8 +715,8 @@ class CompanyTools(Toolkit):
             check=self._routine_check(routine, _agno_run_context),
             agent_os=self._agent_os_ref() if self._agent_os_ref else None,
         )
-        _, sources = manager.list_sources(goal_id=goal_id, limit=1)
-        note = _auto_accept_left_off(leave_auto_accept_off)
+        rows, sources = manager.list_sources(goal_id=goal_id, limit=100)
+        note = _slack_wait(_auto_accept_left_off(leave_auto_accept_off), rows)
         return _public_json({**_with_source_note(row, routine, sources), "auto_accept": note})
 
     @requires_permission()
@@ -705,11 +731,12 @@ class CompanyTools(Toolkit):
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Create a Goal for the calling human, optionally with website Sources and Routines.
+        """Create a Goal for the calling human, optionally with website or Slack channel Sources and Routines.
 
         Args:
             objective: Goal objective; null leaves it unspecified.
-            sources: Source declarations as in config; null adds no Sources. Websites only.
+            sources: Source declarations as in config; null adds no Sources. Websites and Slack
+                channels only: {"type": "slack", "reference": "#bugs"}.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
@@ -748,6 +775,7 @@ class CompanyTools(Toolkit):
                     goal_id,
                     source.reference,
                     config=source.config,
+                    type=source.type,
                     _agno_agent=_agno_agent,
                     _agno_team=_agno_team,
                     _agno_run_context=_agno_run_context,
@@ -822,10 +850,10 @@ class CompanyTools(Toolkit):
             check=check,
             agent_os=self._agent_os_ref() if self._agent_os_ref else None,
         )
-        _, sources = await manager.list_sources(goal_id=goal_id, limit=1)
+        rows, sources = await manager.list_sources(goal_id=goal_id, limit=100)
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
         note = await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context)
-        return _public_json({**_with_source_note(row, routine, sources), "auto_accept": note})
+        return _public_json({**_with_source_note(row, routine, sources), "auto_accept": _slack_wait(note, rows)})
 
     @requires_permission()
     def update_goal_objective(
@@ -1672,22 +1700,34 @@ class CompanyTools(Toolkit):
         goal_id: str,
         reference: str,
         config: _OptionalSourceConfig = None,
+        type: _OptionalString = None,
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Save a discovered website Source. Local Sources must be added by a human.
+        """Save a website or Slack channel Source. Local Sources must be added by a human.
 
-        Identical additions return the existing Source; conflicting settings are refused.
+        A Slack channel is given by name, such as #bugs. Each read returns its recent threads, one
+        document per thread. The Slack bot must be a member of the channel, and only a person in
+        the conversation may add one. Identical additions return the existing Source; conflicting
+        settings are refused.
 
         Args:
-            config: Optional reader settings; null uses the default configuration.
+            reference: The page URL, or the Slack channel name starting with #.
+            config: Optional reader settings; null uses the default configuration. A Slack channel
+                takes {"lookback_hours": N}, how far back each read goes; the default is 24.
+            type: website or slack; null means slack for a reference starting with #, else website.
         """
         _permission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
+        type = _chat_source_type(type, reference, _agno_run_context)
+        if type == "slack":
+            from agno.company.slack_source import check_slack_channel
+
+            check_slack_channel(reference, self.interfaces)
         row = self._sync().add_source(
             goal_id=goal_id,
-            type="website",
+            type=type,
             reference=reference,
             executor_id=getattr(_agno_team if _agno_team is not None else _agno_agent, "id", None),
             executor_type="team" if _agno_team is not None else "agent",
@@ -1696,7 +1736,8 @@ class CompanyTools(Toolkit):
             user_id=_identity(_agno_run_context),
             scoped_user_id=self._scoped_user(_agno_run_context),
         )
-        return json.dumps({key: value for key, value in row.items() if key != "credential_ref"}, default=str)
+        row = {key: value for key, value in row.items() if key != "credential_ref"}
+        return json.dumps({**row, "note": _SLACK_SOURCE_NOTE} if type == "slack" else row, default=str)
 
     @requires_permission()
     def list_goal_sources(
@@ -1705,7 +1746,7 @@ class CompanyTools(Toolkit):
         """List Goal Sources and their supported operations.
 
         readable means read_goal_source and intake_goal_source support this
-        Source: websites, Markdown and local Git paths. checkout_supported marks
+        Source: websites, Slack channels, Markdown and local Git paths. checkout_supported marks
         Git URLs, which a coding agent clones in its sandbox; they cannot be read.
         These flags describe capabilities, not current availability or authorization.
 
@@ -1744,6 +1785,7 @@ class CompanyTools(Toolkit):
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.
+        A Slack channel's index lists its recent threads, newest first; each path is one thread.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare
@@ -1876,22 +1918,34 @@ class CompanyTools(Toolkit):
         goal_id: str,
         reference: str,
         config: _OptionalSourceConfig = None,
+        type: _OptionalString = None,
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Save a discovered website Source. Local Sources must be added by a human.
+        """Save a website or Slack channel Source. Local Sources must be added by a human.
 
-        Identical additions return the existing Source; conflicting settings are refused.
+        A Slack channel is given by name, such as #bugs. Each read returns its recent threads, one
+        document per thread. The Slack bot must be a member of the channel, and only a person in
+        the conversation may add one. Identical additions return the existing Source; conflicting
+        settings are refused.
 
         Args:
-            config: Optional reader settings; null uses the default configuration.
+            reference: The page URL, or the Slack channel name starting with #.
+            config: Optional reader settings; null uses the default configuration. A Slack channel
+                takes {"lookback_hours": N}, how far back each read goes; the default is 24.
+            type: website or slack; null means slack for a reference starting with #, else website.
         """
         await _apermission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
+        type = _chat_source_type(type, reference, _agno_run_context)
+        if type == "slack":
+            from agno.company.slack_source import check_slack_channel
+
+            await asyncio.to_thread(check_slack_channel, reference, self.interfaces)
         row = await self._async().add_source(
             goal_id=goal_id,
-            type="website",
+            type=type,
             reference=reference,
             executor_id=getattr(_agno_team if _agno_team is not None else _agno_agent, "id", None),
             executor_type="team" if _agno_team is not None else "agent",
@@ -1900,7 +1954,8 @@ class CompanyTools(Toolkit):
             user_id=_identity(_agno_run_context),
             scoped_user_id=self._scoped_user(_agno_run_context),
         )
-        return json.dumps({key: value for key, value in row.items() if key != "credential_ref"}, default=str)
+        row = {key: value for key, value in row.items() if key != "credential_ref"}
+        return json.dumps({**row, "note": _SLACK_SOURCE_NOTE} if type == "slack" else row, default=str)
 
     @requires_permission()
     async def alist_goal_sources(
@@ -1909,7 +1964,7 @@ class CompanyTools(Toolkit):
         """List Goal Sources and their supported operations.
 
         readable means read_goal_source and intake_goal_source support this
-        Source: websites, Markdown and local Git paths. checkout_supported marks
+        Source: websites, Slack channels, Markdown and local Git paths. checkout_supported marks
         Git URLs, which a coding agent clones in its sandbox; they cannot be read.
         These flags describe capabilities, not current availability or authorization.
 
@@ -1948,6 +2003,7 @@ class CompanyTools(Toolkit):
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.
+        A Slack channel's index lists its recent threads, newest first; each path is one thread.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare

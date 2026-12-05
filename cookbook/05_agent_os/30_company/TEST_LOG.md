@@ -1479,3 +1479,13 @@ The first wording let a Task be added without a look at the Projects, so the bra
 **Result:** Both Tasks reached review. Claude read `/workspace/Hello-World/README` and reported "Hello World!". Codex looked for `AGENTS.md` and `CLAUDE.md`, read the README, reported "Hello World!" and that the clone was on `master` with no changes. The start-up report logged that the sandbox has no GitHub token, so public repositories can be cloned and nothing can be pushed, and that `octocat/Hello-World` can be cloned.
 
 ---
+
+### 21_slack_channel_source.py (Slack's answers faked)
+
+**Status:** PASS
+
+**Description:** Ran the example on December 5, 2026 with a real model (`gpt-5.6-luna`), PostgreSQL, the real AgentOS, scheduler and Routine run, and a stand-in for `slack_sdk.WebClient` that answered for a channel `#bugs` holding three top-level messages: "the export button returns a 500 on large files" from alice, a joke from bob, and a post by the bot itself. No working Slack token was on the machine (`auth.test` answered `account_inactive`), so no real workspace was read.
+
+**Result:** The Routine run ended `success`. Mini Agent listed two threads (the bot's own post was not listed), read both, skipped the joke, proposed the Project "Reported bugs" and one Task, "Fix export button 500 errors on large files", in Backlog, with the evidence link `https://acme.slack.com/archives/C0BUGS/p<timestamp>` of alice's message. The reader made eight Slack calls: `auth.test`, `users.conversations`, `conversations.history`, three `conversations.replies` (two reads and the re-read at intake) and two `users.info`. Not run: a real channel, where the evidence link is opened in Slack.
+
+---

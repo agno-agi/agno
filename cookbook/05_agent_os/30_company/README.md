@@ -611,6 +611,7 @@ retaining a known old ID explicitly is necessary for those references.
 | `14_work_to_done_in_chat.py` | A person takes work from a proposal to Done in a Super Agent chat: approve the Project, accept the Task on Mini Agent, start it, read the result and complete it. Each decision pauses for the person's confirmation. Mini Agent runs another agent to do the work, and the Task records it. Live model; PostgreSQL. |
 | `19_ask_and_start_in_one_message.py` | A person asks Super Agent for work in one message. The Task is created accepted with that person recorded, and started, with no confirmation. A second message adds a Task that stays Ready. Live model; PostgreSQL. |
 | `15_policy_source_to_done.py` | One line in a Routine declaration, `auto_accept=True`. The Routine reads a Source and proposes work, the automation tick approves the Routine's Project and accepts its Task, Mini Agent does the Task, and the result waits In review. Every automatic step is on the record. Live model; PostgreSQL; serves on a free local port. |
+| `21_slack_channel_source.py` | A Slack channel as a Source: `Source(type="slack", reference="#bugs")`. A Routine reads the channel's recent threads and proposes a Task whose evidence link is the thread's permalink. The Task waits in Backlog for a person. Live model; PostgreSQL; a Slack bot that is a member of the channel. |
 | `17_continue_tasks_from_chat.py` | A worker stops at a decision; what it ran is read from its run. The person's answer from chat sends the Task back after they confirm, and Super Agent starts it again on the same worker session. `--serve` adds the UI demo. Live model; PostgreSQL. |
 
 `06_execute_tasks.py` starts an accepted workflow Task through its ordinary run
@@ -1078,7 +1079,8 @@ still apply where configured; this edit does not grant Project approval or chang
 ### Source readers
 
 Source types are `git` (a local checkout), `markdown` (a
-file or directory), and `website` (a single page). Optional `config.paths` limits
+file or directory), `website` (a single page) and `slack` (the recent threads of
+one channel, described below). Optional `config.paths` limits
 local reads to relative files. Workspace exclusions and path confinement apply;
 credential references name environment variables, whose presence diagnostics
 report without disclosing values. These readers use local files or an unauthenticated
@@ -1117,6 +1119,33 @@ has a distinct key. Database uniqueness remains scoped to the Goal.
 Routines must use evidence-backed Intake: plain `propose_company_task` and
 Company service Task creation reject Routine authority. Human and Super Agent
 proposals retain their normal behavior.
+
+#### A Slack channel
+
+`Source(type="slack", reference="#bugs", config={"lookback_hours": 24})` reads the
+recent threads of one channel, given by name. `lookback_hours` is how far back each
+read goes: 24 by default, 168 at most. Each thread is one document: the first message
+and its replies, with who wrote each and when. Its link is the permalink of the first
+message, which opens the thread in Slack, and its `path` in the index is the thread's
+timestamp. `21_slack_channel_source.py` runs it.
+
+- The channel is read with the token of the Slack interface on AgentOS. A Slack Source
+  takes no `credential_ref`.
+- Only a channel the bot is a member of can be read: invite the bot to it. A channel it
+  is not in is refused when a person adds the Source in chat, and fails the read otherwise.
+- The bot's own messages are left out, and a thread the bot started is not a document, so
+  a Routine never proposes work from what the bot itself posted.
+- A thread is listed when its first message is inside the window. An older thread with a
+  new reply is not listed. At most 200 threads are listed, and 200 replies read per thread.
+- The Slack app needs `channels:history` and `channels:read` for a public channel, and
+  `groups:history` and `groups:read` for a private one. The manifest in
+  `agno/os/interfaces/slack/manifest.json` lists all four. An app installed without one
+  of them must add it and be reinstalled to the workspace; the read says which is missing.
+- A person in a conversation can add one through Super Agent: "Add #bugs as a Source of
+  this Goal". A Routine or Task run cannot add one.
+- A proposal whose evidence comes from a Slack channel waits for a person, also where the
+  Routine's auto-accept is on. A policy accepts them only when its `source_ids` names the
+  Source.
 
 `/company/routines` wraps the scheduler. Writes require both `routines:write`
 and `schedules:write`; histories require `routines:read` and `schedules:read`.

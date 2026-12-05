@@ -11,7 +11,7 @@ from agno.registry._reserved import MINI_AGENT_ID
 class Source(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: Optional[str] = None
-    type: Literal["git", "markdown", "website"]
+    type: Literal["git", "markdown", "website", "slack"]
     reference: str
     credential_ref: Optional[str] = None
     config: Dict[str, Any] = Field(default_factory=dict)

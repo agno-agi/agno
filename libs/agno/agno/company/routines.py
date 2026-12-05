@@ -667,6 +667,16 @@ async def _has_source_evidence(task, manager):
     return True
 
 
+async def _from_slack(task, manager):
+    """Whether any of a Task's evidence was read from a Slack channel."""
+    for item in task.get("evidence") or []:
+        source_id = item.get("source_id") if isinstance(item, dict) else None
+        source = await _manager_call(manager, "get_source", source_id) if source_id else None
+        if source and source["type"] == "slack":
+            return True
+    return False
+
+
 async def _executor_registered(task, manager):
     from agno.company.execution import _executor
 
@@ -1153,10 +1163,16 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             ):
                 await authority.arequire(resource, action, resource_id)
         manager = (
-            AsyncCompanyManager(os._company_db, os.registry)
+            AsyncCompanyManager(os._company_db, os.registry, interfaces=os.interfaces)
             if isinstance(os._company_db, AsyncBaseDb)
-            else CompanyManager(os._company_db, os.registry)
+            else CompanyManager(os._company_db, os.registry, interfaces=os.interfaces)
         )
+        if not completing and policy.source_ids is None and await _from_slack(task, manager):
+            # Chat holds jokes and complaints, so a person accepts unless the policy names the Source.
+            raise _AutomationSkip(
+                "A proposal from a Slack channel waits for a person to accept it. "
+                "A policy accepts them with no person only when its source_ids names the Source"
+            )
         approving = None
         if not completing:
             project = await _manager_call(manager, "get_project", task["project_id"])
