@@ -19,7 +19,10 @@ class DashScope(OpenAILike):
         provider (str): The provider name. Defaults to "Qwen".
         api_key (Optional[str]): The DashScope API key.
         base_url (str): The base URL. Defaults to "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".
-        enable_thinking (bool): Enable thinking process (DashScope native parameter). Defaults to False.
+        enable_thinking (Optional[bool]): Enable thinking process (DashScope native parameter).
+            Defaults to None, in which case the parameter is omitted and the server default
+            applies. Thinking-only models (e.g. glm-5.3) reject `enable_thinking: false`, so
+            the default must not send `false`.
         include_thoughts (Optional[bool]): Include thinking process in response (alternative parameter). Defaults to None.
     """
 
@@ -31,7 +34,7 @@ class DashScope(OpenAILike):
     base_url: str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 
     # Thinking parameters
-    enable_thinking: bool = False
+    enable_thinking: Optional[bool] = None
     include_thoughts: Optional[bool] = None
     thinking_budget: Optional[int] = None
 
@@ -79,12 +82,19 @@ class DashScope(OpenAILike):
         if self.include_thoughts is not None:
             self.enable_thinking = self.include_thoughts
 
+        # Only send the thinking parameters that are explicitly set. The default
+        # (enable_thinking=None) omits enable_thinking so thinking-only models
+        # keep the server default instead of receiving `enable_thinking: false`.
+        # thinking_budget is independent: a caller who sets only a budget still
+        # gets it sent, even when enable_thinking is unset.
+        dashscope_body: Dict[str, Any] = {}
         if self.enable_thinking is not None:
-            params["extra_body"] = {
-                "enable_thinking": self.enable_thinking,
-            }
+            dashscope_body["enable_thinking"] = self.enable_thinking
+        if self.thinking_budget is not None:
+            dashscope_body["thinking_budget"] = self.thinking_budget
 
-            if self.thinking_budget is not None:
-                params["extra_body"]["thinking_budget"] = self.thinking_budget
+        if dashscope_body:
+            existing_body = params.get("extra_body") or {}
+            params["extra_body"] = {**existing_body, **dashscope_body}
 
         return params
