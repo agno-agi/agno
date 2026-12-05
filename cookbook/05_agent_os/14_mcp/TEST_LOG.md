@@ -261,29 +261,29 @@ AuthKit login was not claimed because no configured tenant was available.
 
 ### oauth_agno.py
 
-**Status:** NOT RUN (against os.agno.com; the whole flow passed against a stand-in control plane)
+**Status:** NOT RUN (against os.agno.com; the whole flow passed in both modes against a stand-in control plane)
 
-**Test mode:** LOCAL SERVER, STAND-IN CONTROL PLANE (2026-12-04, branch `feat/mcp-agno-sign-in` at `fcc65665e9`)
+**Test mode:** LOCAL SERVER, STAND-IN CONTROL PLANE (2026-12-04, branch `feat/mcp-agno-sign-in`, after `AGNO_OS_ID` was removed)
 
 **Description:** Served the checked-in file with uvicorn on a free localhost port,
-with `AGENTOS_URL` set to that origin, a fresh `AGNO_OS_ID`, `AGNO_OS_API_URL`
-pointing at a stand-in that serves the key set over HTTP and signs assertions
-with a real RSA key, and `AGNO_SIGN_IN_URL=https://os.agno.test/connect/mcp`.
-A script played the connector client and the browser: DCR, `/authorize`, the
+with `AGENTOS_URL` set to that origin, `AGNO_OS_API_URL` pointing at a stand-in
+that serves an OS key set over HTTP and signs assertions with a real RSA key,
+and `AGNO_SIGN_IN_URL=https://os.agno.test/connect/mcp`. No OS id was set. A
+script played the connector client and the browser: DCR, `/authorize`, the
 consent redirect, the return to `/mcp-auth/agno/callback` with an assertion for
-`Ada@Example.com`, Approve, the PKCE token exchange, then MCP calls with the
-bearer.
+`Ada@Example.com`, Approve, the PKCE token exchange, then `tools/list` with the
+bearer. It ran twice: with JWT auth off, and with `JWT_VERIFICATION_KEY` set to
+the stand-in's public key.
 
-**Result:** 9 of 10 checks passed. Unauthenticated `/mcp` got the 401
-challenge. The consent page redirected to the sign-in URL with the os id and
-the callback URL. The callback refused the assertion from a browser without the
-state cookie (400) and showed "Signed in as ada@example.com" in the browser
-that left. Approve returned a code, the code exchanged for tokens, and `/mcp`
-accepted the token and listed the eight default tools. `run_agent` reached the
-model, but OpenAI rejected the API key in the test environment, so the agent
-gave no answer. The session that run created belongs to
-`ada@example.com`. This run did not sign in on the real os.agno.com,
-because its `/connect/mcp` page is still in development in a separate change.
+**Result:** All checks passed in both modes. Unauthenticated `/mcp` got the 401
+challenge. With JWT auth off, the sign-in redirect carried only `redirect_uri`
+and `state`, and the callback read the key set for the assertion's `os_id`
+once. With JWT auth on, the redirect also carried `key`, equal to the SHA-256
+thumbprint of the key's DER SubjectPublicKeyInfo, and the callback made no call
+to the stand-in. Both showed "Signed in as ada@example.com", and `/mcp`
+accepted the token and listed the eight default tools. This run did not sign in
+on the real os.agno.com, because its `/connect/mcp` page is still in
+development in a separate change.
 
 ---
 

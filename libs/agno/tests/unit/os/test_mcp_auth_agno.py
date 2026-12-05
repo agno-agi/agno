@@ -2,9 +2,8 @@
 
 Every test drives the AgentOS over HTTP the way a connector client and a person's browser
 do: DCR -> /authorize -> consent -> sign-in on Agno -> the callback -> approve -> PKCE
-token exchange -> an MCP call. Agno is a stand-in that serves this AgentOS's key set over
-real HTTP and signs assertions with a real RSA key, to the contract the control plane
-implements.
+token exchange -> an MCP call. Agno is a stand-in that serves key sets over real HTTP and
+signs assertions with real RSA keys, to the contract the control plane implements.
 
   1. The happy path: the connection is the verified email, lower-cased.
   2. The approve step: it names the client, the redirect target, the scopes and the
@@ -12,9 +11,13 @@ implements.
      email or secret is ignored.
   3. The callback refuses: another browser, a state that does not match, a replayed
      assertion, Agno's error answer, and every kind of bad assertion.
-  4. The key set: cached, read again for a new key id, and a clear refusal when Agno is
-     down. Tokens already issued keep working while Agno is down.
-  5. Configuration: the os id and Agno's URLs from arguments or the environment.
+  4. JWT auth off: the key set Agno publishes for the assertion's os_id, cached, read again
+     for a new key id, bounded, and a clear refusal when Agno is down. Tokens already
+     issued keep working while Agno is down.
+  5. JWT auth on: the redirect names the keys' thumbprints, and the assertion verifies with
+     the AgentOS's own keys from every source, with no call to Agno.
+  6. Startup: the refusal when a security key stands in for JWT auth.
+  7. Configuration: Agno's URLs from arguments or the environment.
 """
 
 import pytest
@@ -40,6 +43,7 @@ from urllib.parse import parse_qs, urlparse  # noqa: E402
 import httpx  # noqa: E402
 import jwt  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 
@@ -49,6 +53,8 @@ from agno.os.mcp_auth_agno import CALLBACK_PATH, AgentOSAuth, _state_cookie  # n
 from agno.os.mcp_auth_builtin import CONSENT_PATH, DEFAULT_GRANT_SCOPES, _csrf_cookie  # noqa: E402
 
 _OS_ID = "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+_OTHER_OS_ID = "0b6d1e8f-7a2c-4d3e-9f10-2a3b4c5d6e7f"
+_CALLBACK_URL = "http://localhost/mcp-auth/agno/callback"
 _SIGN_IN_URL = "https://os.agno.test/connect/mcp"
 _REDIRECT_URI = "http://localhost:9999/callback"
 _MCP_INIT_BODY = {
@@ -70,27 +76,34 @@ def _rsa_key(n: int) -> rsa.RSAPrivateKey:
 class _Agno:
     """A stand-in for Agno's control plane.
 
-    It serves this AgentOS's key set at ``{api_url}/operating-systems/{os_id}/jwks.json``
-    over real HTTP and signs sign-in assertions the way the control plane does.
+    It serves each operating system's key set at
+    ``{api_url}/operating-systems/{os_id}/jwks.json`` over real HTTP and signs sign-in
+    assertions the way the control plane does. ``os_id`` is the AgentOS the assertions
+    name; ``others`` are more operating systems, each with its own key under ``key-1``.
     """
 
     def __init__(self, os_id: str = _OS_ID) -> None:
         self.os_id = os_id
         self.kid, self.key = "key-1", _rsa_key(0)
         self.published: Dict[str, rsa.RSAPrivateKey] = {self.kid: self.key}
-        self.key_set_reads = 0
+        self.others: Dict[str, rsa.RSAPrivateKey] = {}
+        self.requests = 0
+        self.reads: Dict[str, int] = {}
         self.key_set_status = 200
         self.key_set_body: Optional[bytes] = None
         agno = self
 
         class _Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                if self.path != f"/api/v1/operating-systems/{agno.os_id}/jwks.json":
+                agno.requests += 1
+                match = re.fullmatch(r"/api/v1/operating-systems/([^/]+)/jwks\.json", self.path)
+                os_id = match.group(1) if match else None
+                if os_id != agno.os_id and os_id not in agno.others:
                     self.send_response(404)
                     self.end_headers()
                     return
-                agno.key_set_reads += 1
-                body = agno.key_set_body if agno.key_set_body is not None else json.dumps(agno.jwks()).encode()
+                agno.reads[os_id] = agno.reads.get(os_id, 0) + 1
+                body = agno.key_set_body if agno.key_set_body is not None else json.dumps(agno.jwks(os_id)).encode()
                 self.send_response(agno.key_set_status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -108,9 +121,14 @@ class _Agno:
     def api_url(self) -> str:
         return f"http://127.0.0.1:{self._server.server_address[1]}/api/v1"
 
-    def jwks(self) -> Dict[str, Any]:
+    @property
+    def key_set_reads(self) -> int:
+        return self.reads.get(self.os_id, 0)
+
+    def jwks(self, os_id: str) -> Dict[str, Any]:
+        published = self.published if os_id == self.os_id else {"key-1": self.others[os_id]}
         keys = []
-        for kid, key in self.published.items():
+        for kid, key in published.items():
             jwk = RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
             keys.append({**jwk, "kid": kid, "use": "sig", "alg": "RS256"})
         return {"keys": keys}
@@ -130,11 +148,12 @@ class _Agno:
         now = int(time.time()) + iat_offset
         claims = {
             "iss": "agent-os-api",
-            "aud": f"mcp-sign-in:{self.os_id}",
+            "aud": _CALLBACK_URL,
             "sub": email,
             "email": email,
             "email_verified": True,
             "nonce": state,
+            "os_id": self.os_id,
             "iat": now,
             "exp": now + lifetime,
             **overrides,
@@ -144,6 +163,16 @@ class _Agno:
     def assertion(self, state: str, key: Any = None, kid: Any = None, **claims: Any) -> str:
         headers = {} if kid is _DROP else {"kid": kid or self.kid}
         return jwt.encode(self.claims(state, **claims), key or self.key, algorithm="RS256", headers=headers)
+
+
+def _pem(key: rsa.RSAPrivateKey) -> str:
+    return key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def _contract_thumbprint(key: rsa.RSAPrivateKey) -> str:
+    """The thumbprint as the sign-in contract writes it out."""
+    der = key.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    return base64.urlsafe_b64encode(hashlib.sha256(der).digest()).rstrip(b"=").decode()
 
 
 def _b64(data: bytes) -> str:
@@ -171,6 +200,13 @@ def _alg_none(agno: _Agno, state: str) -> str:
     return _unsigned({"alg": "none", "typ": "JWT", "kid": agno.kid}, agno.claims(state), lambda data: b"")
 
 
+@pytest.fixture(autouse=True)
+def _no_deployment_auth(monkeypatch):
+    """Each test sets the JWT keys and security key it is about, and no others."""
+    for name in ("JWT_VERIFICATION_KEY", "JWT_JWKS_FILE", "OS_SECURITY_KEY", "AGNO_SIGN_IN_URL", "AGNO_OS_API_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def agno():
     stand_in = _Agno()
@@ -186,7 +222,6 @@ def _db(tmp_path):
 
 def _provider(db, agno: _Agno, **kwargs) -> AgentOSAuth:
     kwargs.setdefault("url", "http://localhost")
-    kwargs.setdefault("os_id", agno.os_id)
     kwargs.setdefault("sign_in_url", _SIGN_IN_URL)
     kwargs.setdefault("api_url", agno.api_url)
     return AgentOSAuth(db=db, **kwargs)
@@ -199,12 +234,13 @@ async def _whoami_tool() -> str:
     return str(getattr(get_http_request().state, "user_id", None))
 
 
-def _os(provider, db) -> AgentOS:
+def _os(provider, db, **agentos_kwargs) -> AgentOS:
     return AgentOS(
         agents=[Agent(id="demo-agent", name="Demo Agent")],
         db=db,
         mcp_auth=provider,
         mcp_server=MCPServerConfig(tools=[_whoami_tool], enable_builtin_tools=False),
+        **agentos_kwargs,
     )
 
 
@@ -325,11 +361,11 @@ async def _exchange(client, client_id, approved, verifier):
     return response.json()
 
 
-async def _connect(client, agno: _Agno, email="Ada@Example.com", client_id=None, typed=None):
+async def _connect(client, agno: _Agno, email="Ada@Example.com", client_id=None, typed=None, **assertion):
     """The whole connector flow, signing in on Agno as ``email``. ``typed`` adds fields to
-    the approve form. Returns (tokens, client_id)."""
+    the approve form; ``assertion`` changes how Agno signs. Returns (tokens, client_id)."""
     client_id, verifier, _, state = await _leave_for_sign_in(client, client_id)
-    page = await _come_back(client, agno.assertion(state, email=email), state)
+    page = await _come_back(client, agno.assertion(state, email=email, **assertion), state)
     assert page.status_code == 200, page.text
     approved = await _submit(client, page, **(typed or {}))
     assert approved.status_code == 302, approved.text
@@ -370,6 +406,8 @@ async def test_sign_in_on_agno_connects_as_the_verified_email(tmp_path, agno):
         assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
         unauthenticated = await client.post("/mcp", json=_MCP_INIT_BODY, headers=_MCP_HEADERS)
 
+    # JWT auth off: the key set Agno publishes for the assertion's os_id, read once.
+    assert agno.reads == {_OS_ID: 1}
     assert tokens["token_type"].lower() == "bearer"
     assert tokens["refresh_token"]
     assert set(tokens["scope"].split()) == set(DEFAULT_GRANT_SCOPES)
@@ -385,8 +423,9 @@ async def test_consent_sends_the_browser_to_agno_with_a_state_it_keeps(tmp_path,
     query = parse_qs(location.query)
     assert response.status_code == 302
     assert f"{location.scheme}://{location.netloc}{location.path}" == _SIGN_IN_URL
-    assert query["os_id"] == [_OS_ID]
-    assert query["redirect_uri"] == ["http://localhost/mcp-auth/agno/callback"]
+    # JWT auth off: no key, and no os id to set.
+    assert set(query) == {"redirect_uri", "state"}
+    assert query["redirect_uri"] == [_CALLBACK_URL]
     state = query["state"][0]
     assert 0 < len(state) <= 512
     cookie = response.headers["set-cookie"]
@@ -640,8 +679,13 @@ _BAD_ASSERTIONS = {
     "signed with a key Agno does not publish": lambda a, s: a.assertion(s, key=_rsa_key(2), kid="key-unknown"),
     "with no key id": lambda a, s: a.assertion(s, kid=_DROP),
     "an ordinary token for this AgentOS": lambda a, s: a.assertion(s, aud=_OS_ID),
-    "issued for another AgentOS": lambda a, s: a.assertion(s, aud="mcp-sign-in:another-os"),
-    "with an audience list": lambda a, s: a.assertion(s, aud=[f"mcp-sign-in:{_OS_ID}", "other"]),
+    "issued for another AgentOS's callback": lambda a, s: a.assertion(
+        s, aud="https://other-os.example.com/mcp-auth/agno/callback"
+    ),
+    "with this origin but not the callback as audience": lambda a, s: a.assertion(s, aud="http://localhost"),
+    "with the callback URL plus a trailing slash": lambda a, s: a.assertion(s, aud=f"{_CALLBACK_URL}/"),
+    "with an audience list": lambda a, s: a.assertion(s, aud=[_CALLBACK_URL, "other"]),
+    "with no audience": lambda a, s: a.assertion(s, aud=_DROP),
     "from another issuer": lambda a, s: a.assertion(s, iss="someone-else"),
     "with no issuer": lambda a, s: a.assertion(s, iss=_DROP),
     "issued for another sign-in": lambda a, s: a.assertion(s, nonce="someone-elses-state"),
@@ -674,7 +718,53 @@ async def test_bad_assertion_is_refused(tmp_path, agno, make):
     assert not _is_approve_page(response)
 
 
-# ==================== The key set ====================
+# ==================== JWT auth off: the key set Agno publishes ====================
+
+
+@pytest.mark.parametrize("os_id", ["not-a-uuid", "../../admin", 12345, _DROP], ids=["word", "path", "number", "none"])
+async def test_os_id_that_is_not_a_uuid_is_refused_without_a_call_to_agno(tmp_path, agno, os_id):
+    async with _connected(tmp_path, agno) as client:
+        _, _, _, state = await _leave_for_sign_in(client)
+        response = await _come_back(client, agno.assertion(state, os_id=os_id), state)
+
+    assert response.status_code == 400
+    assert not _is_approve_page(response)
+    assert agno.requests == 0
+
+
+async def test_os_id_must_name_the_os_whose_key_signed(tmp_path, agno):
+    agno.others[_OTHER_OS_ID] = _rsa_key(2)
+    async with _connected(tmp_path, agno) as client:
+        _, _, _, state = await _leave_for_sign_in(client)
+        # Signed with this OS's key, but naming another OS that publishes another key-1.
+        response = await _come_back(client, agno.assertion(state, os_id=_OTHER_OS_ID), state)
+
+    assert response.status_code == 400
+    assert not _is_approve_page(response)
+    assert agno.reads == {_OTHER_OS_ID: 1}
+
+
+async def test_any_registration_of_this_address_can_sign_in(tmp_path, agno):
+    """Without verification keys, an assertion Agno signed for another registration of this
+    address (another organization's) is accepted: that is what JWT auth off allows."""
+    agno.others[_OTHER_OS_ID] = _rsa_key(2)
+    async with _connected(tmp_path, agno) as client:
+        tokens, _ = await _connect(client, agno, email="grace@example.com", key=_rsa_key(2), os_id=_OTHER_OS_ID)
+        assert await _whoami(client, tokens["access_token"]) == "grace@example.com"
+
+
+async def test_key_sets_held_are_bounded(tmp_path, agno, monkeypatch):
+    monkeypatch.setattr("agno.os.mcp_auth_agno.KEY_SETS_HELD", 2)
+    second, third = _OTHER_OS_ID, "5a4b3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
+    agno.others = {second: _rsa_key(1), third: _rsa_key(2)}
+    signers = {_OS_ID: agno.key, **agno.others}
+    async with _connected(tmp_path, agno) as client:
+        for os_id in (_OS_ID, second, third, third, _OS_ID):
+            await _connect(client, agno, key=signers[os_id], os_id=os_id)
+
+    # The first OS's key set was dropped for the third, so it was read again; the third's
+    # was still held.
+    assert agno.reads == {_OS_ID: 2, second: 1, third: 1}
 
 
 async def test_key_set_is_reused_then_read_again_for_a_new_key(tmp_path, agno, monkeypatch):
@@ -824,11 +914,154 @@ async def test_tokens_from_the_connect_secret_server_do_not_carry_over(tmp_path,
     assert renewed.json()["error"] == "invalid_grant"
 
 
+# ==================== JWT auth on: the AgentOS's own keys ====================
+
+
+def _jwks_file(tmp_path, keys) -> str:
+    path = tmp_path / "jwks.json"
+    entries = [
+        {**RSAAlgorithm.to_jwk(key.public_key(), as_dict=True), "kid": f"agentos-{n}", "use": "sig", "alg": "RS256"}
+        for n, key in enumerate(keys)
+    ]
+    path.write_text(json.dumps({"keys": entries}))
+    return str(path)
+
+
+_KEY_SOURCES = ["argument", "JWT_VERIFICATION_KEY", "JWT_JWKS_FILE", "Authorization in code"]
+
+
+@asynccontextmanager
+async def _connected_with_keys(tmp_path, agno: _Agno, monkeypatch, source="argument", keys=None):
+    """An AgentOS whose JWT auth holds ``keys`` (Agno's key for it, by default), given
+    through ``source``."""
+    from agno.os.authz import Authorization
+
+    keys = keys or [agno.key]
+    pems = [_pem(key) for key in keys]
+    provider_kwargs: Dict[str, Any] = {}
+    os_kwargs: Dict[str, Any] = {}
+    if source == "argument":
+        provider_kwargs["verification_keys"] = pems
+    elif source == "JWT_VERIFICATION_KEY":
+        monkeypatch.setenv("JWT_VERIFICATION_KEY", ",".join(pems))
+    elif source == "JWT_JWKS_FILE":
+        monkeypatch.setenv("JWT_JWKS_FILE", _jwks_file(tmp_path, keys))
+    else:
+        os_kwargs["authorization"] = Authorization(verification_keys=pems)
+    db = _db(tmp_path)
+    async with _browser(_os(_provider(db, agno, **provider_kwargs), db, **os_kwargs)) as client:
+        yield client
+
+
+@pytest.mark.parametrize("source", _KEY_SOURCES)
+async def test_with_keys_the_redirect_names_their_thumbprints(tmp_path, agno, monkeypatch, source):
+    keys = [agno.key, _rsa_key(2)]
+    async with _connected_with_keys(tmp_path, agno, monkeypatch, source, keys=keys) as client:
+        _, _, location, _ = await _leave_for_sign_in(client)
+
+    query = parse_qs(urlparse(location).query)
+    assert set(query) == {"redirect_uri", "state", "key"}
+    assert sorted(query["key"][0].split(",")) == sorted(_contract_thumbprint(key) for key in keys)
+    assert query["redirect_uri"] == [_CALLBACK_URL]
+
+
+@pytest.mark.parametrize("os_id", [_OS_ID, _DROP], ids=["with os_id", "without os_id"])
+@pytest.mark.parametrize("source", _KEY_SOURCES)
+async def test_with_keys_sign_in_verifies_with_them_and_never_calls_agno(tmp_path, agno, monkeypatch, source, os_id):
+    """The keys the AgentOS holds decide. An os_id in the assertion, even one whose key set
+    Agno serves, is not read."""
+    async with _connected_with_keys(tmp_path, agno, monkeypatch, source) as client:
+        tokens, _ = await _connect(client, agno, email="Ada@Example.com", os_id=os_id)
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+    assert agno.requests == 0
+
+
+async def test_a_sign_in_assertion_is_not_an_api_token(tmp_path, agno, monkeypatch):
+    """Agno signs the assertion with the key this AgentOS's JWT auth trusts. As a bearer,
+    REST and /mcp both refuse it, while an ordinary token from that key passes."""
+    async with _connected_with_keys(tmp_path, agno, monkeypatch, source="JWT_VERIFICATION_KEY") as client:
+        _, _, _, state = await _leave_for_sign_in(client)
+        assertion = agno.assertion(state)
+        now = int(time.time())
+        ordinary = jwt.encode({"sub": "ada@example.com", "iat": now, "exp": now + 60}, agno.key, algorithm="RS256")
+        status = {}
+        for name, token in (("assertion", assertion), ("ordinary", ordinary)):
+            bearer = {"Authorization": f"Bearer {token}"}
+            rest = await client.get("/agents", headers=bearer)
+            mcp = await client.post("/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, **bearer})
+            status[name] = (rest.status_code, mcp.status_code)
+        # The assertion still completes the sign-in it was issued for.
+        page = await _come_back(client, assertion, state)
+
+    assert status == {"assertion": (401, 401), "ordinary": (200, 200)}
+    assert page.status_code == 200
+
+
+_BAD_ASSERTIONS_WITH_KEYS = {
+    "signed by a key this AgentOS does not hold": lambda a, s: a.assertion(s, key=_rsa_key(2)),
+    "signed by the key Agno publishes for another OS": lambda a, s: a.assertion(
+        s, key=a.others[_OTHER_OS_ID], os_id=_OTHER_OS_ID
+    ),
+    "issued for another AgentOS's callback": lambda a, s: a.assertion(
+        s, aud="https://other-os.example.com/mcp-auth/agno/callback"
+    ),
+    "with no audience": lambda a, s: a.assertion(s, aud=_DROP),
+    "from another issuer": lambda a, s: a.assertion(s, iss="someone-else"),
+    "issued for another sign-in": lambda a, s: a.assertion(s, nonce="someone-elses-state"),
+    "with an unverified email": lambda a, s: a.assertion(s, email_verified=False),
+    "HS256 keyed with the AgentOS's own key": _hs256_with_public_key,
+    "with alg none": _alg_none,
+}
+
+
+@pytest.mark.parametrize("make", list(_BAD_ASSERTIONS_WITH_KEYS.values()), ids=list(_BAD_ASSERTIONS_WITH_KEYS))
+async def test_with_keys_bad_assertion_is_refused(tmp_path, agno, monkeypatch, make):
+    agno.others[_OTHER_OS_ID] = _rsa_key(2)
+    async with _connected_with_keys(tmp_path, agno, monkeypatch) as client:
+        _, _, _, state = await _leave_for_sign_in(client)
+        response = await _come_back(client, make(agno, state), state)
+
+    assert response.status_code == 400
+    assert "Sign-in could not be confirmed" in response.text
+    assert not _is_approve_page(response)
+    assert agno.requests == 0
+
+
+def test_keys_that_are_not_rsa_are_refused(tmp_path):
+    with pytest.raises(ValueError, match="RSA"):
+        AgentOSAuth(url="http://localhost", db=_db(tmp_path), verification_keys=["an-hmac-secret-of-at-least-32-bytes"])
+
+
+def test_more_keys_than_the_sign_in_page_takes_are_refused(tmp_path):
+    small = [rsa.generate_private_key(public_exponent=65537, key_size=1024) for _ in range(9)]
+    with pytest.raises(ValueError, match="at most 8"):
+        AgentOSAuth(url="http://localhost", db=_db(tmp_path), verification_keys=[_pem(key) for key in small])
+
+
+# ==================== Startup ====================
+
+
+def test_security_key_without_verification_keys_is_refused(tmp_path, agno, monkeypatch):
+    monkeypatch.setenv("OS_SECURITY_KEY", "a-shared-security-key")
+    db = _db(tmp_path)
+    os = _os(_provider(db, agno), db)
+    with pytest.raises(ValueError, match="turn on JWT auth|Turn on JWT auth"):
+        os.get_app()
+
+
+async def test_security_key_with_verification_keys_starts(tmp_path, agno, monkeypatch):
+    monkeypatch.setenv("OS_SECURITY_KEY", "a-shared-security-key")
+    async with _connected_with_keys(tmp_path, agno, monkeypatch) as client:
+        _, _, location, _ = await _leave_for_sign_in(client)
+
+    assert parse_qs(urlparse(location).query)["key"] == [_contract_thumbprint(agno.key)]
+
+
 # ==================== Configuration ====================
 
 
-async def test_os_id_and_agno_urls_come_from_the_environment(tmp_path, agno, monkeypatch):
-    monkeypatch.setenv("AGNO_OS_ID", agno.os_id)
+async def test_agno_urls_come_from_the_environment(tmp_path, agno, monkeypatch):
     monkeypatch.setenv("AGNO_SIGN_IN_URL", "https://os-stg.agno.test/connect/mcp")
     monkeypatch.setenv("AGNO_OS_API_URL", agno.api_url)
     db = _db(tmp_path)
@@ -839,44 +1072,41 @@ async def test_os_id_and_agno_urls_come_from_the_environment(tmp_path, agno, mon
         assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
 
     assert location.startswith("https://os-stg.agno.test/connect/mcp?")
-    assert parse_qs(urlparse(location).query)["os_id"] == [agno.os_id]
     assert agno.key_set_reads == 1
 
 
-def test_os_id_is_required(tmp_path, monkeypatch):
-    monkeypatch.delenv("AGNO_OS_ID", raising=False)
-    with pytest.raises(ValueError, match="AGNO_OS_ID"):
-        AgentOSAuth(url="http://localhost", db=_db(tmp_path))
+def test_there_is_no_os_id(tmp_path):
+    with pytest.raises(TypeError, match="os_id"):
+        AgentOSAuth(url="http://localhost", db=_db(tmp_path), os_id=_OS_ID)  # type: ignore[call-arg]
 
 
 async def test_url_comes_from_the_environment(tmp_path, agno, monkeypatch):
     monkeypatch.setenv("AGENTOS_URL", "http://localhost")
     db = _db(tmp_path)
-    provider = AgentOSAuth(os_id=agno.os_id, sign_in_url=_SIGN_IN_URL, api_url=agno.api_url, db=db)
+    provider = AgentOSAuth(sign_in_url=_SIGN_IN_URL, api_url=agno.api_url, db=db)
     async with _browser(_os(provider, db)) as client:
         _, _, location, _ = await _leave_for_sign_in(client)
         tokens, _ = await _connect(client, agno)
         assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
 
-    assert parse_qs(urlparse(location).query)["redirect_uri"] == ["http://localhost/mcp-auth/agno/callback"]
+    assert parse_qs(urlparse(location).query)["redirect_uri"] == [_CALLBACK_URL]
 
 
 def test_url_argument_wins_over_the_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTOS_URL", "https://from-the-environment.example.com")
-    provider = AgentOSAuth(url="https://my-os.example.com", os_id=_OS_ID, db=_db(tmp_path))
+    provider = AgentOSAuth(url="https://my-os.example.com", db=_db(tmp_path))
     assert str(provider.base_url).rstrip("/") == "https://my-os.example.com"
 
 
 def test_url_is_required(tmp_path, monkeypatch):
     monkeypatch.delenv("AGENTOS_URL", raising=False)
     with pytest.raises(ValueError, match="AGENTOS_URL"):
-        AgentOSAuth(os_id=_OS_ID, db=_db(tmp_path))
+        AgentOSAuth(db=_db(tmp_path))
 
 
-async def test_default_sign_in_page_is_agno(tmp_path, monkeypatch):
-    monkeypatch.delenv("AGNO_SIGN_IN_URL", raising=False)
+async def test_default_sign_in_page_is_agno(tmp_path):
     db = _db(tmp_path)
-    async with _browser(_os(AgentOSAuth(url="http://localhost", os_id=_OS_ID, db=db), db)) as client:
+    async with _browser(_os(AgentOSAuth(url="http://localhost", db=db), db)) as client:
         _, _, location, _ = await _leave_for_sign_in(client)
 
     assert location.startswith("https://os.agno.com/connect/mcp?")
@@ -885,17 +1115,16 @@ async def test_default_sign_in_page_is_agno(tmp_path, monkeypatch):
 @pytest.mark.parametrize("argument", ["sign_in_url", "api_url"])
 def test_plaintext_agno_url_is_refused(tmp_path, argument):
     with pytest.raises(ValueError, match=argument):
-        AgentOSAuth(url="http://localhost", os_id=_OS_ID, db=_db(tmp_path), **{argument: "http://agno.example.com/x"})
+        AgentOSAuth(url="http://localhost", db=_db(tmp_path), **{argument: "http://agno.example.com/x"})
 
 
 def test_there_is_no_connect_secret(tmp_path):
     with pytest.raises(TypeError, match="secret"):
-        AgentOSAuth(url="http://localhost", os_id=_OS_ID, db=_db(tmp_path), secret="a-connect-secret-1234")  # type: ignore[call-arg]
+        AgentOSAuth(url="http://localhost", db=_db(tmp_path), secret="a-connect-secret-1234")  # type: ignore[call-arg]
 
 
 async def test_from_env_binds_the_agentos_db_and_connects(tmp_path, agno, monkeypatch):
     monkeypatch.setenv("AGENTOS_URL", "http://localhost")
-    monkeypatch.setenv("AGNO_OS_ID", agno.os_id)
     monkeypatch.setenv("AGNO_SIGN_IN_URL", _SIGN_IN_URL)
     monkeypatch.setenv("AGNO_OS_API_URL", agno.api_url)
     monkeypatch.delenv("AGENTOS_MCP_SIGNING_KEY", raising=False)
@@ -910,7 +1139,6 @@ async def test_from_env_binds_the_agentos_db_and_connects(tmp_path, agno, monkey
 
 def test_from_env_requires_agentos_url(monkeypatch):
     monkeypatch.delenv("AGENTOS_URL", raising=False)
-    monkeypatch.setenv("AGNO_OS_ID", _OS_ID)
     with pytest.raises(ValueError, match="AGENTOS_URL"):
         AgentOSAuth.from_env()
 
@@ -919,7 +1147,7 @@ def test_agentos_without_a_db_is_refused(monkeypatch):
     os = AgentOS(
         agents=[Agent(id="demo-agent", name="Demo Agent")],
         mcp_server=True,
-        mcp_auth=AgentOSAuth(url="https://my-os.example.com", os_id=_OS_ID),
+        mcp_auth=AgentOSAuth(url="https://my-os.example.com"),
     )
     with pytest.raises(ValueError, match="AgentOSAuth needs a database"):
         os.get_app()

@@ -416,11 +416,6 @@ class _AgentOSAuthorizationServer(OAuthProvider):
                 f"{name} does not support async databases yet ({type(db).__name__}); "
                 "pass a synchronous PostgresDb (production) or SqliteDb (development)."
             )
-        if engine.dialect.name == "sqlite":
-            log_warning(
-                f"{name} is running on SQLite -- fine for development, but production "
-                "deployments should use PostgresDb (restart-safe and shared across replicas)."
-            )
         # A sync db_engine is necessary but not sufficient: other SQLAlchemy backends
         # (MySQLDb, SingleStoreDb, ...) expose one but do NOT override the BaseDb OAuth
         # store methods, so they would pass the checks above and then 500 with

@@ -10,8 +10,13 @@ database stores clients, codes, signing keys, and refresh tokens for local
 development; use synchronous PostgresDb for a restart-safe, multi-replica
 production deployment.
 
-Prerequisites: OPENAI_API_KEY, AGENTOS_URL, and AGNO_OS_ID (this AgentOS's id on os.agno.com)
-Optional: AGENTOS_MCP_SIGNING_KEY (32+ high-entropy chars), AGNO_SIGN_IN_URL, AGNO_OS_API_URL
+Who can sign in follows the AgentOS's JWT auth. With JWT_VERIFICATION_KEY set
+to this AgentOS's key from os.agno.com, only members of the organization that
+registered it can connect. Without JWT auth, any Agno account that has this
+address registered can connect under its own email.
+
+Prerequisites: OPENAI_API_KEY, AGENTOS_URL (the public origin), and the AgentOS registered on os.agno.com at that address
+Optional: JWT_VERIFICATION_KEY or JWT_JWKS_FILE, AGENTOS_MCP_SIGNING_KEY (32+ high-entropy chars), AGNO_SIGN_IN_URL, AGNO_OS_API_URL
 Run: .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/oauth_agno.py
 Try: Inspect GET /.well-known/oauth-protected-resource/mcp
 """
