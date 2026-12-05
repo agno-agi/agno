@@ -17,6 +17,7 @@ from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, Schedule
 from agno.run import RunContext
 from agno.tools.company import _OptionalString
 from agno.tools.toolkit import Toolkit
+from agno.utils.log import log_error
 
 # What a person is told when Company automation is paused. The Scheduler page says the same.
 AUTOMATION_PAUSED_EFFECT = (
@@ -33,10 +34,10 @@ _ADDED_WORDS |= {"hourly", "daily", "nightly", "weekly", "monthly", "quarterly",
 RUN_START_WAIT_SECONDS = 10.0
 
 
-def _settled(run: "asyncio.Task[Any]") -> None:
-    if not run.cancelled():
-        # Read the error so asyncio does not log it as never retrieved.
-        run.exception()
+def _log_failure(run: "asyncio.Task[Any]") -> None:
+    error = None if run.cancelled() else run.exception()
+    if error is not None:
+        log_error(f"{run.get_name()} failed after run_routine had answered: {error!r}")
 
 
 @dataclass(frozen=True)
@@ -520,15 +521,19 @@ class ScheduleControlTools(Toolkit):
             saved = replace(caller.authority, enforce_tools=False) if caller.authority is not None else None
             with authorization_scope(lambda: saved):
                 # The route answers when the run ends, so the run goes on after this tool has answered.
-                run = asyncio.create_task(handler(schedule.id, request))
+                run = asyncio.create_task(handler(schedule.id, request), name=f"Routine run of {schedule.id}")
             poller.track(run)
-            run.add_done_callback(_settled)
             record: Optional[Dict[str, Any]] = None
             deadline = time.monotonic() + RUN_START_WAIT_SECONDS
-            while not run.done() and time.monotonic() < deadline and not (record or {}).get("run_id"):
-                await asyncio.wait({run}, timeout=0.25)
-                rows = (await _call(db, "get_schedule_runs", schedule.id, limit=20))[0]
-                record = next((row for row in rows if row["id"] not in known), None)
+            try:
+                while not run.done() and time.monotonic() < deadline and not (record or {}).get("run_id"):
+                    await asyncio.wait({run}, timeout=0.25)
+                    rows = (await _call(db, "get_schedule_runs", schedule.id, limit=20))[0]
+                    record = next((row for row in rows if row["id"] not in known), None)
+            finally:
+                if not run.done():
+                    # Nobody waits for the run from here on, so its failure is logged.
+                    run.add_done_callback(_log_failure)
             ended = run.done()
             if ended:
                 record = run.result()

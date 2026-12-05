@@ -799,8 +799,8 @@ def test_manager_disambiguates_before_confirmation_and_rechecks_access(system, a
 class Executor:
     """Stands in for the scheduler's executor: it records the run, then ends it or leaves it going."""
 
-    def __init__(self, db, ends=True, status="success", error=None):
-        self.db, self.ends, self.status, self.error = db, ends, status, error
+    def __init__(self, db, ends=True, status="success", error=None, raises=None):
+        self.db, self.ends, self.status, self.error, self.raises = db, ends, status, error, raises
         self.started = []
         self.finished = []
         self.end = None
@@ -824,6 +824,8 @@ class Executor:
         if not self.ends:
             self.end = asyncio.Event()
             await self.end.wait()
+        if self.raises is not None:
+            raise self.raises
         self.finished.append(schedule["id"])
         return {**run, "status": self.status, "error": self.error}
 
@@ -871,6 +873,25 @@ def test_a_run_started_from_chat_goes_on_after_the_tool_has_answered(system):
 
     assert answer.startswith("Started") and len(going) == 1 and left == []
     assert runs.finished == [routine_id]
+
+
+def test_a_run_that_fails_after_the_tool_has_answered_is_logged(system, monkeypatch):
+    from agno.os.manager import schedule_control
+
+    logged = []
+    monkeypatch.setattr(schedule_control, "log_error", logged.append)
+    _, routine_id = system.routine()
+    runs = executor(system, ends=False, raises=RuntimeError("the database is gone"))
+
+    async def chat():
+        answer = await ScheduleControlTools(system.os).arun_routine(routine_id, _agno_run_context=writer())
+        going = list(system.os._manager_app.state.scheduler_poller._in_flight)
+        runs.end.set()
+        await asyncio.gather(*going, return_exceptions=True)
+        return answer
+
+    assert asyncio.run(chat()).startswith("Started")
+    assert len(logged) == 1 and routine_id in logged[0] and "the database is gone" in logged[0], logged
 
 
 def test_a_run_started_from_chat_is_stopped_when_the_scheduler_stops(system, monkeypatch):
