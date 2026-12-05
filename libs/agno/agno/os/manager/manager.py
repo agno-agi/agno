@@ -34,6 +34,7 @@ from agno.os.manager.prompts import (
     PERSONAL_NOTES_INSTRUCTIONS,
     PRIVATE_MEMORY_INSTRUCTIONS,
     READING_INSTRUCTIONS,
+    ROUTINE_RUN_INSTRUCTIONS,
     REMEMBER_INSTRUCTIONS,
     REMEMBER_KNOWLEDGE,
     REMEMBER_NO_NOTE,
@@ -158,8 +159,11 @@ class _ManagerInstructions:
         self.linked_work: Any = None
 
     def _said(self, parts: List[str], run_context: Any = None) -> List[str]:
+        from agno.company.routines import _run_kind
         from agno.run.background import turn_from_run_route
 
+        if _run_kind(run_context) == "routine":
+            parts = [*parts, ROUTINE_RUN_INSTRUCTIONS]
         if self.template is not None:
             from agno.team._messages import _format_message_with_state_variables
 
@@ -754,8 +758,8 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         # Nothing in the system message or the person's message is a template. The one template,
         # OSManager(instructions=...), is filled in where the instructions are built.
         resolve_in_context=False,
-        # Super Agent can edit the platform, so a Company Routine never runs on it.
-        pre_hooks=[_RoutineBoundary(routine=False), finished_work_boundary],
+        # A Company Routine runs on Super Agent only when the Routine names it as its executor.
+        pre_hooks=[_RoutineBoundary(routine=False, endpoint=f"/teams/{config.id}/runs"), finished_work_boundary],
         tool_call_limit=config.tool_call_limit,
         search_past_sessions=True,
         read_chat_history=True,

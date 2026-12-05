@@ -173,24 +173,29 @@ def _run_kind(run_context: Any = None) -> Optional[str]:
 
 
 class _RoutineBoundary(BaseGuardrail):
-    """Keep unattended Company runs on Mini Agent, and every other run off it.
+    """Keep unattended Company runs on the executor their Routine names.
 
     A Routine runs on untrusted Sources with proposal-only authority. With routine=True the component
     accepts only Routine runs and runs that execute an accepted Task. With routine=False it refuses
-    Routine runs.
+    a Routine run unless the Routine's own executor is endpoint, so a Routine on another component
+    cannot hand its run to this one.
     """
 
-    def __init__(self, routine: bool):
+    def __init__(self, routine: bool, endpoint: Optional[str] = None):
         self.routine = routine
+        self.endpoint = endpoint
 
     def check(self, run_input: Any = None) -> None:
         from agno.exceptions import InputCheckError
+        from agno.run.authorization import current_authorization
 
         kind = _run_kind()
         if self.routine and kind is None:
             raise InputCheckError("Mini Agent runs Company Routines and Tasks only")
         if not self.routine and kind == "routine":
-            raise InputCheckError("Company Routines run on Mini Agent")
+            named = getattr(current_authorization(), "endpoint", None)
+            if self.endpoint is None or named != self.endpoint:
+                raise InputCheckError("A Company Routine runs on Super Agent only when the Routine names it")
 
     async def async_check(self, run_input: Any = None) -> None:
         self.check(run_input)
@@ -236,8 +241,25 @@ async def _afailed_routines(db: Any, goals: Any) -> int:
     return failed
 
 
+def _names_super_agent(executor_type: Any, executor_id: Any) -> bool:
+    from agno.registry._reserved import MANAGER_TEAM_ID
+
+    return (executor_type, executor_id) == ("team", MANAGER_TEAM_ID)
+
+
+def _require_super_agent_setter(authority: Any, executor_type: Any, executor_id: Any) -> None:
+    """Refuse to set Super Agent as a Routine's executor for a caller who may not change the platform."""
+    if authority is not None and _names_super_agent(executor_type, executor_id):
+        authority.require("components", "write")
+
+
+async def _arequire_super_agent_setter(authority: Any, executor_type: Any, executor_id: Any) -> None:
+    if authority is not None and _names_super_agent(executor_type, executor_id):
+        await authority.arequire("components", "write")
+
+
 def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: Any, *, agent_os: Any = None) -> str:
-    from agno.registry._reserved import MINI_AGENT_ID, RESERVED_MANAGER_IDS
+    from agno.registry._reserved import MANAGER_TEAM_ID, MINI_AGENT_ID, RESERVED_MANAGER_IDS
 
     if executor_id == MINI_AGENT_ID:
         if executor_type != "agent":
@@ -246,10 +268,15 @@ def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: A
         if component is None:
             reason = getattr(agent_os, "_mini_agent_unavailable_reason", None)
             raise ValueError(reason or "Mini Agent unavailable: configure CompanyConfig on the owning AgentOS")
+    elif _names_super_agent(executor_type, executor_id):
+        component = getattr(agent_os, "manager", None)
+        if component is None:
+            raise ValueError("Super Agent unavailable: configure AgentOS(manager=...) or name another executor")
     elif executor_id in RESERVED_MANAGER_IDS:
-        # Super Agent and Platform Builder can edit the platform; Routines run unattended on untrusted Sources.
+        # Among framework components a Routine runs on Mini Agent, or on Super Agent when the Routine names it.
         raise ValueError(
-            f"Among framework agents, only Mini Agent runs Routines: name agent '{MINI_AGENT_ID}' or leave the executor out"
+            f"Among framework components, Routines run on agent '{MINI_AGENT_ID}' (the default when the executor "
+            f"is left out) or on team '{MANAGER_TEAM_ID}'"
         )
     else:
         component = _registered_component(registry, executor_type, executor_id)
@@ -379,10 +406,18 @@ def _declared_schedule_fields(
 class _RoutineAuthorization(_ExecutorAuthorization):
     """Routine authority permits proposals, never acceptance or schedule edits."""
 
-    def __init__(self, original: Any, routine_id: Optional[str] = None, goal_id: Optional[str] = None):
+    def __init__(
+        self,
+        original: Any,
+        routine_id: Optional[str] = None,
+        goal_id: Optional[str] = None,
+        endpoint: Optional[str] = None,
+    ):
         super().__init__(original)
         self.routine_id = routine_id
         self.goal_id = goal_id
+        # The run endpoint of the executor the Routine names.
+        self.endpoint = endpoint
 
     def snapshot(self) -> Dict[str, Any]:
         return {
@@ -390,6 +425,7 @@ class _RoutineAuthorization(_ExecutorAuthorization):
             "company_routine": True,
             "company_routine_unscoped": self.original is None,
             "company_routine_id": self.routine_id,
+            "company_routine_endpoint": self.endpoint,
             "company_goal_id": self.goal_id,
         }
 

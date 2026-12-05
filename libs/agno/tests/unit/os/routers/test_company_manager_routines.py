@@ -233,7 +233,6 @@ def test_wrong_type_and_reserved_registry_fallback_are_refused(tmp_path):
 @pytest.mark.parametrize(
     "kind,cid",
     [
-        ("team", MANAGER_TEAM_ID),
         ("agent", MANAGER_TEAM_ID),
         ("agent", BUILDER_ID),
         ("agent", "platform-manager-internal"),
@@ -242,15 +241,15 @@ def test_wrong_type_and_reserved_registry_fallback_are_refused(tmp_path):
     ],
 )
 @pytest.mark.parametrize("enabled", [False, True])
-def test_only_mini_agent_runs_routines_among_framework_agents(tmp_path, kind, cid, enabled):
+def test_other_framework_ids_run_no_routine(tmp_path, kind, cid, enabled):
     db = SqliteDb(db_file=str(tmp_path / "only.db"))
     os = make_os(db, manager=enabled)
     # A registry that would hand back the live Mini Agent or team must not be consulted for reserved IDs.
     registry = SimpleNamespace(get_agent=lambda _: os._mini_agent, get_team=lambda _: os.manager)
     for candidate in (os.registry, registry):
-        with pytest.raises(ValueError, match="only Mini Agent runs Routines"):
+        with pytest.raises(ValueError, match="Among framework components, Routines run on"):
             _routine_executor_endpoint(kind, cid, candidate, agent_os=os)
-    with pytest.raises(ValueError, match="only Mini Agent runs Routines"):
+    with pytest.raises(ValueError, match="Among framework components, Routines run on"):
         rehydrate_goal(db, Goal(name="Docs", routines=[declaration(kind, cid)]), os.registry, agent_os=os)
     assert db.get_goals()[1] == 0
     db.close()
@@ -343,9 +342,9 @@ async def test_api_create_patch_resume_and_unavailable_manager(tmp_path):
         assert row["endpoint"] == RUNNER_ENDPOINT
         assert row["target_type"] == "agent" and row["target_id"] == MINI_AGENT_ID
         before = s.db.get_schedule(row["id"])
-        for kind, cid in (("team", MANAGER_TEAM_ID), ("agent", BUILDER_ID)):
+        for kind, cid in (("agent", MANAGER_TEAM_ID), ("agent", BUILDER_ID)):
             response = await s.client.patch(path, headers=s.headers, json={"executor_type": kind, "executor_id": cid})
-            assert response.status_code == 422 and "only Mini Agent runs Routines" in response.text
+            assert response.status_code == 422 and "Among framework components, Routines run on" in response.text
         response = await s.client.patch(path, headers=s.headers, json={"executor_type": "team"})
         assert response.status_code == 422 and "executor_type" in response.text
         assert s.db.get_schedule(row["id"]) == before
@@ -361,6 +360,152 @@ async def test_api_create_patch_resume_and_unavailable_manager(tmp_path):
         )
         assert response.status_code == 422
         assert len(s.db.get_goal(goal["id"])["metadata"]["routine_ids"]) == 1
+
+
+SUPER_AGENT_ENDPOINT = "/teams/" + MANAGER_TEAM_ID + "/runs"
+# Setting Super Agent as a Routine's executor asks for the scope its build tools ask for.
+PLATFORM_SCOPES = SCOPES + ["components:write"]
+SUPER_AGENT_ROUTINE = {
+    "name": "watch-renewals",
+    "executor_type": "team",
+    "executor_id": MANAGER_TEAM_ID,
+    "instructions": "Read the Goal's open work and propose one Task for anything that needs a person this week.",
+    "cron_expr": "0 9 * * 1",
+}
+
+
+async def test_declared_routine_runs_on_super_agent(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "declared.db"))
+    routine = declaration("team", MANAGER_TEAM_ID)
+    os = make_os(db, manager=True, goals=[Goal(id="renewals", name="Customer renewals", routines=[routine])])
+    async with AsyncClient(transport=ASGITransport(app=os.get_app()), base_url="http://test") as client:
+        await arehydrate_goal(db, os.company.goals[0], os.registry, agent_os=os)
+        row = db.get_schedule_by_name("renewals.weekly-review")
+        assert row["endpoint"] == SUPER_AGENT_ENDPOINT and row["enabled"]
+        executor = CompanyScheduleExecutor(
+            company_db=db,
+            schedule_db=db,
+            base_url="http://test",
+            internal_service_token=os._internal_service_token,
+            poll_interval=0.01,
+            timeout=10,
+        )
+        executor._client = client
+        result = await executor.execute(row, db)
+        assert result["status"] == "success", result
+        run = (await ScheduleManager(db).aget_runs(row["id"]))[0]
+        assert run.status == "success" and run.run_id
+    db.close()
+
+
+def test_declared_super_agent_routine_needs_super_agent(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "absent.db"))
+    os = make_os(db)
+    goal = Goal(name="Customer renewals", routines=[declaration("team", MANAGER_TEAM_ID)])
+    with pytest.raises(ValueError, match="Super Agent unavailable"):
+        rehydrate_goal(db, goal, os.registry, agent_os=os)
+    assert db.get_goals()[1] == 0
+    db.close()
+
+
+@pytest.mark.parametrize("identity", ["scope", "managed"])
+async def test_api_sets_super_agent_and_the_routine_runs(tmp_path, identity):
+    async with system(tmp_path, mode="member", identity=identity, scopes=PLATFORM_SCOPES) as s:
+        goal = CompanyManager(s.db).create(name="Customer renewals", user_id="alice")
+        body = {"goal_id": goal["id"], **SUPER_AGENT_ROUTINE}
+        response = await s.client.post("/company/routines", headers=s.headers, json=body)
+        assert response.status_code == 201, response.text
+        row = response.json()
+        assert row["endpoint"] == SUPER_AGENT_ENDPOINT
+        assert row["target_type"] == "team" and row["target_id"] == MANAGER_TEAM_ID and row["enabled"]
+        result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
+        assert result["status"] == "success", result
+        # A Routine that names no executor still gets Mini Agent.
+        assert (await create_routine(s, goal["id"]))["endpoint"] == RUNNER_ENDPOINT
+
+
+@pytest.mark.parametrize("identity", ["scope", "managed"])
+async def test_api_refuses_super_agent_without_the_platform_scope(tmp_path, identity):
+    async with system(tmp_path, mode="member", identity=identity) as s:
+        # The managed caller's token names the admin scope, which is inert where the role store decides.
+        goal = CompanyManager(s.db).create(name="Customer renewals", user_id="alice")
+        body = {"goal_id": goal["id"], **SUPER_AGENT_ROUTINE}
+        response = await s.client.post("/company/routines", headers=s.headers, json=body)
+        assert response.status_code == 403 and "components:write" in response.text, response.text
+        assert s.db.get_schedules()[1] == 0
+        row = await create_routine(s, goal["id"])
+        change = {"executor_type": "team", "executor_id": MANAGER_TEAM_ID}
+        response = await s.client.patch("/company/routines/" + row["id"], headers=s.headers, json=change)
+        assert response.status_code == 403 and "components:write" in response.text, response.text
+        assert s.db.get_schedule(row["id"])["endpoint"] == RUNNER_ENDPOINT
+
+
+async def test_api_patch_moves_a_routine_to_super_agent_and_back(tmp_path):
+    async with system(tmp_path, mode="member", scopes=PLATFORM_SCOPES) as s:
+        goal = CompanyManager(s.db).create(name="Customer renewals", user_id="alice")
+        row = await create_routine(s, goal["id"])
+        path = "/company/routines/" + row["id"]
+        change = {"executor_type": "team", "executor_id": MANAGER_TEAM_ID}
+        response = await s.client.patch(path, headers=s.headers, json=change)
+        assert response.status_code == 200 and response.json()["endpoint"] == SUPER_AGENT_ENDPOINT, response.text
+        # Someone without the scope edits the rest of it, and pauses and resumes it, as before.
+        other = headers(scopes=SCOPES)
+        response = await s.client.patch(path, headers=other, json={**change, "instructions": "Human edit"})
+        assert response.status_code == 200, response.text
+        assert (await s.client.post(path + "/pause", headers=other)).status_code == 200
+        assert (await s.client.post(path + "/resume", headers=other)).status_code == 200
+        back = {"executor_type": "agent", "executor_id": MINI_AGENT_ID}
+        response = await s.client.patch(path, headers=other, json=back)
+        assert response.status_code == 200 and response.json()["endpoint"] == RUNNER_ENDPOINT, response.text
+
+
+async def test_api_accepts_super_agent_where_authorization_is_off(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "open.db"))
+    os = make_os(db, manager=True)
+    async with AsyncClient(transport=ASGITransport(app=os.get_app()), base_url="http://test") as client:
+        goal = CompanyManager(db).create(name="Customer renewals")
+        response = await client.post("/company/routines", json={"goal_id": goal["id"], **SUPER_AGENT_ROUTINE})
+        assert response.status_code == 201 and response.json()["endpoint"] == SUPER_AGENT_ENDPOINT, response.text
+        builder = {**SUPER_AGENT_ROUTINE, "name": "build", "executor_type": "agent", "executor_id": BUILDER_ID}
+        response = await client.post("/company/routines", json={"goal_id": goal["id"], **builder})
+        assert response.status_code == 422, response.text
+    db.close()
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_setup_sets_super_agent_only_with_the_platform_scope(tmp_path, allowed):
+    async with system(tmp_path, mode="member", scopes=PLATFORM_SCOPES if allowed else SCOPES) as s:
+        body = {"name": "Customer renewals", "routines": [SUPER_AGENT_ROUTINE]}
+        response = await s.client.post("/company/setup", headers=s.headers, json=body)
+        if allowed:
+            assert response.status_code == 201, response.text
+            row = s.db.get_schedule(response.json()["metadata"]["routine_ids"][0])
+            assert row["endpoint"] == SUPER_AGENT_ENDPOINT
+        else:
+            assert response.status_code == 403 and "components:write" in response.text, response.text
+            assert s.db.get_schedules()[1] == 0 and s.db.get_goals()[1] == 0
+
+
+@pytest.mark.parametrize("tool", ["create_company_goal", "create_goal_routine"])
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_human_chat_sets_super_agent_only_with_the_platform_scope(tmp_path, tool, allowed):
+    async with system(tmp_path, mode="member", scopes=PLATFORM_SCOPES if allowed else SCOPES) as s:
+        kwargs = {"name": "Customer renewals", "routines": [SUPER_AGENT_ROUTINE]}
+        if tool == "create_goal_routine":
+            goal = CompanyManager(s.db).create(name="Customer renewals", user_id="alice")
+            kwargs = {"goal_id": goal["id"], **SUPER_AGENT_ROUTINE}
+        s.os.manager.model = ScriptedModel([(tool, kwargs)])
+        response = await s.client.post(
+            "/teams/" + MANAGER_TEAM_ID + "/runs", headers=s.headers, data={"message": "Watch renewals every Monday"}
+        )
+        assert response.status_code == 200, response.text
+        if allowed:
+            goals, _ = s.db.get_goals()
+            row = s.db.get_schedule(goals[0]["metadata"]["routine_ids"][0])
+            assert row["endpoint"] == SUPER_AGENT_ENDPOINT and row["user_id"] == "alice"
+        else:
+            assert "components:write" in response.text
+            assert s.db.get_schedules()[1] == 0
 
 
 async def test_setup_captures_authority_and_retry_retains_it(tmp_path):

@@ -52,6 +52,7 @@ def restore_authorization(
             None if snapshot.get("company_routine_unscoped") else authority,
             routine_id=snapshot.get("company_routine_id"),
             goal_id=_snapshot_goal_id(snapshot),
+            endpoint=snapshot.get("company_routine_endpoint"),
         )
         routine_authority.context = authority.context
         return routine_authority

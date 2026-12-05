@@ -433,6 +433,7 @@ class CompanyTools(Toolkit):
 
     def _routine_check(self, routine, run_context):
         """Chat-side checks on the composed schedule; the manager runs them before any write."""
+        from agno.company.routines import _require_super_agent_setter
         from agno.tools.scheduler import _manager_member_refusal, archived_endpoint_refusal
 
         def check(fields):
@@ -442,12 +443,14 @@ class CompanyTools(Toolkit):
             authority = _authority(run_context)
             if authority is not None:
                 authority.require(routine.executor_type + "s", "run", routine.executor_id)
+            _require_super_agent_setter(authority, routine.executor_type, routine.executor_id)
             if archived_endpoint_refusal(self._schedule_db, fields["endpoint"], user_id=self._scoped_user(run_context)):
                 raise ValueError("Routine executor is archived; restore the component first")
 
         return check
 
     def _aroutine_check(self, routine, run_context):
+        from agno.company.routines import _arequire_super_agent_setter
         from agno.tools.scheduler import _manager_member_refusal, aarchived_endpoint_refusal
 
         async def check(fields):
@@ -457,6 +460,7 @@ class CompanyTools(Toolkit):
             authority = _authority(run_context)
             if authority is not None:
                 await authority.arequire(routine.executor_type + "s", "run", routine.executor_id)
+            await _arequire_super_agent_setter(authority, routine.executor_type, routine.executor_id)
             if await aarchived_endpoint_refusal(
                 self._schedule_db, fields["endpoint"], user_id=self._scoped_user(run_context)
             ):
@@ -663,6 +667,7 @@ class CompanyTools(Toolkit):
 
         Args:
             executor_type: agent, team or workflow. Null with a null executor_id runs it on Mini Agent.
+                When the person asks for Super Agent to run it, pass team with executor_id superagent.
             executor_id: ID of that component; null with a null executor_type.
             template: Optional intake, refresh or summary template; null requires instructions.
             instructions: Custom instructions; null uses the selected template.
@@ -790,6 +795,7 @@ class CompanyTools(Toolkit):
 
         Args:
             executor_type: agent, team or workflow. Null with a null executor_id runs it on Mini Agent.
+                When the person asks for Super Agent to run it, pass team with executor_id superagent.
             executor_id: ID of that component; null with a null executor_type.
             template: Optional intake, refresh or summary template; null requires instructions.
             instructions: Custom instructions; null uses the selected template.

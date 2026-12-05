@@ -408,6 +408,16 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             await routine(routine_id, request, include_deleted=include_deleted, needs_goal=False)
         )
 
+    async def super_agent_setter(executor_type: str, executor_id: str) -> None:
+        # Where authorization is on, only a caller who may change the platform sets Super Agent as an executor.
+        from agno.company.routines import _arequire_super_agent_setter
+        from agno.run.authorization import current_authorization
+
+        try:
+            await _arequire_super_agent_setter(current_authorization(), executor_type, executor_id)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+
     @router.post("/routines/{routine_id}/trigger", response_model=ScheduleRunResponse)
     async def trigger_routine(routine_id: str, request: Request, _: bool = Depends(auth)):
         row = await routine(routine_id, request)
@@ -443,6 +453,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         from agno.company.routines import _authorize_auto_accept, _auto_accept_note, _require_sent_executor_type
 
         fields = await call(_schedule_fields, body.goal_id, body, agent_os.registry, agent_os=agent_os)
+        await super_agent_setter(body.executor_type, body.executor_id)
         # A person who creates a Routine and says nothing of auto_accept gets the default policy,
         # authorized as theirs. A caller who may not authorize it creates the Routine as before, with
         # auto-accept off. A policy the request names is authorized or refused.
@@ -527,6 +538,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                 )
             executor_type = updates.pop("executor_type", row["target_type"])
             executor_id = updates.pop("executor_id", row["target_id"])
+            if (executor_type, executor_id) != (row["target_type"], row["target_id"]):
+                await super_agent_setter(executor_type, executor_id)
             updates["endpoint"] = await call(
                 _routine_executor_endpoint, executor_type, executor_id, agent_os.registry, agent_os=agent_os
             )
@@ -700,6 +713,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                     _schedule_fields, "company-setup", declaration, agent_os.registry, agent_os=agent_os
                 )
                 await _require_endpoint_permission(request, fields["endpoint"], "POST")
+                await super_agent_setter(declaration.executor_type, declaration.executor_id)
         existing = await call(manager.get, "company-setup", include_deleted=True)
         if existing is not None:
             response.status_code = 200
