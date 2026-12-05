@@ -275,8 +275,10 @@ def test_the_prompt_says_when_to_start_in_the_background():
         BackgroundRunTools.astart_background_run.__doc__.split()
     )
     assert "Only say it finished once you see the result" in said
-    # A named component run is a run: it is a Task only when the person asks for the record.
-    assert "Create a Task only if they ask for one or want the work on record." in said
+    # A named component run is a run: a result wanted back in the chat is not a Task.
+    from agno.os.manager.prompts import COMPANY_INSTRUCTIONS
+
+    assert "Work whose result the person wants back in this chat is a run." in " ".join(COMPANY_INSTRUCTIONS.split())
     # What it is shown depends on the model, so the block is described outside the fixed text.
     assert _HEADER not in MANAGER_INSTRUCTIONS and f'"{_HEADER}" also lists background runs started here' in SHOWN
     assert "context doesn’t show the status of background runs" in NOT_SHOWN and _HEADER not in NOT_SHOWN

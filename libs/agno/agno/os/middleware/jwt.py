@@ -49,6 +49,9 @@ _AUTH_COMPLETE_ATTR = "_agno_auth_complete"
 # completion marker, this is never set by unverified development mode or scheduler/PAT auth.
 _VERIFIED_API_JWT = object()
 
+# The control characters: U+0000 to U+001F and U+007F to U+009F.
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
 
 # The built-in MCP OAuth server gives a connection whose token carries no email the
 # identity ``__oauth__:<client_id>``; a connection made with an email is that email.
@@ -543,6 +546,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     5. Optionally checks if the request path requires specific scopes (if scope_mappings provided)
     6. Validates that the authenticated user has the required scopes
     7. Returns 401 for invalid tokens, 403 for insufficient scopes
+    8. Returns 404 for a path that holds a control character
 
     RBAC is opt-in: Only enabled when authorization=True or scope_mappings are provided.
     Without authorization enabled, the middleware only extracts and validates JWT tokens —
@@ -1536,6 +1540,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         path = get_route_path(request.scope)
         method = request.method
+        # Answer 404 before any credential is read, as no route has a control character in its path.
+        if _CONTROL_CHARACTER.search(path):
+            return self._create_error_response(404, "Not Found")
         public_policy = getattr(request.app.state, "public_route_policy", None)
         public_path = path
         mixed_public = public_policy is not None and public_policy.authenticated_api

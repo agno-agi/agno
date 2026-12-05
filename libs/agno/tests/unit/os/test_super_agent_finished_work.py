@@ -246,9 +246,26 @@ class System:
             before = now
 
     async def finish(self, *names):
-        for name in names or ("writer",):
+        names = names or ("writer",)
+        for name in names:
             GATES[name].set()
-        await self.settle()
+        # settle() does not see a row being written on a thread: wait until each run is stored as ended.
+        for _ in range(3000):
+            if not self.going(names):
+                return await self.settle()
+            await self.work()
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"a run of {names} was let through its gate and did not end")
+
+    def going(self, names):
+        """The runs of these components that are stored as queued or running."""
+        rows, _ = self.db.get_runs(deserialize=False)
+        return [
+            row
+            for row in rows
+            if (row.get("agent_id") or row.get("workflow_id")) in names
+            and finished_work._status(row) in ("PENDING", "RUNNING")
+        ]
 
     def turns(self, session=CHAT):
         """The conversation's stored turns, oldest first."""

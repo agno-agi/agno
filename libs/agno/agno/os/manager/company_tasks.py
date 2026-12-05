@@ -394,7 +394,7 @@ class CompanyTaskTools(Toolkit):
                 )
             added = f"Added {named}, accepted for {kind} {name}."
             if not start:
-                return f"{added} It is Ready and not started."
+                return f"{added} It is Ready and waits until someone starts it."
             if app is None:
                 return f"{added} Not started: Company execution is not running here. Start it from AgentOS."
             return f"{added} " + await self._start(agent_os, app, authority, user_id, _agno_run_context, task["id"])
@@ -1714,7 +1714,8 @@ class CompanyTaskTools(Toolkit):
         Args:
             task_title: The Task's title, as stored. The person confirms this title.
             outcome: complete or send_back.
-            reason: The person's reason, in their words. Required to send a Task back.
+            reason: The change the person asked for, in their words. The executor reads it, so leave out
+                when to start. Required to send a Task back.
             task_id: The Task in review.
             reviewed_run_id: The run_id returned by get_company_task_status for the result being reviewed.
             executor_type: Null. Pass agent only to send back a Task that names no executor.
