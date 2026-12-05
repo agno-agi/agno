@@ -19,10 +19,16 @@ class Proactive:
     """Have Super Agent offer the company's waiting work in Slack, without being asked.
 
     OSManager(proactive=True) is this with every default. On a schedule AgentOS reads what waits on
-    a person under every active Goal: a proposed Task, a Task in review, a failed Task. Each new
-    item gets one read-only run of Super Agent, and then one post in the channel that says what a
-    reply will do. Nothing new means no model run and no post. A person who replies in the thread
-    and mentions the bot talks to Super Agent about that item.
+    a person under every active Goal: a proposed Task or Project, a Task in review, a failed Task,
+    a Task whose run asked a question. The items not considered yet go together to one model run
+    with no tools, which raises at most one, and only when something is blocked and it matters
+    now. AgentOS posts it with the one reply that acts on it, and asks about a decision once.
+    Nothing new means no model run and no post. A person who replies in the thread and mentions
+    the bot talks to Super Agent about that item.
+
+    The channel is the audience. Everyone in it reads the titles and the gist of the decisions
+    posted there, whether or not they can see those Tasks in AgentOS. A sender's permissions are
+    checked when they reply, which is after the post.
 
     Needs the scheduler, Company, a channel and one Slack interface that serves Super Agent.
     Without one of them AgentOS starts and says what is missing.
@@ -30,7 +36,7 @@ class Proactive:
     Args:
         channel: The Slack channel to post to, by name ("#agentos") or by ID. The bot must be a
             member. Defaults to the AGENTOS_PROACTIVE_CHANNEL environment variable.
-        cron: When to check, as a 5-field cron expression. Defaults to every 15 minutes.
+        cron: When to check, as a cron expression. Defaults to every 15 minutes.
         timezone: The timezone the cron is read in. Defaults to UTC.
         interface: The prefix of the Slack interface to post through, e.g. "/slack". Required
             when more than one Slack interface serves Super Agent.
@@ -47,7 +53,7 @@ class Proactive:
         from agno.scheduler.cron import validate_cron_expr, validate_timezone
 
         if not isinstance(self.cron, str) or not self.cron.strip() or not validate_cron_expr(self.cron):
-            raise ValueError(f"Proactive.cron must be a 5-field cron expression, got {self.cron!r}")
+            raise ValueError(f"Proactive.cron must be a cron expression, got {self.cron!r}")
         if not isinstance(self.timezone, str) or not validate_timezone(self.timezone):
             raise ValueError(f"Proactive.timezone is not a known timezone: {self.timezone!r}")
         if self.channel is not None and not isinstance(self.channel, str):

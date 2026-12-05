@@ -888,10 +888,10 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
         from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
 
         if schedule.id == PROACTIVE_SCHEDULE_ID:
-            # Super Agent's proactive check runs in this process, as a run that only reads.
+            # Super Agent's proactive check runs in this process.
             from agno.os.manager.proactive import _run_proactive_check
 
-            return await _run_proactive_check(self.agent_os, self.app, schedule)
+            return await _run_proactive_check(self.agent_os, schedule)
         if schedule.id != _AUTOMATION_SCHEDULE_ID:
             return await super()._call_endpoint(schedule)
         if schedule.managed_by != "company" or schedule.endpoint != "/company/attention" or schedule.method != "GET":

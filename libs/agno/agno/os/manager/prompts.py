@@ -212,10 +212,9 @@ PROACTIVE_INSTRUCTIONS = """\
 Proactive offers:
 - On a schedule ({cron}, {timezone}) AgentOS looks at what waits on a person under every active
   Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
-  question. When some have not been considered yet, it shows them to you in a message that starts
-  with "Proactive check from AgentOS". Nobody is present in that run. Read with your tools, change
-  nothing, and choose at most one item to raise. AgentOS adds how to reply, posts it, and never
-  raises the same decision twice. {where}
+  question. A separate check with no tools is shown the ones not considered yet and raises at most
+  one in your name, and only when something is blocked and it matters now. AgentOS adds how to
+  reply, posts it, and never raises the same decision twice. {where}
 - When someone asks where you post or why nothing arrives, answer from the line above.
 - This is the only way a message of yours reaches Slack without being asked. You still can't send
   a Slack message, an email or a reminder on request.

@@ -2,17 +2,19 @@
 
 With OSManager(proactive=True), AgentOS looks every 15 minutes at what waits on a person under every
 active Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
-question. Items it has not considered go together to one read-only run of Super Agent, which raises
-at most one. AgentOS posts it to the channel with the one reply that acts on it, and keeps a
-receipt: a decision is asked once, however long it waits. When nothing is new, no model runs.
+question. Items it has not considered go together to one model run with no tools, which raises at
+most one, and only when something is blocked and it matters now. AgentOS posts it to the channel
+with the one reply that acts on it, and keeps a receipt: a decision is asked once, however long it
+waits. When nothing is new, no model runs.
 
 A person who replies in the thread and mentions the bot talks to Super Agent about that offer.
 
 The channel comes from AGENTOS_PROACTIVE_CHANNEL: a channel name or ID the bot is a member of.
 Proactive(channel="#platform", cron="0 9 * * 1-5", timezone="Europe/London") names the channel
-and the schedule in code. Proactive offers need the scheduler, Company, a channel and one Slack
-interface with team=agent_os.manager. Without one of them AgentOS still starts, and says in its
-log what is missing.
+and the schedule in code. The channel is the audience: everyone in it reads the decisions posted
+there, whether or not they can see those Tasks in AgentOS. Proactive offers need the scheduler,
+Company, a channel and one Slack interface with team=agent_os.manager. Without one of them AgentOS
+still starts, and says in its log what is missing.
 
 Prerequisites: SLACK_TOKEN, SLACK_SIGNING_SECRET, OPENAI_API_KEY, AGENTOS_PROACTIVE_CHANNEL.
 Run: .venvs/demo/bin/python cookbook/05_agent_os/29_manager/manager_proactive.py
@@ -62,7 +64,10 @@ def add_a_proposed_task() -> None:
     company.create_task(
         title="Upgrade to Agno 3.3.2",
         goal_id=goal["id"],
-        brief="The upstream template pins a newer Agno. List the changes and open a pull request.",
+        brief=(
+            "The upstream template now pins agno 3.3.2 and this AgentOS runs 3.3.1. "
+            "List the changes and open a pull request."
+        ),
     )
 
 
