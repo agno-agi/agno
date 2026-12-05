@@ -1088,16 +1088,8 @@ class Qdrant(VectorDb):
 
             filter_condition = models.Filter(must=must_conditions)
 
-            # First, count how many points will be deleted
-            count_result = self.client.count(collection_name=self.collection, count_filter=filter_condition, exact=True)
+            log_info(f"Deleting points with content_id: {content_id}")
 
-            if count_result.count == 0:
-                log_warning(f"No points found with content_id: {content_id}")
-                return True
-
-            log_info(f"Found {count_result.count} points to delete with content_id: {content_id}")
-
-            # Delete all points matching the filter
             result = self.client.delete(
                 collection_name=self.collection,
                 points_selector=filter_condition,
@@ -1105,16 +1097,16 @@ class Qdrant(VectorDb):
             )
 
             # Check if the deletion was successful
-            if result.status == models.UpdateStatus.COMPLETED:
-                log_info(f"Successfully deleted {count_result.count} points with content_id: {content_id}")
+            if result is None or result.status == models.UpdateStatus.COMPLETED:
+                log_info(f"Successfully deleted points with content_id: {content_id}")
                 return True
             else:
                 log_warning(f"Deletion failed for content_id {content_id}. Status: {result.status}")
                 return False
 
-        except Exception as e:
-            log_warning(f"Error deleting points with content_id {content_id}: {str(e)}")
-            return False
+        except Exception:
+            log_warning(f"Error deleting points with content_id {content_id}")
+            raise
 
     def id_exists(self, id: str) -> bool:
         """Check if a point with the given ID exists in the collection.
