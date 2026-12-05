@@ -1019,7 +1019,7 @@ company:
           template: intake
           executor_type: agent
           executor_id: source-reader
-          cron_expr: "0 9 * * 1-5"
+          cron: "0 9 * * 1-5"
 ```
 
 Set `enabled=False` on a Python `Routine` (or `enabled: false` in YAML) to
@@ -1198,7 +1198,7 @@ timestamp and are not fenced by this comparison.
 
 Each hour it checks Ready Tasks and authorized Routine proposals using the
 scheduler's ordinary claims and release. The cadence is
-`CompanyConfig(cron_expr="0 * * * *")`. The setting must be a cron
+`CompanyConfig(cron="0 * * * *")`. The setting must be a cron
 expression; a changed cron is applied to the existing schedule on restart. A tick
 records history only when it accepts, dispatches, completes, or recovers work, or
 encounters an execution error. Dispatch failures, including unavailable queue
@@ -1690,10 +1690,10 @@ run, then contains `status`, `triggered_at`, `completed_at`, `run_id`,
 `session_id`, and `error`. List pages fetch the latest runs together in one
 query. Run history remains at `GET /company/routines/{id}/runs`.
 
-Omit `cron_expr` (or use null) to create an on-demand Routine in code, YAML,
+Omit `cron` (or use null) to create an on-demand Routine in code, YAML,
 setup, or `POST /company/routines`. It stays enabled with `next_run_at: null`
 and is never claimed by the poller. `PATCH /company/routines/{id}` with a cron
-makes it scheduled; `{"cron_expr": null}` removes the schedule and keeps history.
+makes it scheduled; `{"cron": null}` removes the schedule and keeps history.
 On-demand Routines cannot be paused, and resume returns 409 while one is enabled;
 a disabled on-demand Routine resumes.
 

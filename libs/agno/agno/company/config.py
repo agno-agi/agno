@@ -18,7 +18,7 @@ class CompanyConfig:
     goals: List["Goal"] = field(default_factory=list)
     acceptance_checks: Dict[str, Callable[[Dict[str, Any], Any], Any]] = field(default_factory=dict)
     automation_history_retention_days: int = 30
-    cron_expr: str = "0 * * * *"
+    cron: str = "0 * * * *"
     name: str = "Company"
     description: Optional[str] = None
     # The size limit of the Company file system: every file under wiki/, goals/ and tasks/.
@@ -31,13 +31,16 @@ class CompanyConfig:
         goals: Optional[List["Goal"]] = None,
         acceptance_checks: Optional[Dict[str, Callable[[Dict[str, Any], Any], Any]]] = None,
         automation_history_retention_days: int = 30,
-        cron_expr: str = "0 * * * *",
+        cron: str = "0 * * * *",
         name: str = "Company",
         description: Optional[str] = None,
         products: Optional[List["Goal"]] = None,
         *,
         max_filesystem_bytes: int = COMPANY_FILESYSTEM_BYTES,
+        cron_expr: Optional[str] = None,
     ) -> None:
+        from agno.scheduler.cron import one_cron
+
         # products is the 3.2.0 name of goals. dataclasses.replace(config, products=...) passes the goals
         # of the config it copies along with the new products, so products is used when both are given.
         self.db = db
@@ -45,7 +48,10 @@ class CompanyConfig:
         self.goals = products if products is not None else (goals if goals is not None else [])
         self.acceptance_checks = acceptance_checks if acceptance_checks is not None else {}
         self.automation_history_retention_days = automation_history_retention_days
-        self.cron_expr = cron_expr
+        # cron_expr is the earlier name of cron. The hourly default of cron counts as not given.
+        hourly = "0 * * * *"
+        given = one_cron(None if cron == hourly else cron, cron_expr)
+        self.cron = hourly if given is None else given
         self.name = name
         self.description = description
         self.max_filesystem_bytes = max_filesystem_bytes
@@ -60,6 +66,15 @@ class CompanyConfig:
     def products(self, value: List["Goal"]) -> None:
         self.goals = value
 
+    @property
+    def cron_expr(self) -> str:
+        """The earlier name of cron."""
+        return self.cron
+
+    @cron_expr.setter
+    def cron_expr(self, value: str) -> None:
+        self.cron = value
+
     def __post_init__(self) -> None:
         from agno.db.schemas.company import validate_company_details
 
@@ -70,8 +85,8 @@ class CompanyConfig:
             or self.automation_history_retention_days < 1
         ):
             raise ValueError("automation_history_retention_days must be a positive integer")
-        if not isinstance(self.cron_expr, str) or not self.cron_expr.strip():
-            raise ValueError("cron_expr must be a cron expression")
+        if not isinstance(self.cron, str) or not self.cron.strip():
+            raise ValueError("cron must be a cron expression; cron_expr is its earlier name")
         if (
             isinstance(self.max_filesystem_bytes, bool)
             or not isinstance(self.max_filesystem_bytes, int)

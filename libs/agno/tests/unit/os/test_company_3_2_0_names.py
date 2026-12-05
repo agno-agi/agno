@@ -953,9 +953,11 @@ def test_company_config_init_follows_its_fields():
     # value by position, and a field added since is given by name, so no value changes its position.
     by_name = ["max_filesystem_bytes"]
     by_position = [field.name for field in fields if field.name not in by_name] + ["products"]
-    assert [name for name in parameters if name != "self"] == by_position + by_name
-    assert all(parameters[name].kind is inspect.Parameter.KEYWORD_ONLY for name in by_name)
+    # cron_expr is the name cron had before 3.3.1. It is given by name and comes last.
+    assert [name for name in parameters if name != "self"] == by_position + by_name + ["cron_expr"]
+    assert all(parameters[name].kind is inspect.Parameter.KEYWORD_ONLY for name in by_name + ["cron_expr"])
     assert parameters["products"].default is None
+    assert parameters["cron_expr"].default is None
     docs = [Goal(name="Docs")]
     assert CompanyConfig(None, None, None, None, 30, "0 * * * *", "Company", None, docs).goals == docs
     built = CompanyConfig()
@@ -975,7 +977,7 @@ def test_company_config_init_follows_its_fields():
         "goals": [Goal(name="Docs")],
         "acceptance_checks": {"check": lambda task, context: True},
         "automation_history_retention_days": 7,
-        "cron_expr": "*/5 * * * *",
+        "cron": "*/5 * * * *",
         "name": "Acme",
         "description": "Makes things.",
         "max_filesystem_bytes": 5_000_000,

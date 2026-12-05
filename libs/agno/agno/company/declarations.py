@@ -3,6 +3,7 @@
 from typing import Any, Dict, List, Literal, Mapping, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from agno.db.schemas.sources import validate_source_fields
 from agno.registry._reserved import MINI_AGENT_ID
@@ -138,7 +139,9 @@ class Routine(BaseModel):
     template: Optional[Literal["refresh", "intake", "summary"]] = None
     executor_type: Literal["agent", "team", "workflow"] = "agent"
     executor_id: str = Field(default=MINI_AGENT_ID, min_length=1)
-    cron_expr: Optional[str] = None
+    cron: Optional[str] = Field(default=None, description="Cron expression; omit or null for an on-demand Routine.")
+    # The earlier name of cron: still read, and left out of the schema a client or a model is given.
+    cron_expr: SkipJsonSchema[Optional[str]] = None
     timezone: str = "UTC"
     enabled: bool = Field(default=True, description="Initial enabled state; existing routines retain later edits.")
     instructions: Optional[str] = None
@@ -159,8 +162,11 @@ class Routine(BaseModel):
 
     @model_validator(mode="after")
     def validate_schedule(self):
-        from agno.scheduler.cron import validate_cron_expr, validate_timezone
+        from agno.scheduler.cron import one_cron, validate_cron_expr, validate_timezone
 
+        cron = one_cron(self.cron or None, self.cron_expr or None)
+        if cron is not None:
+            self.cron = self.cron_expr = cron
         if self.instructions is not None and not self.instructions.strip():
             raise ValueError("Routine instructions must be nonempty")
         if self.template is None and not self.instructions:

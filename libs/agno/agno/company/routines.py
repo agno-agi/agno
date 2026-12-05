@@ -274,7 +274,7 @@ def _schedule_fields(goal_id: str, routine: Routine, registry: Any, *, agent_os:
         raise ValueError("Routine instructions are required")
     fields = dict(
         name=goal_id + "." + routine.name,
-        cron_expr=routine.cron_expr or "",
+        cron_expr=routine.cron or "",
         endpoint=endpoint,
         timezone=routine.timezone,
         payload={
@@ -726,7 +726,7 @@ async def _ensure_automation_schedule(db, *, enabled=True, cron_expr=_AUTOMATION
         row = Schedule(
             id=_AUTOMATION_SCHEDULE_ID,
             name="Company automation",
-            cron_expr=cron_expr,
+            cron=cron_expr,
             endpoint="/company/attention",
             method="GET",
             managed_by="company",
@@ -847,7 +847,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             if release_schedule and schedule_id is not None:
                 try:
                     next_run_at = next_run_for(
-                        sched.cron_expr,
+                        sched.cron,
                         sched.timezone or "UTC",
                     )
                 except Exception as e:
