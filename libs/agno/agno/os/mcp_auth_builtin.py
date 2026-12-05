@@ -827,6 +827,8 @@ class _AgentOSAuthorizationServer(OAuthProvider):
 
         csrf_token = secrets.token_urlsafe(24)
         scopes_html = "".join(f"<li><code>{html.escape(s)}</code></li>" for s in self._grant_scopes)
+        if not scopes_html:
+            scopes_html = "<li>No token scopes. AgentOS checks permissions assigned to your user.</li>"
         error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
         server_name = html.escape(self._server_name or "AgentOS")
         body = f"""<!doctype html>

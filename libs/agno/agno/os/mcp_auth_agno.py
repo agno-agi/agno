@@ -25,11 +25,10 @@ The steps:
 
 Who can sign in follows the JWT auth the AgentOS already has:
 
-- With verification keys (``JWT_VERIFICATION_KEY``, ``JWT_JWKS_FILE``, the keys of
-  ``AgentOS(authorization=...)`` or of a ``JWTMiddleware`` added to the app by hand, or
-  ``verification_keys=``), ``key`` carries their thumbprints. Agno signs only for an AgentOS registered with one of those keys, in an
-  organization the person belongs to, and the assertion must verify with one of the keys
-  held here. The callback makes no call to Agno.
+- With RSA keys, ``key`` carries the thumbprints of the keys trusted for sign-in.
+  Explicit sign-in keys must also be trusted by every installed Agno JWT verifier.
+  Agno signs for an AgentOS registered with a matching key in the person's organization.
+  The callback verifies locally.
 - Without verification keys, Agno signs for the AgentOS registered at this address in one
   of the person's organizations. The assertion's ``os_id`` names that registration, and the
   signature must verify with the key Agno publishes for it at
@@ -45,6 +44,8 @@ import asyncio
 import base64
 import hashlib
 import html
+import json
+import re
 import secrets
 import time
 import uuid
@@ -59,16 +60,17 @@ from agno.os.mcp_auth_builtin import (
     _RESTART_HTML,
     DEFAULT_ACCESS_TOKEN_TTL,
     DEFAULT_AUTH_CODE_TTL,
+    DEFAULT_GRANT_SCOPES,
     DEFAULT_MAX_CLIENTS,
     DEFAULT_REFRESH_TOKEN_TTL,
     DEFAULT_TRANSACTION_TTL,
+    MAX_EMAIL_LENGTH,
     MIN_SIGNING_KEY_LENGTH,
     _AgentOSAuthorizationServer,
     _constant_time_equals,
     _hash,
     _Identified,
     _is_loopback_host,
-    _normalize_email,
     construct_redirect_uri,
 )
 from agno.os.middleware.jwt import MCP_SIGN_IN_CALLBACK_PATH
@@ -109,6 +111,11 @@ _STATE_COOKIE = "agno_mcp_sign_in"
 _VERIFIED_EMAIL = "verified_email"
 
 
+# A Unicode letter or digit may start an identity or a domain label.
+_DOMAIN_LABEL = r"[^\W_](?:(?:[^\W_]|-)*[^\W_])?"
+_VERIFIED_ADDRESS = re.compile(rf"[^\W_][\w.+-]*@{_DOMAIN_LABEL}(?:\.{_DOMAIN_LABEL})+")
+
+
 class _SignInRefused(Exception):
     """The assertion, or the request that carried it, is not a sign-in this AgentOS accepts."""
 
@@ -129,7 +136,7 @@ def _https_url(value: str, name: str) -> str:
         AnyHttpUrl(value)
         parts = urlsplit(value)
     except ValueError:
-        raise ValueError(f"Configure a valid {name} URL.") from None
+        raise ValueError(f"Configure a valid URL for {name}.") from None
     if parts.hostname and (parts.scheme == "https" or (parts.scheme == "http" and _is_loopback_host(parts.hostname))):
         return value.rstrip("/")
     raise ValueError(f"{name} must be an https URL (http only on localhost), check the deployment settings.")
@@ -265,7 +272,12 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
     AgentOS, and ends the connections made while it was off: tokens issued then stop
     working, and each person signs in again. The same happens when JWT auth is turned off.
 
+    Install the provider on an AgentOS and run its app lifespan to enable sign-in.
+
     Args:
+        scopes: Permissions shared by every connector user. With AgentOS authorization
+            enabled the default is empty, so local roles can decide access by identity.
+            With authorization off the default is the built-in connector grant.
         url: The deployment's public origin. Defaults to ``AGENTOS_URL``. Agno sends the
             browser back to ``<url>/mcp-auth/agno/callback``, so it must be exact.
         verification_keys: Optional RSA keys for Agno sign-in. When REST also verifies
@@ -275,7 +287,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         api_url: Agno's API. Defaults to ``AGNO_OS_API_URL``, then
             ``https://os-api.agno.com/api/v1``. Without verification keys, an AgentOS's
             key set is read from ``{api_url}/operating-systems/{os_id}/jwks.json``.
-        db, scopes, access_token_ttl, refresh_token_ttl, auth_code_ttl,
+        db, access_token_ttl, refresh_token_ttl, auth_code_ttl,
         signing_key_material, server_name, max_clients, enable_cimd: As on
             ``AgentOSBuiltinAuth``.
     """
@@ -328,6 +340,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             enable_cimd=enable_cimd,
         )
         self._callback_url = f"{str(self.base_url).rstrip('/')}{CALLBACK_PATH}"
+        self._has_configured_scopes = scopes is not None
         self._verification_keys = verification_keys or []
         self._trusted_keys: Dict[str, Any] = {}
         self._key_sets: Dict[str, _AgnoKeySet] = {}
@@ -362,9 +375,11 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         installed = sum(isinstance(mw.cls, type) and issubclass(mw.cls, AuthMiddleware) for mw in app.user_middleware)
         seen = 0
         shared_key = False
+        authorization = bool(getattr(app.state, "authorization_enabled", False))
         while layer is not None:
             if isinstance(layer, AuthMiddleware):
                 seen += 1
+                authorization = authorization or bool(layer.authorization)
                 validator = layer.validator
                 if validator is not None:
                     if not validator.validate or not validator.algorithm.startswith(("RS", "PS")):
@@ -389,6 +404,10 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             self._unavailable = "Configure an RSA verification key trusted by the AgentOS to enable MCP sign-in."
         elif len(keys) > MAX_SIGN_IN_KEYS:
             self._unavailable = f"MCP sign-in supports at most {MAX_SIGN_IN_KEYS} RSA verification keys."
+        if not self._has_configured_scopes:
+            self._grant_scopes = [] if authorization else list(DEFAULT_GRANT_SCOPES)
+            if self._cimd_manager is not None:
+                self._cimd_manager.default_scope = " ".join(self._grant_scopes)
         with self._ready_lock:
             self._trusted_keys = keys
             self._issuers_ready = False
@@ -400,12 +419,14 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         does one issued while sign-in was open to any registration of this address, once
         verification keys limit it to the organization that owns the AgentOS.
         """
-        if self._trusted_keys:
-            return "|agno-sign-in:v1|" + _hash(",".join(sorted(self._trusted_keys)))
-        return "|agno-sign-in:v1|open"
+        trust = sorted(self._trusted_keys) if self._trusted_keys else self._api_url
+        policy = [str(self.base_url).rstrip("/"), trust, sorted(set(self._grant_scopes))]
+        return "|agno-sign-in:v2|" + _hash(json.dumps(policy, separators=(",", ":")))
 
     @classmethod
-    def from_env(cls, db: Any = None, server_name: Optional[str] = None) -> "AgentOSAuth":
+    def from_env(
+        cls, db: Any = None, server_name: Optional[str] = None, *, scopes: Optional[List[str]] = None
+    ) -> "AgentOSAuth":
         """Build from the deployment environment: ``AGENTOS_URL`` (the public origin), plus
         ``AGNO_SIGN_IN_URL``, ``AGNO_OS_API_URL``, ``AGENTOS_MCP_SIGNING_KEY`` and the
         ``JWT_*`` verification keys when they are set.
@@ -416,7 +437,9 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         The db is optional here: pass ``AgentOSAuth.from_env()`` straight to
         ``AgentOS(db=..., mcp_auth=...)`` and it binds to the AgentOS db.
         """
-        return cls(db=db, signing_key_material=getenv("AGENTOS_MCP_SIGNING_KEY"), server_name=server_name)
+        return cls(
+            db=db, signing_key_material=getenv("AGENTOS_MCP_SIGNING_KEY"), server_name=server_name, scopes=scopes
+        )
 
     def get_routes(self, mcp_path: Optional[str] = None) -> "List[Route]":
         from starlette.routing import Route
@@ -429,10 +452,13 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
 
     async def _serve_oauth_route(self, endpoint: "ASGIApp", scope: "Scope", receive: "Receive", send: "Send") -> None:
         if self._unavailable:
-            response = self._message_page(f"<h1>MCP sign-in unavailable.</h1>{html.escape(self._unavailable)}", 503)
+            response = self._unavailable_response()
             await response(scope, receive, send)
             return
         await endpoint(scope, receive, send)
+
+    def _unavailable_response(self) -> "Response":
+        return self._message_page("<h1>MCP sign-in unavailable.</h1>Contact the AgentOS administrator.", 503)
 
     async def load_access_token(self, token: str) -> Optional["AccessToken"]:
         if self._unavailable:
@@ -579,12 +605,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         if int(claims["exp"]) - int(claims["iat"]) > MAX_ASSERTION_LIFETIME:
             raise _SignInRefused("the assertion lives longer than a sign-in assertion may")
         email = claims["email"]
-        if (
-            not isinstance(email, str)
-            or not email.isascii()
-            or email != email.strip()
-            or _normalize_email(email) is None
-        ):
+        if not isinstance(email, str) or len(email) > MAX_EMAIL_LENGTH or not _VERIFIED_ADDRESS.fullmatch(email):
             raise _SignInRefused("the assertion's email cannot be a user id")
         return email
 

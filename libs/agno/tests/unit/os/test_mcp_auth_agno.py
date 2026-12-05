@@ -377,23 +377,32 @@ async def _connect(client, agno: _Agno, email="ada@example.com", client_id=None,
     return await _exchange(client, client_id, approved, verifier), client_id
 
 
-async def _whoami(client, access_token) -> str:
+async def _call_tool(client, access_token, name, arguments):
     headers = {**_MCP_HEADERS, "Authorization": f"Bearer {access_token}"}
     opened = await client.post("/mcp", json=_MCP_INIT_BODY, headers=headers)
     assert opened.status_code == 200, opened.text
     if opened.headers.get("mcp-session-id"):
         headers["mcp-session-id"] = opened.headers["mcp-session-id"]
-    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "_whoami_tool", "arguments": {}}}
+    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
     response = await client.post("/mcp", json=call, headers=headers)
     assert response.status_code == 200, response.text
     data = next(line[len("data:") :] for line in response.text.splitlines() if line.startswith("data:"))
-    return json.loads(data)["result"]["structuredContent"]["result"]
+    return json.loads(data)["result"]
+
+
+async def _whoami(client, access_token) -> str:
+    result = await _call_tool(client, access_token, "_whoami_tool", {})
+    return result["structuredContent"]["result"]
+
+
+async def _refresh_response(client, client_id, refresh_token):
+    return await client.post(
+        "/token", data={"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": client_id}
+    )
 
 
 async def _refresh(client, client_id, refresh_token):
-    response = await client.post(
-        "/token", data={"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": client_id}
-    )
+    response = await _refresh_response(client, client_id, refresh_token)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -1101,12 +1110,25 @@ async def test_with_keys_bad_assertion_is_refused(tmp_path, agno, monkeypatch, m
 
 
 async def _assert_unavailable(agent_os, message):
-    async with _browser(agent_os) as client:
-        assert (await client.get("/health")).status_code == 200
-        for method, path in (("POST", "/register"), ("GET", "/authorize"), ("POST", "/token"), ("GET", CALLBACK_PATH)):
-            refused = await client.request(method, path)
-            assert refused.status_code == 503, refused.text
-            assert message in refused.text
+    from unittest.mock import patch
+
+    with patch("agno.os.app.log_error") as log:
+        async with _browser(agent_os) as client:
+            assert (await client.get("/health")).status_code == 200
+            for method, path in (
+                ("POST", "/mcp"),
+                ("POST", "/register"),
+                ("GET", "/authorize"),
+                ("POST", "/token"),
+                ("GET", CALLBACK_PATH),
+            ):
+                refused = await client.request(method, path)
+                assert refused.status_code == 503, refused.text
+                assert "MCP sign-in unavailable" in refused.text
+                assert message not in refused.text
+                assert "www-authenticate" not in refused.headers
+        log.assert_called_once()
+        assert message in log.call_args.args[0]
 
 
 @pytest.mark.parametrize("reason", ["shared key", "HMAC", "too many keys", "path prefix", "short signing key"])
@@ -1346,7 +1368,7 @@ async def test_explicit_jwks_file_wins_over_the_environment(tmp_path, agno, monk
         _, _, location, state = await _leave_for_sign_in(client)
         assert parse_qs(urlparse(location).query)["key"] == [_contract_thumbprint(agno.key)]
         assert (await _come_back(client, agno.assertion(state, key=_rsa_key(42)), state)).status_code == 400
-        email = "Ada.Lovelace@Example.com"
+        email = "Zoë.Lovelace@Exämple.com"
         token = jwt.encode(
             {"sub": email, "exp": int(time.time()) + 60}, agno.key, algorithm="RS256", headers={"kid": "agentos-0"}
         )
@@ -1414,3 +1436,98 @@ async def test_refresh_deadline_is_measured_from_sign_in(tmp_path, agno, monkeyp
                 "/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, "Authorization": f"Bearer {last['access_token']}"}
             )
         ).status_code == 401
+
+
+@pytest.mark.parametrize("configured_scopes", [None, ["sessions:read"]])
+async def test_sign_in_cannot_give_a_read_only_user_run_permission(tmp_path, agno, configured_scopes):
+    from agno.os.authz import Authorization
+
+    db = _db(tmp_path)
+    os = AgentOS(
+        agents=[Agent(id="demo-agent", name="Demo Agent")],
+        db=db,
+        mcp=True,
+        authorization=Authorization(verification_keys=[_pem(agno.key)]),
+        mcp_auth=_provider(db, agno, scopes=configured_scopes),
+    )
+    email = "reader@example.com"
+    api_token = jwt.encode(
+        {"sub": email, "scopes": ["sessions:read"], "exp": int(time.time()) + 60}, agno.key, algorithm="RS256"
+    )
+    async with _browser(os) as client:
+        denied = await client.post(
+            "/agents/demo-agent/runs", data={"message": "hello"}, headers={"Authorization": f"Bearer {api_token}"}
+        )
+        assert denied.status_code == 403
+        pair, client_id = await _connect(client, agno, email=email)
+        assert pair.get("scope", "").split() == (configured_scopes or [])
+        renewed = await _refresh(client, client_id, pair["refresh_token"])
+        result = await _call_tool(
+            client, renewed["access_token"], "run_agent", {"agent_id": "demo-agent", "message": "hello"}
+        )
+        assert result["isError"] and "agents:run" in str(result["content"])
+
+
+@pytest.mark.parametrize("change", ["origin", "key source", "scopes"])
+async def test_pending_and_completed_grants_stay_with_the_issuing_policy(tmp_path, agno, change):
+    db = _db(tmp_path)
+    async with _browser(_os(_provider(db, agno), db)) as client:
+        pair, client_id = await _connect(client, agno)
+        _, verifier, _, state = await _leave_for_sign_in(client, client_id)
+        approved = await _submit(client, await _come_back(client, agno.assertion(state), state))
+        _, _, _, state = await _leave_for_sign_in(client, client_id)
+        page = await _come_back(client, agno.assertion(state), state)
+        cookies = httpx.Cookies(client.cookies)
+    changed = {
+        "origin": {"url": "http://localhost:9001"},
+        "key source": {"api_url": agno.api_url + "/production"},
+        "scopes": {"scopes": ["sessions:read"]},
+    }[change]
+    async with _browser(_os(_provider(db, agno, **changed), db)) as client:
+        client.cookies.update(cookies)
+        assert (await _submit(client, page)).status_code == 404
+        assert (await _exchange_response(client, client_id, approved, verifier)).json()["error"] == "invalid_grant"
+        assert (await _refresh_response(client, client_id, pair["refresh_token"])).json()["error"] == "invalid_grant"
+        denied = await client.post(
+            "/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, "Authorization": f"Bearer {pair['access_token']}"}
+        )
+        assert denied.status_code == 401
+
+
+async def test_missing_sign_in_origin_leaves_existing_api_bearers_working(tmp_path, agno, monkeypatch):
+    from agno.os.authz import Authorization
+
+    monkeypatch.delenv("AGENTOS_URL", raising=False)
+    db = _db(tmp_path)
+    service = _os(AgentOSAuth(db=db), db, authorization=Authorization(verification_keys=[_pem(agno.key)]))
+    email = "reader@example.com"
+    token = jwt.encode({"sub": email, "exp": int(time.time()) + 60}, agno.key, algorithm="RS256")
+    async with _browser(service) as client:
+        assert (await client.post("/mcp", json=_MCP_INIT_BODY, headers=_MCP_HEADERS)).status_code == 503
+        assert await _whoami(client, token) == email
+
+
+async def test_local_role_controls_tools_after_sign_in(tmp_path, agno):
+    from agno.os.authz import Authorization, Role
+
+    db = _db(tmp_path)
+    auth = Authorization(db=db, verification_keys=[_pem(agno.key)], roles=[Role("observer", scopes=["config:read"])])
+    os = AgentOS(
+        agents=[Agent(id="demo-agent", name="Demo Agent")],
+        db=db,
+        mcp=True,
+        authorization=auth,
+        mcp_auth=_provider(db, agno),
+    )
+    async with _browser(os) as client:
+        email = "observer@example.com"
+        pair, _ = await _connect(client, agno, email=email)
+        assert not pair.get("scope")
+        token = pair["access_token"]
+        denied = await _call_tool(client, token, "get_agentos_config", {})
+        assert denied["isError"]
+        await auth.aassign(email, "observer")
+        allowed = await _call_tool(client, token, "get_agentos_config", {})
+        assert not allowed.get("isError"), allowed
+        await auth.aunassign(email, "observer")
+        assert (await _call_tool(client, token, "get_agentos_config", {}))["isError"]

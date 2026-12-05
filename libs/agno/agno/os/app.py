@@ -167,6 +167,8 @@ async def _mcp_sign_in_lifespan(app: FastAPI, agent_os: "AgentOS"):
 
     if isinstance(agent_os.mcp_auth, AgentOSAuth):
         agent_os.mcp_auth._bind_to_app(app, agent_os.mcp_auth_exempt_paths())
+        if agent_os.mcp_auth._unavailable:
+            log_error(f"MCP sign-in unavailable: {agent_os.mcp_auth._unavailable}")
     yield
 
 

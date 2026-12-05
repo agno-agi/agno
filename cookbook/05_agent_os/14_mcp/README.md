@@ -419,10 +419,23 @@ Who can sign in follows the AgentOS's JWT auth:
   an RSA key when REST uses JWT authentication. An explicit REST JWKS file takes
   precedence over the environment file.
 
+If a reverse proxy or third-party middleware protects REST, pass the organization's RSA
+public keys with `AgentOSAuth(verification_keys=[...])`. AgentOS can only discover keys
+from Agno's own JWT middleware. If the proxy enforces permissions, configure the
+shared connector scopes explicitly as well.
+
+Agno verifies the user's email. When AgentOS enforces authorization, the connector
+receives no token scopes by default. AgentOS still checks the user's local roles.
+For a permission every connector user should have, set an explicit shared grant, for
+example `AgentOSAuth.from_env(scopes=["sessions:read"])`. On a deployment that uses
+only token scopes, users need an explicit grant to call scope-protected tools.
+
 Use a root origin such as `https://agentos.example.com` for `AGENTOS_URL`.
 Path-prefixed deployments cannot use Agno sign-in yet.
 
-After changing the sign-in method or trusted RSA key set, reconnect the client.
+Reconnect after changing the public origin, sign-in method, trusted RSA keys, or
+shared scope grant. Without pinned keys, changing the Agno API URL also requires
+a fresh sign-in.
 Pending approvals, codes, and tokens are scoped to the policy that issued them.
 
 `AGNO_SIGN_IN_URL` and `AGNO_OS_API_URL` point the sign-in page and the key sets at

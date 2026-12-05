@@ -268,7 +268,9 @@ control plane signed assertions with an RSA key and served its public key set.
 
 **Result:** Client registration, consent, PKCE exchange, refresh and an authenticated
 MCP `tools/list` request passed in both modes. The renewed token retained the
-verified account ID `Ada@Example.com`. Production Agno and hosted connector
+verified account ID `Ada@Example.com`. The same flow passed again after binding
+grants to the deployment origin, identity source and configured permissions.
+Production Agno and hosted connector
 clients still need an end-to-end release check.
 
 ---

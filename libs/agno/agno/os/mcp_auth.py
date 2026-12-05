@@ -57,6 +57,7 @@ except ImportError as e:  # pragma: no cover - exercised only without the extra 
 
 if TYPE_CHECKING:
     from agno.os.app import AgentOS
+    from agno.os.mcp_auth_agno import AgentOSAuth
 
 # Claim stamped on PAT-verified tokens so the identity bridge can restore the
 # service-account fields (request.state.service_account_name) the tool gates read.
@@ -188,8 +189,10 @@ class MCPIdentityBridgeMiddleware:
         user_name_claim: str = "name",
         user_directory_fail_closed: bool = False,
         role_store: Any = None,
+        agno_sign_in: Optional["AgentOSAuth"] = None,
     ) -> None:
         self.app = app
+        self.agno_sign_in = agno_sign_in
         self.admin_scope = admin_scope
         self.user_isolation = user_isolation
         # User directory (no-IdP). mcp_auth exempts /mcp from the parent AuthMiddleware,
@@ -207,6 +210,12 @@ class MCPIdentityBridgeMiddleware:
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] == "http":
             access_token = getattr(scope.get("user"), "access_token", None)
+            if access_token is None and self.agno_sign_in is not None and self.agno_sign_in._unavailable:
+                from starlette._utils import get_route_path
+
+                if get_route_path(scope).rstrip("/") == "/mcp":
+                    await self.agno_sign_in._unavailable_response()(scope, receive, send)
+                    return
             if access_token is not None:
                 claims = getattr(access_token, "claims", None) or {}
                 # Fall back to client_id only when the token has no ``sub`` KEY at all
