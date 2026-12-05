@@ -14,8 +14,8 @@ higher limit.
 
 A proposal is identified by the repository and the items it cites, so an issue is one Task for a
 Goal: through edits to its title, under any proposal key, and after the Task is closed. Anyone can
-write an issue, so a Routine's auto-accept takes these proposals only when its policy names the
-Source in ``source_ids``; otherwise they wait in Backlog for a person.
+write an issue, so in a Goal with a GitHub Source a Routine's auto-accept takes proposals only from
+the Sources its policy names in ``source_ids``; otherwise they wait in Backlog for a person.
 """
 
 import json

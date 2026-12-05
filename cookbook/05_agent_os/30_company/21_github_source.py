@@ -30,9 +30,9 @@ This example:
 A Goal keeps one Source for each repository: issues and pull requests of one repository go in
 one Source. Super Agent adds public repositories only; a token is set through the Source API.
 
-Anyone can write an issue, so a Task proposed from a GitHub Source stays in Backlog until a
-person accepts it, also where the Routine's auto-accept is on. A person lets them run with no
-one in between by naming the Source in the Routine's policy:
+Anyone can write an issue, so in a Goal with a GitHub Source every Task a Routine proposes
+stays in Backlog until a person accepts it, also where the Routine's auto-accept is on. A person
+lets proposals run with no one in between by naming their Sources in the Routine's policy:
 
     PATCH /company/routines/{routine_id}  {"auto_accept": {"source_ids": ["<source id>"]}}
 

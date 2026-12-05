@@ -674,14 +674,24 @@ async def _has_source_evidence(task, manager):
 _OPEN_SOURCES = {"github": "a GitHub repository"}
 
 
-async def _open_source(task, manager):
-    """The open Source a Task's evidence was read from, as a refusal names it, or None."""
+async def _open_source_hold(task, manager):
+    """Why a Task waits for a person under a policy that names no Source, or None."""
     for item in task.get("evidence") or []:
         source_id = item.get("source_id") if isinstance(item, dict) else None
         # A Source that was deleted since still decides what its proposals wait for.
         source = await _manager_call(manager, "get_source", source_id, include_deleted=True) if source_id else None
         if source and source["type"] in _OPEN_SOURCES:
-            return _OPEN_SOURCES[source["type"]]
+            return f"A proposal from {_OPEN_SOURCES[source['type']]} waits for a person to accept it"
+    page = 1
+    while task.get("goal_id"):
+        rows, total = await _manager_call(manager, "list_sources", goal_id=task["goal_id"], limit=100, page=page)
+        for source in rows:
+            if source["type"] in _OPEN_SOURCES:
+                # A Routine acts on what it reads, so an issue can shape a Task that cites another Source.
+                return f"This Task's Goal reads {_OPEN_SOURCES[source['type']]}, so its proposals wait for a person"
+        if not rows or page * 100 >= total:
+            break
+        page += 1
     return None
 
 
@@ -1175,13 +1185,10 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             if isinstance(os._company_db, AsyncBaseDb)
             else CompanyManager(os._company_db, os.registry)
         )
-        opened = None if completing or policy.source_ids is not None else await _open_source(task, manager)
-        if opened is not None:
-            # Anyone can write an issue, so a person accepts unless the policy names the Source.
-            raise _AutomationSkip(
-                f"A proposal from {opened} waits for a person to accept it. "
-                "A policy accepts them with no person only when its source_ids names the Source"
-            )
+        held = None if completing or policy.source_ids is not None else await _open_source_hold(task, manager)
+        if held is not None:
+            # Anyone can write an issue, so a person accepts unless the policy names its Sources.
+            raise _AutomationSkip(f"{held}. A policy accepts with no person only from the Sources its source_ids names")
         approving = None
         if not completing:
             project = await _manager_call(manager, "get_project", task["project_id"])

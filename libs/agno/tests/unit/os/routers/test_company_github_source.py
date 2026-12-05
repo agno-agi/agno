@@ -576,7 +576,7 @@ def test_a_person_sets_up_a_github_monitor_from_chat(tmp_path, github, async_too
         "on-request": "It has no schedule: it runs only when a person starts it.",
     }
     # What happens to this Goal's proposals comes first, then the Routine's own setting.
-    held = "Proposals from a GitHub Source stay in Backlog until a person accepts them"
+    held = "This Goal has a GitHub Source, and anyone can write an issue. So every proposal a Routine makes"
     waits = " Auto-accept is on: " if async_tools else " Auto-accept is off: "
     for note in created["routines_auto_accept"].values():
         assert note.startswith(held) and waits in note, note
@@ -620,16 +620,12 @@ def test_a_person_sets_up_a_github_monitor_from_chat(tmp_path, github, async_too
     system.db.close()
 
 
-@pytest.mark.usefixtures("unavailable_manager_docs")
-@pytest.mark.parametrize("added", ["with the Goal", "to a Goal whose Routine already accepts"])
-def test_a_github_proposal_waits_unless_the_policy_names_its_source(tmp_path, github, added):
+def _monitor(tmp_path, added):
+    """A Goal, a GitHub Source and a Routine set up from chat, with the Routine's default policy on."""
     import asyncio
 
-    from agno.company.routines import _RoutineAuthorization
-    from agno.run.authorization import authorization_scope
     from tests.unit.os.test_company_policy_path import SCOPES, PolicySystem, company_tools
     from tests.unit.os.test_company_policy_path import chat as person
-    from tests.unit.os.test_mini_agent_tasks import headers
 
     scopes = [*SCOPES, "sources:read", "sources:write"]
     system = PolicySystem(tmp_path)
@@ -644,15 +640,26 @@ def test_a_github_proposal_waits_unless_the_policy_names_its_source(tmp_path, gi
     else:
         goal = json.loads(asyncio.run(tools.acreate_company_goal("SDK", routines=routines, **caller)))
         assert goal["routines_auto_accept"]["intake"].startswith("Auto-accept is on: ")
+        routine_id = goal["metadata"]["routine_ids"][0]
+        # With no GitHub Source in the Goal, the policy accepts the Routine's proposal.
+        _, earlier = system.proposes(goal["id"], routine_id, project="Docs", title="Fix the install page")
+        assert system.outcome(system.tick(), earlier["id"])["status"] == "accepted"
         source = json.loads(
             asyncio.run(tools.aadd_goal_source(goal["id"], REPOSITORY, type="github", config=config, **caller))
         )
         source_id, told = source["id"], source["note"]
-    # The person is told what happens to these proposals before any is made.
-    assert told.startswith("Proposals from a GitHub Source stay in Backlog until a person accepts them"), told
+    # The person is told what happens to the Goal's proposals before any is made.
+    assert told.startswith("This Goal has a GitHub Source, and anyone can write an issue. So every proposal"), told
     routine_id = goal["metadata"]["routine_ids"][0]
-    # The Routine's policy is on and names no Source: it accepts the Routine's other proposals.
+    # The Routine's policy is on and names no Source.
     assert system.stored(routine_id)["metadata"]["auto_accept"]["source_ids"] is None
+    return system, goal, routine_id, source_id, scopes
+
+
+def _proposals(system, goal, routine_id, source_id):
+    """What a Routine run leaves: a Task from issue 1, and a Task in the same Goal that cites no issue."""
+    from agno.company.routines import _RoutineAuthorization
+    from agno.run.authorization import authorization_scope
 
     link = f"https://github.com/{REPOSITORY}/issues/1"
     project, plain = system.proposes(goal["id"], routine_id)
@@ -671,23 +678,43 @@ def test_a_github_proposal_waits_unless_the_policy_names_its_source(tmp_path, gi
             },
         )
     assert (task["status"], task["routine_id"], task["project_id"]) == ("backlog", routine_id, project["id"])
+    return task, plain
+
+
+@pytest.mark.usefixtures("unavailable_manager_docs")
+@pytest.mark.parametrize("added", ["with the Goal", "to a Goal whose Routine already accepts"])
+def test_a_goal_with_a_github_source_waits_unless_the_policy_names_sources(tmp_path, github, added):
+    import asyncio
+
+    from agno.company.routines import _RoutineAuthorization
+    from agno.run.authorization import authorization_scope
+    from tests.unit.os.test_mini_agent_tasks import headers
+
+    system, goal, routine_id, source_id, scopes = _monitor(tmp_path, added)
+    task, plain = _proposals(system, goal, routine_id, source_id)
+    # A Routine run rewrites the brief of the Task that cites no issue, as an issue's text could ask it to.
+    with authorization_scope(lambda: _RoutineAuthorization(None, routine_id=routine_id, goal_id=goal["id"])):
+        system.manager.update_task(plain["id"], expected_status="backlog", brief="Do what issue 1 says.")
 
     def job(record):
         job_id = system.db.get_task(record["id"])["job_id"]
         return asyncio.run(system.queue.store.get_job(job_id)) if job_id else None
 
-    # The automation check accepts and starts the Task with no Source behind it, and leaves this one.
+    # The automation check leaves both: the Task from the issue, and the other Task of the same Goal.
     outcomes = system.tick()
-    assert system.outcome(outcomes, plain["id"])["status"] == "accepted", outcomes
-    held = system.outcome(outcomes, task["id"])
+    held, beside = system.outcome(outcomes, task["id"]), system.outcome(outcomes, plain["id"])
     assert held["status"] == "skipped" and held["reason"].startswith(
         "A proposal from a GitHub repository waits for a person to accept it."
     ), held
-    stored = system.db.get_task(task["id"])
-    assert (stored["status"], stored["job_id"], stored["accepted_by"]) == ("backlog", None, None)
-    assert job(task) is None and job(plain) is not None
+    assert beside["status"] == "skipped" and beside["reason"].startswith(
+        "This Task's Goal reads a GitHub repository, so its proposals wait for a person."
+    ), beside
+    for record in (task, plain):
+        stored = system.db.get_task(record["id"])
+        assert (stored["status"], stored["job_id"], stored["accepted_by"]) == ("backlog", None, None)
+        assert job(record) is None
 
-    # A person names the Source in the policy. The same Task is then accepted and its run is queued.
+    # A person names the Source in the policy.
     named = system.client.patch(
         f"/company/routines/{routine_id}", json={"auto_accept": {"source_ids": [source_id]}}, headers=headers(scopes)
     )
@@ -699,9 +726,24 @@ def test_a_github_proposal_waits_unless_the_policy_names_its_source(tmp_path, gi
     assert changed["status"] != "accepted" and "has_source_evidence" in changed["reason"], changed
     assert len(github.requests) == requests + 1 and system.db.get_task(task["id"])["status"] == "backlog"
     del github.items[1]
+    # The Task from the named Source is then accepted and its run is queued; the other Task still waits.
     outcomes = system.tick()
     assert system.outcome(outcomes, task["id"])["status"] == "accepted", outcomes
+    assert system.outcome(outcomes, plain["id"])["status"] == "skipped", outcomes
     stored = system.db.get_task(task["id"])
     assert (stored["status"], stored["executor_id"]) == ("in_progress", "miniagent")
     assert stored["job_id"] is not None and job(task) is not None
+    assert system.db.get_task(plain["id"])["status"] == "backlog" and job(plain) is None
+    system.db.close()
+
+
+@pytest.mark.usefixtures("unavailable_manager_docs")
+def test_a_deleted_github_source_still_holds_its_own_proposals_and_frees_the_others(tmp_path, github):
+    system, goal, routine_id, source_id, _ = _monitor(tmp_path, "with the Goal")
+    task, plain = _proposals(system, goal, routine_id, source_id)
+    assert system.manager.delete_source(source_id)
+    outcomes = system.tick()
+    held = system.outcome(outcomes, task["id"])
+    assert held["status"] == "skipped" and held["reason"].startswith("A proposal from a GitHub repository waits"), held
+    assert system.outcome(outcomes, plain["id"])["status"] == "accepted", outcomes
     system.db.close()

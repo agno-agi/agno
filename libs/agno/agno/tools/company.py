@@ -53,14 +53,14 @@ def _public_source(source: Dict[str, Any]) -> Dict[str, Any]:
 
 
 _GITHUB_SOURCE_NOTE = (
-    "Proposals from a GitHub Source stay in Backlog until a person accepts them, also where auto-accept "
-    "is on, because anyone can write an issue. Auto-accept takes them only when its policy names the "
-    "Source in source_ids, which a person sets through the Routine API."
+    "This Goal has a GitHub Source, and anyone can write an issue. So every proposal a Routine makes for "
+    "the Goal stays in Backlog until a person accepts it, also where auto-accept is on. Auto-accept takes "
+    "proposals only from the Sources its policy names in source_ids, which a person sets through the Routine API."
 )
 
 
 def _github_wait(note, sources):
-    """A Routine's auto-accept note, led by what happens to proposals from a GitHub Source."""
+    """A Routine's auto-accept note, led by what happens to proposals in a Goal with a GitHub Source."""
     github = any((source["type"] if isinstance(source, dict) else source.type) == "github" for source in sources)
     return f"{_GITHUB_SOURCE_NOTE} {note}" if github else note
 
@@ -650,7 +650,7 @@ class CompanyTools(Toolkit):
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person, and
-                so does every proposal from a GitHub Source.
+                so does every proposal in a Goal that has a GitHub Source.
                 Finished work goes to In review. Report when each Routine runs from routines_run, and
                 its setting and which proposals wait for a person from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
@@ -725,7 +725,7 @@ class CompanyTools(Toolkit):
 
         By default, the Routine can accept and run Tasks under the caller's permissions, with at most
         five open at once. Proposals without a Project wait for a person, and so does every proposal
-        from a GitHub Source. Report the setting, limits and how to turn it off using auto_accept from
+        in a Goal that has a GitHub Source. Report the setting, limits and how to turn it off using auto_accept from
         the result.
 
         Args:
@@ -785,7 +785,7 @@ class CompanyTools(Toolkit):
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person, and
-                so does every proposal from a GitHub Source.
+                so does every proposal in a Goal that has a GitHub Source.
                 Finished work goes to In review. Report when each Routine runs from routines_run, and
                 its setting and which proposals wait for a person from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
@@ -865,7 +865,7 @@ class CompanyTools(Toolkit):
 
         By default, the Routine can accept and run Tasks under the caller's permissions, with at most
         five open at once. Proposals without a Project wait for a person, and so does every proposal
-        from a GitHub Source. Report the setting, limits and how to turn it off using auto_accept from
+        in a Goal that has a GitHub Source. Report the setting, limits and how to turn it off using auto_accept from
         the result.
 
         Args:
@@ -1763,7 +1763,7 @@ class CompanyTools(Toolkit):
 
         A GitHub Source reads a public repository's issues and pull requests. A private repository
         needs a token, which a human sets through the Source API. Tell the person what it reads
-        from reads in the result, and that its proposals wait for a person, from note.
+        from reads in the result, and that the Goal's proposals now wait for a person, from note.
         Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
@@ -1982,7 +1982,7 @@ class CompanyTools(Toolkit):
 
         A GitHub Source reads a public repository's issues and pull requests. A private repository
         needs a token, which a human sets through the Source API. Tell the person what it reads
-        from reads in the result, and that its proposals wait for a person, from note.
+        from reads in the result, and that the Goal's proposals now wait for a person, from note.
         Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
