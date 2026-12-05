@@ -200,6 +200,16 @@ PROVIDER_TOOL_ID_CONFIG: Dict[str, Dict[str, Union[str, int, None]]] = {
 }
 
 
+def _tool_id_needs_reformat(old_id: str, prefix: str, max_length: Optional[int]) -> bool:
+    """True when a tool call ID has to be rewritten for the target provider."""
+    if not old_id.startswith(prefix):
+        return True
+    if max_length and len(old_id) > max_length:
+        return True
+    # When prefix is "" (e.g. Mistral), also reformat if ID contains non-alphanumeric chars
+    return prefix == "" and not old_id.isalnum()
+
+
 def reformat_tool_call_ids(messages: List[Message], provider: str) -> List[Message]:
     """
     Reformat tool call IDs to match a provider's requirements.
@@ -234,6 +244,29 @@ def reformat_tool_call_ids(messages: List[Message], provider: str) -> List[Messa
     id_map: Dict[str, str] = {}
     call_id_map: Dict[str, str] = {}
     counter = 0
+
+    # IDs that stay as they are, so a generated ID never lands on one of them.
+    # Without this a foreign id and a kept id equal to the generated pattern
+    # (e.g. "000000000" for Mistral) end up with the same value and both tool
+    # results point to it.
+    kept_ids = set()
+    kept_call_ids = set()
+    for msg in messages:
+        if msg.role == "assistant" and msg.tool_calls:
+            for tc in msg.tool_calls:
+                old_id = tc.get("id")
+                if not (old_id and isinstance(old_id, str)):
+                    continue
+                if not _tool_id_needs_reformat(old_id, prefix, max_length):
+                    kept_ids.add(old_id)
+                existing_call_id = tc.get("call_id")
+                if (
+                    existing_call_id
+                    and isinstance(existing_call_id, str)
+                    and (not call_id_prefix or existing_call_id.startswith(call_id_prefix))
+                ):
+                    kept_call_ids.add(existing_call_id)
+
     for msg in messages:
         if msg.role == "assistant" and msg.tool_calls:
             for tc in msg.tool_calls:
@@ -241,19 +274,19 @@ def reformat_tool_call_ids(messages: List[Message], provider: str) -> List[Messa
                 if not (old_id and isinstance(old_id, str)):
                     continue
 
-                # Reformat if wrong prefix, exceeds max length, or has invalid chars
-                needs_reformat = not old_id.startswith(prefix)
-                if not needs_reformat and max_length and len(old_id) > max_length:
-                    needs_reformat = True
-                # When prefix is "" (e.g. Mistral), also reformat if ID contains non-alphanumeric chars
-                if not needs_reformat and prefix == "" and not old_id.isalnum():
-                    needs_reformat = True
+                needs_reformat = _tool_id_needs_reformat(old_id, prefix, max_length)
 
                 if needs_reformat and old_id not in id_map:
                     # Generate ID with enough hex digits to fill max_length (or 8 by default)
                     prefix_len = len(prefix) if isinstance(prefix, str) else 0
                     id_digits = (max_length - prefix_len) if max_length else 8
-                    new_id = f"{prefix}{counter:0{id_digits}x}"
+                    while True:
+                        new_id = f"{prefix}{counter:0{id_digits}x}"
+                        new_call_id = f"{call_id_prefix}{counter:08x}" if call_id_prefix else None
+                        if new_id not in kept_ids and (new_call_id is None or new_call_id not in kept_call_ids):
+                            break
+                        counter += 1
+                    kept_ids.add(new_id)
                     id_map[old_id] = new_id
 
                     # Also map call_id -> new_id so tool results using call_id are found
@@ -270,7 +303,8 @@ def reformat_tool_call_ids(messages: List[Message], provider: str) -> List[Messa
                         ):
                             call_id_map[old_id] = existing_call_id
                         else:
-                            call_id_map[old_id] = f"{call_id_prefix}{counter:08x}"
+                            call_id_map[old_id] = new_call_id
+                            kept_call_ids.add(new_call_id)
 
                     counter += 1
 
