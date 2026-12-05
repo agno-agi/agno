@@ -1,4 +1,4 @@
-"""Read recent threads of a Slack channel as Source documents, one document per thread."""
+"""Read the threads started recently in a Slack channel as Source documents, one document per thread."""
 
 import html
 import os
@@ -23,29 +23,50 @@ _PERMALINK = re.compile(r"https://[^/\s?#]+/archives/([A-Z0-9]+)/p(\d{10})(\d{6}
 # Joins, renames, pins and other channel events are not messages a person wrote.
 _READ_SUBTYPES = {None, "bot_message", "file_share", "thread_broadcast"}
 _CHANNEL_TTL_SECONDS = 300
+# Where Super Agent's scheduled checks post when their setting names no channel.
+_REPORTING_CHANNEL_ENV = "AGENTOS_PROACTIVE_CHANNEL"
 
 
 @dataclass
 class SlackAccess:
-    """What Slack Sources may read: the interfaces holding the token, the approved channels, the channels never read."""
+    """What Slack Sources may read: the interfaces holding the token, the approved channels, the channels never read.
+
+    reporter is the Slack interface Super Agent's reports are posted through. With it, the excluded
+    channels are excluded in that interface's workspace; without it, in every workspace.
+    """
 
     interfaces: Optional[Sequence[Any]] = None
     channels: Sequence[str] = ()
     excluded: Sequence[str] = ()
+    reporter: Any = None
 
 
 def slack_access(agent_os: Any, interfaces: Optional[Sequence[Any]] = None) -> SlackAccess:
-    """What Slack Sources may read on this AgentOS."""
+    """What Slack Sources may read on this AgentOS, as it is configured right now."""
     company = getattr(agent_os, "company", None)
     manager = getattr(agent_os, "_manager", None)
-    # The channel Super Agent's scheduled checks post to is never a Source.
-    reporting = getattr(getattr(getattr(manager, "config", None), "proactive", None), "channel", None)
     channels = getattr(company, "slack_source_channels", None)
+    excluded: List[str] = []
+    reporter = None
+    # The channel Super Agent's scheduled checks post to is never a Source.
+    reports = getattr(getattr(manager, "config", None), "proactive", None)
+    if reports:
+        resolved = getattr(agent_os, "_proactive_destination", None)
+        named = getattr(reports, "channel", None) or (os.getenv(_REPORTING_CHANNEL_ENV) or "").strip()
+        # The channel ID Slack resolved for the reports holds when the channel is renamed.
+        excluded = [channel for channel in (named, getattr(resolved, "channel_id", None)) if channel]
+        reporter = getattr(resolved, "interface", None)
     return SlackAccess(
         interfaces=interfaces if interfaces is not None else getattr(agent_os, "interfaces", None),
         channels=channels if channels is not None else (),
-        excluded=(reporting,) if reporting else (),
+        excluded=excluded,
+        reporter=reporter,
     )
+
+
+def _current(access: Any) -> Optional[SlackAccess]:
+    """The access itself, or what a long-lived holder's callable gives now."""
+    return access() if callable(access) else access
 
 
 def validate_slack_channels(channels: Any) -> List[str]:
@@ -198,13 +219,13 @@ class _Workspace:
 _workspaces: Dict[str, _Workspace] = {}
 
 
-def _workspace(access: Optional[SlackAccess]) -> _Workspace:
-    """The workspace of the Slack interface on AgentOS; the token stays in the interface."""
-    interfaces = access.interfaces if access is not None else None
-    interface = next((item for item in interfaces or [] if getattr(item, "type", None) == "slack"), None)
-    if interface is None:
-        raise ValueError("A Slack Source needs a Slack interface on AgentOS")
-    token = getattr(interface, "token", None) or os.getenv("SLACK_TOKEN")
+def _token(interface: Any) -> Optional[str]:
+    return getattr(interface, "token", None) or os.getenv("SLACK_TOKEN")
+
+
+def _bot(interface: Any) -> _Workspace:
+    """The workspace one Slack interface's bot token reads in; the token stays in the interface."""
+    token = _token(interface)
     if not token:
         raise ValueError("Slack interface token is not configured")
     if token not in _workspaces:
@@ -217,6 +238,40 @@ def _workspace(access: Optional[SlackAccess]) -> _Workspace:
     return _workspaces[token]
 
 
+def _workspace(access: Optional[SlackAccess], reference: str, team_id: Optional[str]) -> _Workspace:
+    """The one workspace a Source reads in. With several Slack bots attached, the Source says which."""
+    interfaces = access.interfaces if access is not None else None
+    slack = [item for item in interfaces or [] if getattr(item, "type", None) == "slack"]
+    if not slack:
+        raise ValueError("A Slack Source needs a Slack interface on AgentOS")
+    # Interfaces that share a bot token are one bot.
+    bots = list({_token(interface): interface for interface in slack}.values())
+    if len(bots) == 1:
+        return _bot(bots[0])
+    if not team_id:
+        raise ValueError(
+            f"Several Slack bots are attached to this AgentOS, so the workspace of {reference} is not known. "
+            f"Declare the Source in code with its workspace: config={{'team_id': ...}}"
+        )
+    matching = [workspace for workspace in map(_bot, bots) if workspace.team_id == team_id]
+    if len(matching) != 1:
+        found = "none" if not matching else "more than one"
+        raise ValueError(
+            f"This Source reads {reference} in the Slack workspace {team_id}, and {found} of the Slack bots "
+            f"attached to this AgentOS is in it. A Slack Source needs exactly one"
+        )
+    return matching[0]
+
+
+def _never_read(workspace: _Workspace, access: SlackAccess) -> Set[str]:
+    """The IDs of the channels Super Agent reports to in this workspace."""
+    if not access.excluded:
+        return set()
+    if access.reporter is not None and _token(access.reporter) and _bot(access.reporter).team_id != workspace.team_id:
+        return set()
+    return workspace.channel_ids(access.excluded)
+
+
 def _channel(workspace: _Workspace, access: Optional[SlackAccess], reference: str, config: Dict[str, Any]) -> str:
     """The ID of the channel a Source reads, once an operator has approved that channel."""
     team_id = config.get("team_id")
@@ -224,7 +279,7 @@ def _channel(workspace: _Workspace, access: Optional[SlackAccess], reference: st
         raise ValueError(f"This Source reads {reference} in another Slack workspace than the Slack interface is in")
     # A Source bound to a channel ID keeps reading that channel when the channel is renamed.
     channel_id = config.get("channel_id") or workspace.channel_id(reference)
-    if access is not None and channel_id in workspace.channel_ids(access.excluded):
+    if access is not None and channel_id in _never_read(workspace, access):
         raise ValueError(f"{reference} is the channel Super Agent posts its own reports to, so it cannot be a Source")
     if access is None or channel_id not in workspace.channel_ids(access.channels):
         # Being in a channel is not consent to its text reaching the Company board.
@@ -304,20 +359,31 @@ def bind_slack_channel(
     reference: str, config: Optional[Dict[str, Any]], access: Optional[SlackAccess]
 ) -> Dict[str, Any]:
     """A new Source's config, bound to the workspace and channel its name stands for today."""
-    workspace = _workspace(access)
+    access = _current(access)
+    workspace = _workspace(access, reference, (config or {}).get("team_id"))
     kept = {key: value for key, value in (config or {}).items() if key not in ("channel_id", "team_id")}
     channel_id = _channel(workspace, access, reference, {})
     return {**kept, "channel_id": channel_id, **({"team_id": workspace.team_id} if workspace.team_id else {})}
 
 
 def slack_index(source: Dict[str, Any], access: Optional[SlackAccess]) -> List[Dict[str, str]]:
-    """List the channel's recent threads, newest first, without their text."""
-    workspace = _workspace(access)
-    channel_id = _channel(workspace, access, source["reference"], source.get("config") or {})
+    """List the threads started in the channel within the window, newest first, without their text."""
+    access = _current(access)
+    config = source.get("config") or {}
+    workspace = _workspace(access, source["reference"], config.get("team_id"))
+    channel_id = _channel(workspace, access, source["reference"], config)
     return [
         {"path": message["ts"], "link": workspace.link(channel_id, message["ts"])}
         for message in _recent_parents(workspace, channel_id, _lookback_hours(source))
     ]
+
+
+def describe(source: Dict[str, Any]) -> str:
+    """What a read of this Source covers, in words a person can be told."""
+    return (
+        f"Only threads started in {source['reference']} in the last {_lookback_hours(source)} hours, each with "
+        f"the replies it has when it is read. A new reply to a thread started earlier is not seen."
+    )
 
 
 def slack_index_note(source: Dict[str, Any], entries: List[Dict[str, str]]) -> Dict[str, str]:
@@ -331,10 +397,11 @@ def slack_index_note(source: Dict[str, Any], entries: List[Dict[str, str]]) -> D
 def slack_documents(
     source: Dict[str, Any], access: Optional[SlackAccess], paths: Optional[List[str]] = None
 ) -> List[Document]:
-    """Read the selected threads, or every recent thread when none is selected."""
-    workspace = _workspace(access)
-    channel = source["reference"]
-    channel_id = _channel(workspace, access, channel, source.get("config") or {})
+    """Read the selected threads, or every thread started within the window when none is selected."""
+    access = _current(access)
+    channel, config = source["reference"], source.get("config") or {}
+    workspace = _workspace(access, channel, config.get("team_id"))
+    channel_id = _channel(workspace, access, channel, config)
     if paths is None:
         parents = _recent_parents(workspace, channel_id, _lookback_hours(source))
         threads = [_thread(workspace, channel, channel_id, parent["ts"], parent) for parent in parents]

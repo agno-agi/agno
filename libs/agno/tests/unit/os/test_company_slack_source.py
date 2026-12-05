@@ -27,6 +27,8 @@ VAGUE = "export is broken for me again"
 SENTENCE = "the export button returns a 500 on large files"
 OFFER = "I can fix the export bug. Accept?"
 INTERFACES = [SimpleNamespace(type="slack", token="xoxb-test", ssl=None)]
+# A second bot, in another workspace, with a #bugs of its own.
+OTHER = SimpleNamespace(type="slack", token="xoxb-other", ssl=None)
 # The operator approved #bugs. The bot is also a member of #random and #agentos.
 ACCESS = SlackAccess(interfaces=INTERFACES, channels=["#bugs"])
 SOURCE_SCOPES = [*SCOPES, "sources:write", "sources:read"]
@@ -40,10 +42,12 @@ class FakeSlack:
     """The Slack Web API methods the reader calls, answering from lists a test fills in."""
 
     channels: list = []
+    other_channels: list = [{"id": "C9BUGS", "name": "bugs", "name_normalized": "bugs"}]
     history: dict = {}
     threads: dict = {}
     refuse: dict = {}
     calls: list = []
+    tokens: list = []
 
     def __init__(self, token=None, ssl=None):
         self.token = token
@@ -51,16 +55,20 @@ class FakeSlack:
 
     def _answer(self, method, payload, **arguments):
         FakeSlack.calls.append((method, arguments))
+        FakeSlack.tokens.append((method, self.token))
         if method in FakeSlack.refuse:
             raise SlackApiError(method, {"ok": False, **FakeSlack.refuse[method]})
         return payload
 
     def auth_test(self):
         identity = {"url": "https://acme.slack.com/", "team_id": "T0ACME", "user_id": BOT_USER, "bot_id": BOT_ID}
+        if self.token == OTHER.token:
+            identity = {"url": "https://other.slack.com/", "team_id": "T0OTHER", "user_id": "U9BOT", "bot_id": "B9BOT"}
         return self._answer("auth.test", identity)
 
     def users_conversations(self, **arguments):
-        return self._answer("users.conversations", {"channels": FakeSlack.channels}, **arguments)
+        channels = FakeSlack.other_channels if self.token == OTHER.token else FakeSlack.channels
+        return self._answer("users.conversations", {"channels": channels}, **arguments)
 
     def conversations_history(self, **arguments):
         messages = FakeSlack.history.get(arguments["channel"], [])
@@ -84,6 +92,9 @@ def slack(monkeypatch):
     import slack_sdk
 
     report, offer, old, chatter = ts(600), ts(300), ts(3 * 86400), ts(250)
+    # A thread started three days ago, with a reply a minute ago.
+    old_parent = {"type": "message", "user": "U0ALICE", "text": "an old report", "ts": old, "thread_ts": old}
+    old_parent.update(reply_count=1, latest_reply=ts(60))
     parent = {"type": "message", "user": "U0ALICE", "text": VAGUE, "ts": report, "thread_ts": report}
     parent["reply_count"] = 2
     bot_post = {"type": "message", "bot_id": BOT_ID, "text": OFFER, "ts": offer, "thread_ts": offer, "reply_count": 1}
@@ -98,7 +109,7 @@ def slack(monkeypatch):
             {"type": "message", "user": "U0BOB", "text": "also sent to channel", "ts": ts(200), "thread_ts": report},
             bot_post,
             parent,
-            {"type": "message", "user": "U0ALICE", "text": "an old report", "ts": old},
+            old_parent,
         ],
         "C0RANDOM": [{"type": "message", "user": "U0ALICE", "text": "the login page is down", "ts": chatter}],
         "C0AGENT": [{"type": "message", "user": "U0ALICE", "text": "the login page is down", "ts": chatter}],
@@ -116,10 +127,10 @@ def slack(monkeypatch):
             {"type": "message", "user": BOT_USER, "text": "Looking into it.", "ts": ts(400), "thread_ts": report},
         ],
         offer: [bot_post, {"type": "message", "user": "U0ALICE", "text": "yes, and fix the import too", "ts": ts(280)}],
-        old: [{"type": "message", "user": "U0ALICE", "text": "an old report", "ts": old}],
+        old: [old_parent, {"type": "message", "user": "U0BOB", "text": "it is back today", "ts": ts(60)}],
         chatter: [{"type": "message", "user": "U0ALICE", "text": "the login page is down", "ts": chatter}],
     }
-    FakeSlack.refuse, FakeSlack.calls = {}, []
+    FakeSlack.refuse, FakeSlack.calls, FakeSlack.tokens = {}, [], []
     monkeypatch.setattr(slack_sdk, "WebClient", FakeSlack)
     slack_source._workspaces.clear()
     yield SimpleNamespace(report=report, offer=offer, old=old, chatter=chatter)
@@ -208,6 +219,40 @@ def test_the_channel_super_agent_reports_to_is_never_a_source(slack, reporting):
     assert browse_source(source(), "run-1", slack=access)["total_count"] == 1
 
 
+def test_the_reports_channel_is_excluded_in_the_workspace_the_reports_go_to(slack):
+    # Reports go to #bugs of the other workspace. This workspace's #bugs is another channel and is read.
+    elsewhere = SlackAccess(interfaces=INTERFACES, channels=["#bugs"], excluded=["#bugs", "C9BUGS"], reporter=OTHER)
+    assert browse_source(source(), "run-1", slack=elsewhere)["total_count"] == 1
+    here = SlackAccess(interfaces=INTERFACES, channels=["#bugs"], excluded=["#bugs"], reporter=INTERFACES[0])
+    with pytest.raises(ValueError, match="#bugs is the channel Super Agent posts its own reports to"):
+        browse_source(source(), "run-1", slack=here)
+
+
+def test_with_several_slack_bots_a_source_says_which_workspace_it_reads(slack):
+    # Two interfaces that share one bot token are one bot.
+    twice = SlackAccess(interfaces=[*INTERFACES, SimpleNamespace(type="slack", token="xoxb-test")], channels=["#bugs"])
+    assert browse_source(source(), "run-1", slack=twice)["total_count"] == 1
+    for interfaces in ([INTERFACES[0], OTHER], [OTHER, INTERFACES[0]]):
+        FakeSlack.tokens.clear()
+        both = SlackAccess(interfaces=interfaces, channels=["#bugs"])
+        # No bot is picked for a Source that does not say its workspace, in whichever order they are attached.
+        with pytest.raises(ValueError, match="Several Slack bots are attached.*workspace of #bugs is not known"):
+            browse_source(source(), "run-1", slack=both)
+        with pytest.raises(ValueError, match="Several Slack bots are attached"):
+            bind_slack_channel("#bugs", None, both)
+        assert not [method for method, _ in FakeSlack.tokens if method.startswith("conversations.")]
+        # A Source bound to a workspace is read with that workspace's bot, and only with it.
+        page = browse_source(source(team_id="T0ACME"), "run-1", slack=both)
+        assert page["data"] == [{"path": slack.report, "link": link(slack.report)}]
+        assert {token for method, token in FakeSlack.tokens if method.startswith("conversations.")} == {"xoxb-test"}
+        assert bind_slack_channel("#bugs", {"team_id": "T0OTHER"}, both) == {
+            "channel_id": "C9BUGS",
+            "team_id": "T0OTHER",
+        }
+        with pytest.raises(ValueError, match="workspace T0GONE, and none of the Slack bots"):
+            browse_source(source(team_id="T0GONE"), "run-1", slack=both)
+
+
 def test_a_source_stays_bound_to_its_channel_when_names_change(slack):
     bound = bind_slack_channel("#bugs", {"lookback_hours": 48, "channel_id": "C0RANDOM"}, ACCESS)
     assert bound == {"lookback_hours": 48, "channel_id": "C0BUGS", "team_id": "T0ACME"}
@@ -248,6 +293,21 @@ def test_the_index_lists_threads_people_started_in_the_window(slack):
     assert [entry["path"] for entry in wider["data"]] == [slack.report, slack.old]
 
 
+def test_the_window_selects_by_when_a_thread_started_not_by_its_latest_reply(slack):
+    # Bob replied a minute ago to a thread Alice started three days ago.
+    for _ in range(3):
+        listed = browse_source(source(lookback_hours=24), "run-1", slack=ACCESS)["data"]
+        assert [entry["path"] for entry in listed] == [slack.report]
+        assert "it is back today" not in json.dumps(read_source(source(lookback_hours=24), "run-1", slack=ACCESS))
+    # A window that reaches the start of the thread reads it with the new reply.
+    (_, older) = read_source(source(lookback_hours=96), "run-1", slack=ACCESS)
+    assert older["link"] == link(slack.old) and older["content"].endswith("bob: it is back today")
+    # A thread started inside the window is read again on each scan, so a later reply is seen.
+    FakeSlack.threads[slack.report].append({"type": "message", "user": "U0ALICE", "text": "still broken", "ts": ts(5)})
+    (current,) = read_source(source(lookback_hours=24), "run-2", slack=ACCESS)
+    assert current["content"].endswith("alice: still broken")
+
+
 def test_a_thread_is_one_document_with_what_each_person_wrote(slack):
     read = browse_source(source(), "run-1", path=slack.report, slack=ACCESS)
     lines = read["content"].split("\n")
@@ -268,8 +328,11 @@ def test_a_thread_is_one_document_with_what_each_person_wrote(slack):
 def test_reading_every_thread_asks_slack_for_replies_only_where_there_are_some(slack):
     documents = read_source(source(lookback_hours=96), "run-1", slack=ACCESS)
     assert [item["link"] for item in documents] == [link(slack.report), link(slack.old)]
+    FakeSlack.history["C0BUGS"].append({"type": "message", "user": "U0BOB", "text": "no replies here", "ts": ts(50)})
+    documents = read_source(source(lookback_hours=96), "run-1", slack=ACCESS)
+    assert len(documents) == 3
     replies = [arguments["ts"] for method, arguments in FakeSlack.calls if method == "conversations.replies"]
-    assert replies == [slack.report]
+    assert replies == [slack.report, slack.old, slack.report, slack.old]
 
 
 def test_the_bots_own_post_and_the_replies_under_it_are_not_evidence(slack):
@@ -460,7 +523,15 @@ def test_super_agent_adds_an_approved_channel_by_name_for_a_person_in_chat(polic
     assert (row["type"], row["reference"]) == ("slack", "#bugs")
     stored = {key: value for key, value in row["config"].items() if key != "metadata"}
     assert stored == {"lookback_hours": 48, "channel_id": "C0BUGS", "team_id": "T0ACME"}
+    # The setup reply says what a read covers: threads by when they started, not by their latest reply.
+    assert row["reads"] == (
+        "Only threads started in #bugs in the last 48 hours, each with the replies it has when it is read. "
+        "A new reply to a thread started earlier is not seen."
+    )
     assert "wait for a person to accept them" in row["note"]
+    listing = tools.alist_goal_sources(goal["id"]) if use_async else None
+    listed = json.loads(asyncio.run(listing) if use_async else tools.list_goal_sources(goal["id"]))["data"]
+    assert [item["reads"] for item in listed] == [row["reads"]]
     # The same request again, with the type named, returns the Source that exists.
     assert json.loads(add("#bugs", type="slack", config={"lookback_hours": 48}))["id"] == row["id"]
     # A channel the bot can read and the operator did not approve is refused before anything is saved.
@@ -510,6 +581,7 @@ def test_a_slack_monitor_created_in_chat_only_proposes(policy, slack):
     assert created["routines_auto_accept"]["watch bugs"].startswith(
         "Auto-accept is off: this Goal reads a Slack channel"
     )
+    assert created["sources"][0]["reads"].startswith("Only threads started in #bugs in the last 24 hours")
     (first,) = created["metadata"]["routine_ids"]
     assert stored_policy(policy, first) == (False, None)
     (saved,) = policy.db.get_sources(goal_id=created["id"])[0]
@@ -550,6 +622,69 @@ def test_the_source_api_binds_an_approved_channel_and_refuses_any_other(policy):
     created = policy.client.post("/company/sources", json=body, headers=headers(SOURCE_SCOPES))
     assert created.status_code == 201, created.text
     assert created.json()["config"] == {"channel_id": "C0BUGS", "team_id": "T0ACME"}
+
+
+def reports_on(agent_os, monkeypatch, channel="#agentos"):
+    """Turn Super Agent's reports on as a template does: the setting with its defaults, the channel in the environment."""
+    from agno.os.manager import config as manager_config
+
+    setting = getattr(manager_config, "Proactive", None)
+    # Until the reports setting is on this branch, a stand-in with the same field: no channel of its own.
+    agent_os._manager.config.proactive = setting() if setting is not None else SimpleNamespace(channel=None)
+    monkeypatch.setenv("AGENTOS_PROACTIVE_CHANNEL", channel)
+
+
+@pytest.mark.parametrize("resolved", [False, True])
+def test_the_reports_channel_named_only_in_the_environment_gives_no_task_and_no_history_read(
+    policy, slack, monkeypatch, resolved
+):
+    # The operator put #agentos on the approved list by mistake, and a person posted a report there.
+    policy.os.company.slack_source_channels.append("#agentos")
+    reports_on(policy.os, monkeypatch)
+    if resolved:
+        # What the reports resolved at startup: their interface and the channel's ID. The channel is then renamed.
+        policy.os._proactive_destination = SimpleNamespace(
+            channel="#agentos", channel_id="C0AGENT", interface=INTERFACES[0], problem=None
+        )
+        FakeSlack.channels[2] = {"id": "C0AGENT", "name": "agent-reports", "name_normalized": "agent-reports"}
+        policy.os.company.slack_source_channels.append("#agent-reports")
+        monkeypatch.setenv("AGENTOS_PROACTIVE_CHANNEL", "#agent-reports-old-name")
+    name = "#agent-reports" if resolved else "#agentos"
+    goal = policy.manager.create(name="Product quality", user_id="alice")
+    refusal = f"{name} is the channel Super Agent posts its own reports to"
+    # Adding it is refused in chat and through the API.
+    with pytest.raises(ValueError, match=refusal):
+        company_tools(policy).add_goal_source(
+            goal["id"], name, _agno_agent=Agent(id="superagent"), _agno_run_context=chat()
+        )
+    body = {"goal_id": goal["id"], "type": "slack", "reference": name}
+    refused = policy.client.post("/company/sources", json=body, headers=headers(SOURCE_SCOPES))
+    assert refused.status_code == 422 and refusal in refused.text, refused.text
+    # A Source row that is there all the same, as from a declaration in code, lists and reads nothing.
+    row = {**source(name), "id": "declared", "goal_id": goal["id"], "user_id": None}
+    policy.db.create_source({**row, "created_at": int(time.time()), "updated_at": None, "deleted_at": None})
+    manager = CompanyManager(policy.db, slack=slack_access(policy.os))
+    thread = link(slack.chatter, "C0AGENT")
+    proposal = {
+        "title": "Fix the login page",
+        "brief": "Alice reports the login page is down.",
+        "proposal_key": "login",
+        "evidence_links": [thread],
+        "evidence_hashes": {thread: "0" * 64},
+    }
+    with pytest.raises(ValueError, match=refusal):
+        manager.browse_source("declared", "run-1")
+    with pytest.raises(ValueError, match=refusal):
+        manager.browse_source("declared", "run-1", path=slack.chatter)
+    with pytest.raises(ValueError, match=refusal):
+        manager.intake(source_id="declared", run_id="run-1", proposal=proposal)
+    assert policy.db.get_tasks(goal_id=goal["id"])[1] == 0
+    assert not [method for method, _ in FakeSlack.calls if method.startswith("conversations.")]
+    # With the reports off, the same channel is an approved channel like any other.
+    policy.os._manager.config.proactive = None
+    assert (
+        CompanyManager(policy.db, slack=slack_access(policy.os)).browse_source("declared", "run-1")["total_count"] == 1
+    )
 
 
 # ----------------------------------------------------------------- auto-accept at acceptance

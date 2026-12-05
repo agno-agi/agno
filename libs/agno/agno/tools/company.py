@@ -32,6 +32,15 @@ def _empty_to_none(value: Any) -> Any:
     return None if value == "" else value
 
 
+def _source_reads(source: Dict[str, Any]) -> Dict[str, Any]:
+    """What a Slack Source reads, in one sentence a person can be told."""
+    if source.get("type") != "slack":
+        return {}
+    from agno.company.slack_source import describe
+
+    return {"reads": describe(source)}
+
+
 def _public_source(source: Dict[str, Any]) -> Dict[str, Any]:
     """Describe supported operations without exposing credentials or probing the Source."""
     remote_git = is_remote_git(source)
@@ -39,6 +48,7 @@ def _public_source(source: Dict[str, Any]) -> Dict[str, Any]:
         **{key: value for key, value in source.items() if key != "credential_ref"},
         "readable": not remote_git,
         "checkout_supported": remote_git,
+        **_source_reads(source),
     }
 
 
@@ -171,6 +181,14 @@ def _require_edited(edited, stage):
 
 
 _SLACK_SOURCE_NOTE = "Proposals from a Slack channel wait for a person to accept them, also where auto-accept is on."
+
+
+def _added_source(row: Dict[str, Any]) -> str:
+    """A saved Source as the caller is shown it."""
+    shown = {**{key: value for key, value in row.items() if key != "credential_ref"}, **_source_reads(row)}
+    return json.dumps({**shown, "note": _SLACK_SOURCE_NOTE} if row["type"] == "slack" else shown, default=str)
+
+
 _SLACK_PROPOSAL_ONLY = (
     "Auto-accept is off: this Goal reads a Slack channel, so this Routine's proposals wait for a person to accept them."
 )
@@ -618,7 +636,7 @@ class CompanyTools(Toolkit):
             objective: Goal objective; null leaves it unspecified.
             sources: Source declarations as in config; null adds no Sources. Websites and Slack
                 channels only: {"type": "slack", "reference": "#bugs"}, with no config unless the
-                person asks for one.
+                person asks for one. Tell the person what each one reads from reads in the result's sources.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
@@ -652,6 +670,7 @@ class CompanyTools(Toolkit):
         manager.create(id=goal_id, name=goal.name, objective=goal.objective, user_id=identity)
         source_ids: List[str] = []
         schedule_ids: List[str] = []
+        added: List[Dict[str, Any]] = []
         try:
             for source in goal.sources:
                 row = self.add_goal_source(
@@ -663,7 +682,8 @@ class CompanyTools(Toolkit):
                     _agno_team=_agno_team,
                     _agno_run_context=_agno_run_context,
                 )
-                source_ids.append(json.loads(row)["id"])
+                added.append(json.loads(row))
+                source_ids.append(added[-1]["id"])
             for routine, fields in plans:
                 schedule_ids.append(manager._write_routine(goal_id, routine, fields, identity)["id"])
         except Exception:
@@ -674,7 +694,8 @@ class CompanyTools(Toolkit):
             routine.name: _SLACK_PROPOSAL_ONLY if slack else _auto_accept_left_off(leave_auto_accept_off)
             for routine, _ in plans
         }
-        return _public_json(_with_auto_accept_notes(manager.get(goal_id), notes))
+        created = {**manager.get(goal_id), **({"sources": added} if added else {})}
+        return _public_json(_with_auto_accept_notes(created, notes))
 
     @requires_permission()
     def create_goal_routine(
@@ -747,7 +768,7 @@ class CompanyTools(Toolkit):
             objective: Goal objective; null leaves it unspecified.
             sources: Source declarations as in config; null adds no Sources. Websites and Slack
                 channels only: {"type": "slack", "reference": "#bugs"}, with no config unless the
-                person asks for one.
+                person asks for one. Tell the person what each one reads from reads in the result's sources.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
@@ -781,6 +802,7 @@ class CompanyTools(Toolkit):
         await manager.create(id=goal_id, name=goal.name, objective=goal.objective, user_id=identity)
         source_ids: List[str] = []
         schedule_ids: List[str] = []
+        added: List[Dict[str, Any]] = []
         try:
             for source in goal.sources:
                 row = await self.aadd_goal_source(
@@ -792,7 +814,8 @@ class CompanyTools(Toolkit):
                     _agno_team=_agno_team,
                     _agno_run_context=_agno_run_context,
                 )
-                source_ids.append(json.loads(row)["id"])
+                added.append(json.loads(row))
+                source_ids.append(added[-1]["id"])
             written = []
             for routine, fields in plans:
                 written.append((routine, await manager._write_routine(goal_id, routine, fields, identity)))
@@ -809,7 +832,8 @@ class CompanyTools(Toolkit):
             else await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context)
             for routine, row in written
         }
-        return _public_json(_with_auto_accept_notes(await manager.get(goal_id), notes))
+        created = {**await manager.get(goal_id), **({"sources": added} if added else {})}
+        return _public_json(_with_auto_accept_notes(created, notes))
 
     @requires_permission()
     async def acreate_goal_routine(
@@ -1727,9 +1751,11 @@ class CompanyTools(Toolkit):
     ) -> str:
         """Save a website or a Slack channel as a Source. Local Sources must be added by a human.
 
-        A Slack channel is given by name, such as #bugs. Each read returns its recent threads, one
-        document per thread. It must be a channel this AgentOS is approved to read and the Slack bot
-        is a member of, and only a person in the conversation may add one.
+        A Slack channel is given by name, such as #bugs. Each read returns the threads started within
+        its window, one document per thread with its replies. A reply to a thread started before the
+        window is not read. It must be a channel this AgentOS is approved to read and the Slack bot
+        is a member of, and only a person in the conversation may add one. Tell the person what
+        it reads from reads in the result.
         Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
@@ -1754,8 +1780,7 @@ class CompanyTools(Toolkit):
             user_id=_identity(_agno_run_context),
             scoped_user_id=self._scoped_user(_agno_run_context),
         )
-        row = {key: value for key, value in row.items() if key != "credential_ref"}
-        return json.dumps({**row, "note": _SLACK_SOURCE_NOTE} if type == "slack" else row, default=str)
+        return _added_source(row)
 
     @requires_permission()
     def list_goal_sources(
@@ -1803,7 +1828,7 @@ class CompanyTools(Toolkit):
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.
-        A Slack channel's index lists its recent threads, newest first; each path is one thread.
+        A Slack channel's index lists the threads started within its window, newest first; each path is one thread.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare
@@ -1943,9 +1968,11 @@ class CompanyTools(Toolkit):
     ) -> str:
         """Save a website or a Slack channel as a Source. Local Sources must be added by a human.
 
-        A Slack channel is given by name, such as #bugs. Each read returns its recent threads, one
-        document per thread. It must be a channel this AgentOS is approved to read and the Slack bot
-        is a member of, and only a person in the conversation may add one.
+        A Slack channel is given by name, such as #bugs. Each read returns the threads started within
+        its window, one document per thread with its replies. A reply to a thread started before the
+        window is not read. It must be a channel this AgentOS is approved to read and the Slack bot
+        is a member of, and only a person in the conversation may add one. Tell the person what
+        it reads from reads in the result.
         Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
@@ -1970,8 +1997,7 @@ class CompanyTools(Toolkit):
             user_id=_identity(_agno_run_context),
             scoped_user_id=self._scoped_user(_agno_run_context),
         )
-        row = {key: value for key, value in row.items() if key != "credential_ref"}
-        return json.dumps({**row, "note": _SLACK_SOURCE_NOTE} if type == "slack" else row, default=str)
+        return _added_source(row)
 
     @requires_permission()
     async def alist_goal_sources(
@@ -2019,7 +2045,7 @@ class CompanyTools(Toolkit):
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.
-        A Slack channel's index lists its recent threads, newest first; each path is one thread.
+        A Slack channel's index lists the threads started within its window, newest first; each path is one thread.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare

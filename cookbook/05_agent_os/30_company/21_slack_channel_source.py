@@ -1,4 +1,4 @@
-"""A Slack channel as a Goal Source: a Routine reads its recent threads and proposes Tasks that link to them.
+"""A Slack channel as a Goal Source: a Routine reads the threads started lately and proposes Tasks that link to them.
 
     Source(type="slack", reference="#bugs", config={"lookback_hours": 24})
 
@@ -6,8 +6,10 @@
    an approved channel reaches Task titles and briefs on the Company board, so approve only
    channels whose members expect that. A channel that is not on the list is never read.
 2. Invite the Slack bot to the channel. A channel the bot is not in cannot be read.
-3. The Routine runs on Mini Agent. It lists the channel's recent threads, one document per
-   thread, and reads them. The bot's own messages and the threads it started are left out.
+3. The Routine runs on Mini Agent. It lists the threads started in the last lookback_hours,
+   one document per thread with the replies it has, and reads them. A reply to a thread that
+   started before that window is not seen, however often the Routine runs. The bot's own
+   messages and the threads it started are left out.
 4. For a thread that reports something to fix, it proposes a Task. The Task's evidence link
    is the thread's permalink, so it opens the message in Slack.
 5. The Task waits in Backlog for a person. A proposal from a Slack channel is never accepted
@@ -21,7 +23,8 @@ Slack scopes: channels:history and channels:read for a public channel, groups:hi
 groups:read for a private one. agno/os/interfaces/slack/manifest.json lists all four.
 
 Prerequisites: SLACK_TOKEN, SLACK_SIGNING_SECRET, OPENAI_API_KEY and PostgreSQL
-(./cookbook/scripts/run_pgvector.sh).
+(./cookbook/scripts/run_pgvector.sh). The read uses only the bot token. The signing secret is
+what the Slack interface needs to accept events from Slack; this example receives none.
 
 Try it: post "the export button returns a 500 on large files" in the channel, then run
 

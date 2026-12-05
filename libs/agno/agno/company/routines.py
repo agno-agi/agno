@@ -69,6 +69,25 @@ def _recovered_status_conflict(tool: Dict[str, Any], later_tools: List[Dict[str,
     return False
 
 
+def _proposal(tool: Any) -> Any:
+    """What an intake call proposed: its arguments without the evidence hashes and the ones left empty."""
+    arguments = tool.get("tool_args") or {}
+    return {key: value for key, value in arguments.items() if key != "evidence_hashes" and value is not None}
+
+
+def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
+    """Whether a proposal refused for its evidence hash was made again, unchanged but for the hashes, and saved."""
+    # Only the hash refusal is recovered; any other refusal of a proposal stays a failed run.
+    if tool.get("result") != "Proposal evidence changed; read the Source again before proposing work":
+        return False
+    return any(
+        later.get("tool_name") == "intake_goal_source"
+        and not later.get("tool_call_error")
+        and _proposal(later) == _proposal(tool)
+        for later in later_tools
+    )
+
+
 def _routine_failure(output: Any) -> Optional[str]:
     """Read structured execution results, never infer success from model prose."""
     if hasattr(output, "to_dict"):
@@ -94,6 +113,8 @@ def _routine_failure(output: Any) -> Optional[str]:
                 "refresh_company_goal",
             }:
                 if tool["tool_name"] == "update_goal_status" and _recovered_status_conflict(tool, tools[index + 1 :]):
+                    continue
+                if tool["tool_name"] == "intake_goal_source" and _recovered_proposal(tool, tools[index + 1 :]):
                     continue
                 return str(tool["tool_name"]) + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_name") in {"run_agent", "run_team", "run_workflow"}:
