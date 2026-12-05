@@ -233,6 +233,20 @@ async def test_tier2_required_scopes_do_not_block_pat(tmp_path):
     assert response.status_code == 200
 
 
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/", "/mcp%0A", "/mcp%0A/"])
+async def test_tier2_authorize_gate_reads_the_path_as_the_router_does(path):
+    """The router also sends ``/mcp`` followed by one newline to the MCP endpoint, so the gate decides for it too."""
+    headers = {**_MCP_HEADERS, "Authorization": f"Bearer {_EXTERNAL_TOKEN}"}
+    async with _http_client(_os(_tier2_provider(), authorize=lambda user_id: False)) as client:
+        refused = await client.post(path, json=_MCP_INIT_BODY, headers=headers)
+    async with _http_client(_os(_tier2_provider(), authorize=lambda user_id: True)) as client:
+        allowed = await client.post(path, json=_MCP_INIT_BODY, headers=headers)
+
+    assert refused.status_code == 401
+    assert refused.json() == {"error": "unauthorized", "detail": "Not authorized for the MCP server."}
+    assert allowed.status_code == 200
+
+
 async def test_tier2_invalid_token_rejected():
     async with _http_client(_os(_tier2_provider())) as client:
         response = await client.post(

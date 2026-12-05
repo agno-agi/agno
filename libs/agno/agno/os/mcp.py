@@ -3329,7 +3329,9 @@ class _MCPAuthorizeMiddleware:
         self.defer_unauthenticated = defer_unauthenticated
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and (self.only_path is None or scope.get("path") == self.only_path):
+        # Compare the path without one trailing newline, as the router's `$` matches both.
+        path = (scope.get("path") or "").removesuffix("\n")
+        if scope["type"] == "http" and (self.only_path is None or path == self.only_path):
             state = scope.get("state") or {}
             if self.defer_unauthenticated and not state.get("authenticated"):
                 await self.app(scope, receive, send)
