@@ -120,6 +120,10 @@ class _NotJoined(ValueError):
         self.channel = channel
 
 
+class NothingToRead(ValueError):
+    """A thread holds nothing a person wrote: the bot started it, or it has no text."""
+
+
 class _Workspace:
     """One bot token's client, identity and lookups, kept between reads."""
 
@@ -355,12 +359,21 @@ def _lookback_hours(source: Dict[str, Any]) -> int:
 
 
 def bind_slack_channel(
-    reference: str, config: Optional[Dict[str, Any]], access: Optional[SlackAccess]
+    reference: str,
+    config: Optional[Dict[str, Any]],
+    access: Optional[SlackAccess],
+    conversation_team_id: Optional[str] = None,
 ) -> Tuple[str, Dict[str, Any]]:
-    """A new Source's #name and config, bound to the workspace and channel its name or ID stands for today."""
+    """A new Source's #name and config, bound to the workspace and channel its name or ID stands for today.
+
+    conversation_team_id is the workspace of the Slack conversation that asked. It picks the bot when
+    several are attached, and is not checked against a single bot's own workspace.
+    """
     access = _current(access)
     team_id = (config or {}).get("team_id")
-    workspace = _workspace(access, reference, team_id)
+    workspace = _workspace(access, reference, team_id or conversation_team_id)
+    # The binding is kept, so it is made from the names the channels have now.
+    workspace._member_channels(refresh=True)
     try:
         # A workspace the request names must be the one the bot is in.
         channel_id = _channel(workspace, access, reference, {"team_id": team_id} if team_id else {})
@@ -368,6 +381,34 @@ def bind_slack_channel(
         raise ValueError(f"Invite me to {exc.channel}, then ask me again.") from None
     bound = {"channel_id": channel_id, **({"team_id": workspace.team_id} if workspace.team_id else {})}
     return workspace.channel_name(channel_id), {**unbound_slack_config(config), **bound}
+
+
+def slack_source_for_channel(
+    rows: List[Dict[str, Any]], reference: str, config: Dict[str, Any], access: Optional[SlackAccess]
+) -> Optional[Dict[str, Any]]:
+    """The Goal's Slack Source that already reads the channel a new one is bound to, when it reads the same window."""
+    access = _current(access)
+    for row in rows:
+        stored = row.get("config") or {}
+        if row.get("type") != "slack" or stored.get("team_id") not in (None, config.get("team_id")):
+            continue
+        channel_id = stored.get("channel_id")
+        if channel_id is None:
+            try:
+                # A Source declared in code is found by its name.
+                channel_id = _workspace(access, row["reference"], stored.get("team_id")).channel_id(row["reference"])
+            except ValueError:
+                continue
+        if channel_id != config["channel_id"]:
+            continue
+        hours = _lookback_hours(row)
+        if hours != _lookback_hours({"config": config}):
+            raise ValueError(
+                f"Source {row['id']} already reads {reference} on this Goal, with lookback_hours {hours}. "
+                f"A Goal reads a channel through one Source"
+            )
+        return row
+    return None
 
 
 def unbound_slack_config(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -432,7 +473,7 @@ def slack_documents(
             raise ValueError("Select a Slack thread by the path the Source index gives")
         document = _thread(workspace, channel, channel_id, ts)
         if document is None:
-            raise ValueError("This Slack thread cannot be read as evidence: the bot started it or it has no text")
+            raise NothingToRead("This Slack thread cannot be read as evidence: the bot started it or it has no text")
         documents.append(document)
     return documents
 

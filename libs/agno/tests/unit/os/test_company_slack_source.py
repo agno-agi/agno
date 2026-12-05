@@ -144,6 +144,10 @@ def source(reference="#bugs", **config):
     return {"id": "source-1", "type": "slack", "reference": reference, "credential_ref": None, "config": config}
 
 
+def nothing_to_read(path):
+    return {"path": path, "note": "This thread has nothing a person wrote. Propose nothing from it."}
+
+
 def link(thread, channel="C0BUGS"):
     return f"https://acme.slack.com/archives/{channel}/p{thread.replace('.', '')}"
 
@@ -345,10 +349,27 @@ def test_a_reply_cannot_be_read_as_a_thread_of_its_own(slack):
     # Slack answers for a reply's timestamp with that reply. Alice replied under the bot's own post.
     reply = {"type": "message", "user": "U0ALICE", "text": "yes, and fix the import too", "ts": ts(280, 7)}
     FakeSlack.threads[reply["ts"]] = [{**reply, "thread_ts": slack.offer}]
-    with pytest.raises(ValueError, match="cannot be read as evidence"):
-        browse_source(source(), "run-1", path=reply["ts"], slack=ACCESS)
+    assert browse_source(source(), "run-1", path=reply["ts"], slack=ACCESS) == nothing_to_read(reply["ts"])
     with pytest.raises(ValueError, match="cannot be read as evidence"):
         read_source(source(), "run-1", links=[link(reply["ts"])], slack=ACCESS)
+
+
+def test_a_listed_thread_with_nothing_a_person_wrote_is_skipped_and_is_no_evidence(slack):
+    # An alert with blocks and no text, and under it only the bot's own reply.
+    alert = ts(120)
+    parent = {"type": "message", "subtype": "bot_message", "bot_id": "B0ALERTS", "username": "Alerts", "text": ""}
+    parent.update(ts=alert, thread_ts=alert, reply_count=1)
+    FakeSlack.history["C0BUGS"] = [parent, *FakeSlack.history["C0BUGS"]]
+    answer = {"type": "message", "user": BOT_USER, "bot_id": BOT_ID, "text": "Looking into it.", "ts": ts(100)}
+    FakeSlack.threads[alert] = [parent, {**answer, "thread_ts": alert}]
+    listed = browse_source(source(), "run-1", slack=ACCESS)["data"]
+    assert [(entry["preview"], entry["replies"]) for entry in listed if entry["path"] == alert] == [("", 1)]
+    # Reading it is not an error, so the Routine run goes on to the other threads.
+    assert browse_source(source(), "run-1", path=alert, slack=ACCESS) == nothing_to_read(alert)
+    # It still cannot be cited: a proposal needs a thread a person wrote in.
+    with pytest.raises(ValueError, match="cannot be read as evidence"):
+        read_source(source(), "run-1", links=[link(alert)], slack=ACCESS)
+    assert link(alert) not in json.dumps(read_source(source(), "run-1", slack=ACCESS))
 
 
 def test_the_window_selects_by_when_a_thread_started_not_by_its_latest_reply(slack):
@@ -401,8 +422,7 @@ def test_the_bots_own_post_and_the_replies_under_it_are_not_evidence(slack):
     assert "fix the import too" not in json.dumps(read_source(source(), "run-1", slack=ACCESS))
     with pytest.raises(ValueError, match="the bot started it"):
         read_source(source(), "run-1", links=[link(slack.offer)], slack=ACCESS)
-    with pytest.raises(ValueError, match="the bot started it"):
-        browse_source(source(), "run-1", path=slack.offer, slack=ACCESS)
+    assert browse_source(source(), "run-1", path=slack.offer, slack=ACCESS) == nothing_to_read(slack.offer)
 
 
 def test_a_link_from_elsewhere_is_not_evidence(slack):
@@ -491,13 +511,62 @@ def test_an_agent_adding_a_channel_the_goal_declares_gets_the_declared_source(tm
         asked = dict(goal_id=goal["id"], type="slack", reference="#bugs", executor_type="team", run_id="run-1")
         row = await call("add_source", executor_id="superagent", **asked)
         assert row["id"] == "declared" and row["config"] == {}
-        # Other settings for the same channel are still a conflict.
-        with pytest.raises(ValueError, match="already uses this reference with conflicting configuration"):
+        # The default window written out is the same window.
+        same = await call("add_source", executor_id="superagent", config={"lookback_hours": 24}, **asked)
+        assert same["id"] == "declared"
+        # Another window for the same channel is still a conflict.
+        with pytest.raises(ValueError, match="already reads #bugs on this Goal, with lookback_hours 24"):
             await call("add_source", executor_id="superagent", config={"lookback_hours": 48}, **asked)
         rows = await db.get_sources(goal_id=goal["id"]) if use_async else db.get_sources(goal_id=goal["id"])
         assert rows[1] == 1
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("declared", [{"lookback_hours": 24}, {"team_id": "T0ACME"}, {}])
+def test_one_channel_is_one_source_on_a_goal_however_it_is_named(tmp_path, slack, use_async, declared):
+    db, call = managers(tmp_path, use_async)
+
+    async def count(goal):
+        rows = await db.get_sources(goal_id=goal["id"]) if use_async else db.get_sources(goal_id=goal["id"])
+        return rows[1]
+
+    async def run():
+        asked = dict(type="slack", executor_type="team", executor_id="superagent", run_id="run-1")
+        # The cookbook's Goal: the channel declared in code, by name, with the default window written out.
+        first = await call("create", name="Product quality")
+        row = {**source(**declared), "id": "declared", "goal_id": first["id"], "user_id": None}
+        row = {**row, "created_at": int(time.time()), "updated_at": None, "deleted_at": None}
+        await db.create_source(row) if use_async else db.create_source(row)
+        # "Monitor #bugs" and "monitor this channel" both get the declared Source.
+        for reference in ("#bugs", "C0BUGS"):
+            assert (await call("add_source", goal_id=first["id"], reference=reference, **asked))["id"] == "declared"
+        assert await count(first) == 1
+        # A Goal that declares the channel by its ID, asked for by name.
+        second = await call("create", name="Support")
+        by_id = {**row, "id": "declared-by-id", "goal_id": second["id"], "reference": "C0BUGS"}
+        await db.create_source(by_id) if use_async else db.create_source(by_id)
+        assert (await call("add_source", goal_id=second["id"], reference="#bugs", **asked))["id"] == "declared-by-id"
+        # A channel added in chat, renamed, and asked for again in the channel itself.
+        third = await call("create", name="Docs")
+        added = await call("add_source", goal_id=third["id"], reference="#random", **asked)
+        FakeSlack.channels[1] = {"id": "C0RANDOM", "name": "watercooler", "name_normalized": "watercooler"}
+        again = await call("add_source", goal_id=third["id"], reference="C0RANDOM", **asked)
+        assert (again["id"], again["reference"]) == (added["id"], "#random")
+        assert await count(third) == 1
+
+    asyncio.run(run())
+
+
+def test_a_source_is_bound_to_the_channel_that_has_the_name_now(slack):
+    # The channel list was read a moment ago. Then #bugs is renamed and another channel takes the name.
+    browse_source(source(), "run-1", slack=ACCESS)
+    FakeSlack.channels = [
+        {"id": "C0BUGS", "name": "triage", "name_normalized": "triage"},
+        {"id": "C0RANDOM", "name": "bugs", "name_normalized": "bugs"},
+    ]
+    assert bind_slack_channel("#bugs", None, ACCESS) == ("#bugs", {"channel_id": "C0RANDOM", "team_id": "T0ACME"})
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -513,6 +582,9 @@ def test_a_channel_given_by_its_id_is_stored_under_its_name(tmp_path, slack, use
         assert (added["reference"], added["config"]["channel_id"]) == ("#random", "C0RANDOM")
         # The same channel asked for by name is the Source that exists.
         assert (await call("add_source", reference="#random", **asked))["id"] == added["id"]
+        # Asked from a Slack conversation whose workspace ID is not the one the bot's token reports.
+        elsewhere = await call("add_source", reference="#random", slack_team_id="T0WORKSPACE", **asked)
+        assert elsewhere["id"] == added["id"]
         assert (await call("list_sources", goal_id=goal["id"]))[1] == 2
 
     asyncio.run(run())
@@ -620,8 +692,8 @@ def test_adding_in_chat_a_channel_the_goal_declares_in_code_returns_that_source(
     row = json.loads(add(config={"lookback_hours": 48}))
     assert row["id"] == "declared" and row["reads"].startswith("Only threads started in #bugs in the last 48 hours")
     assert policy.db.get_sources(goal_id=goal["id"])[1] == 1
-    # Other settings for the same channel are still a conflict, and nothing is added.
-    with pytest.raises(ValueError, match="already uses this reference with conflicting configuration"):
+    # Another window for the same channel is still a conflict, and nothing is added.
+    with pytest.raises(ValueError, match="already reads #bugs on this Goal, with lookback_hours 48"):
         add()
     assert policy.db.get_sources(goal_id=goal["id"])[1] == 1
 
@@ -834,6 +906,24 @@ def test_monitor_this_channel_in_slack_uses_the_conversations_channel_and_worksp
         created["id"], here.dependencies["Slack channel"], _agno_agent=Agent(id="superagent"), _agno_run_context=here
     )
     assert json.loads(by_name)["id"] == saved["id"]
+
+
+def test_monitor_this_channel_works_when_slack_names_the_workspace_differently_than_the_bot(policy, slack):
+    # One bot. The message's workspace ID is not the one the bot's token reports, as on an org-wide install.
+    here = slack_conversation(team="T0WORKSPACE")
+    for tool in ("sync", "async"):
+        tools = company_tools(policy)
+        goal = policy.manager.create(name="Quality " + tool, user_id="alice")
+        arguments = dict(_agno_agent=Agent(id="superagent"), _agno_run_context=here)
+        if tool == "sync":
+            row = json.loads(tools.add_goal_source(goal["id"], "C0BUGS", **arguments))
+        else:
+            row = json.loads(asyncio.run(tools.aadd_goal_source(goal["id"], "C0BUGS", **arguments)))
+        stored = {key: value for key, value in row["config"].items() if key != "metadata"}
+        assert (row["reference"], stored) == ("#bugs", {"channel_id": "C0BUGS", "team_id": "T0ACME"})
+        # A workspace the request itself names is still checked against the bot's.
+        with pytest.raises(ValueError, match="in another Slack workspace than the Slack interface is in"):
+            tools.add_goal_source(goal["id"], "#random", config={"team_id": "T0WORKSPACE"}, **arguments)
 
 
 def test_monitor_this_channel_picks_the_bot_of_the_conversations_workspace(policy, slack):

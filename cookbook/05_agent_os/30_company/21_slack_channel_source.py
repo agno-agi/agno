@@ -175,9 +175,9 @@ def main(client: httpx.Client) -> None:
     print(
         f"\nSecond scan ended: {again['status']}. Tasks before: {len(proposed)}, after: {len(after)}"
     )
-    assert {task["id"] for task in after} == {task["id"] for task in proposed}, (
-        "one thread is one Task"
-    )
+    # A new post between the scans may add a Task; no thread gets a second one.
+    threads = [item["link"] for task in after for item in task["evidence"]]
+    assert len(threads) == len(set(threads)), "one thread is one Task"
 
 
 if __name__ == "__main__":

@@ -154,6 +154,14 @@ def browse_source(
         if path != source["reference"]:
             raise ValueError("Source selection must match the configured page")
         documents = read_source(source, run_id)
+    elif source["type"] == "slack":
+        from agno.company.slack_source import NothingToRead
+
+        try:
+            documents = read_source(source, run_id, paths=[path], slack=slack)
+        except NothingToRead:
+            # A listed thread with nothing a person wrote is skipped, not an error; it still is no evidence.
+            return {"path": path, "note": "This thread has nothing a person wrote. Propose nothing from it."}
     else:
         documents = read_source(source, run_id, paths=[path], slack=slack)
     if len(documents) != 1:

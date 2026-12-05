@@ -205,12 +205,9 @@ def _chat_source_type(reference, type, run_context):
     return type
 
 
-def _in_conversation_workspace(type, config, run_context):
-    """A Slack channel asked for in a Slack conversation is in that conversation's workspace, unless one is named."""
-    team_id = (getattr(run_context, "metadata", None) or {}).get("slack_team_id")
-    if type != "slack" or not team_id:
-        return config
-    return {"team_id": team_id, **(config or {})}
+def _conversation_workspace(run_context):
+    """The Slack workspace the conversation is in, when it is a Slack conversation."""
+    return (getattr(run_context, "metadata", None) or {}).get("slack_team_id")
 
 
 def _reads_slack(sources):
@@ -1792,8 +1789,8 @@ class CompanyTools(Toolkit):
         _permission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
         type = _chat_source_type(reference, type, _agno_run_context)
-        config = _in_conversation_workspace(type, config, _agno_run_context)
         row = self._sync().add_source(
+            slack_team_id=_conversation_workspace(_agno_run_context),
             goal_id=goal_id,
             type=type,
             reference=reference,
@@ -2016,8 +2013,8 @@ class CompanyTools(Toolkit):
         await _apermission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
         type = _chat_source_type(reference, type, _agno_run_context)
-        config = _in_conversation_workspace(type, config, _agno_run_context)
         row = await self._async().add_source(
+            slack_team_id=_conversation_workspace(_agno_run_context),
             goal_id=goal_id,
             type=type,
             reference=reference,
