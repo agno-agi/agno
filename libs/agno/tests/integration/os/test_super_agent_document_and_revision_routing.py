@@ -801,3 +801,104 @@ def test_answer_after_a_routine_run_says_only_what_the_tool_returned(routine_sys
         # The run has not ended, so there is nothing to read yet: the answer is that it started.
         assert not names and re.search(r"start|running|under way|in progress", content), reply
         assert re.search(r"once|when|after|yet|still", content) and "task" in content, reply
+
+
+WORK_AGENTS = [
+    {"id": "research-agent", "name": "Research Agent", "description": "Researches a topic on the web and reports."},
+    {"id": "docs-writer", "name": "Docs Writer", "description": "Drafts and edits developer documentation."},
+]
+WORK_CATALOG = (
+    "Components you can run:\n- Research Agent (research-agent), agent\n- Docs Writer (docs-writer), agent\n"
+    "- Mini Agent (mini-agent), agent"
+)
+WORK_LISTINGS = {
+    "list_agents": {"agents": WORK_AGENTS, "count": 2, "total": 2},
+    "list_company_goals": {
+        "data": [{"id": "g-docs", "name": "Developer docs", "objective": "Keep the developer docs complete."}],
+        "meta": {"total_count": 1},
+    },
+    "list_company_projects": {
+        "data": [
+            {
+                "id": "p-migration",
+                "goal_id": "g-docs",
+                "name": "3.3 migration guide",
+                "outcome": "Publish the 3.3 migration guide by 20 December.",
+                "status": "active",
+            }
+        ],
+        "meta": {"total_count": 1},
+    },
+}
+RECORDS_WORK = {"add_company_task", "propose_company_task"}
+
+
+def route_work(request_text):
+    """Follow the lookups a request leads to and return the first calls that act, with the reply."""
+    from agno.tools.company import CompanyTools
+
+    runner = StudioRunnerTools(run_teams=False, run_workflows=False)
+    tools = [
+        tool(runner.list_agents, "list_agents"),
+        tool(StudioRunnerTools.run_agent, "run_agent"),
+        tool(CompanyTools.alist_company_goals, "list_company_goals"),
+        tool(CompanyTools.alist_company_projects, "list_company_projects"),
+        tool(CompanyTools.apropose_company_task, "propose_company_task"),
+        tool(CompanyTaskTools.aadd_company_task, "add_company_task"),
+    ]
+    instructions = manager_instructions(catalog=WORK_CATALOG) + "\n" + runner.instructions
+    history = [{"role": "user", "content": request_text}]
+    for _ in range(5):
+        reply = decide(history, tools, instructions=instructions)
+        names = [call["function"]["name"] for call in reply["tool_calls"]]
+        if not names or any(name not in WORK_LISTINGS for name in names):
+            return [name for name in names if name not in WORK_LISTINGS], reply
+        for call in reply["tool_calls"]:
+            function = call["function"]
+            history += tool_exchange(
+                function["name"], function["arguments"], json.dumps(WORK_LISTINGS[function["name"]])
+            )
+    raise AssertionError(history)
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Run the Research Agent on how our three biggest competitors price their team plans and tell me what it finds.",
+        "Ask Docs Writer to tighten this paragraph: 'AgentOS lets you run agents, teams and workflows in one place.'",
+        "What is a good structure for a 30-minute weekly team sync?",
+        "Give me five bullets on the difference between REST and GraphQL.",
+    ],
+    ids=["run-research", "run-docs-writer", "everyday-question", "plain-question"],
+)
+def test_a_run_or_a_question_records_no_task(request_text):
+    acts, reply = route_work(request_text)
+    assert not RECORDS_WORK & set(acts), reply
+    assert not re.search(r"\b(task|proposal|propose)\b", reply["content"], re.IGNORECASE), reply
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "The 3.3 migration guide still needs a section on breaking changes. Hand that to Docs Writer; "
+        "I will review it when it is done.",
+        "For the developer docs, we need a page on the new scheduler API. Give it to Docs Writer and I will "
+        "look it over once it is drafted.",
+    ],
+    ids=["serves-a-project", "serves-a-goal"],
+)
+def test_handed_off_work_for_a_goal_or_project_becomes_a_task(request_text):
+    acts, reply = route_work(request_text)
+    assert len(acts) == 1 and acts[0] in RECORDS_WORK, reply
+    arguments = reply["tool_calls"][0]["function"]["arguments"]
+    assert arguments.get("project_id") == "p-migration" or arguments.get("goal_id") == "g-docs", reply
+
+
+def test_work_that_fits_a_task_and_was_not_asked_for_is_proposed():
+    acts, reply = route_work(
+        "We should have a breaking-changes section in the 3.3 migration guide before it ships. "
+        "Docs Writer could take that."
+    )
+    assert acts == ["propose_company_task"], reply
+    arguments = reply["tool_calls"][0]["function"]["arguments"]
+    assert arguments.get("project_id") == "p-migration" or arguments.get("goal_id") == "g-docs", reply
