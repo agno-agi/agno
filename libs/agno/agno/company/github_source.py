@@ -6,12 +6,16 @@
 
 Each issue or pull request is one document: its title, state, labels and body, with its web page
 as the evidence link. The index lists the items updated in the last ``days`` days, newest first, and
-never more than ``MAX_PAGES`` pages of GitHub's list. A public repository needs no token; GitHub
-then allows 60 requests an hour for each IP address. ``credential_ref`` names the environment
-variable that holds a token, for a private repository or a higher limit.
+never more than ``MAX_PAGES`` pages of GitHub's list. A run fetches an item once: the list carries
+every item whole, so reading and proposing the listed items costs no further request. A public
+repository needs no token; GitHub then allows 60 requests an hour for each IP address.
+``credential_ref`` names the environment variable that holds a token, for a private repository or a
+higher limit.
 
 A proposal is identified by the repository and the items it cites, so an issue is one Task for a
-Goal: through edits to its title, under any proposal key, and after the Task is closed.
+Goal: through edits to its title, under any proposal key, and after the Task is closed. Anyone can
+write an issue, so a Routine's auto-accept takes these proposals only when its policy names the
+Source in ``source_ids``; otherwise they wait in Backlog for a person.
 """
 
 import json
@@ -122,6 +126,33 @@ def _config(source: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in (source.get("config") or {}).items() if key != "metadata"}
 
 
+def filters(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A config with its defaults filled in, so the same filters written two ways compare equal."""
+    config = config or {}
+    kinds = config.get("kinds", list(KINDS))
+    return {
+        "kinds": [kind for kind in KINDS if kind in kinds],
+        "state": config.get("state", "open"),
+        "labels": sorted(set(config.get("labels") or [])),
+        "days": config.get("days", DEFAULT_DAYS),
+    }
+
+
+@lru_cache(maxsize=16)
+def _fetched(run_id: str, reference: str, credential_ref: Optional[str]) -> Dict[str, Dict[str, Any]]:
+    """The items one run has fetched, by path, so reading or proposing one again costs no request."""
+    return {}
+
+
+def _kept(item: Dict[str, Any]) -> Dict[str, Any]:
+    """The part of a GitHub item a document is made from."""
+    return {
+        key: item[key]
+        for key in ("number", "title", "state", "labels", "body", "html_url", "pull_request")
+        if key in item
+    }
+
+
 def _since(config: Dict[str, Any]) -> Optional[datetime]:
     """The start of the window, or None when it is longer than GitHub can be asked for."""
     since = datetime.now(timezone.utc) - timedelta(days=config.get("days", DEFAULT_DAYS))
@@ -161,8 +192,10 @@ def _listing(
     params: Optional[Dict[str, Any]] = query
     more = False
     entries: List[Dict[str, Any]] = []
+    fetched = _fetched(run_id, reference, credential_ref)
     for _ in range(MAX_PAGES):
         response = _get(url, token, params)
+        fetched.update({_path(item): _kept(item) for item in response.json()})
         entries.extend(
             {
                 "path": _path(item),
@@ -201,24 +234,36 @@ def list_items(
     elif not entries:
         # GitHub answered, so an empty list is a finished check and not a failed read.
         notes = {"note": "No issue or pull request matches right now. This Source lists: " + describe(source)}
-    if pattern:
-        return [entry for entry in entries if fnmatch(entry["title"].lower(), pattern.lower())], notes
-    return list(entries), notes
+    if not pattern:
+        return list(entries), notes
+    # A plain word finds the titles that contain it; a pattern with wildcards is matched as written.
+    glob = pattern.lower() if any(mark in pattern for mark in "*?[") else f"*{pattern.lower()}*"
+    matching = [entry for entry in entries if fnmatch(entry["title"].lower(), glob)]
+    if entries and not matching:
+        unmatched = f"No title matches {pattern!r}. Without a pattern this Source lists {len(entries)} items."
+        notes = {"note": " ".join([*notes.values(), unmatched])}
+    return matching, notes
 
 
-def read_items(source: Dict[str, Any], paths: Optional[List[str]]) -> List[Document]:
-    """Read the selected issues and pull requests, one request each."""
+def read_items(source: Dict[str, Any], paths: Optional[List[str]], run_id: Optional[str] = None) -> List[Document]:
+    """Read the selected issues and pull requests: from what the run fetched, or one request each."""
     if not paths:
         raise ValueError("Select GitHub items by a path from the Source index")
     kinds = _config(source).get("kinds", list(KINDS))
     token = _token(source)
+    # With no run, as when a Task is accepted, every item is fetched from GitHub again.
+    fetched = _fetched(run_id, source["reference"], source.get("credential_ref")) if run_id else {}
     documents = []
-    for path in paths:
+    # A path given twice is read once, so an issue cited twice is one piece of evidence.
+    for path in dict.fromkeys(paths):
         match = _PATH.fullmatch(path)
         if match is None:
             raise ValueError("A GitHub Source path is issues/<number> or pull/<number>")
-        # GitHub serves a pull request from the issues endpoint too.
-        item = _get(f"{API_URL}/repos/{source['reference']}/issues/{match.group(2)}", token).json()
+        item = fetched.get(path)
+        if item is None:
+            # GitHub serves a pull request from the issues endpoint too.
+            item = _kept(_get(f"{API_URL}/repos/{source['reference']}/issues/{match.group(2)}", token).json())
+            fetched[_path(item)] = item
         if _kind(item) not in kinds:
             raise ValueError("This Source does not include " + _kind(item).replace("_", " "))
         kind = "Pull request" if _kind(item) == "pull_requests" else "Issue"

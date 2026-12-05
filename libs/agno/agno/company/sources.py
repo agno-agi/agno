@@ -199,7 +199,9 @@ async def abrowse_source(
     )
 
 
-def _documents(source: Dict[str, Any], paths: Optional[List[str]] = None) -> List[Document]:
+def _documents(
+    source: Dict[str, Any], paths: Optional[List[str]] = None, run_id: Optional[str] = None
+) -> List[Document]:
     validate_source_fields(
         {
             **{key: source.get(key) for key in ("type", "reference", "credential_ref")},
@@ -214,7 +216,7 @@ def _documents(source: Dict[str, Any], paths: Optional[List[str]] = None) -> Lis
     if source["type"] == "github":
         from agno.company.github_source import read_items
 
-        return read_items(source, paths)
+        return read_items(source, paths, run_id)
     from agno.knowledge.reader.markdown_reader import MarkdownReader
 
     provider, workspace, paths, explicit = _local_files(source, paths=paths)
@@ -246,14 +248,21 @@ def _documents(source: Dict[str, Any], paths: Optional[List[str]] = None) -> Lis
 
 
 def read_source(
-    source: Dict[str, Any], run_id: str, paths: Optional[List[str]] = None, links: Optional[List[str]] = None
+    source: Dict[str, Any],
+    run_id: str,
+    paths: Optional[List[str]] = None,
+    links: Optional[List[str]] = None,
+    fresh: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Return evidence only after every selected document was read successfully."""
+    """Return evidence only after every selected document was read successfully.
+
+    fresh reads from the Source again where a reader keeps what the run already fetched.
+    """
     if not run_id:
         raise ValueError("Source evidence requires a run id")
     if links is not None:
         paths = _paths_for_links(source, links)
-    documents = _documents(source, paths=paths)
+    documents = _documents(source, paths=paths, run_id=None if fresh else run_id)
     if not documents:
         raise ValueError("Source reader returned no documents")
     return [
@@ -270,10 +279,14 @@ def read_source(
 
 
 async def aread_source(
-    source: Dict[str, Any], run_id: str, paths: Optional[List[str]] = None, links: Optional[List[str]] = None
+    source: Dict[str, Any],
+    run_id: str,
+    paths: Optional[List[str]] = None,
+    links: Optional[List[str]] = None,
+    fresh: bool = False,
 ) -> List[Dict[str, Any]]:
     """Offload file/provider reads; native database calls remain async in the manager."""
-    return await asyncio.to_thread(read_source, source, run_id, paths, links)
+    return await asyncio.to_thread(read_source, source, run_id, paths, links, fresh)
 
 
 def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[str, Any]]) -> Dict[str, Any]:

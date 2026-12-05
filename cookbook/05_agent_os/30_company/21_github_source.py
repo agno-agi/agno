@@ -30,6 +30,12 @@ This example:
 A Goal keeps one Source for each repository: issues and pull requests of one repository go in
 one Source. Super Agent adds public repositories only; a token is set through the Source API.
 
+Anyone can write an issue, so a Task proposed from a GitHub Source stays in Backlog until a
+person accepts it, also where the Routine's auto-accept is on. A person lets them run with no
+one in between by naming the Source in the Routine's policy:
+
+    PATCH /company/routines/{routine_id}  {"auto_accept": {"source_ids": ["<source id>"]}}
+
 Prerequisites: PostgreSQL (./cookbook/scripts/run_pgvector.sh) and OPENAI_API_KEY.
 
     .venvs/demo/bin/python cookbook/05_agent_os/30_company/21_github_source.py
@@ -198,6 +204,7 @@ def main(client: httpx.Client) -> None:
     first = tasks(client, goal_id)
     print(f"Run {first_run['status']}. Proposed Tasks: {len(first)}")
     show(first)
+    assert first_run["status"] == "success", "The first run did not finish"
     assert first, "The Routine proposed no Task"
     for task in first:
         link = task["evidence"][0]["link"]
@@ -208,6 +215,7 @@ def main(client: httpx.Client) -> None:
     second = tasks(client, goal_id)
     print(f"Run {second_run['status']}. Tasks after the second run: {len(second)}")
     show(second)
+    assert second_run["status"] == "success", "The second run did not finish"
     links = [task["evidence"][0]["link"] for task in second]
     assert len(links) == len(set(links)), "An issue was proposed twice"
     assert {task["id"] for task in first} <= {task["id"] for task in second}

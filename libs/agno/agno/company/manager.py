@@ -1184,7 +1184,7 @@ class CompanyManager:
         _require_goal_scope(goal)
         return self.db.restore_source(source_id)
 
-    def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None):
+    def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import read_source
 
@@ -1195,7 +1195,7 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return read_source(source, run_id, links=links)
+        return read_source(source, run_id, links=links, fresh=fresh)
 
     def browse_source(
         self,
@@ -2322,7 +2322,7 @@ class AsyncCompanyManager:
         _require_goal_scope(goal)
         return await self.db.restore_source(source_id)
 
-    async def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None):
+    async def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import aread_source
 
@@ -2333,7 +2333,7 @@ class AsyncCompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or await self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return await aread_source(source, run_id, links=links)
+        return await aread_source(source, run_id, links=links, fresh=fresh)
 
     async def browse_source(
         self,

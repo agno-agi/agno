@@ -660,11 +660,29 @@ async def _has_source_evidence(task, manager):
         if not source or source["goal_id"] != task["goal_id"]:
             return False
         _check_automation_deadline()
-        current = await _manager_call(manager, "read_source", item["source_id"], item["run_id"], links=[item["link"]])
+        # The check is against the Source as it is now, not as the proposing run fetched it.
+        current = await _manager_call(
+            manager, "read_source", item["source_id"], item["run_id"], links=[item["link"]], fresh=True
+        )
         _check_automation_deadline()
         if not any(row["content_hash"] == item["content_hash"] and row["link"] == item["link"] for row in current):
             return False
     return True
+
+
+# Sources that people outside the company can write to, as a refusal names them.
+_OPEN_SOURCES = {"github": "a GitHub repository"}
+
+
+async def _open_source(task, manager):
+    """The open Source a Task's evidence was read from, as a refusal names it, or None."""
+    for item in task.get("evidence") or []:
+        source_id = item.get("source_id") if isinstance(item, dict) else None
+        # A Source that was deleted since still decides what its proposals wait for.
+        source = await _manager_call(manager, "get_source", source_id, include_deleted=True) if source_id else None
+        if source and source["type"] in _OPEN_SOURCES:
+            return _OPEN_SOURCES[source["type"]]
+    return None
 
 
 async def _executor_registered(task, manager):
@@ -1157,6 +1175,13 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             if isinstance(os._company_db, AsyncBaseDb)
             else CompanyManager(os._company_db, os.registry)
         )
+        opened = None if completing or policy.source_ids is not None else await _open_source(task, manager)
+        if opened is not None:
+            # Anyone can write an issue, so a person accepts unless the policy names the Source.
+            raise _AutomationSkip(
+                f"A proposal from {opened} waits for a person to accept it. "
+                "A policy accepts them with no person only when its source_ids names the Source"
+            )
         approving = None
         if not completing:
             project = await _manager_call(manager, "get_project", task["project_id"])
