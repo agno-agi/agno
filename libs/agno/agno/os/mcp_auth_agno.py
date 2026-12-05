@@ -49,12 +49,12 @@ import re
 import secrets
 import time
 import uuid
-from collections import deque
 from functools import partial
 from os import getenv
-from typing import TYPE_CHECKING, Any, Deque, Dict, Iterable, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Union
 from urllib.parse import urlencode, urlsplit
 
+from agno.os.mcp_auth import JWTBearerTokenVerifier
 from agno.os.mcp_auth_builtin import (
     _NOT_FOUND_HTML,
     _RESTART_HTML,
@@ -101,8 +101,9 @@ KEY_SET_MAX_AGE = 5 * 60
 KEY_SET_MIN_REFETCH = 10.0
 # Evict empty sets before the least recently used set.
 KEY_SETS_HELD = 16
-# First reads for unknown OS IDs share one budget.
-NEW_KEY_SETS_PER_MINUTE = 5
+# Allow a short burst of first reads, then replenish one slot every twelve seconds.
+KEY_DISCOVERY_BURST = 5
+KEY_DISCOVERY_INTERVAL = 60.0 / KEY_DISCOVERY_BURST
 # The sign-in page takes at most this many key thumbprints.
 MAX_SIGN_IN_KEYS = 8
 
@@ -119,6 +120,10 @@ _VERIFIED_ADDRESS = re.compile(rf"{_LOCAL_PART}@{_DOMAIN_LABEL}(?:\.{_DOMAIN_LAB
 
 class _SignInRefused(Exception):
     """The assertion, or the request that carried it, is not a sign-in this AgentOS accepts."""
+
+
+class _DiscoveryBusy(Exception):
+    """All waiting slots for new key sets are occupied."""
 
 
 class _KeySetUnavailable(Exception):
@@ -206,11 +211,15 @@ class _AgnoKeySet:
         """Whether a read has found Agno publishing at least one key at this URL."""
         return bool(self._keys)
 
+    @property
+    def reading(self) -> bool:
+        return self._lock is not None and self._lock.locked()
+
     def _holds_current(self, kid: str) -> bool:
         age = None if self._read_at is None else time.monotonic() - self._read_at
         return age is not None and age < KEY_SET_MAX_AGE and kid in self._keys
 
-    async def get(self, kid: str) -> Optional[Any]:
+    async def get(self, kid: str, admit_discovery: Callable[[], Awaitable[None]]) -> Optional[Any]:
         """The RSA public key with id ``kid``, or None when Agno does not publish one.
 
         Raises ``_KeySetUnavailable`` when the set has to be read and cannot be, or could
@@ -225,7 +234,9 @@ class _AgnoKeySet:
             if not self._holds_current(kid):
                 now = time.monotonic()
                 if self._tried_at is None or now - self._tried_at >= KEY_SET_MIN_REFETCH:
-                    self._tried_at = now
+                    if not self.has_keys:
+                        await admit_discovery()
+                    self._tried_at = time.monotonic()
                     await self._read()
         if self._read_at is None or time.monotonic() - self._read_at >= KEY_SET_MAX_AGE:
             raise _KeySetUnavailable(f"{self.url}: the last read failed, and it is too soon to read again")
@@ -238,6 +249,10 @@ class _AgnoKeySet:
         try:
             async with httpx.AsyncClient(timeout=KEY_SET_TIMEOUT) as client:
                 response = await client.get(self.url)
+            if response.status_code == 404:
+                self._keys = {}
+                self._read_at = time.monotonic()
+                return
             response.raise_for_status()
             key_set = jwt.PyJWKSet.from_dict(response.json())
         except Exception as e:  # unreachable, too slow, an error status, or not a key set
@@ -347,7 +362,10 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         self._verification_keys = verification_keys or []
         self._trusted_keys: Dict[str, Any] = {}
         self._key_sets: Dict[str, _AgnoKeySet] = {}
-        self._new_key_set_reads: Deque[float] = deque()
+        self._jwt_bearer = JWTBearerTokenVerifier(None)
+        self._discovery_lock = asyncio.Lock()
+        self._waiting_peers: List[str] = []
+        self._next_discovery = 0.0
         if db is not None:
             self._bind_store(db)
 
@@ -366,44 +384,43 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         from agno.os.middleware.jwt import AuthMiddleware
 
         self._unavailable = self._settings_error
-        if self._unavailable:
-            return
-        # ASGI servers build the stack before lifespan. Direct lifespan callers need the same instances.
         if app.middleware_stack is None:
             app.middleware_stack = app.build_middleware_stack()
         layer: Any = app.middleware_stack
-        key_sets = []
-        if self._verification_keys:
-            key_sets.append(_rsa_public_keys(self._verification_keys))
-        installed = sum(isinstance(mw.cls, type) and issubclass(mw.cls, AuthMiddleware) for mw in app.user_middleware)
-        seen = 0
-        shared_key = False
-        authorization = bool(getattr(app.state, "authorization_enabled", False))
+        layers = []
         while layer is not None:
             if isinstance(layer, AuthMiddleware):
-                seen += 1
-                authorization = authorization or bool(layer.authorization)
-                validator = layer.validator
-                if validator is not None:
-                    if not validator.validate or not validator.algorithm.startswith(("RS", "PS")):
-                        self._unavailable = "MCP sign-in requires REST to verify JWTs with an RSA key."
-                        return
-                    key_sets.append(_rsa_public_keys(validator.verification_keys, validator.jwks_keys.values()))
-                shared_key = shared_key or bool(layer.security_key)
-                if (validator is not None or layer.security_key) and not all(
-                    layer._is_route_excluded(path) for path in oauth_paths
-                ):
-                    self._unavailable = "Exempt the MCP OAuth routes from authentication using mcp_auth_exempt_paths()."
-                    return
+                layers.append(layer)
             layer = getattr(layer, "app", None)
+        installed = sum(isinstance(mw.cls, type) and issubclass(mw.cls, AuthMiddleware) for mw in app.user_middleware)
+        visible = len(layers) >= installed
+        self._jwt_bearer._bind_middleware(layers if visible else [], getattr(app.state, "agent_os_id", None))
+        if not visible:
+            self._unavailable = "Cannot determine the effective JWT middleware for MCP sign-in."
+        if self._unavailable:
+            return
+
+        key_sets = [_rsa_public_keys(self._verification_keys)] if self._verification_keys else []
+        authorization = bool(getattr(app.state, "authorization_enabled", False))
+        for layer in layers:
+            authorization = authorization or bool(layer.authorization)
+            validator = layer.validator
+            if validator is not None:
+                if not validator.validate or not validator.algorithm.startswith(("RS", "PS")):
+                    self._unavailable = "MCP sign-in requires REST to verify JWTs with an RSA key."
+                    return
+                key_sets.append(_rsa_public_keys(validator.verification_keys, validator.jwks_keys.values()))
+            if (validator is not None or layer.security_key) and not all(
+                layer._is_route_excluded(path) for path in oauth_paths
+            ):
+                self._unavailable = "Exempt the MCP OAuth routes from authentication using mcp_auth_exempt_paths()."
+                return
 
         # Only keys trusted by every configured verifier may establish a sign-in identity.
         keys = key_sets[0].copy() if key_sets else {}
         for other in key_sets[1:]:
             keys = {name: key for name, key in keys.items() if name in other}
-        if seen < installed:
-            self._unavailable = "Cannot determine the effective JWT middleware for MCP sign-in."
-        elif not keys and (key_sets or shared_key):
+        if not keys and (key_sets or any(layer.security_key for layer in layers)):
             self._unavailable = "Configure an RSA verification key trusted by the AgentOS to enable MCP sign-in."
         elif len(keys) > MAX_SIGN_IN_KEYS:
             self._unavailable = f"MCP sign-in supports at most {MAX_SIGN_IN_KEYS} RSA verification keys."
@@ -534,7 +551,12 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             return denied
 
         try:
-            email = await self._verify_assertion(params.get("assertion", ""), state)
+            peer = request.client.host if request.client else ""
+            email = await self._verify_assertion(params.get("assertion", ""), state, peer)
+        except _DiscoveryBusy:
+            response = self._message_page("<h1>Sign-in is busy.</h1>Retry shortly.", 429)
+            response.headers["Retry-After"] = str(max(1, int(KEY_DISCOVERY_INTERVAL)))
+            return response
         except _KeySetUnavailable as e:
             log_warning(f"MCP sign-in could not read Agno's key set at {e}")
             return self._message_page(
@@ -542,6 +564,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
                 503,
             )
         except _SignInRefused as e:
+            await self._run(self._consume_transaction_sync, txn_id)
             return self._refused(str(e))
 
         # Rotate the transaction ID so the original consent link cannot approve this identity.
@@ -563,7 +586,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         response.delete_cookie(cookie_name, path=CALLBACK_PATH, secure=secure_cookie, httponly=True, samesite="lax")
         return response
 
-    async def _verify_assertion(self, assertion: str, state: str) -> str:
+    async def _verify_assertion(self, assertion: str, state: str, peer: str) -> str:
         """The verified email ``assertion`` names, as a user id.
 
         Raises ``_SignInRefused`` when it is not a sign-in for this AgentOS and this state,
@@ -576,7 +599,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             unverified = jwt.decode(assertion, options={"verify_signature": False})
         except Exception as e:
             raise _SignInRefused("the assertion is not a JWT") from e
-        keys = list(self._trusted_keys.values()) or [await self._published_key(kid, unverified.get("os_id"))]
+        keys = list(self._trusted_keys.values()) or [await self._published_key(kid, unverified.get("os_id"), peer)]
         claims: Optional[Dict[str, Any]] = None
         for key in keys:
             try:
@@ -614,7 +637,21 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             raise _SignInRefused("the assertion's email cannot be a user id")
         return email
 
-    async def _published_key(self, kid: Any, os_id: Any) -> Any:
+    async def _admit_discovery(self, peer: str) -> None:
+        """Pace first reads with a FIFO wait and leave room for other browsers."""
+        if len(self._waiting_peers) >= KEY_DISCOVERY_BURST or self._waiting_peers.count(peer) >= 2:
+            raise _DiscoveryBusy()
+        self._waiting_peers.append(peer)
+        try:
+            async with self._discovery_lock:
+                delay = self._next_discovery - (KEY_DISCOVERY_BURST - 1) * KEY_DISCOVERY_INTERVAL - time.monotonic()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                self._next_discovery = max(self._next_discovery, time.monotonic()) + KEY_DISCOVERY_INTERVAL
+        finally:
+            self._waiting_peers.remove(peer)
+
+    async def _published_key(self, kid: Any, os_id: Any, peer: str) -> Any:
         """The key Agno publishes as ``kid`` for the AgentOS ``os_id``, with no verification
         keys here. Both come from the assertion before it is verified."""
         if not isinstance(kid, str) or not kid:
@@ -627,24 +664,17 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         key_set = self._key_sets.pop(os_id, None)
         if key_set is None:
             key_set = _AgnoKeySet(f"{self._api_url}/operating-systems/{os_id}/jwks.json")
-            # A first read for an os id counts against one limit for all of them.
-            now = time.monotonic()
-            while self._new_key_set_reads and now - self._new_key_set_reads[0] >= 60:
-                self._new_key_set_reads.popleft()
-            if len(self._new_key_set_reads) >= NEW_KEY_SETS_PER_MINUTE:
-                raise _KeySetUnavailable(
-                    f"{key_set.url}: too many sign-ins named an AgentOS not seen here before, "
-                    "and it is too soon to ask Agno about another"
-                )
-            self._new_key_set_reads.append(now)
         self._key_sets[os_id] = key_set  # now the most recently used
         try:
-            key = await key_set.get(kid)
+            key = await key_set.get(kid, partial(self._admit_discovery, peer))
         finally:
             while len(self._key_sets) > KEY_SETS_HELD:
                 # Keep known keys when evicting an unverified OS ID.
-                keyless = next((held for held, kept in self._key_sets.items() if not kept.has_keys), None)
-                del self._key_sets[keyless if keyless is not None else next(iter(self._key_sets))]
+                idle = [held for held, kept in self._key_sets.items() if not kept.reading]
+                if not idle:
+                    break
+                oldest = next((held for held in idle if not self._key_sets[held].has_keys), idle[0])
+                del self._key_sets[oldest]
         if key is None:
             raise _SignInRefused(f"the assertion is signed with a key Agno does not publish: {kid[:64]!r}")
         return key

@@ -424,6 +424,17 @@ public keys with `AgentOSAuth(verification_keys=[...])`. AgentOS can only discov
 from Agno's own JWT middleware. If the proxy enforces permissions, configure the
 shared connector scopes explicitly as well.
 
+When you mount AgentOS inside a parent FastAPI app, run the AgentOS lifespan
+from the parent lifespan. The child can inspect only its own middleware. Pass
+the parent's trusted RSA keys to the child and select the connector grant:
+
+```python
+mcp_auth = AgentOSAuth(verification_keys=[organization_public_key], scopes=[])
+```
+
+To accept existing API bearer tokens on the child MCP endpoint, configure the child
+with the same JWT validator and claim settings as REST.
+
 Agno verifies the user's email. When AgentOS enforces authorization, the connector
 receives no token scopes by default. AgentOS still checks the user's local roles.
 For a permission every connector user should have, set an explicit shared grant, for
