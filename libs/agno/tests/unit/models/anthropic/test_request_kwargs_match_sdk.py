@@ -65,6 +65,7 @@ CONFIGURATIONS = {
     "max_tokens": {"max_tokens": 128},
     "output_config": {"output_config": {"effort": "high"}},
     "betas": {"betas": ["context-1m-2025-08-07"]},
+    "eager_input_streaming": {"eager_input_streaming": True},
     "request_params": {"request_params": {"metadata": {"user_id": "u1"}}},
     "everything": {
         "temperature": 0.2,
