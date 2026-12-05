@@ -15,6 +15,7 @@ from agno.company.declarations import AutoAccept, Goal, Routine, Source
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import (
     _require_migrated_routine,
+    _require_template_runs_on,
     _routine_executor_endpoint,
     _routine_message,
     _schedule_fields,
@@ -543,6 +544,10 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             executor_id = updates.pop("executor_id", row["target_id"])
             if (executor_type, executor_id) != (row["target_type"], row["target_id"]):
                 await super_agent_setter(executor_type, executor_id)
+            # The instructions this edit leaves the Routine with: the ones it sends, or the stored ones.
+            said = updates.get("instructions") or row["payload"].get("message") or ""
+            template = row["payload"]["metadata"].get("template")
+            await call(_require_template_runs_on, executor_type, executor_id, template, said)
             updates["endpoint"] = await call(
                 _routine_executor_endpoint, executor_type, executor_id, agent_os.registry, agent_os=agent_os
             )

@@ -68,7 +68,34 @@ def restore_authorization(
     return authority
 
 
+def keep_routine_authority(request: Any, stored_run: Any) -> None:
+    """Continue a run that a Company Routine started under the Routine's limits.
+
+    The caller who continues it confirms the waiting tool call. The rest of the run holds that
+    caller's permissions inside the Routine's limits: its Goal, and proposals only."""
+    from agno.db.schemas.scheduler import COMPANY_ROUTINE_METADATA_KEY
+
+    metadata = getattr(stored_run, "metadata", None)
+    routine = metadata.get(COMPANY_ROUTINE_METADATA_KEY) if isinstance(metadata, dict) else None
+    if isinstance(routine, dict):
+        request.state.company_routine = routine
+
+
 def request_authorization(request: Any) -> Optional[RunAuthorization]:
+    authority = _request_authorization(request)
+    routine = getattr(request.state, "company_routine", None)
+    if routine is None:
+        return authority
+    from agno.company.routines import _RoutineAuthorization
+
+    if isinstance(authority, _RoutineAuthorization):
+        return authority
+    return _RoutineAuthorization(
+        authority, routine_id=routine.get("id"), goal_id=routine.get("goal_id"), endpoint=routine.get("endpoint")
+    )
+
+
+def _request_authorization(request: Any) -> Optional[RunAuthorization]:
     from agno.os.auth import _authorization_context, _provider_for
 
     if getattr(request.state, "is_internal_service", False):

@@ -1731,7 +1731,7 @@ def test_the_file_tools_say_that_every_file_is_shared():
         "use save_company_page to propose adding the rule to wiki/rules.md on its own line",
         "The tool asks for confirmation",
         "If the person declines, drop the proposal and don’t suggest that rule again",
-        # A Routine runs on Mini Agent or a named component, and never on Super Agent.
+        # A Routine runs on Mini Agent or a named component, and on Super Agent only when the person asks.
         "Mini Agent or a named component runs those instructions on a schedule to propose work",
         # A Task goes where it belongs, and related Tasks filed alone are offered a Project.
         "Before adding a Task, list the Goals and Projects so you can put it in the right place",

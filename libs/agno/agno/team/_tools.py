@@ -28,6 +28,7 @@ from agno.models.base import Model
 from agno.models.message import Message
 from agno.run import RunContext
 from agno.run.agent import RunOutput
+from agno.run.authorization import _caller_authorization
 from agno.run.team import (
     TeamRunOutput,
 )
@@ -230,7 +231,8 @@ def _determine_tools_for_model(
 
     _tools.extend(_compaction.search_tools(team, session, run_response))
 
-    if team.search_past_sessions:
+    # A run whose authority reads no other conversation is not offered the tools that do.
+    if team.search_past_sessions and getattr(_caller_authorization(run_context), "reads_other_sessions", True):
         _tools.append(
             _search_past_sessions_function(
                 team,

@@ -258,6 +258,20 @@ async def _arequire_super_agent_setter(authority: Any, executor_type: Any, execu
         await authority.arequire("components", "write")
 
 
+# The tool each of these templates calls, which Super Agent does not hold.
+_NOT_ON_SUPER_AGENT = {"refresh": "refresh_company_goal", "summary": "summarize_company_goal"}
+
+
+def _require_template_runs_on(executor_type: Any, executor_id: Any, template: Any, instructions: str) -> None:
+    """Refuse a Routine on Super Agent whose instructions call a template's tool that Super Agent does not hold."""
+    tool = _NOT_ON_SUPER_AGENT.get(template)
+    if tool is not None and tool in instructions and _names_super_agent(executor_type, executor_id):
+        raise ValueError(
+            f"Super Agent cannot run the {template} template: it has no {tool} tool. "
+            "Run this Routine on Mini Agent, or give it instructions of its own"
+        )
+
+
 def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: Any, *, agent_os: Any = None) -> str:
     from agno.registry._reserved import MANAGER_TEAM_ID, MINI_AGENT_ID, RESERVED_MANAGER_IDS
 
@@ -299,6 +313,7 @@ def _schedule_fields(goal_id: str, routine: Routine, registry: Any, *, agent_os:
         instructions = skill.instructions
     if not instructions or not instructions.strip():
         raise ValueError("Routine instructions are required")
+    _require_template_runs_on(routine.executor_type, routine.executor_id, routine.template, instructions)
     fields = dict(
         name=goal_id + "." + routine.name,
         cron_expr=routine.cron_expr or "",
@@ -418,6 +433,23 @@ class _RoutineAuthorization(_ExecutorAuthorization):
         self.goal_id = goal_id
         # The run endpoint of the executor the Routine names.
         self.endpoint = endpoint
+        # A schedule starts every Routine run, and nobody is present in it.
+        self.scheduled = True
+
+    @property
+    def reads_other_sessions(self) -> bool:
+        """False on Super Agent, where the owner's other conversations are their private chats."""
+        from agno.registry._reserved import MANAGER_TEAM_ID
+
+        return self.endpoint != f"/teams/{MANAGER_TEAM_ID}/runs"
+
+    def run_mark(self) -> Dict[str, Any]:
+        """What a run this Routine starts keeps in its metadata, so a continued run stays the Routine's."""
+        from agno.db.schemas.scheduler import COMPANY_ROUTINE_METADATA_KEY
+
+        return {
+            COMPANY_ROUTINE_METADATA_KEY: {"id": self.routine_id, "goal_id": self.goal_id, "endpoint": self.endpoint}
+        }
 
     def snapshot(self) -> Dict[str, Any]:
         return {

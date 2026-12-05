@@ -110,6 +110,11 @@ FINISHED_WORK_REPORT_METADATA_KEY = "agno_finished_work_report"
 # Runtime-owned: a request cannot name a Task for its run.
 COMPANY_TASK_METADATA_KEY = "agno_company_task"
 
+# The Company Routine that started a run: its id, its Goal and its executor's run endpoint. Written
+# when the run starts under the Routine's authority, and read when the run is continued, so the rest
+# of the run stays under the Routine's limits. Runtime-owned: a request cannot set it.
+COMPANY_ROUTINE_METADATA_KEY = "agno_company_routine"
+
 # Every run-metadata key the runtime owns. Component metadata is merged OVER
 # call-site metadata, so a stored config carrying one of these would overwrite
 # the value the runtime just wrote: a forged version stamp would continue a
@@ -123,6 +128,7 @@ RESERVED_RUN_METADATA_KEYS = frozenset(
         REQUESTED_FROM_METADATA_KEY,
         FINISHED_WORK_REPORT_METADATA_KEY,
         COMPANY_TASK_METADATA_KEY,
+        COMPANY_ROUTINE_METADATA_KEY,
     }
 )
 
