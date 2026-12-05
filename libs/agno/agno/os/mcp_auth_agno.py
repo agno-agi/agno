@@ -264,8 +264,9 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
     them with its own signing key, and renewing them needs only its database. Agno is
     needed only to sign in.
 
-    The AgentOS checks sign-in once. A person removed from the Agno organization keeps
-    access for at most 30 days from sign-in. A shorter refresh_token_ttl shortens that window.
+    Each successful refresh starts a new refresh_token_ttl window (30 days by default).
+    With a local user directory, disabling a user blocks their MCP requests immediately.
+    Removing them from their Agno organization alone does not end an existing connection.
 
     With JWT auth off, any Agno account that has this address registered can connect under
     its own email. Turning on JWT auth limits sign-in to the organization that owns the
@@ -550,11 +551,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             self._store_transaction_sync,
             approve_txn,
             consumed["client_id"],
-            {
-                **consumed,
-                _VERIFIED_EMAIL: email,
-                "sign_in_expires_at": int(time.time()) + min(DEFAULT_REFRESH_TOKEN_TTL, self._refresh_token_ttl),
-            },
+            {**consumed, _VERIFIED_EMAIL: email},
         )
         log_info(f"MCP sign-in on Agno confirmed {email} for client {consumed['client_id']}")
 

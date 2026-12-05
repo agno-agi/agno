@@ -276,7 +276,6 @@ class _AuthorizationCodeWithEmail(AuthorizationCode):
     """
 
     email: Optional[str] = None
-    sign_in_expires_at: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -955,8 +954,6 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             # The grant is server-decided: the requested scopes never reach the code.
             "scopes": self._grant_scopes,
         }
-        if "sign_in_expires_at" in txn_payload:
-            payload["sign_in_expires_at"] = txn_payload["sign_in_expires_at"]
         if email:
             # Who approved: the tokens exchanged for this code are this user's.
             payload[_EMAIL_CLAIM] = email
@@ -986,7 +983,6 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             redirect_uri_provided_explicitly=payload["redirect_uri_provided_explicitly"],
             resource=payload.get("resource"),
             email=payload.get(_EMAIL_CLAIM),
-            sign_in_expires_at=payload.get("sign_in_expires_at"),
         )
 
     def _load_code_sync(self, code: str) -> Optional[Any]:
@@ -1008,12 +1004,7 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         # str() narrows it for both. A registration without one never reaches here.
         # The object is the one load_authorization_code returned, so it carries the email.
         email = getattr(authorization_code, _EMAIL_CLAIM, None)
-        return await self._issue_tokens(
-            str(client.client_id),
-            authorization_code.scopes,
-            email=email,
-            sign_in_expires_at=getattr(authorization_code, "sign_in_expires_at", None),
-        )
+        return await self._issue_tokens(str(client.client_id), authorization_code.scopes, email=email)
 
     def _delete_code_sync(self, code: str) -> bool:
         return self._require_db().delete_mcp_oauth_code(self._grant_key(_hash(code)))
@@ -1021,12 +1012,7 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
     # ==================== Tokens ====================
 
     async def _issue_tokens(
-        self,
-        client_id: str,
-        scopes: List[str],
-        family_id: Optional[str] = None,
-        email: Optional[str] = None,
-        sign_in_expires_at: Optional[int] = None,
+        self, client_id: str, scopes: List[str], family_id: Optional[str] = None, email: Optional[str] = None
     ) -> OAuthToken:
         await self._run(self._ensure_ready)
         # A rotation family: minted fresh at the auth-code grant, carried across every
@@ -1036,47 +1022,36 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         # and the refresh token hands the same email to the pair that replaces it. A code
         # or refresh token that carries no email gets a pair without one.
         identity: Dict[str, Any] = {_EMAIL_CLAIM: email} if email else {}
-        access_ttl, refresh_ttl = self._access_token_ttl, self._refresh_token_ttl
-        refresh_claims = {"family_id": family_id, **identity}
-        if sign_in_expires_at is not None:
-            remaining = sign_in_expires_at - int(time.time())
-            if remaining <= 0:
-                raise TokenError("invalid_grant", "Sign in again to renew this connection.")
-            access_ttl, refresh_ttl = min(access_ttl, remaining), min(refresh_ttl, remaining)
-            refresh_claims["sign_in_expires_at"] = sign_in_expires_at
-            identity["sign_in_expires_at"] = sign_in_expires_at
         access_token = self._issuer.issue_access_token(
             client_id=client_id,
             scopes=scopes,
             jti=secrets.token_hex(16),
-            expires_in=access_ttl,
+            expires_in=self._access_token_ttl,
             upstream_claims=identity or None,
         )
         refresh_token = self._issuer.issue_refresh_token(
             client_id=client_id,
             scopes=scopes,
             jti=secrets.token_hex(16),
-            expires_in=refresh_ttl,
-            upstream_claims=refresh_claims,
+            expires_in=self._refresh_token_ttl,
+            upstream_claims={"family_id": family_id, **identity},
         )
-        await self._run(self._store_refresh_sync, refresh_token, client_id, scopes, family_id, refresh_ttl)
+        await self._run(self._store_refresh_sync, refresh_token, client_id, scopes, family_id)
         return OAuthToken(
             access_token=access_token,
             token_type="Bearer",
-            expires_in=access_ttl,
+            expires_in=self._access_token_ttl,
             refresh_token=refresh_token,
             scope=" ".join(scopes),
         )
 
-    def _store_refresh_sync(
-        self, refresh_token: str, client_id: str, scopes: List[str], family_id: str, refresh_ttl: int
-    ) -> None:
+    def _store_refresh_sync(self, refresh_token: str, client_id: str, scopes: List[str], family_id: str) -> None:
         now = int(time.time())
         self._require_db().store_mcp_oauth_refresh(
             token_hash=_hash(refresh_token),
             client_id=client_id,
             scopes=json.dumps(scopes),
-            expires_at=now + refresh_ttl,
+            expires_at=now + self._refresh_token_ttl,
             now=now,
             family_id=family_id,
         )
@@ -1166,7 +1141,6 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             scopes or refresh_token.scopes,
             family_id=family_id,
             email=self._email_of(payload),
-            sign_in_expires_at=(payload.get("upstream_claims") or {}).get("sign_in_expires_at"),
         )
 
     def _delete_refresh_sync(self, refresh_token: str) -> bool:
@@ -1181,9 +1155,6 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         await self._run(self._ensure_ready)
         payload = self._verify_any(token, "access")
         if payload is None:
-            return None
-        deadline = (payload.get("upstream_claims") or {}).get("sign_in_expires_at")
-        if deadline is not None and time.time() >= deadline:
             return None
         client_id = payload.get("client_id", "")
         scopes = str(payload.get("scope", "")).split()

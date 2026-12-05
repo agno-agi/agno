@@ -445,10 +445,14 @@ also reads `AGENTOS_MCP_SIGNING_KEY`.
 
 The database, signing key, routes and tokens work as they do for the built-in
 server. Tokens already issued keep working while os.agno.com is down. Only new
-sign-ins need it. A connection requires a fresh Agno sign-in within 30 days of
-the previous sign-in, even if the client refreshes regularly. A shorter
-`refresh_token_ttl` shortens this window. With a user directory, disabling the
-user locally blocks MCP access immediately.
+sign-ins need it. Each successful refresh gives the client a new refresh token
+valid for `refresh_token_ttl` (30 days by default). A client that renews in time
+can stay connected. After that window passes without a refresh, sign in again.
+
+AgentOS checks its local user directory on MCP requests and applies local roles
+when authorizing tools. To end a user's access, disable them in the AgentOS user
+directory. Removing them from the Agno organization alone does not end an
+existing connection.
 
 Tokens the built-in server issued do not work with `AgentOSAuth`, even on the
 same database and signing key, because their email was typed and not proven.

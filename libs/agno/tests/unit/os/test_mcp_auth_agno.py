@@ -1409,33 +1409,44 @@ async def test_open_mode_approval_and_code_do_not_cross_restricted_restart(tmp_p
         assert refused.json()["error"] == "invalid_grant"
 
 
-async def test_refresh_deadline_is_measured_from_sign_in(tmp_path, agno, monkeypatch):
+@pytest.mark.parametrize("ttl_days", [30, 7], ids=["default", "configured"])
+async def test_refresh_renews_the_idle_window_without_agno(tmp_path, agno, monkeypatch, ttl_days):
     day = 24 * 60 * 60
-    start = int(time.time())
-    monkeypatch.setattr(time, "time", lambda: start)
-    async with _connected(tmp_path, agno, verification_keys=[_pem(agno.key)], refresh_token_ttl=60 * day) as client:
+    now = int(time.time())
+    monkeypatch.setattr(time, "time", lambda: now)
+    options = {} if ttl_days == 30 else {"refresh_token_ttl": ttl_days * day}
+    async with _connected(tmp_path, agno, **options) as client:
+        active, client_id = await _connect(client, agno)
+        idle, idle_client_id = await _connect(client, agno)
+        agno.stop()
+        after_two_months = now + 65 * day
+        while now < after_two_months:
+            now += (ttl_days - 1) * day
+            active = await _refresh(client, client_id, active["refresh_token"])
+            assert await _whoami(client, active["access_token"]) == "ada@example.com"
+
+        refused = await _refresh_response(client, idle_client_id, idle["refresh_token"])
+        assert refused.is_client_error and refused.json()["error"] == "invalid_grant", refused.text
+        now += ttl_days * day + 1
+        refused = await _refresh_response(client, client_id, active["refresh_token"])
+        assert refused.is_client_error and refused.json()["error"] == "invalid_grant", refused.text
+
+
+async def test_directory_disable_blocks_a_renewed_connection(tmp_path, agno):
+    from agno.os.authz import UserDirectory
+
+    db = _db(tmp_path)
+    directory = UserDirectory(db=db)
+    async with _browser(_os(_provider(db, agno), db, user_directory=directory)) as client:
         pair, client_id = await _connect(client, agno)
-        monkeypatch.setattr(time, "time", lambda: start + 29 * day)
+        agno.stop()
         renewed = await _refresh(client, client_id, pair["refresh_token"])
-        monkeypatch.setattr(time, "time", lambda: start + 30 * day - 10)
-        last = await _refresh(client, client_id, renewed["refresh_token"])
-        assert last["expires_in"] == 10
-        assert await _whoami(client, last["access_token"]) == "ada@example.com"
-        monkeypatch.setattr(time, "time", lambda: start + 30 * day + 1)
+        email = await _whoami(client, renewed["access_token"])
+        await directory.aset_disabled(email, True)
         refused = await client.post(
-            "/token",
-            data={
-                "grant_type": "refresh_token",
-                "client_id": client_id,
-                "refresh_token": last["refresh_token"],
-            },
+            "/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, "Authorization": f"Bearer {renewed['access_token']}"}
         )
-        assert refused.json()["error"] == "invalid_grant"
-        assert (
-            await client.post(
-                "/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, "Authorization": f"Bearer {last['access_token']}"}
-            )
-        ).status_code == 401
+        assert refused.status_code == 403
 
 
 @pytest.mark.parametrize("configured_scopes", [None, ["sessions:read"]])
