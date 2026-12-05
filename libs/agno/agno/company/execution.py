@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.tasks import task_run_id, task_worker
+from agno.db.schemas.tasks import NEEDS_INPUT_KEY, task_run_id, task_worker
 from agno.exceptions import ComponentRehydrationError, InputCheckError
 from agno.registry._reserved import MINI_AGENT_ID, RESERVED_MANAGER_IDS
 from agno.run.authorization import RunAuthorization
@@ -391,6 +391,9 @@ async def _reconcile_task_run(
     invoked = _invoked_components(data)
     if invoked:
         result["invoked"] = invoked
+    question = _needs_input(task, data, invoked) if run["status"] == "COMPLETED" else None
+    if question:
+        result[NEEDS_INPUT_KEY] = question
     updated = await _call(
         db,
         "complete_task_run",
@@ -579,6 +582,9 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         invoked = _invoked_components(data)
         if invoked:
             result["invoked"] = invoked
+        question = _needs_input(task, data, invoked)
+        if question:
+            result[NEEDS_INPUT_KEY] = question
     await _call(
         db,
         "complete_task_run",
@@ -759,6 +765,33 @@ def _invoked_components(run: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
             entry["status"] = result.get("status")
         invoked.append(entry)
     return invoked
+
+
+# The tool Mini Agent calls in a Task run to ask a person a question and end the attempt.
+ASK_A_PERSON_TOOL = "ask_a_person"
+_QUESTION_LENGTH = 1000
+
+
+def _needs_input(task: Dict[str, Any], run: Optional[Dict[str, Any]], invoked: List[Dict[str, Any]]) -> Optional[str]:
+    """The question a completed Mini Agent Task run left for a person, or None when it left none.
+
+    It is the question the run asked with its tool. A run that asked none and started a component that
+    paused is waiting on a person too, and says so. Runs of every other executor are not read.
+    """
+    if (task.get("executor_type"), task.get("executor_id")) != ("agent", MINI_AGENT_ID):
+        return None
+    for call in reversed((run or {}).get("tools") or []):
+        if call.get("tool_name") == ASK_A_PERSON_TOOL and not call.get("tool_call_error"):
+            question = str((call.get("tool_args") or {}).get("question") or "").strip()
+            if question:
+                return question[:_QUESTION_LENGTH]
+    paused = [entry for entry in invoked if entry.get("status") == "PAUSED"]
+    if paused:
+        return (
+            f"The {paused[-1]['type']} {paused[-1]['id']} paused for a person's confirmation, which it cannot "
+            "get inside a Task run. How should this work go on?"
+        )
+    return None
 
 
 def _validate_executor_tools(component: Any) -> None:

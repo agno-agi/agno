@@ -7418,10 +7418,11 @@ class AsyncSqliteDb(AsyncBaseDb):
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
         from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
-        from agno.db.sql.company import active_parents
+        from agno.db.sql.company import active_parents, needs_input_filter
 
         sort_by, sort_order = company_sort(sort_by, sort_order)
         if limit < 1 or page < 1:
@@ -7443,6 +7444,8 @@ class AsyncSqliteDb(AsyncBaseDb):
                     result_status.not_in(["ERROR", "CANCELLED"]),
                 )
             )
+        if needs_input is not None:
+            stmt = stmt.where(needs_input_filter(table, needs_input))
         if session_id is not None:
             stmt = stmt.where(table.c.session_id == session_id)
         if goal_id is not None:

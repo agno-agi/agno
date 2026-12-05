@@ -264,6 +264,15 @@ class TaskResponse(BaseModel):
         # A Task nothing was attached to stores no list.
         return value or []
 
+    @model_validator(mode="before")
+    @classmethod
+    def waiting(cls, value):
+        from agno.db.schemas.tasks import task_waiting_since
+
+        if isinstance(value, dict) and value.get("waiting_since") is None:
+            return {**value, "waiting_since": task_waiting_since(value)}
+        return value
+
     goal_id: Optional[str] = None
     title: str = Field(..., min_length=1)
     brief: Optional[str] = None
@@ -281,6 +290,8 @@ class TaskResponse(BaseModel):
     created_at: int
     updated_at: Optional[int] = None
     deleted_at: Optional[int] = None
+    # When the Task entered its current status.
+    waiting_since: Optional[int] = None
     executor_type: Optional[str] = None
     executor_id: Optional[str] = None
     accepted_by: Optional[str] = None
@@ -290,6 +301,7 @@ class TaskResponse(BaseModel):
     job_id: Optional[str] = None
     sandboxed: bool = False
     metadata: Optional[Dict[str, Any]] = None
+    # A result with needs_input holds the question its run left for a person.
     result: Optional[Dict[str, Any]] = None
     last_run: Optional[TaskLastRun] = None
     allowed_transitions: List[TaskTransitionOption] = Field(default_factory=list)

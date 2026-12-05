@@ -249,6 +249,9 @@ def get_tasks_router(
         status: Optional[TaskStatus] = Query(None),
         project_id: Optional[str] = Query(None),
         failed: Optional[bool] = Query(None),
+        needs_input: Optional[bool] = Query(
+            None, description="true lists only Tasks in review whose run ended with a question for a person"
+        ),
         _: bool = Depends(auth_dependency),
     ) -> PaginatedResponse[TaskResponse]:
         rows, total = await _call(
@@ -264,6 +267,7 @@ def get_tasks_router(
             status=status,
             project_id=project_id,
             failed=failed,
+            needs_input=needs_input,
         )
         return PaginatedResponse(
             data=[TaskResponse(**row) for row in await task_responses(request, rows)],

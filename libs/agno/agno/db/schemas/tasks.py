@@ -272,17 +272,22 @@ _RUN_END_REASONS = {
     "CANCELLED": "Run cancelled; a person retries the Task, sends it back or closes it",
 }
 
+# The key of a Task result that holds the question its run left for a person.
+NEEDS_INPUT_KEY = "needs_input"
+
 
 def task_run_end_fields(existing: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
     """The lifecycle fields of a Task whose run has ended; callers persist them with the result.
 
     Every ended run moves the Task to review, whatever its outcome, so a Task is In progress only
     while something is queued or running for it. The result says whether the run completed, failed
-    or was cancelled.
+    or was cancelled, and holds the question of a run that ended to ask a person.
     """
     reason = _RUN_END_REASONS.get(
         str(result.get("status")), "Run failed; a person retries the Task, sends it back or closes it"
     )
+    if result.get(NEEDS_INPUT_KEY):
+        reason = "Run ended with a question for a person; their answer starts the next attempt"
     fields = task_transition_fields(existing, "in_review", reason)
     if result.get("status") != "COMPLETED":
         # This review follows a run that did not finish. What people replied to the Task before that
@@ -291,12 +296,24 @@ def task_run_end_fields(existing: Dict[str, Any], result: Dict[str, Any]) -> Dic
     return fields
 
 
+def task_waiting_since(task: Dict[str, Any]) -> Optional[int]:
+    """When the Task entered its current status: its last change of status, or its creation when it has none.
+
+    A move to another Project is in the history too, and it does not restart the wait.
+    """
+    for entry in reversed(task.get("transitions") or []):
+        if entry.get("target") and entry.get("created_at") is not None:
+            return entry["created_at"]
+    return task.get("created_at")
+
+
 def public_task(task: Dict[str, Any]) -> Dict[str, Any]:
-    """Keep persisted caller claims out of API and tool results."""
+    """Keep persisted caller claims out of API and tool results, and say since when the Task has waited."""
     from agno.run.authorization import AUTHORIZATION_KEY
 
     return {
         **task,
+        "waiting_since": task_waiting_since(task),
         "transitions": [
             {k: v for k, v in entry.items() if k != AUTHORIZATION_KEY} for entry in task.get("transitions", [])
         ],
