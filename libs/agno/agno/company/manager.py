@@ -1258,7 +1258,7 @@ class CompanyManager:
         _task_goal(source["goal_id"], project)
         proposal = IntakeProposal.model_validate(proposal)
         evidence = self.read_source(source_id, run_id, links=proposal.evidence_links)
-        fields = _proposal_fields(source_id, proposal, evidence)
+        fields = _proposal_fields(source, proposal, evidence)
         routine_id = _proposal_origin().get("routine_id", routine_id)
         if context:
             from agno.company.context import context_entries, require_context_writer
@@ -2396,7 +2396,7 @@ class AsyncCompanyManager:
         _task_goal(source["goal_id"], project)
         proposal = IntakeProposal.model_validate(proposal)
         evidence = await self.read_source(source_id, run_id, links=proposal.evidence_links)
-        fields = _proposal_fields(source_id, proposal, evidence)
+        fields = _proposal_fields(source, proposal, evidence)
         routine_id = _proposal_origin().get("routine_id", routine_id)
         if context:
             from agno.company.context import acontext_entries, require_context_writer

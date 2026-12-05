@@ -276,7 +276,7 @@ async def aread_source(
     return await asyncio.to_thread(read_source, source, run_id, paths, links)
 
 
-def _proposal_fields(source_id: str, proposal: Any, evidence: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[str, Any]]) -> Dict[str, Any]:
     from agno.company.declarations import IntakeProposal
 
     proposal = IntakeProposal.model_validate(proposal)
@@ -290,9 +290,15 @@ def _proposal_fields(source_id: str, proposal: Any, evidence: List[Dict[str, Any
         raise ValueError("Proposal evidence changed; read the Source again before proposing work")
     # A stable issue identity survives edits to the evidence or proposal wording.
     # The database enforces uniqueness within the Goal, including completed Tasks.
+    identity: List[Any] = [source["id"], proposal.proposal_key]
+    if source["type"] == "github":
+        from agno.company.github_source import proposal_identity
+
+        # GitHub numbers its items, so the identity does not depend on the key a model chose.
+        identity = proposal_identity(source, [item["link"] for item in selected])
     return {
         "title": proposal.title,
         "brief": proposal.brief,
-        "dedupe_key": hash_string_sha256(json.dumps([source_id, proposal.proposal_key])),
+        "dedupe_key": hash_string_sha256(json.dumps(identity)),
         "evidence": [{k: v for k, v in item.items() if k != "content"} for item in selected],
     }

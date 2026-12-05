@@ -32,6 +32,15 @@ def _empty_to_none(value: Any) -> Any:
     return None if value == "" else value
 
 
+def _source_reads(source: Dict[str, Any]) -> Dict[str, Any]:
+    """What a GitHub Source lists, in one sentence a person can be told."""
+    if source.get("type") != "github":
+        return {}
+    from agno.company.github_source import describe
+
+    return {"reads": describe(source)}
+
+
 def _public_source(source: Dict[str, Any]) -> Dict[str, Any]:
     """Describe supported operations without exposing credentials or probing the Source."""
     remote_git = is_remote_git(source)
@@ -39,7 +48,15 @@ def _public_source(source: Dict[str, Any]) -> Dict[str, Any]:
         **{key: value for key, value in source.items() if key != "credential_ref"},
         "readable": not remote_git,
         "checkout_supported": remote_git,
+        **_source_reads(source),
     }
+
+
+def _added_source(row: Dict[str, Any]) -> str:
+    """A saved Source as the caller is shown it."""
+    return json.dumps(
+        {**{key: value for key, value in row.items() if key != "credential_ref"}, **_source_reads(row)}, default=str
+    )
 
 
 # Keep nullable schemas and normalize empty strings before Pydantic validation.
@@ -185,6 +202,17 @@ def _chat_sources(sources, agent, team, run_context):
         )
 
 
+def _proposed(task):
+    """A proposal's Task, with a note when the proposal was made before and its Task is closed."""
+    if task.get("status") not in ("done", "cancelled"):
+        return _public_json(task)
+    note = (
+        f"This proposal already has a Task, and it is {task['status']}. No new Task was proposed: a "
+        "proposal is made once for a Goal, also when its issue is opened again. A person can add a Task for it."
+    )
+    return _public_json({**task, "note": note})
+
+
 def _task_status(status):
     """The stored form of a Task status. A label such as "Backlog" or "In progress" is accepted.
 
@@ -283,6 +311,20 @@ async def _adefault_auto_accept(agent_os, row, asked_off, run_context):
 def _with_auto_accept_notes(goal, notes):
     """A created Goal, with what each of its new Routines does with its own proposals."""
     return {**goal, "routines_auto_accept": notes} if notes else goal
+
+
+def _routine_runs(routine):
+    """When a new Routine runs, in words a person can be told."""
+    if not routine.cron_expr:
+        return "It has no schedule: it runs only when a person starts it."
+    paused = "" if routine.enabled else " It is paused until a person resumes it."
+    return f"It runs on the cron schedule {routine.cron_expr} ({routine.timezone}).{paused}"
+
+
+def _with_setup(goal, sources, plans):
+    """A created Goal, with what each of its Sources reads and when each of its Routines runs."""
+    runs = {routine.name: _routine_runs(routine) for routine, _ in plans}
+    return {**goal, **({"sources": sources} if sources else {}), **({"routines_run": runs} if runs else {})}
 
 
 def _page(result, limit, page, **notes):
@@ -588,11 +630,15 @@ class CompanyTools(Toolkit):
 
         Args:
             objective: Goal objective; null leaves it unspecified.
-            sources: Source declarations as in config; null adds no Sources. Websites and GitHub repositories only.
+            sources: Source declarations as in config; null adds no Sources. Websites and GitHub repositories
+                only. A GitHub repository's issues and pull requests: {"type": "github", "reference":
+                "owner/repository", "config": {...}}, with the config keys add_goal_source describes.
+                Tell the person what each one reads from reads in the result's sources.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
-                Finished work goes to In review. Report each Routine's setting from routines_auto_accept.
+                Finished work goes to In review. Report when each Routine runs from routines_run, and
+                its setting and which proposals wait for a person from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
                 proposals then wait for a person.
         """
@@ -621,6 +667,7 @@ class CompanyTools(Toolkit):
         manager.create(id=goal_id, name=goal.name, objective=goal.objective, user_id=identity)
         source_ids: List[str] = []
         schedule_ids: List[str] = []
+        added: List[Dict[str, Any]] = []
         try:
             for source in goal.sources:
                 row = self.add_goal_source(
@@ -632,14 +679,15 @@ class CompanyTools(Toolkit):
                     _agno_team=_agno_team,
                     _agno_run_context=_agno_run_context,
                 )
-                source_ids.append(json.loads(row)["id"])
+                added.append(json.loads(row))
+                source_ids.append(added[-1]["id"])
             for routine, fields in plans:
                 schedule_ids.append(manager._write_routine(goal_id, routine, fields, identity)["id"])
         except Exception:
             manager.discard_goal(goal_id, source_ids=source_ids, schedule_ids=schedule_ids, user_id=identity)
             raise
         notes = {routine.name: _auto_accept_left_off(leave_auto_accept_off) for routine, _ in plans}
-        return _public_json(_with_auto_accept_notes(manager.get(goal_id), notes))
+        return _public_json(_with_auto_accept_notes(_with_setup(manager.get(goal_id), added, plans), notes))
 
     @requires_permission()
     def create_goal_routine(
@@ -692,7 +740,9 @@ class CompanyTools(Toolkit):
         )
         _, sources = manager.list_sources(goal_id=goal_id, limit=1)
         note = _auto_accept_left_off(leave_auto_accept_off)
-        return _public_json({**_with_source_note(row, routine, sources), "auto_accept": note})
+        return _public_json(
+            {**_with_source_note(row, routine, sources), "runs": _routine_runs(routine), "auto_accept": note}
+        )
 
     @requires_permission()
     async def acreate_company_goal(
@@ -710,11 +760,15 @@ class CompanyTools(Toolkit):
 
         Args:
             objective: Goal objective; null leaves it unspecified.
-            sources: Source declarations as in config; null adds no Sources. Websites and GitHub repositories only.
+            sources: Source declarations as in config; null adds no Sources. Websites and GitHub repositories
+                only. A GitHub repository's issues and pull requests: {"type": "github", "reference":
+                "owner/repository", "config": {...}}, with the config keys add_goal_source describes.
+                Tell the person what each one reads from reads in the result's sources.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
-                Finished work goes to In review. Report each Routine's setting from routines_auto_accept.
+                Finished work goes to In review. Report when each Routine runs from routines_run, and
+                its setting and which proposals wait for a person from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
                 proposals then wait for a person.
         """
@@ -743,6 +797,7 @@ class CompanyTools(Toolkit):
         await manager.create(id=goal_id, name=goal.name, objective=goal.objective, user_id=identity)
         source_ids: List[str] = []
         schedule_ids: List[str] = []
+        added: List[Dict[str, Any]] = []
         try:
             for source in goal.sources:
                 row = await self.aadd_goal_source(
@@ -754,7 +809,8 @@ class CompanyTools(Toolkit):
                     _agno_team=_agno_team,
                     _agno_run_context=_agno_run_context,
                 )
-                source_ids.append(json.loads(row)["id"])
+                added.append(json.loads(row))
+                source_ids.append(added[-1]["id"])
             written = []
             for routine, fields in plans:
                 written.append((routine, await manager._write_routine(goal_id, routine, fields, identity)))
@@ -767,7 +823,7 @@ class CompanyTools(Toolkit):
             routine.name: await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context)
             for routine, row in written
         }
-        return _public_json(_with_auto_accept_notes(await manager.get(goal_id), notes))
+        return _public_json(_with_auto_accept_notes(_with_setup(await manager.get(goal_id), added, plans), notes))
 
     @requires_permission()
     async def acreate_goal_routine(
@@ -827,7 +883,9 @@ class CompanyTools(Toolkit):
         _, sources = await manager.list_sources(goal_id=goal_id, limit=1)
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
         note = await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context)
-        return _public_json({**_with_source_note(row, routine, sources), "auto_accept": note})
+        return _public_json(
+            {**_with_source_note(row, routine, sources), "runs": _routine_runs(routine), "auto_accept": note}
+        )
 
     @requires_permission()
     def update_goal_objective(
@@ -1682,7 +1740,8 @@ class CompanyTools(Toolkit):
         """Save a website or a GitHub repository as a Source. Local Sources must be added by a human.
 
         A GitHub Source reads a public repository's issues and pull requests. A private repository
-        needs a token, which a human sets through the Source API.
+        needs a token, which a human sets through the Source API. Tell the person what it reads
+        from reads in the result.
         Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
@@ -1706,7 +1765,7 @@ class CompanyTools(Toolkit):
             user_id=_identity(_agno_run_context),
             scoped_user_id=self._scoped_user(_agno_run_context),
         )
-        return json.dumps({key: value for key, value in row.items() if key != "credential_ref"}, default=str)
+        return _added_source(row)
 
     @requires_permission()
     def list_goal_sources(
@@ -1806,6 +1865,9 @@ class CompanyTools(Toolkit):
 
         Read the Source first. Use a stable proposal_key for the same issue across
         scans and edits, and a concise outcome and brief, not copied file content.
+        Proposals from a GitHub Source are the same one when they cite the same issues or
+        pull requests, whatever the key. A proposal made before returns its Task; a note
+        says when that Task is closed, and nothing new is proposed then.
         Pass evidence_hashes mapping each selected link to its observed content_hash.
         Changed evidence is rejected: read again and reconsider the proposal.
 
@@ -1827,7 +1889,7 @@ class CompanyTools(Toolkit):
             _permission(resource, action, _agno_run_context)
         self._scoped_user(_agno_run_context)
         run_id = self._source_context(source_id, _agno_run_context)
-        return _public_json(
+        return _proposed(
             self._sync().intake(
                 context=context,
                 source_id=source_id,
@@ -1897,7 +1959,8 @@ class CompanyTools(Toolkit):
         """Save a website or a GitHub repository as a Source. Local Sources must be added by a human.
 
         A GitHub Source reads a public repository's issues and pull requests. A private repository
-        needs a token, which a human sets through the Source API.
+        needs a token, which a human sets through the Source API. Tell the person what it reads
+        from reads in the result.
         Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
@@ -1921,7 +1984,7 @@ class CompanyTools(Toolkit):
             user_id=_identity(_agno_run_context),
             scoped_user_id=self._scoped_user(_agno_run_context),
         )
-        return json.dumps({key: value for key, value in row.items() if key != "credential_ref"}, default=str)
+        return _added_source(row)
 
     @requires_permission()
     async def alist_goal_sources(
@@ -2023,6 +2086,9 @@ class CompanyTools(Toolkit):
 
         Read the Source first. Use a stable proposal_key for the same issue across
         scans and edits, and a concise outcome and brief, not copied file content.
+        Proposals from a GitHub Source are the same one when they cite the same issues or
+        pull requests, whatever the key. A proposal made before returns its Task; a note
+        says when that Task is closed, and nothing new is proposed then.
         Pass evidence_hashes mapping each selected link to its observed content_hash.
         Changed evidence is rejected: read again and reconsider the proposal.
 
@@ -2044,7 +2110,7 @@ class CompanyTools(Toolkit):
             await _apermission(resource, action, _agno_run_context)
         self._scoped_user(_agno_run_context)
         run_id = self._source_context(source_id, _agno_run_context)
-        return _public_json(
+        return _proposed(
             await self._async().intake(
                 context=context,
                 source_id=source_id,

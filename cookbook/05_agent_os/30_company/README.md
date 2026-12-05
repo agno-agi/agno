@@ -7,7 +7,7 @@ PostgreSQL is supported for production, with the same sync and async methods.
 | --- | --- |
 | `01_manage_goals.py` | Create two owners' Goals, list unscoped or by owner, soft-delete, inspect and restore. |
 | [`10_customer_feedback/`](10_customer_feedback/README.md) | Live GPT-6.1 Sol feedback review, human acceptance, and a saved product brief through the AgentOS UI. |
-| `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, a second run proposes nothing twice, and Super Agent adds a GitHub Source from chat. Needs PostgreSQL and `OPENAI_API_KEY`. |
+| `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
 
 Run with the development environment:
 

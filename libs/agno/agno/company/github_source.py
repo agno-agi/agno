@@ -9,6 +9,9 @@ as the evidence link. The index lists the items updated in the last ``days`` day
 never more than ``MAX_PAGES`` pages of GitHub's list. A public repository needs no token; GitHub
 then allows 60 requests an hour for each IP address. ``credential_ref`` names the environment
 variable that holds a token, for a private repository or a higher limit.
+
+A proposal is identified by the repository and the items it cites, so an issue is one Task for a
+Goal: through edits to its title, under any proposal key, and after the Task is closed.
 """
 
 import json
@@ -29,6 +32,7 @@ WEB_URL = "https://github.com"
 KINDS = ("issues", "pull_requests")
 STATES = ("open", "closed", "all")
 DEFAULT_DAYS = 7
+MAX_DAYS = 36500
 # GitHub returns at most 100 items a page.
 PAGE_SIZE = 100
 MAX_PAGES = 3
@@ -58,8 +62,8 @@ def validate_github_source(fields: Dict[str, Any]) -> None:
     ):
         raise ValueError("labels must be a list of label names")
     days = config.get("days", DEFAULT_DAYS)
-    if not isinstance(days, int) or isinstance(days, bool) or days < 1:
-        raise ValueError("days must be a whole number of days, 1 or more")
+    if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= MAX_DAYS:
+        raise ValueError(f"days must be a whole number of days, from 1 to {MAX_DAYS}")
 
 
 def _token(source: Dict[str, Any]) -> Optional[str]:
@@ -118,6 +122,26 @@ def _config(source: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in (source.get("config") or {}).items() if key != "metadata"}
 
 
+def _since(config: Dict[str, Any]) -> Optional[datetime]:
+    """The start of the window, or None when it is longer than GitHub can be asked for."""
+    since = datetime.now(timezone.utc) - timedelta(days=config.get("days", DEFAULT_DAYS))
+    # GitHub answers a date before 1970 with an empty list, so such a window is sent as no window.
+    return since if since.year >= 1971 else None
+
+
+def describe(source: Dict[str, Any]) -> str:
+    """One sentence that says what the Source's index lists."""
+    config = _config(source)
+    kinds = config.get("kinds", list(KINDS))
+    what = " and ".join(kind.replace("_", " ") for kind in KINDS if kind in kinds)
+    state = {"open": "Open", "closed": "Closed", "all": "Open and closed"}[config.get("state", "open")]
+    labels = config.get("labels") or []
+    labelled = f" labelled {' and '.join(labels)}" if labels else ""
+    days = config.get("days", DEFAULT_DAYS)
+    window = "" if _since(config) is None else ", updated in the last " + ("day" if days == 1 else f"{days} days")
+    return f"{state} {what} of {source['reference']}{labelled}{window}."
+
+
 @lru_cache(maxsize=32)
 def _listing(
     run_id: str, reference: str, credential_ref: Optional[str], config_json: str
@@ -125,14 +149,11 @@ def _listing(
     """One run lists a repository once, so paging stays stable and requests stay few."""
     config = json.loads(config_json)
     kinds = config.get("kinds", list(KINDS))
-    since = datetime.now(timezone.utc) - timedelta(days=config.get("days", DEFAULT_DAYS))
-    query: Dict[str, Any] = {
-        "state": config.get("state", "open"),
-        "sort": "updated",
-        "direction": "desc",
-        "since": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "per_page": PAGE_SIZE,
-    }
+    query: Dict[str, Any] = {"state": config.get("state", "open"), "sort": "updated", "direction": "desc"}
+    since = _since(config)
+    if since is not None:
+        query["since"] = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+    query["per_page"] = PAGE_SIZE
     if config.get("labels"):
         query["labels"] = ",".join(config["labels"])
     token = _token({"credential_ref": credential_ref})
@@ -172,11 +193,14 @@ def list_items(
     entries, more = _listing(
         run_id, source["reference"], source.get("credential_ref"), json.dumps(_config(source), sort_keys=True)
     )
-    notes = (
-        {"note": f"GitHub has more matching items; these are from the {MAX_PAGES * PAGE_SIZE} most recently updated."}
-        if more
-        else {}
-    )
+    notes = {}
+    if more:
+        notes = {
+            "note": f"GitHub has more matching items; these are from the {MAX_PAGES * PAGE_SIZE} most recently updated."
+        }
+    elif not entries:
+        # GitHub answered, so an empty list is a finished check and not a failed read.
+        notes = {"note": "No issue or pull request matches right now. This Source lists: " + describe(source)}
     if pattern:
         return [entry for entry in entries if fnmatch(entry["title"].lower(), pattern.lower())], notes
     return list(entries), notes
@@ -207,6 +231,11 @@ def read_items(source: Dict[str, Any], paths: Optional[List[str]]) -> List[Docum
         )
         documents.append(Document(name=_path(item), content=content, meta_data={"url": item["html_url"]}))
     return documents
+
+
+def proposal_identity(source: Dict[str, Any], links: List[str]) -> List[Any]:
+    """What makes two proposals the same one: the repository and the issues or pull requests cited."""
+    return ["github", source["reference"].lower(), sorted(paths_for_links(source, links))]
 
 
 def paths_for_links(source: Dict[str, Any], links: List[str]) -> List[str]:

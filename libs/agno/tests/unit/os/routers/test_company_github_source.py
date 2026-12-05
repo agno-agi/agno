@@ -224,60 +224,283 @@ def test_rate_limit_and_failures_are_reported_and_not_remembered(github, monkeyp
     assert browse_source(source(), "run")["total_count"] == 2
 
 
+class Chat:
+    """Super Agent's Company tools on one database, called as a run calls them."""
+
+    def __init__(self, tmp_path, async_tools):
+        from agno.db.sqlite import AsyncSqliteDb
+        from agno.run.base import RunContext
+        from agno.tools.company import CompanyTools
+
+        db_file = str(tmp_path / "github.db")
+        self.db = SqliteDb(db_file=db_file)
+        self.goal = CompanyManager(self.db).create(name="SDK")
+        self.tools = CompanyTools(AsyncSqliteDb(db_file=db_file) if async_tools else self.db)
+        self.async_tools = async_tools
+        self.context = RunContext(run_id="run", session_id="session")
+        self.agent = SimpleNamespace(id="superagent")
+        self.runs = 0
+
+    async def call(self, name, **arguments):
+        arguments = {**arguments, "_agno_run_context": self.context}
+        if self.async_tools:
+            return json.loads(await getattr(self.tools, "a" + name)(**arguments))
+        return json.loads(getattr(self.tools, name)(**arguments))
+
+    async def add(self, **config):
+        return await self.call(
+            "add_goal_source",
+            goal_id=self.goal["id"],
+            reference=REPOSITORY,
+            type="github",
+            config=config or None,
+            _agno_agent=self.agent,
+        )
+
+    async def propose(self, source_id, path="issues/1", key="issues/1", title="Fix the crash on start"):
+        """Read one item in a new run and propose a Task from it, as a Routine run does."""
+        self.runs += 1
+        self.context.run_id = f"run-{self.runs}"
+        read = await self.call("read_goal_source", source_id=source_id, path=path)
+        return await self.call(
+            "intake_goal_source",
+            source_id=source_id,
+            title=title,
+            brief="Find and fix what the issue reports.",
+            proposal_key=key,
+            evidence_links=[read["link"]],
+            evidence_hashes={read["link"]: read["content_hash"]},
+        )
+
+    def tasks(self):
+        return CompanyManager(self.db).list_tasks(goal_id=self.goal["id"], limit=100)[0]
+
+
+@pytest.fixture(params=[False, True], ids=["sync", "async"])
+def chat(request, tmp_path, github):
+    value = Chat(tmp_path, request.param)
+    yield value
+    value.db.close()
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("async_tools", [False, True])
-async def test_an_agent_adds_reads_and_proposes_from_a_github_source(tmp_path, github, async_tools):
-    from agno.db.sqlite import AsyncSqliteDb
-    from agno.run.base import RunContext
-    from agno.tools.company import CompanyTools
-
-    db_file = str(tmp_path / "github.db")
-    db = SqliteDb(db_file=db_file)
-    goal = CompanyManager(db).create(name="SDK")
-    tools = CompanyTools(AsyncSqliteDb(db_file=db_file) if async_tools else db)
-    context = RunContext(run_id="run", session_id="session")
-
-    async def call(name, **arguments):
-        arguments = {**arguments, "_agno_run_context": context}
-        if async_tools:
-            return json.loads(await getattr(tools, "a" + name)(**arguments))
-        return json.loads(getattr(tools, name)(**arguments))
-
-    agent = SimpleNamespace(id="superagent")
+async def test_an_agent_adds_reads_and_proposes_from_a_github_source(tmp_path, chat):
+    goal, agent = chat.goal, chat.agent
     config = {"kinds": ["issues"], "days": 30}
-    added = await call(
-        "add_goal_source", goal_id=goal["id"], reference=REPOSITORY, type="github", config=config, _agno_agent=agent
-    )
+    added = await chat.add(**config)
     assert added["type"] == "github" and "credential_ref" not in added
     assert added["config"] == {**config, "metadata": {"agent_id": "superagent", "run_id": "run"}}
-    again = await call(
-        "add_goal_source", goal_id=goal["id"], reference=REPOSITORY, type="github", config=config, _agno_agent=agent
-    )
-    assert again["id"] == added["id"]
+    assert added["reads"] == "Open issues of acme/app, updated in the last 30 days."
+    assert (await chat.add(**config))["id"] == added["id"]
     with pytest.raises(PermissionError, match="require a human"):
-        await call("add_goal_source", goal_id=goal["id"], reference=str(tmp_path), type="markdown", _agno_agent=agent)
+        await chat.call(
+            "add_goal_source", goal_id=goal["id"], reference=str(tmp_path), type="markdown", _agno_agent=agent
+        )
 
-    listed = await call("list_goal_sources", goal_id=goal["id"])
+    listed = await chat.call("list_goal_sources", goal_id=goal["id"])
     assert listed["data"][0]["readable"] is True and listed["data"][0]["checkout_supported"] is False
-    index = await call("read_goal_source", source_id=added["id"])
+    assert listed["data"][0]["reads"] == added["reads"]
+    index = await chat.call("read_goal_source", source_id=added["id"])
     assert [entry["path"] for entry in index["data"]] == ["issues/1"]
-    read = await call("read_goal_source", source_id=added["id"], path="issues/1")
-    proposal = dict(
-        source_id=added["id"],
-        title="Fix the crash on start",
-        brief="Find and fix the crash reported in the issue.",
-        proposal_key="issues/1",
-        evidence_links=[read["link"]],
-        evidence_hashes={read["link"]: read["content_hash"]},
-    )
-    task = await call("intake_goal_source", **proposal)
-    assert task["status"] == "backlog"
+    task = await chat.propose(added["id"])
+    assert task["status"] == "backlog" and "note" not in task
     assert task["evidence"][0]["link"] == "https://github.com/acme/app/issues/1"
     # The same issue proposed again is the same Task.
-    context.run_id = "later-run"
-    read = await call("read_goal_source", source_id=added["id"], path="issues/1")
-    repeat = await call("intake_goal_source", **{**proposal, "title": "Crash on start, again"})
+    repeat = await chat.propose(added["id"], title="Crash on start, again")
     assert repeat["id"] == task["id"]
-    rows, total = CompanyManager(db).list_tasks(goal_id=goal["id"])
-    assert total == 1
-    db.close()
+    assert len(chat.tasks()) == 1
+
+
+@pytest.mark.parametrize(
+    "config, sentence",
+    [
+        ({}, "Open issues and pull requests of acme/app, updated in the last 7 days."),
+        (
+            {"kinds": ["pull_requests"], "state": "closed", "days": 1},
+            "Closed pull requests of acme/app, updated in the last day.",
+        ),
+        (
+            {"kinds": ["issues"], "state": "all", "labels": ["bug", "good first issue"]},
+            "Open and closed issues of acme/app labelled bug and good first issue, updated in the last 7 days.",
+        ),
+    ],
+)
+def test_a_source_says_what_it_lists(config, sentence):
+    assert reader.describe(source(config={**config, "metadata": {"run_id": "run"}})) == sentence
+
+
+def test_a_window_longer_than_github_can_be_asked_for_lists_every_item(github):
+    # GitHub answers a since date before 1970 with an empty list, which would read as a quiet check.
+    years = source(config={"days": 36500})
+    assert [entry["path"] for entry in browse_source(years, "run")["data"]] == ["issues/1", "pull/2"]
+    assert "since" not in github.requests[0].url.params
+    assert reader.describe(years) == "Open issues and pull requests of acme/app."
+    recent = source(config={"days": 7300})
+    browse_source(recent, "run")
+    assert github.requests[1].url.params["since"] > "2000"
+    assert reader.describe(recent).endswith("updated in the last 7300 days.")
+    with pytest.raises(ValueError, match="from 1 to 36500"):
+        validate_source_fields({"type": "github", "reference": REPOSITORY, "config": {"days": 36501}})
+
+
+@pytest.mark.asyncio
+async def test_one_issue_is_one_task_whatever_key_or_title_the_proposal_carries(chat, github):
+    added = await chat.add()
+    first = await chat.propose(added["id"], key="crash-on-start")
+    # The issue's title is edited on GitHub: what is read changes, and the proposal is still the same one.
+    github.items[1] = item(1, title="Crash on start when the config is empty")
+    with pytest.raises(ValueError, match="Proposal evidence changed"):
+        await chat.call(
+            "intake_goal_source",
+            source_id=added["id"],
+            title="Fix the crash",
+            brief="Fix it.",
+            proposal_key="crash-on-start",
+            evidence_links=[first["evidence"][0]["link"]],
+            evidence_hashes={first["evidence"][0]["link"]: first["evidence"][0]["content_hash"]},
+        )
+    again = await chat.propose(added["id"], key="empty-config-crash", title="Fix the crash with an empty config")
+    assert again["id"] == first["id"]
+    # The Task keeps the title and the content hash of the read it was proposed from.
+    assert again["title"] == "Fix the crash on start"
+    assert again["evidence"] == first["evidence"]
+    # Another item is another Task, also under a key that was used before.
+    other = await chat.propose(added["id"], path="pull/2", key="crash-on-start", title="Review the retries")
+    assert other["id"] != first["id"]
+    assert sorted(task["evidence"][0]["link"] for task in chat.tasks()) == [
+        "https://github.com/acme/app/issues/1",
+        "https://github.com/acme/app/pull/2",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed_as", ["done", "cancelled"])
+async def test_an_issue_opened_again_after_its_task_closed_is_not_proposed_again(chat, github, closed_as):
+    added = await chat.add(state="all")
+    task = await chat.propose(added["id"])
+    github.items[1] = item(1, state="closed")
+    # The Task's own lifecycle is not under test, so its closed status is written as stored.
+    with chat.db.db_engine.begin() as connection:
+        connection.exec_driver_sql(
+            f"UPDATE {chat.db.tasks_table_name} SET status = ? WHERE id = ?", (closed_as, task["id"])
+        )
+    github.items[1] = item(1, state="open")
+    again = await chat.propose(added["id"], title="The crash is back")
+    assert again["id"] == task["id"] and again["status"] == closed_as
+    assert again["note"].startswith(
+        f"This proposal already has a Task, and it is {closed_as}. No new Task was proposed"
+    )
+    assert [row["status"] for row in chat.tasks()] == [closed_as]
+
+
+@pytest.mark.asyncio
+async def test_an_empty_list_is_a_finished_check_and_a_failed_read_is_an_error(chat, github, monkeypatch):
+    from agno.company.routines import _routine_failure
+
+    added = await chat.add(kinds=["issues"], labels=["bug"])
+    github.pages = [[]]
+    quiet = await chat.call("read_goal_source", source_id=added["id"])
+    assert quiet["data"] == [] and quiet["total_count"] == 0 and quiet["next_offset"] is None
+    assert quiet["note"] == (
+        "No issue or pull request matches right now. This Source lists: "
+        "Open issues of acme/app labelled bug, updated in the last 7 days."
+    )
+    # A title filter that leaves nothing is the caller's own, so the Source adds no note.
+    github.pages = [[item(1)]]
+    chat.context.run_id = "filtered"
+    assert "note" not in await chat.call("read_goal_source", source_id=added["id"], pattern="*no such title*")
+
+    failures = {
+        "GitHub rate limit reached": httpx.Response(403, headers={"x-ratelimit-remaining": "0"}),
+        "GitHub rejected the Source's token": httpx.Response(401),
+        "GitHub repository or item not found": httpx.Response(404),
+        "GitHub request failed with status 500": httpx.Response(500),
+    }
+    for number, (message, response) in enumerate(failures.items()):
+        github.handler = lambda request, response=response: response
+        chat.context.run_id = f"failed-{number}"
+        with pytest.raises(ValueError, match=message) as refused:
+            await chat.call("read_goal_source", source_id=added["id"])
+        # A Routine run with a failed read is a failed run that carries GitHub's reason.
+        tool = {"tool_name": "read_goal_source", "tool_call_error": True, "result": str(refused.value)}
+        assert _routine_failure({"tools": [tool]}).startswith("read_goal_source failed: " + message)
+    assert _routine_failure({"tools": [{"tool_name": "read_goal_source", "result": json.dumps(quiet)}]}) is None
+
+
+@pytest.mark.usefixtures("unavailable_manager_docs")
+@pytest.mark.parametrize("async_tools", [False, True], ids=["sync", "async"])
+def test_a_person_sets_up_a_github_monitor_from_chat(tmp_path, github, async_tools):
+    import asyncio
+
+    from tests.unit.os.test_company_policy_path import SCOPES, PolicySystem, company_tools
+    from tests.unit.os.test_company_policy_path import chat as person
+
+    system = PolicySystem(tmp_path)
+    tools = company_tools(system)
+    caller = dict(
+        _agno_team=SimpleNamespace(id="superagent"),
+        _agno_run_context=person(scopes=[*SCOPES, "sources:read", "sources:write"]),
+    )
+
+    def call(name, *args, **arguments):
+        if async_tools:
+            return json.loads(asyncio.run(getattr(tools, "a" + name)(*args, **arguments)))
+        return json.loads(getattr(tools, name)(*args, **arguments))
+
+    created = call(
+        "create_company_goal",
+        "SDK issues",
+        sources=[{"type": "github", "reference": "agno-agi/agno", "config": {"kinds": ["issues"], "labels": ["bug"]}}],
+        routines=[
+            {"name": "issue-intake", "template": "intake", "cron_expr": "0 9 * * 1-5", "timezone": "Europe/London"},
+            {"name": "on-request", "template": "intake"},
+        ],
+        **caller,
+    )
+    # The answer says what is checked, when, and whether proposals wait for a person.
+    (shown,) = created["sources"]
+    assert (shown["type"], shown["reference"]) == ("github", "agno-agi/agno") and "credential_ref" not in shown
+    assert shown["reads"] == "Open issues of agno-agi/agno labelled bug, updated in the last 7 days."
+    assert created["routines_run"] == {
+        "issue-intake": "It runs on the cron schedule 0 9 * * 1-5 (Europe/London).",
+        "on-request": "It has no schedule: it runs only when a person starts it.",
+    }
+    waits = "Auto-accept is on: " if async_tools else "Auto-accept is off: "
+    assert all(note.startswith(waits) for note in created["routines_auto_accept"].values()), created
+    # No place where proposals are reported is known here, so the answer names none.
+    assert "channel" not in json.dumps(created).lower()
+    (stored,), total = system.manager.list_sources(goal_id=created["id"])
+    assert total == 1 and (stored["type"], stored["reference"], stored["credential_ref"]) == (
+        "github",
+        "agno-agi/agno",
+        None,
+    )
+    assert {key: value for key, value in stored["config"].items() if key != "metadata"} == {
+        "kinds": ["issues"],
+        "labels": ["bug"],
+    }
+
+    # A Goal that exists takes the Source and the Routine in two calls.
+    goal_id = system.manager.create(name="Reviews", user_id="alice")["id"]
+    added = call(
+        "add_goal_source", goal_id, "agno-agi/agno", type="github", config={"kinds": ["pull_requests"]}, **caller
+    )
+    assert added["reads"] == "Open pull requests of agno-agi/agno, updated in the last 7 days."
+    routine = call(
+        "create_goal_routine",
+        goal_id,
+        "reviews",
+        template="intake",
+        cron_expr="0 * * * *",
+        **{"_agno_run_context": caller["_agno_run_context"]},
+    )
+    assert routine["runs"] == "It runs on the cron schedule 0 * * * * (UTC)." and "note" not in routine
+    assert routine["auto_accept"].startswith(waits)
+
+    # A Source that reads this machine's files is still a person's to add, and no Goal is left behind.
+    with pytest.raises(PermissionError, match="require a human"):
+        call("create_company_goal", "Local", sources=[{"type": "markdown", "reference": str(tmp_path)}], **caller)
+    assert sorted(goal["name"] for goal in system.db.get_goals(limit=10)[0]) == ["Reviews", "SDK issues"]
+    # Setting a monitor up reads nothing from GitHub.
+    assert github.requests == []
+    system.db.close()

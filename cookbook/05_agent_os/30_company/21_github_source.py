@@ -19,12 +19,16 @@ For a private repository, or a higher limit, name the environment variable that 
 
 This example:
 
-1. Declares a Goal with agno-agi/agno as its Source and one Routine on Mini Agent.
+1. Declares a Goal with agno-agi/agno as its Source and one Routine on Mini Agent. With --chat
+   nothing is declared: a person asks Super Agent to monitor the repository, and Super Agent
+   creates the Goal, the Source and the Routine, and says what will be checked and when.
 2. Runs the Routine. Mini Agent lists the issues, reads the ones it picks and proposes Tasks.
    Each Task's evidence is a link to the issue and a hash of what was read.
-3. Runs the Routine again. The same issues are not proposed twice.
-4. With --chat, asks Super Agent to add a GitHub Source to a second Goal from a conversation.
-   A Goal keeps one Source for each repository, so the second Goal starts with none.
+3. Runs the Routine again. The same issues are not proposed twice: an issue is one Task for
+   a Goal, whatever the proposal is called, and also after the Task is closed.
+
+A Goal keeps one Source for each repository: issues and pull requests of one repository go in
+one Source. Super Agent adds public repositories only; a token is set through the Source API.
 
 Prerequisites: PostgreSQL (./cookbook/scripts/run_pgvector.sh) and OPENAI_API_KEY.
 
@@ -73,6 +77,13 @@ INSTRUCTIONS = (
     "executor empty. Propose nothing for an issue that already has a Task."
 )
 
+# What a person says to Super Agent with --chat. The short window keeps the example inside
+# the 60 requests an hour GitHub allows without a token.
+REQUEST = (
+    f"Monitor the open issues labelled bug in https://github.com/{REPOSITORY} that were "
+    "updated in the last 2 days. Check every weekday at 9am London time."
+)
+
 # ---------------------------------------------------------------------------
 # The Goal, its GitHub Source and its Routine, declared in code
 # ---------------------------------------------------------------------------
@@ -90,13 +101,12 @@ goals = [
         ],
         routines=[Routine(name="bug-intake", instructions=INSTRUCTIONS)],
     ),
-    Goal(id="reviews", name="Pull request reviews"),
 ]
 
 agent_os = AgentOS(
     id="company-github-source",
     db=db,
-    company=CompanyConfig(model=model, goals=goals),
+    company=CompanyConfig(model=model, goals=[] if CHAT else goals),
     manager=OSManager(model=model, access_docs=False),
     queue=QueueConfig(durable=True, db=db, poll_interval=0.5),
     scheduler=True,
@@ -107,8 +117,8 @@ agent_os = AgentOS(
 app = agent_os.get_app()
 
 
-def tasks(client: httpx.Client) -> List[Dict[str, Any]]:
-    return client.get("/company/tasks", params={"goal_id": "sdk-bugs"}).json()["data"]
+def tasks(client: httpx.Client, goal_id: str) -> List[Dict[str, Any]]:
+    return client.get("/company/tasks", params={"goal_id": goal_id}).json()["data"]
 
 
 def run_routine(client: httpx.Client, routine_id: str) -> Dict[str, Any]:
@@ -131,25 +141,24 @@ def show(rows: List[Dict[str, Any]]) -> None:
             print(f"    content hash: {evidence['content_hash']}")
 
 
-def add_from_chat(client: httpx.Client) -> None:
-    """A person asks Super Agent for a Source. Chat adds public repositories only."""
-    request = (
-        f"Add the open pull requests of {REPOSITORY} from the last 3 days as a Source "
-        "of the Pull request reviews Goal."
-    )
+def monitor_from_chat(client: httpx.Client) -> str:
+    """A person asks Super Agent for a monitor. Returns the id of the Goal it created."""
     response = client.post(
         "/teams/superagent/runs",
         data={
-            "message": request,
+            "message": REQUEST,
             "session_id": "chat-" + uuid4().hex[:8],
+            "user_id": "ada",
             "stream": "false",
         },
     )
     response.raise_for_status()
-    print(f"\n> {request}\n{response.json().get('content')}")
-    sources = client.get("/company/sources", params={"goal_id": "reviews"}).json()[
-        "data"
-    ]
+    print(f"> {REQUEST}\n\n{response.json().get('content')}\n")
+    created = client.get("/company/goals").json()["data"]
+    assert len(created) == 1, "Super Agent did not create one Goal"
+    goal_id = created[0]["id"]
+    sources = client.get("/company/sources", params={"goal_id": goal_id}).json()["data"]
+    print(f"Stored for the Goal '{created[0]['name']}':")
     for source in sources:
         config = {
             key: value for key, value in source["config"].items() if key != "metadata"
@@ -158,8 +167,7 @@ def add_from_chat(client: httpx.Client) -> None:
     assert [(source["type"], source["reference"]) for source in sources] == [
         ("github", REPOSITORY)
     ], "Super Agent did not add the GitHub Source"
-    assert sources[0]["config"]["kinds"] == ["pull_requests"]
-    assert sources[0]["config"]["days"] == 3
+    return goal_id
 
 
 def wait_until_healthy() -> None:
@@ -174,13 +182,20 @@ def wait_until_healthy() -> None:
 
 
 def main(client: httpx.Client) -> None:
-    routine = client.get("/company/routines", params={"goal_id": "sdk-bugs"}).json()[
+    goal_id = monitor_from_chat(client) if CHAT else "sdk-bugs"
+    routines = client.get("/company/routines", params={"goal_id": goal_id}).json()[
         "data"
-    ][0]
+    ]
+    assert routines, "The Goal has no Routine"
+    routine = routines[0]
+    name = routine["name"].split(".", 1)[-1]
+    if CHAT:
+        schedule = f"{routine['cron_expr'] or 'none'} ({routine['timezone']})"
+        print(f"  Routine {name}, schedule {schedule}")
 
-    print(f"First run of '{routine['name']}': Mini Agent reads {REPOSITORY}")
+    print(f"\nFirst run of '{name}': Mini Agent reads {REPOSITORY}")
     first_run = run_routine(client, routine["id"])
-    first = tasks(client)
+    first = tasks(client, goal_id)
     print(f"Run {first_run['status']}. Proposed Tasks: {len(first)}")
     show(first)
     assert first, "The Routine proposed no Task"
@@ -188,17 +203,14 @@ def main(client: httpx.Client) -> None:
         link = task["evidence"][0]["link"]
         assert link.startswith(f"https://github.com/{REPOSITORY}/issues/"), link
 
-    print(f"\nSecond run of '{routine['name']}'")
+    print(f"\nSecond run of '{name}'")
     second_run = run_routine(client, routine["id"])
-    second = tasks(client)
+    second = tasks(client, goal_id)
     print(f"Run {second_run['status']}. Tasks after the second run: {len(second)}")
     show(second)
     links = [task["evidence"][0]["link"] for task in second]
     assert len(links) == len(set(links)), "An issue was proposed twice"
     assert {task["id"] for task in first} <= {task["id"] for task in second}
-
-    if CHAT:
-        add_from_chat(client)
 
 
 if __name__ == "__main__":
