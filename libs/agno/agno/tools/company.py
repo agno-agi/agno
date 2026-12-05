@@ -173,9 +173,9 @@ def _require_edited(edited, stage):
 _SLACK_SOURCE_NOTE = "Proposals from a Slack channel wait for a person to accept them, also where auto-accept is on."
 
 
-def _chat_source_type(type, reference, run_context):
-    """The type of a Source added from chat: a reference that starts with # is a Slack channel."""
-    type = _empty_to_none(type) or ("slack" if reference.startswith("#") else "website")
+def _chat_source_type(reference, run_context):
+    """The type of a Source added from chat: a reference that starts with # is a Slack channel, any other a website."""
+    type = "slack" if reference.startswith("#") else "website"
     if type == "slack":
         # An automated run acts on text it read, and a channel holds a team's messages.
         _require_human_creation(run_context, "add a Slack channel Source")
@@ -649,7 +649,6 @@ class CompanyTools(Toolkit):
                     goal_id,
                     source.reference,
                     config=source.config,
-                    type=source.type,
                     _agno_agent=_agno_agent,
                     _agno_team=_agno_team,
                     _agno_run_context=_agno_run_context,
@@ -775,7 +774,6 @@ class CompanyTools(Toolkit):
                     goal_id,
                     source.reference,
                     config=source.config,
-                    type=source.type,
                     _agno_agent=_agno_agent,
                     _agno_team=_agno_team,
                     _agno_run_context=_agno_run_context,
@@ -1700,7 +1698,6 @@ class CompanyTools(Toolkit):
         goal_id: str,
         reference: str,
         config: _OptionalSourceConfig = None,
-        type: _OptionalString = None,
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
@@ -1716,11 +1713,10 @@ class CompanyTools(Toolkit):
             reference: The page URL, or the Slack channel name starting with #.
             config: Optional reader settings; null uses the default configuration. A Slack channel
                 takes {"lookback_hours": N}, how far back each read goes; the default is 24.
-            type: website or slack; null means slack for a reference starting with #, else website.
         """
         _permission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
-        type = _chat_source_type(type, reference, _agno_run_context)
+        type = _chat_source_type(reference, _agno_run_context)
         if type == "slack":
             from agno.company.slack_source import check_slack_channel
 
@@ -1918,7 +1914,6 @@ class CompanyTools(Toolkit):
         goal_id: str,
         reference: str,
         config: _OptionalSourceConfig = None,
-        type: _OptionalString = None,
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
@@ -1934,11 +1929,10 @@ class CompanyTools(Toolkit):
             reference: The page URL, or the Slack channel name starting with #.
             config: Optional reader settings; null uses the default configuration. A Slack channel
                 takes {"lookback_hours": N}, how far back each read goes; the default is 24.
-            type: website or slack; null means slack for a reference starting with #, else website.
         """
         await _apermission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
-        type = _chat_source_type(type, reference, _agno_run_context)
+        type = _chat_source_type(reference, _agno_run_context)
         if type == "slack":
             from agno.company.slack_source import check_slack_channel
 

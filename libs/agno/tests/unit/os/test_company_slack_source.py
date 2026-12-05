@@ -262,7 +262,7 @@ def test_super_agent_adds_a_channel_by_name_for_a_person_in_chat(tmp_path, use_a
     assert (row["type"], row["reference"], row["config"]["lookback_hours"]) == ("slack", "#bugs", 48)
     assert "wait for a person to accept them" in row["note"]
     # The same request again returns the Source that exists.
-    assert json.loads(add("#bugs", chat_context(), config={"lookback_hours": 48}, type="slack"))["id"] == row["id"]
+    assert json.loads(add("#bugs", chat_context(), config={"lookback_hours": 48}))["id"] == row["id"]
     # A channel the bot is not in is refused before anything is saved.
     with pytest.raises(ValueError, match="The Slack bot is not in #roadmap"):
         add("#roadmap", chat_context())
@@ -272,6 +272,15 @@ def test_super_agent_adds_a_channel_by_name_for_a_person_in_chat(tmp_path, use_a
     assert db.get_sources(goal_id=goal["id"])[1] == 1
     # A page is still a website Source.
     assert json.loads(add("https://docs.agno.com", chat_context()))["type"] == "website"
+    # A Goal created in chat takes the channel as one of its Sources.
+    declared = [Source(type="slack", reference="#bugs")]
+    arguments = {"sources": declared, "_agno_agent": agent, "_agno_run_context": chat_context()}
+    if use_async:
+        created = json.loads(asyncio.run(tools.acreate_company_goal("Quality", **arguments)))
+    else:
+        created = json.loads(tools.create_company_goal("Quality", **arguments))
+    (saved,) = db.get_sources(goal_id=created["id"])[0]
+    assert (saved["type"], saved["reference"]) == ("slack", "#bugs")
     db.close()
 
 
