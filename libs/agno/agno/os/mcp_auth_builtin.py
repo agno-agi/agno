@@ -157,6 +157,18 @@ _CSRF_COOKIE = "agno_mcp_consent"
 
 _NOT_FOUND_HTML = "<h1>Authorization request not found or expired.</h1>"
 _RESTART_HTML = "Restart the connection from your client."
+# The Agno mark, inline: the page's CSP loads nothing from the network.
+_LOGO_SVG = (
+    '<svg width="40" height="40" viewBox="0 0 60 60" fill="none" aria-hidden="true">'
+    '<path fill-rule="evenodd" clip-rule="evenodd" fill="#FF4017" d="M59.051 6.81212C60.3589 9.37906 60.3589 12.7394 '
+    "60.3589 19.46V41.0618C60.3589 47.7824 60.3589 51.1427 59.051 53.7096C57.9005 55.9676 56.0648 57.8034 53.8068 "
+    "58.9538C51.2399 60.2618 47.8796 60.2618 41.1589 60.2618H19.5572C12.8365 60.2618 9.47623 60.2618 6.90929 "
+    "58.9538C4.65135 57.8034 2.81558 55.9676 1.6651 53.7096C0.357178 51.1427 0.357178 47.7824 0.357178 "
+    "41.0618V19.46C0.357178 12.7394 0.357178 9.37906 1.6651 6.81212C2.81558 4.55418 4.65135 2.71841 6.90929 "
+    "1.56793C9.47623 0.26001 12.8365 0.26001 19.5572 0.26001H41.1589C47.8796 0.26001 51.2399 0.26001 53.8068 "
+    "1.56793C56.0648 2.71841 57.9005 4.55418 59.051 6.81212ZM19.7776 14.0618H34.8924L47.2278 45.2438H40.9384L31.2023 "
+    '19.3661H19.7776V14.0618ZM11.2278 39.9396H26.7044V45.2439H11.2278V39.9396Z"/></svg>'
+)
 
 # user_id namespace for a connection whose token carries no email (the page did not ask
 # for one when it was made); distinct from sa:<name> and JWT subs. Single source of truth in
@@ -798,10 +810,11 @@ class _AgentOSAuthorizationServer(OAuthProvider):
         fields_html: str,
         error: Optional[str],
         secure_cookie: bool,
+        subtitle_html: str = "",
     ) -> Any:
-        """The approve page: the client, the grant, where the credentials go, then the
-        subclass's ``fields_html`` above Approve and Deny. Sets the CSRF cookie the POST
-        must echo."""
+        """The approve page: the client, ``subtitle_html`` under it, then a card with the
+        grant, where the credentials go, and the subclass's ``fields_html`` above Approve
+        and Deny. Sets the CSRF cookie the POST must echo."""
         from starlette.responses import HTMLResponse
 
         csrf_token = secrets.token_urlsafe(24)
@@ -809,30 +822,46 @@ class _AgentOSAuthorizationServer(OAuthProvider):
         error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
         server_name = html.escape(self._server_name or "AgentOS")
         body = f"""<!doctype html>
-<html><head><meta charset="utf-8"><title>Connect to {server_name}</title>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark"><title>Connect to {server_name}</title>
 <style>
-body {{ font-family: -apple-system, system-ui, sans-serif; background: #f5f5f5; display: flex; justify-content: center; padding-top: 8vh; }}
-.card {{ background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.08); padding: 2rem; max-width: 26rem; }}
-h1 {{ font-size: 1.15rem; }} code {{ background: #f0f0f0; padding: 1px 5px; border-radius: 4px; }}
-.uri {{ background: #fff8e1; border-radius: 6px; padding: .5rem; word-break: break-all; font-size: .85rem; }}
-input[type=email], input[type=password] {{ width: 100%; padding: .5rem; margin: .75rem 0; box-sizing: border-box; }}
-button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer; }}
-.approve {{ background: #111; color: #fff; }} .deny {{ background: #eee; }}
-.error {{ color: #b00020; }}
-</style></head><body><div class="card">
+:root {{ --bg: #fff; --primary: #18181b; --on-primary: #fff; --muted: #71717a; --secondary: #f4f4f5; --border: rgba(24,24,27,.1); --destructive: #e53935; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg: #111113; --primary: #fff; --on-primary: #18181b; --muted: #a1a1aa; --secondary: #27272a; --border: rgba(255,255,255,.2); }} }}
+* {{ box-sizing: border-box; }}
+body {{ margin: 0; min-height: 100vh; padding: 4rem 1.5rem; display: flex; justify-content: center; background: var(--bg); color: var(--primary); font-family: Inter, -apple-system, system-ui, sans-serif; font-size: .875rem; line-height: 1.5; letter-spacing: -.02em; }}
+main {{ width: 100%; max-width: 26rem; }}
+h1 {{ margin: 1.5rem 0 0; font-size: 1.625rem; font-weight: 500; line-height: 1.25; }} h1 strong {{ font-weight: inherit; }}
+main > p {{ margin: .5rem 0 0; color: var(--muted); }} main > p strong {{ color: var(--primary); font-weight: 400; }}
+.card {{ margin-top: 1.5rem; padding: 1.5rem; display: flex; flex-direction: column; gap: 1rem; border: 1px solid var(--border); border-radius: .625rem; }}
+code, .uri, .card p, label, button {{ font-family: "DM Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .75rem; line-height: 1rem; letter-spacing: .02em; }}
+.card p, label {{ margin: 0 0 .5rem; color: var(--muted); text-transform: uppercase; }}
+ul {{ margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: .375rem; }}
+code {{ display: inline-block; padding: 2px .5rem; border-radius: .375rem; background: var(--secondary); }}
+.uri {{ word-break: break-all; }}
+label {{ display: block; margin: 0; }}
+input[type=email], input[type=password] {{ display: block; width: 100%; height: 2.25rem; margin-top: .375rem; padding: 0 .75rem; border: 1px solid var(--border); border-radius: .625rem; background: transparent; color: var(--primary); font: inherit; }}
+.actions {{ display: flex; flex-direction: row-reverse; gap: .5rem; padding-top: 1rem; border-top: 1px solid var(--border); }}
+button {{ flex: 1; height: 2.25rem; border: 0; border-radius: .625rem; text-transform: uppercase; cursor: pointer; }}
+.approve {{ background: var(--primary); color: var(--on-primary); }} .deny {{ background: var(--destructive); color: #fff; }}
+button:hover {{ opacity: .8; }} button:focus-visible, input:focus-visible {{ outline: 1px solid var(--primary); outline-offset: 2px; }}
+.card .error {{ margin: 0; color: var(--destructive); text-transform: none; }}
+</style></head><body><main>
+{_LOGO_SVG}
 <h1>Connect <strong>{html.escape(str(client_name))}</strong> to {server_name}</h1>
-<p>The application is requesting access with:</p>
-<ul>{scopes_html}</ul>
-<p>Credentials will be sent to:</p>
-<div class="uri">{html.escape(payload["redirect_uri"])}</div>
+{subtitle_html}
+<form class="card" method="post" action="{CONSENT_PATH}">
+<div><p>Access requested</p>
+<ul>{scopes_html}</ul></div>
+<div><p>Credentials will be sent to:</p>
+<div class="uri">{html.escape(payload["redirect_uri"])}</div></div>
 {error_html}
-<form method="post" action="{CONSENT_PATH}">
 <input type="hidden" name="txn" value="{html.escape(txn_id)}">
 <input type="hidden" name="csrf" value="{html.escape(csrf_token)}">
 {fields_html}
+<div class="actions">
 <button class="approve" type="submit" name="action" value="approve">Approve</button>
 <button class="deny" type="submit" name="action" value="deny" formnovalidate>Deny</button>
-</form></div></body></html>"""
+</div></form></main></body></html>"""
         response = HTMLResponse(body, headers=self._consent_headers())
         response.set_cookie(
             _CSRF_COOKIE,

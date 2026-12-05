@@ -416,7 +416,9 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         client_name = await self._display_name(consumed["client_id"])
         signed_in_html = f"<p>Signed in as <strong>{html.escape(email)}</strong></p>"
         secure_cookie = self._deployment_is_https()
-        response = self._render_page(approve_txn, consumed, client_name, signed_in_html, None, secure_cookie)
+        response = self._render_page(
+            approve_txn, consumed, client_name, "", None, secure_cookie, subtitle_html=signed_in_html
+        )
         response.delete_cookie(_STATE_COOKIE, path=CALLBACK_PATH, secure=secure_cookie, httponly=True, samesite="lax")
         return response
 
