@@ -103,6 +103,11 @@ def _routine_name(schedule: Schedule) -> str:
     return schedule.name.removeprefix(goal_id + ".") if goal_id else schedule.name
 
 
+def _archived(schedule: Schedule) -> bool:
+    metadata = (schedule.payload or {}).get("metadata")
+    return isinstance(metadata, dict) and metadata.get("deleted_at") is not None
+
+
 def _paused_by(schedule: Schedule) -> str:
     """What paused a schedule, as far as it is stored."""
     reason = schedule.disabled_reason or ""
@@ -300,8 +305,8 @@ class ScheduleControlTools(Toolkit):
             except Exception as exc:
                 raise LookupError("Could not read the schedule list. Try again.") from exc
             if action == "trigger":
-                # Only a schedule Company manages is a Routine.
-                schedules = [s for s in schedules if _kind(s) in ("routine", "company")]
+                # Only a schedule Company manages is a Routine. A name does not mean an archived one.
+                schedules = [s for s in schedules if _kind(s) in ("routine", "company") and not _archived(s)]
             spoken = self._spoken(given)
             matches = [
                 s
@@ -504,6 +509,8 @@ class ScheduleControlTools(Toolkit):
                     f"Not done: to run {what} you need the following permissions: {', '.join(denied)}. "
                     "Ask an administrator for access."
                 )
+            if _archived(schedule):
+                return f"Not done: {what} is archived, so it was not run. It runs again once it is restored."
             goal = goals.get(str(_goal_id(schedule))) or {}
             archived = goal.get("deleted_at") is not None
             db = caller.agent_os.db

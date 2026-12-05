@@ -950,6 +950,29 @@ def test_one_of_two_routines_is_run_only_when_what_was_said_tells_them_apart(sys
         assert [run["id"] for run in runs.started] == [ids[meant]]
 
 
+@pytest.mark.parametrize(
+    ("live", "archived", "said"),
+    [
+        # The archived Routine's whole name was said, and the live one's was not.
+        (("agentos-maintenance", "AgentOS maintenance"), ("maintenance", "Old"), "the maintenance Routine"),
+        (("maintenance", "Site"), ("maintenance", "Docs"), "maintenance"),
+    ],
+)
+def test_a_name_does_not_mean_an_archived_routine(system, live, archived, said):
+    _, live_id = system.routine(name=live[0], goal=live[1])
+    _, archived_id = system.routine(name=archived[0], goal=archived[1])
+    archive = system.client.post(f"/company/routines/{archived_id}/archive", headers=headers(ADMIN, user="ada"))
+    assert archive.status_code == 200, archive.text
+    runs = executor(system)
+
+    answer = system.call("run_routine", admin(), routine=said)
+    by_id = system.call("run_routine", admin(), routine=archived_id)
+
+    assert answer.startswith(f"Ran Routine '{live[0]}' of Goal '{live[1]}' ({live_id})"), answer
+    assert by_id.startswith(f"Not done: Routine '{archived[0]}' of Goal '{archived[1]}' ({archived_id}) is archived")
+    assert [run["id"] for run in runs.started] == [live_id]
+
+
 def test_a_persons_schedule_with_the_same_words_does_not_hide_the_routine(system):
     _, routine_id = system.routine(**TEMPLATE_ROUTINE)
     system.persons_schedule(user="ada", name="weekly maintenance")
