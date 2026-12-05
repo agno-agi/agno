@@ -59,7 +59,7 @@ def test_asked_work_is_created_accepted_with_its_context(system):  # noqa: F811
     reply = add(agent_os, context(), project_id=project["id"], context=attached)
 
     task = titled(db, "Write the breaking-changes section")
-    assert reply.startswith("Added") and "Ready and not started" in reply, reply
+    assert reply.startswith("Added") and "Ready and waits until someone starts it" in reply, reply
     assert (task["status"], task["accepted_by"]) == ("ready", "alice")
     assert [(e["kind"], e["ref"], e["added_by"]) for e in task["context"]] == [
         ("task", earlier["id"], "alice"),

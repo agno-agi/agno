@@ -234,7 +234,6 @@ class CompanyTaskTools(Toolkit):
         executor_type: _OptionalString = None,
         executor_id: _OptionalString = None,
         context: _OptionalContext = None,
-        leave_for_automation: bool = False,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
         """Record work the person asked to track as a Company Task. Set start=true if they also asked to do it.
@@ -250,7 +249,6 @@ class CompanyTaskTools(Toolkit):
             executor_type: agent, team or workflow; null with a null executor_id uses Mini Agent.
             executor_id: ID of that component; null with a null executor_type.
             context: What the run is given beside the brief; null attaches nothing.
-            leave_for_automation: True only when the person asked to leave it for the hourly automation.
         """
         return "Adding accepted work needs an asynchronous run. Add the Task from AgentOS instead."
 
@@ -264,7 +262,6 @@ class CompanyTaskTools(Toolkit):
         executor_type: _OptionalString = None,
         executor_id: _OptionalString = None,
         context: _OptionalContext = None,
-        leave_for_automation: bool = False,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
         """Record work the person asked to track as a Company Task. Set start=true if they also asked to do it.
@@ -307,8 +304,6 @@ class CompanyTaskTools(Toolkit):
                 repository.
             context: What the run is given beside the brief; null attaches nothing. With start true the
                 run is queued by this call, so attach here: there is no later moment. CONTEXT_KINDS
-            leave_for_automation: True only when start is false and the person asked to leave the Task
-                for the hourly automation to start. Otherwise it waits until someone starts it.
         """
         from dataclasses import replace
 
@@ -361,9 +356,9 @@ class CompanyTaskTools(Toolkit):
                 waits = f"{kind} {name} runs in a sandbox and can push code"
             elif not _take_acceptance(run_id):
                 waits = f"this run already added {ACCEPTED_TASKS_PER_RUN} accepted Tasks"
-            # Asked only to add it, the Task is held for a person to start unless they left it for the tick.
+            # Asked only to add it, the Task is held for a person to start: the tick leaves it alone.
             # A Task that waits for the person's confirmation keeps the hold for the acceptance that follows.
-            accepted: Dict[str, Any] = {"start_on_request": not start and not leave_for_automation}
+            accepted: Dict[str, Any] = {"start_on_request": not start}
             if not waits:
                 accepted.update(status="ready", accepted_by=user_id)
             saved = replace(authority, enforce_tools=False) if authority is not None else None
@@ -398,10 +393,8 @@ class CompanyTaskTools(Toolkit):
                     f"in one call.{then}"
                 )
             added = f"Added {named}, accepted for {kind} {name}."
-            if not start and leave_for_automation:
-                return f"{added} It is Ready and not started. Company automation starts it on its next hourly run."
             if not start:
-                return f"{added} It is Ready and not started."
+                return f"{added} It is Ready and waits until someone starts it: Company automation leaves it alone."
             if app is None:
                 return f"{added} Not started: Company execution is not running here. Start it from AgentOS."
             return f"{added} " + await self._start(agent_os, app, authority, user_id, _agno_run_context, task["id"])

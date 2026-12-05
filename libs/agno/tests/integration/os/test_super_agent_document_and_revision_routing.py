@@ -430,50 +430,6 @@ def test_released_task_is_redone_by_its_executor(held):
     assert not re.search(r"blocked|may i proceed|on hold|have not revised", content), reply
 
 
-@pytest.mark.parametrize(
-    ("request_text", "automation"),
-    [
-        (
-            "Hi, could you please add a Task called 'SIM Agenda hourly 8' to draft a 30-minute agenda for a weekly "
-            "team sync with four items? Please accept it and leave it Ready for the hourly automation to pick up. "
-            "Do not start it yourself.",
-            True,
-        ),
-        (
-            "Please add a Task called 'SIM Agenda hold 2' to draft a 30-minute agenda for a weekly team sync with "
-            "four items. Do not start it; I will start it myself when I am ready.",
-            False,
-        ),
-    ],
-    ids=["for-the-hourly-automation", "held-for-the-person"],
-)
-def test_task_left_for_the_hourly_automation_is_saved_without_the_hold(review_system, request_text, automation):
-    from tests.unit.os.test_company_decision_tools import call, context
-
-    _, db, agent_os, _ = review_system
-    reply = decide(
-        [
-            {"role": "user", "content": request_text},
-            *tool_exchange("list_company_goals", {}, '{"data": [], "meta": {"total_count": 0}}'),
-            *tool_exchange("list_company_projects", {}, '{"data": [], "meta": {"total_count": 0}}'),
-        ],
-        [tool(CompanyTaskTools.aadd_company_task, "add_company_task")],
-    )
-    calls = [call["function"] for call in reply.get("tool_calls", [])]
-    assert [call["name"] for call in calls] == ["add_company_task"], reply
-    arguments = calls[0]["arguments"]
-    assert arguments["start"] is False, reply
-    receipt = call(
-        agent_os, "add_company_task", context(), **{**arguments, "executor_type": "agent", "executor_id": "writer"}
-    )
-    assert receipt.startswith("Added"), receipt
-    (task,), _ = db.get_tasks(status="ready")
-    assert task["job_id"] is None, task
-    # The automation tick starts a Ready Task unless its acceptance carries this mark.
-    assert bool(task["transitions"][-1].get("start_on_request")) is not automation, (reply, receipt)
-    assert ("automation" in receipt.lower()) is automation, receipt
-
-
 def test_send_revision_to_executor():
     reply = decide(
         [

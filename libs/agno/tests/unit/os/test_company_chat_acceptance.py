@@ -62,7 +62,9 @@ def test_asked_work_is_ready_with_the_person_as_accepter_and_mini_agent_as_execu
     client, db, agent_os, queue = system
     reply = add(agent_os, context())
     task = only_task(db)
-    assert reply.startswith("Added") and "Ready and not started" in reply and task["id"] in reply, reply
+    assert reply.startswith("Added") and "Ready and waits until someone starts it" in reply and task["id"] in reply, (
+        reply
+    )
     assert (task["status"], task["accepted_by"], task["user_id"]) == ("ready", "alice", "alice")
     assert (task["executor_type"], task["executor_id"]) == ("agent", MINI_AGENT_ID)
     assert (task["project_id"], task["goal_id"], task["origin"]) == (DEFAULT_PROJECT_ID, None, "human")
@@ -541,7 +543,7 @@ def test_the_default_policy_leaves_a_task_in_the_default_project_for_a_person(po
 def test_a_task_added_to_be_started_later_is_not_picked_up_by_the_automation_tick(policy):  # noqa: F811
     tools = CompanyTaskTools(policy.os)
     added = asyncio.run(tools.aadd_company_task("Later", "Do it.", False, _agno_run_context=policy_chat()))
-    assert added.endswith("It is Ready and not started."), added
+    assert added.endswith("It is Ready and waits until someone starts it: Company automation leaves it alone."), added
     held = only_task(policy.db)
     assert held["transitions"][-1]["start_on_request"] is True
     # A Task accepted in the Company pages is still picked up, as before.
@@ -565,18 +567,6 @@ def test_a_task_added_to_be_started_later_is_not_picked_up_by_the_automation_tic
     started = asyncio.run(tools.astart_company_task(held["id"], _agno_run_context=policy_chat()))
     assert started.startswith("Queued"), started
     assert policy.db.get_task(held["id"])["status"] == "in_progress"
-
-
-def test_a_task_left_for_the_automation_is_picked_up_by_its_next_tick(policy):  # noqa: F811
-    tools = CompanyTaskTools(policy.os)
-    added = asyncio.run(
-        tools.aadd_company_task("Hourly", "Do it.", False, leave_for_automation=True, _agno_run_context=policy_chat())
-    )
-    assert added.endswith("Company automation starts it on its next hourly run."), added
-    left = only_task(policy.db)
-    assert left["status"] == "ready" and "start_on_request" not in left["transitions"][-1]
-    assert policy.outcome(policy.tick(), left["id"]) is not None
-    assert policy.db.get_task(left["id"])["status"] == "in_progress"
 
 
 def test_a_task_asked_to_be_done_is_not_held(policy):  # noqa: F811
