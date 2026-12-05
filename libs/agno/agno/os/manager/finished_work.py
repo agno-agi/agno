@@ -31,7 +31,12 @@ from agno.db.base import AsyncBaseDb, SessionType
 from agno.db.schemas.scheduler import FINISHED_WORK_REPORT_METADATA_KEY
 from agno.guardrails.base import BaseGuardrail
 from agno.os.manager.linked_work import LINKED_WORK_KEY, RUN_STATUS_MEANING
-from agno.run.authorization import FINISHED_WORK_REPORT_REFUSAL, in_finished_work_report
+from agno.run.authorization import (
+    FINISHED_WORK_REPORT_REFUSAL,
+    PROACTIVE_CHECK_REFUSAL,
+    in_finished_work_report,
+    in_proactive_check,
+)
 from agno.utils.log import log_debug, log_warning
 
 # The first words of every finished-work report's input. The input is stored with the user role, so these
@@ -138,9 +143,12 @@ async def _going_here(session_id: str) -> Optional[str]:
 
 
 def finished_work_gate(function_name: str, function_call: Callable, arguments: Dict[str, Any], run_context: Any = None):
-    """Refuse every tool that does not read, in a finished-work report. Every other run is untouched."""
-    if in_finished_work_report(run_context) and function_name not in READ_TOOLS:
-        return FINISHED_WORK_REPORT_REFUSAL
+    """Refuse every tool that does not read, in a finished-work report or a proactive check. Every other run is untouched."""
+    if function_name not in READ_TOOLS:
+        if in_finished_work_report(run_context):
+            return FINISHED_WORK_REPORT_REFUSAL
+        if in_proactive_check(run_context):
+            return PROACTIVE_CHECK_REFUSAL
     return function_call(**arguments)
 
 
@@ -195,12 +203,15 @@ class FinishedWorkBoundary(BaseGuardrail):
 
     def _enter(self, run_context: Any, team: Any, async_mode: bool) -> None:
         _record_run(run_context)
-        if in_finished_work_report(run_context):
+        report = in_finished_work_report(run_context)
+        # A proactive check has nobody present either, so it is offered the same tools.
+        if report or in_proactive_check(run_context):
             run_context.tools = self._reads(team, async_mode)
             run_context.members = []
             if team is not None and (self.served is None or self.served() is not team):
                 team.tool_hooks = [finished_work_gate]
-                _save_over_stored_state(team, run_context)
+                if report:
+                    _save_over_stored_state(team, run_context)
 
     def check(self, run_input: Any = None, run_context: Any = None, team: Any = None) -> None:
         self._enter(run_context, team, False)

@@ -269,6 +269,109 @@ async def test_handle_message_refused_principal_gets_ephemeral():
     assert client.chat_postEphemeral.call_args.kwargs["text"] == "Not run: User is disabled"
 
 
+# -- a reply under a message the bot posted unasked --
+
+PROACTIVE_POST = "*Upgrade to Agno 3.3.1* is proposed and waits for someone to accept it."
+POST_TS = "1796492745.000100"
+
+
+def _thread_client(parent):
+    client = make_async_client_mock()
+    client.conversations_replies = AsyncMock(return_value={"ok": True, "messages": [parent]})
+    return client
+
+
+def _own_ctx(**overrides):
+    ctx = make_ctx(**overrides)
+    ctx.bot_id, ctx.bot_user_id = BOT_ID, BOT_USER_ID
+    return ctx
+
+
+async def _reply(ctx, client, **event):
+    body = make_event_body(
+        text="<@U_SELF> accept it", thread_ts=POST_TS, event_type="app_mention", channel_type="channel", **event
+    )
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
+        await handle_message(body, client, ctx)
+    return run_event.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_under_the_bots_own_message_is_told_that_message():
+    from agno.os.interfaces.slack.executor import THREAD_PARENT_DEPENDENCY, _slack_dependencies
+
+    ctx = _own_ctx()
+    client = _thread_client({"ts": POST_TS, "bot_id": BOT_ID, "user": BOT_USER_ID, "text": PROACTIVE_POST})
+    event_context = await _reply(ctx, client)
+    client.conversations_replies.assert_awaited_once_with(channel="C123", ts=POST_TS, limit=1, inclusive=True)
+    assert event_context.thread_parent == PROACTIVE_POST
+    assert _slack_dependencies(event_context)[THREAD_PARENT_DEPENDENCY] == PROACTIVE_POST
+    # The thread keeps its own conversation: nothing about the session key changes.
+    assert event_context.session_id == f"agent-1:C123:{POST_TS}"
+
+
+@pytest.mark.asyncio
+async def test_a_message_posted_as_markdown_is_read_from_its_blocks():
+    ctx = _own_ctx()
+    parent = {"ts": POST_TS, "bot_id": BOT_ID, "text": "", "blocks": [{"type": "markdown", "text": PROACTIVE_POST}]}
+    assert (await _reply(ctx, _thread_client(parent))).thread_parent == PROACTIVE_POST
+
+
+@pytest.mark.asyncio
+async def test_a_sender_who_already_has_the_conversation_is_not_told_again():
+    agent = make_agent_mock()
+    agent.aget_session = AsyncMock(side_effect=[None, SimpleNamespace(runs=[object()])])
+    ctx = _own_ctx(agent=agent)
+    client = _thread_client({"ts": POST_TS, "bot_id": BOT_ID, "text": PROACTIVE_POST})
+    event_context = await _reply(ctx, client)
+    assert event_context.thread_parent is None
+    # The second read is of the sender's own conversation for the thread.
+    assert agent.aget_session.await_args.kwargs == {"session_id": f"agent-1:C123:{POST_TS}", "user_id": "U123"}
+
+
+@pytest.mark.asyncio
+async def test_a_reply_under_a_persons_message_is_told_nothing_and_the_thread_is_read_once():
+    from agno.os.interfaces.slack.executor import THREAD_PARENT_DEPENDENCY, _slack_dependencies
+
+    ctx = _own_ctx()
+    client = _thread_client({"ts": POST_TS, "user": "U999", "text": "Can someone look at the upgrade?"})
+    first = await _reply(ctx, client)
+    second = await _reply(ctx, client, ts="1796492900.000200", event_id="Ev2")
+    assert first.thread_parent is None and second.thread_parent is None
+    assert THREAD_PARENT_DEPENDENCY not in _slack_dependencies(first)
+    assert client.conversations_replies.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_slack_naming_another_author_skips_the_thread_read():
+    ctx = _own_ctx()
+    client = _thread_client({"ts": POST_TS, "bot_id": BOT_ID, "text": PROACTIVE_POST})
+    assert (await _reply(ctx, client, parent_user_id="U999")).thread_parent is None
+    client.conversations_replies.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_top_level_message_and_a_failed_thread_read_are_told_nothing():
+    ctx = _own_ctx()
+    client = _thread_client({"ts": POST_TS, "bot_id": BOT_ID, "text": PROACTIVE_POST})
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
+        await handle_message(make_event_body(text="hello"), client, ctx)
+    assert run_event.call_args.args[0].thread_parent is None
+    client.conversations_replies.assert_not_awaited()
+    # Slack refuses the read, as without the history scope: the reply runs, with no warning and no second read.
+    client.conversations_replies = AsyncMock(side_effect=slack_error("missing_scope"))
+    with patch("agno.os.interfaces.slack.helpers.log_warning") as warning:
+        assert (await _reply(ctx, client, ts="1796492900.000200", event_id="Ev2")).thread_parent is None
+        assert (await _reply(ctx, client, ts="1796492900.000300", event_id="Ev3")).thread_parent is None
+    assert client.conversations_replies.await_count == 1 and not warning.called
+    # A failure that may pass is said and tried again on the next reply.
+    other = _thread_client({})
+    other.conversations_replies = AsyncMock(side_effect=TimeoutError("slow"))
+    with patch("agno.os.interfaces.slack.helpers.log_warning") as warning:
+        assert (await _reply(_own_ctx(), other)).thread_parent is None
+    assert warning.called
+
+
 @pytest.mark.asyncio
 async def test_handle_message_super_agent_authorizes_through_company():
     company = AsyncMock()

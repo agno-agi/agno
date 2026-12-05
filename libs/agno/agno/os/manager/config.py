@@ -15,6 +15,48 @@ MANAGER_TEAM_NAME = "Super Agent"
 
 
 @dataclass
+class Proactive:
+    """Have Super Agent check on a schedule what needs the company's attention, and post to Slack when something does.
+
+    Each check is a run of Super Agent in a new conversation with nobody present: it reads, and
+    changes nothing. When nothing is new it posts nothing. Otherwise its answer is posted to the
+    channel, and a person who replies in the thread and mentions the bot talks to Super Agent about it.
+
+    Needs the scheduler, Company, a channel and a Slack interface that serves Super Agent. Without
+    one of them AgentOS starts and no check runs.
+
+    Args:
+        cron: When to check, as a 5-field cron expression, e.g. "0 9-18 * * 1-5".
+        timezone: The timezone the cron is read in. Defaults to UTC.
+        channel: The Slack channel to post to: a public channel's name ("#agentos") or a channel's
+            ID. A private channel needs its ID. The bot must be a member of the channel, and
+            needs the channel's history scope to read its own message when someone replies.
+            None or empty, as from an environment variable that is not set, leaves the checks off.
+        interface: The prefix of the Slack interface to post through, e.g. "/slack". Only needed
+            when more than one Slack interface serves Super Agent.
+        instructions: Extra instructions for the check, e.g. what to leave out of the channel.
+    """
+
+    cron: str
+    timezone: str = "UTC"
+    channel: Optional[str] = None
+    interface: Optional[str] = None
+    instructions: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        from agno.scheduler.cron import validate_cron_expr, validate_timezone
+
+        if not isinstance(self.cron, str) or not self.cron.strip() or not validate_cron_expr(self.cron):
+            raise ValueError(f"Proactive.cron must be a 5-field cron expression, got {self.cron!r}")
+        if not isinstance(self.timezone, str) or not validate_timezone(self.timezone):
+            raise ValueError(f"Proactive.timezone is not a known timezone: {self.timezone!r}")
+        if self.channel is not None and not isinstance(self.channel, str):
+            raise TypeError("Proactive.channel must be a string")
+        # An empty channel is no channel.
+        self.channel = (self.channel or "").strip() or None
+
+
+@dataclass
 class OSManager:
     """Configure Super Agent and its resources.
 
@@ -70,6 +112,8 @@ class OSManager:
         report_finished_work: Tell a conversation when a Task or background run it started has
             finished, without waiting for the person's next message. Each report is a
             model run. Enabled by default; pass False to disable.
+        proactive: Check on a schedule what needs the company's attention and post it to a Slack
+            channel. Off by default; pass a Proactive to turn it on. Each check is a model run.
     """
 
     name: str = MANAGER_TEAM_NAME
@@ -88,6 +132,7 @@ class OSManager:
     tool_call_limit: Optional[int] = 96
     member_tool_call_limit: Optional[int] = 96
     report_finished_work: bool = True
+    proactive: Optional[Proactive] = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
@@ -99,6 +144,8 @@ class OSManager:
 
             if not isinstance(self.notes, FileSystem):
                 raise TypeError("OSManager.notes must be a FileSystem")
+        if self.proactive is not None and not isinstance(self.proactive, Proactive):
+            raise TypeError("OSManager.proactive must be a Proactive")
 
         for name in ("tool_call_limit", "member_tool_call_limit"):
             value = getattr(self, name)

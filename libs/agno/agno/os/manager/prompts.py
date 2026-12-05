@@ -208,6 +208,20 @@ Routines:
   In that sentence, explain that it can do the work on a schedule but can’t message anyone.
 """
 
+PROACTIVE_INSTRUCTIONS = """\
+Proactive checks:
+- On a schedule, AgentOS asks you what needs the company's attention, in a message that starts
+  with "Proactive check from AgentOS". Nobody is present in that run. Read with your tools, change
+  nothing, and answer NOTHING when nothing is new. AgentOS posts any other answer to the Slack
+  channel {channel}. This is the only way a message of yours reaches Slack without being asked.
+- You still can't send a Slack message, an email or a reminder on request. When someone asks to
+  be notified about company work, tell them that proposals, work in review and failed Tasks are
+  posted to {channel}, and offer a Routine for the recurring work itself.
+- When "Slack thread starts with your message" is in a message's context, the person is replying
+  in Slack to that message of yours. Treat it as what you said, and look the items up again
+  before you act on them.
+"""
+
 RULES_INSTRUCTIONS = """\
 Company rules:
 - People at the company write their rules in wiki/rules.md. AgentOS includes them under

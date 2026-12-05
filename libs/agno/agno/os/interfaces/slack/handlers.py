@@ -1,7 +1,13 @@
 from typing import Any, Dict
 
 from agno.os.interfaces.slack import executor
-from agno.os.interfaces.slack.context import EventContext, SlackContext, new_event_context, resolve_context
+from agno.os.interfaces.slack.context import (
+    EventContext,
+    SlackContext,
+    new_event_context,
+    resolve_context,
+    resolve_thread_parent,
+)
 from agno.os.interfaces.slack.helpers import (
     DEFAULT_SUGGESTED_PROMPTS,
     extract_event_context,
@@ -93,6 +99,8 @@ async def handle_message(payload: Dict[str, Any], client: Any, ctx: SlackContext
     try:
         await resolve_context(event_context, payload, client, ctx)
         authorized = await _authorize_event(event_context, client, ctx)
+        if authorized:
+            await resolve_thread_parent(event_context, client, ctx)
     except BaseException:
         ctx.runs.unregister(event_context.run_id)
         raise

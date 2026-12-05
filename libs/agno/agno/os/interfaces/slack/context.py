@@ -164,6 +164,8 @@ class EventContext:
     display_name: Optional[str] = None
     channel_name: Optional[str] = None
     action_token: Optional[str] = None
+    # The bot's own message that started the thread, when this reply opens the sender's conversation
+    thread_parent: Optional[str] = None
     authority: Any = None
     streaming_message_ts: List[str] = field(default_factory=list)
     stopped: bool = False
@@ -230,6 +232,33 @@ async def resolve_context(
     if event.get("channel_type") not in ("im", "mpim"):
         event_context.channel_name = await ctx.lookup_cache.channel_name(client, event_context.channel)
     return event_context
+
+
+async def resolve_thread_parent(event_context: EventContext, client: Any, ctx: SlackContext) -> None:
+    """Give a reply under one of this bot's top-level messages that message, when the sender has no conversation there.
+
+    The bot posts a top-level message when nobody asked, as a proactive check or a Goal summary
+    does. No conversation holds that message, so the run that answers the first reply is told it.
+    """
+    if event_context.thread_ts == event_context.message_ts or not (ctx.bot_id or ctx.bot_user_id):
+        return
+    # Slack names the author of the thread's first message on most replies.
+    author = event_context.event.get("parent_user_id")
+    if author and ctx.bot_user_id and author != ctx.bot_user_id:
+        return
+    text = await ctx.lookup_cache.own_thread_parent(
+        client, event_context.channel, event_context.thread_ts, ctx.bot_id, ctx.bot_user_id
+    )
+    if not text:
+        return
+    if hasattr(ctx.entity, "aget_session"):
+        try:
+            session = await ctx.entity.aget_session(session_id=event_context.session_id, user_id=event_context.user_id)
+        except Exception:
+            session = None
+        if session is not None and getattr(session, "runs", None):
+            return
+    event_context.thread_parent = text
 
 
 async def event_context_from_run(

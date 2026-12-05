@@ -147,6 +147,21 @@ def in_finished_work_report(run_context: Any = None) -> bool:
     return isinstance(metadata, dict) and bool(metadata.get(FINISHED_WORK_REPORT_METADATA_KEY))
 
 
+# What a tool that changes something answers in a proactive check, where nobody is present.
+PROACTIVE_CHECK_REFUSAL = (
+    "Refused: this is a proactive check and nobody is present. It reports what needs attention and changes "
+    "nothing. Say what you would do, and a person can ask for it."
+)
+
+
+def in_proactive_check(run_context: Any = None) -> bool:
+    """Whether this run is a proactive check, read from the mark the runtime put on its metadata."""
+    from agno.db.schemas.scheduler import PROACTIVE_CHECK_METADATA_KEY
+
+    metadata = getattr(run_context, "metadata", None)
+    return isinstance(metadata, dict) and bool(metadata.get(PROACTIVE_CHECK_METADATA_KEY))
+
+
 def authorization_for(run_context: Any = None) -> Optional[RunAuthorization]:
     """Return authority only when operation checks are active for this execution."""
     authority = _caller_authorization(run_context)

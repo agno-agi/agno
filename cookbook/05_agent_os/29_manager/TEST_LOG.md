@@ -932,3 +932,13 @@ provider calls were made.
 **Result:** Diagnostics returned overall WARN: 5 checks PASS, 2 SKIP, and authorization disabled WARN. Discovery listed the components. All seven permission checks passed. `manager_with_resources.py` had duplicate `list_files`, `read_file` and `search_content` tools from the notebook and `root`; Super Agent keeps the first, so source reads went to the notebook. The example now sets no `root`, and the construction check found no duplicate tool names. Conversations in the serving examples need a live model and were not run. No model calls were made.
 
 ---
+
+### manager_proactive.py (2026-12-05)
+
+**Status:** PASS, with a local stand-in for Slack
+
+**Description:** `OSManager(proactive=Proactive(cron, timezone, channel))` with Company, the scheduler and a Slack interface on Super Agent. The example adds one proposed Task, "Upgrade to Agno 3.3.1". Ran it with `gpt-5.6-luna` and started two checks with `POST /schedules/agno-super-agent-proactive/trigger`. The Slack Web API was a local stand-in that records each call, because no working Slack credentials were on this machine.
+
+**Result:** The first check returned `posted: true` and made one `chat.postMessage` call with `channel` `#agentos` and `markdown_text` "Upgrade to Agno 3.3.1 — decision needed: accept or decline the proposed Task." The second check returned `content: NOTHING`, `posted: false`, and made no Slack call. Not run against a real Slack workspace.
+
+---
