@@ -31,6 +31,11 @@ def _require_mutable_schedule(schedule_id: str) -> None:
             "Company automation is the built-in hourly schedule of Company. It cannot be changed here. "
             "An administrator can pause and resume it."
         )
+    if schedule_id == PROACTIVE_SCHEDULE_ID:
+        raise ValueError(
+            "This is the built-in schedule of Super Agent's proactive check. It cannot be changed here. "
+            "An administrator can pause and resume it, and OSManager(proactive=...) sets when it runs."
+        )
 
 
 # Matches a run endpoint and captures resource type + ID. ``\Z`` rather than ``$`` so a trailing

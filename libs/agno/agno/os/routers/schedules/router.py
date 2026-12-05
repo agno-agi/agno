@@ -139,8 +139,26 @@ def get_schedule_router(
         Routine here, and pause and resume Company automation, so that no schedule is left running
         with nobody able to stop it.
         """
-        from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, _require_mutable_schedule
+        from agno.db.schemas.scheduler import (
+            COMPANY_AUTOMATION_SCHEDULE_ID,
+            PROACTIVE_SCHEDULE_ID,
+            _require_mutable_schedule,
+        )
 
+        if existing["id"] == PROACTIVE_SCHEDULE_ID:
+            # Super Agent's proactive check is built in: paused, resumed and started by an administrator only.
+            if action in ("update", "delete"):
+                raise HTTPException(
+                    409,
+                    "Super Agent's proactive check can only be paused and resumed. Pause it with POST "
+                    f"/schedules/{PROACTIVE_SCHEDULE_ID}/disable and resume it with POST "
+                    f"/schedules/{PROACTIVE_SCHEDULE_ID}/enable. OSManager(proactive=...) sets when it runs.",
+                )
+            if not await _administers(request):
+                raise HTTPException(
+                    403, "Only an administrator can pause, resume or start Super Agent's proactive check"
+                )
+            return
         if managed_by == "company" or existing.get("managed_by") != "company":
             try:
                 _require_mutable_schedule(existing["id"])
@@ -585,12 +603,12 @@ def get_schedule_router(
         if existing is None:
             raise HTTPException(status_code=404, detail="Schedule not found")
         await _require_changeable(existing, request, "disable")
-        from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID
+        from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, PROACTIVE_SCHEDULE_ID
 
         updates: Dict[str, Any] = {"enabled": False}
-        if schedule_id == COMPANY_AUTOMATION_SCHEDULE_ID:
-            # A pause by a person carries no reason. Startup turns the schedule back on only when its
-            # reason says Company was off, so this pause stays across a restart.
+        if schedule_id in (COMPANY_AUTOMATION_SCHEDULE_ID, PROACTIVE_SCHEDULE_ID):
+            # A pause by a person carries no reason. Startup turns a built-in schedule back on only when
+            # its reason says AgentOS switched it off, so this pause stays across a restart.
             updates["disabled_reason"] = None
         if defer_activation and pending_key in (existing.get("payload") or {}):
             # An explicit pause overrides automatic recovery of an interrupted creation.
