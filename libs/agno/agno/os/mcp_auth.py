@@ -337,7 +337,9 @@ class MCPIdentityBridgeMiddleware:
                 admin_scope = jwt_layer.admin_scope if jwt_layer else self.admin_scope
                 if admin_scope:
                     state["admin_scope"] = admin_scope
-                state["user_isolation_enabled"] = jwt_layer.user_isolation if jwt_layer else self.user_isolation
+                # Isolation holds when either AgentOS or the installed JWT layer asks for it. A
+                # JWTMiddleware added by hand does not carry AgentOS(user_isolation=True).
+                state["user_isolation_enabled"] = bool(self.user_isolation or (jwt_layer and jwt_layer.user_isolation))
                 if service_account_name is not None:
                     state["service_account_name"] = service_account_name
                 else:

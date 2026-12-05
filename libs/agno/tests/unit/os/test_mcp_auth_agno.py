@@ -34,6 +34,7 @@ import re  # noqa: E402
 import secrets  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
+import uuid  # noqa: E402
 from contextlib import asynccontextmanager  # noqa: E402
 from functools import lru_cache  # noqa: E402
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
@@ -835,6 +836,28 @@ async def test_key_discovery_reserves_space_for_another_peer(tmp_path, agno):
         assert not other.done()
     await asyncio.gather(first, second, other)
     assert not provider._waiting_peers
+
+
+async def test_callbacks_behind_one_unread_key_set_are_bounded(tmp_path, agno, monkeypatch):
+    """Callbacks that name one os id wait behind its key set while it waits for a discovery
+    slot. Only a few may queue there, however many arrive for one pending authorization."""
+    from agno.os import mcp_auth_agno
+
+    monkeypatch.setattr(mcp_auth_agno, "KEY_DISCOVERY_INTERVAL", 0.5)
+    burst = mcp_auth_agno.KEY_DISCOVERY_BURST
+    async with _connected(tmp_path, agno) as client:
+        for _ in range(burst):
+            _, _, _, state = await _leave_for_sign_in(client)
+            await _come_back(client, agno.assertion(state, key=_rsa_key(2), os_id=str(uuid.uuid4())), state)
+        _, _, _, state = await _leave_for_sign_in(client)
+        forged = agno.assertion(state, key=_rsa_key(2), os_id=str(uuid.uuid4()))
+        requests_before = agno.requests
+        responses = await asyncio.gather(*(_come_back(client, forged, state) for _ in range(30)))
+
+    busy = [response for response in responses if response.status_code == 429]
+    assert sorted(response.status_code for response in responses) == [400] * burst + [429] * (30 - burst)
+    assert all(response.headers["retry-after"] for response in busy)
+    assert agno.requests == requests_before + 1
 
 
 async def test_missing_registration_keeps_cached_sign_in_keys(tmp_path, agno, monkeypatch):
@@ -1721,6 +1744,50 @@ async def test_installed_jwt_bearer_keeps_rest_identity_and_permissions(tmp_path
             assert (
                 await client.post("/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, **headers})
             ).status_code == 401
+
+
+async def test_agentos_user_isolation_holds_with_jwt_middleware_added_by_hand(tmp_path, agno):
+    """A JWTMiddleware added by hand does not carry AgentOS(user_isolation=True). People who
+    sign in through MCP are still kept apart: one cannot read another's sessions."""
+    from fastapi import FastAPI
+
+    from agno.os.middleware import JWTMiddleware
+    from agno.session import AgentSession
+
+    db = _db(tmp_path)
+    now = int(time.time())
+    db.upsert_session(
+        AgentSession(
+            session_id="adas-session",
+            agent_id="demo-agent",
+            user_id="ada@example.com",
+            session_data={"session_name": "Ada"},
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    base = FastAPI()
+    service = AgentOS(
+        agents=[Agent(id="demo-agent", name="Demo Agent", db=db)],
+        db=db,
+        base_app=base,
+        mcp_server=MCPServerConfig(default_tools=True),
+        mcp_auth=_provider(db, agno),
+        user_isolation=True,
+    )
+    base.add_middleware(JWTMiddleware, **_jwt_middleware_kwargs(service, verification_keys=[_pem(agno.key)]))
+    async with _browser(service) as client:
+        ada, _ = await _connect(client, agno)
+        grace, _ = await _connect(client, agno, email="grace@example.com")
+        own = await _call_tool(client, ada["access_token"], "get_sessions", {"session_type": "agent"})
+        listed = await _call_tool(client, grace["access_token"], "get_sessions", {"session_type": "agent"})
+        asked = await _call_tool(
+            client, grace["access_token"], "get_sessions", {"session_type": "agent", "user_id": "ada@example.com"}
+        )
+
+    assert "adas-session" in json.dumps(own)
+    assert "adas-session" not in json.dumps(listed)
+    assert "adas-session" not in json.dumps(asked)
 
 
 async def test_parent_jwt_middleware_uses_explicit_child_sign_in_keys(tmp_path, agno):

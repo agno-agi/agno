@@ -205,6 +205,8 @@ class _AgnoKeySet:
         self._tried_at: Optional[float] = None
         # Made on first use, inside the running event loop.
         self._lock: Optional[asyncio.Lock] = None
+        # Callbacks inside ``get``: the one reading, and those waiting behind it.
+        self._queued = 0
 
     @property
     def has_keys(self) -> bool:
@@ -223,21 +225,30 @@ class _AgnoKeySet:
         """The RSA public key with id ``kid``, or None when Agno does not publish one.
 
         Raises ``_KeySetUnavailable`` when the set has to be read and cannot be, or could
-        not be less than ``KEY_SET_MIN_REFETCH`` seconds ago.
+        not be less than ``KEY_SET_MIN_REFETCH`` seconds ago, and ``_DiscoveryBusy`` when
+        too many callbacks already wait for this set's first read.
         """
         if self._holds_current(kid):
             return self._keys[kid]
         if self._lock is None:
             self._lock = asyncio.Lock()
-        async with self._lock:
-            # Another sign-in may have read the set while this one waited.
-            if not self._holds_current(kid):
-                now = time.monotonic()
-                if self._tried_at is None or now - self._tried_at >= KEY_SET_MIN_REFETCH:
-                    if not self.has_keys:
-                        await admit_discovery()
-                    self._tried_at = time.monotonic()
-                    await self._read()
+        # A first read may wait for a discovery slot, and every callback behind it waits as
+        # long. The slot limit counts only the one that asks, so the queue here has its own.
+        if not self.has_keys and self._queued >= KEY_DISCOVERY_BURST:
+            raise _DiscoveryBusy()
+        self._queued += 1
+        try:
+            async with self._lock:
+                # Another sign-in may have read the set while this one waited.
+                if not self._holds_current(kid):
+                    now = time.monotonic()
+                    if self._tried_at is None or now - self._tried_at >= KEY_SET_MIN_REFETCH:
+                        if not self.has_keys:
+                            await admit_discovery()
+                        self._tried_at = time.monotonic()
+                        await self._read()
+        finally:
+            self._queued -= 1
         if self._read_at is None or time.monotonic() - self._read_at >= KEY_SET_MAX_AGE:
             raise _KeySetUnavailable(f"{self.url}: the last read failed, and it is too soon to read again")
         return self._keys.get(kid)
