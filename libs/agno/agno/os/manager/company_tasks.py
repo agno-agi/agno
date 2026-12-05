@@ -1681,7 +1681,7 @@ class CompanyTaskTools(Toolkit):
         Args:
             task_title: The Task's title, as stored.
             outcome: complete or send_back.
-            reason: The change the person asked for, in their words, without when to start it.
+            reason: The person's reason, in their words.
             task_id: The Task in review.
             reviewed_run_id: The run_id returned by get_company_task_status for the result being reviewed.
             executor_type: Null. Pass agent only to send back a Task that names no executor.
