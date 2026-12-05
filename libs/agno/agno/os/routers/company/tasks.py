@@ -402,6 +402,9 @@ def get_tasks_router(
                     detail=f"This answers attempt {body.attempt} of the Task, which {now}. Read the Task again.",
                 )
             bound = {"expected_status": existing["status"], "expected_job_id": task_run_id(task_id, body.attempt)}
+        elif body.target == "ready":
+            # A return to Ready is written only while the Task holds the status and the run this request read.
+            bound = {"expected_status": existing["status"], "expected_job_id": existing.get("job_id")}
 
         # A queued attempt is withdrawn by the move; an executing or paused one must be cancelled first.
         queue = getattr(request.app.state, "queue_worker", None)

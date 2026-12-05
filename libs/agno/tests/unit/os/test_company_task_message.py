@@ -2,12 +2,14 @@
 
 import asyncio
 import json
+import threading
 
 import pytest
 from fastapi import HTTPException
 
 from agno.company.execution import _automatic_task, _review_feedback, _task_input
 from agno.company.manager import CompanyManager
+from agno.company.routines import _CompanyScheduleExecutor
 from agno.db.schemas.scheduler import SCHEDULED_RUN_METADATA_KEY
 from agno.db.schemas.tasks import task_needs_input, task_run_id
 from agno.os.manager import company_tasks
@@ -1090,3 +1092,109 @@ def test_a_decision_that_is_not_an_answer_needs_no_attempt(system):  # noqa: F81
     )
     assert closed.status_code == 200, closed.text
     assert closed.json()["needs_input"] is None
+
+
+# ----------------------------------------------------------------- a Task that changes under a request
+
+
+class Held:
+    """One HTTP transition, held after the handler read the Task and before it writes."""
+
+    def __init__(self, monkeypatch, agent_os, send):
+        manager = type(_TaskStarter(agent_os).manager)
+        write = manager.transition_task
+        self.reached, self.go, self.response = threading.Event(), threading.Event(), None
+        first = []
+
+        def waiting(inner, **fields):
+            # Only the first write waits: the ones that change the Task meanwhile go straight through.
+            if not first:
+                first.append(True)
+                self.reached.set()
+                assert self.go.wait(30)
+            return write(inner, **fields)
+
+        monkeypatch.setattr(manager, "transition_task", waiting)
+        self.thread = threading.Thread(target=lambda: setattr(self, "response", send()))
+        self.thread.start()
+        assert self.reached.wait(30), "the request never reached its write"
+
+    def release(self):
+        self.go.set()
+        self.thread.join(30)
+        assert self.response is not None
+        return self.response
+
+
+def tick(agent_os):
+    """One Company automation tick, as the scheduler runs it."""
+    app, token = agent_os._company_app, agent_os._internal_service_token
+    app.state.internal_service_token = token
+    executor = _CompanyScheduleExecutor(agent_os, app, base_url="http://test", internal_service_token=token)
+    return asyncio.run(executor._tick())
+
+
+def test_a_send_back_read_before_a_later_attempt_asked_does_not_answer_it(system, monkeypatch):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    in_review(client, db, queue, task["id"])
+    path = f"/company/tasks/{task['id']}"
+    # An ordinary send-back of attempt 1, which finished and asked nothing: it names no attempt.
+    stale = Held(
+        monkeypatch,
+        agent_os,
+        lambda: client.post(
+            path + "/transitions", json={"target": "ready", "reason": "Please fix the typo"}, headers=headers()
+        ),
+    )
+    # Meanwhile someone else sends attempt 1 back, and attempt 2 ends in review with a question.
+    other = client.post(
+        path + "/transitions", json={"target": "ready", "reason": "Add the upgrade steps"}, headers=headers()
+    )
+    assert other.status_code == 200, other.text
+    assert client.post(path + "/runs", headers=headers()).status_code == 202
+    asks(db, queue, task["id"], 2, "Which deployment environment?")
+    before, queued = db.get_task(task["id"]), jobs(queue)
+    assert before["status"] == "in_review"
+
+    refused = stale.release()
+    assert refused.status_code == 409 and refused.json()["detail"] == "Task changed while transitioning"
+    # The status is the one the request read. The run is not, and the write is bound to both.
+    saved = db.get_task(task["id"])
+    assert saved == before and jobs(queue) == queued
+    asked = task_needs_input(saved)
+    assert (asked["attempt"], asked["question"]) == (2, "Which deployment environment?")
+    assert all(entry.get("reason") != "Please fix the typo" for entry in saved["transitions"])
+    assert not any(entry.get("answers", {}).get("attempt") == 2 for entry in saved["transitions"])
+
+
+def test_a_withdrawal_read_before_its_run_asked_does_not_answer_it(system, monkeypatch):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    started(client, task["id"])
+    assert db.get_task(task["id"])["status"] == "in_progress"
+    path = f"/company/tasks/{task['id']}"
+    stale = Held(
+        monkeypatch,
+        agent_os,
+        lambda: client.post(
+            path + "/transitions", json={"target": "ready", "reason": "Withdraw this attempt"}, headers=headers()
+        ),
+    )
+    # Meanwhile that same run finishes and asks a person.
+    asks(db, queue, task["id"], 1, "Which pricing source is approved?")
+    before, queued = db.get_task(task["id"]), jobs(queue)
+
+    refused = stale.release()
+    assert refused.status_code == 409 and refused.json()["detail"] == "Task changed while transitioning"
+    # The run is the one the request read. The status is not.
+    assert db.get_task(task["id"]) == before
+    # An automation tick starts nothing: the Task waits in review for its answer.
+    tick(agent_os)
+    saved = db.get_task(task["id"])
+    assert saved == before and saved["status"] == "in_review"
+    asked = task_needs_input(saved)
+    assert (asked["attempt"], asked["question"]) == (1, "Which pricing source is approved?")
+    assert not any("answers" in entry for entry in saved["transitions"])
+    assert all(entry.get("reason") != "Withdraw this attempt" for entry in saved["transitions"])
+    assert jobs(queue) == queued and asyncio.run(queue.store.get_job(task_run_id(task["id"], 2))) is None
