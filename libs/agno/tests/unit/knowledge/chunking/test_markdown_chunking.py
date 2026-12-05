@@ -1,5 +1,6 @@
 """Tests for MarkdownChunking with split_on_headings parameter."""
 
+import asyncio
 import hashlib
 
 import pytest
@@ -591,3 +592,77 @@ def test_overlap_hash_id_matches_final_content():
         expected_id = f"chunk_{content_hash}_{chunk.meta_data['chunk']}"
         assert chunk.id == expected_id
         assert chunk.meta_data["chunk_size"] == len(chunk.content)
+
+
+# --- Paragraphs with no whitespace to split on (CJK runs, unbroken tokens) ---
+
+CJK_PARAGRAPH = "这是一段用于知识库检索的中文说明文字。" * 30  # 570 chars, no whitespace
+UNBROKEN_TOKEN = "x" * 250
+
+
+def _chunks(paragraph: str, chunk_size: int = 100, split_on_headings=True, use_async: bool = False):
+    """Chunk ``# Guide`` + paragraph and assert every produced chunk respects chunk_size."""
+    chunker = MarkdownChunking(chunk_size=chunk_size, overlap=0, split_on_headings=split_on_headings)
+    doc = Document(name="test.md", content="# Guide\n\n" + paragraph)
+    chunks = asyncio.run(chunker.achunk(doc)) if use_async else chunker.chunk(doc)
+
+    for chunk in chunks:
+        assert len(chunk.content) <= chunk_size, f"Chunk exceeds chunk_size: {len(chunk.content)} > {chunk_size}"
+        assert chunk.meta_data["chunk_size"] == len(chunk.content)
+    return chunks
+
+
+def _bodies(chunks, heading: str = "# Guide"):
+    """Chunk bodies, in order, with the repeated heading removed."""
+    bodies = []
+    for chunk in chunks:
+        assert chunk.content.startswith(heading), f"Chunk lost its heading: {chunk.content[:40]}..."
+        bodies.append(chunk.content[len(heading) :].lstrip("\n"))
+    return bodies
+
+
+@pytest.mark.parametrize("split_on_headings", [True, 2])
+@pytest.mark.parametrize("use_async", [False, True])
+def test_split_on_headings_cjk_paragraph_respects_chunk_size(split_on_headings, use_async):
+    """A CJK paragraph is a single whitespace-free word; it must still be split to fit chunk_size."""
+    chunks = _chunks(CJK_PARAGRAPH, split_on_headings=split_on_headings, use_async=use_async)
+
+    assert len(chunks) > 1
+    # The heading is still repeated, and character-boundary splitting keeps every source character.
+    assert "".join(_bodies(chunks)) == CJK_PARAGRAPH
+
+
+@pytest.mark.parametrize("split_on_headings", [True, 2])
+@pytest.mark.parametrize("use_async", [False, True])
+def test_split_on_headings_unbroken_token_respects_chunk_size(split_on_headings, use_async):
+    """A single word longer than chunk_size has no whitespace to split on either."""
+    chunks = _chunks(UNBROKEN_TOKEN, split_on_headings=split_on_headings, use_async=use_async)
+
+    assert len(chunks) > 1
+    assert "".join(_bodies(chunks)) == UNBROKEN_TOKEN
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_split_on_headings_oversized_word_with_trailing_words(use_async):
+    """Leftover words after an oversized run must not be merged into the next paragraph past the limit."""
+    paragraph = UNBROKEN_TOKEN + " tail text"
+    chunks = _chunks(paragraph, use_async=use_async)
+
+    assert len(chunks) > 1
+    assert "".join(_bodies(chunks)) == paragraph
+
+
+def test_split_on_headings_heading_larger_than_chunk_size_keeps_all_text():
+    """A heading that alone fills chunk_size cannot be repeated; no text may be dropped."""
+    heading = "# " + "H" * 120
+    body = "word " * 100
+    chunker = MarkdownChunking(chunk_size=100, overlap=0, split_on_headings=True)
+    chunks = chunker.chunk(Document(name="test.md", content=heading + "\n\n" + body))
+
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert len(chunk.content) <= 100, f"Chunk exceeds chunk_size: {len(chunk.content)} > 100"
+
+    # Every heading character is still emitted somewhere, and the body is present.
+    assert sum(chunk.content.count("H") for chunk in chunks) == 120
+    assert "".join(chunk.content for chunk in chunks).count("word") == 100
