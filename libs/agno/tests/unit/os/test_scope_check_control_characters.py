@@ -35,7 +35,9 @@ def headers(scopes, user="casey"):
     return {"Authorization": "Bearer " + jwt.encode(claims, SECRET, algorithm="HS256")}
 
 
-ADMIN = headers(["agent_os:admin"], user="root")
+def admin():
+    # Made for each request: a token made at import can expire before its test runs.
+    return headers(["agent_os:admin"], user="root")
 
 
 @pytest.fixture
@@ -67,13 +69,13 @@ def credential(client, kind):
     if kind == "internal":
         return {"Authorization": f"Bearer {INTERNAL_TOKEN}"}
     body = {"name": "reader", "scopes": [{"scope": "metrics:read", "effect": "allow"}]}
-    minted = client.post("/service-accounts", json=body, headers=ADMIN)
+    minted = client.post("/service-accounts", json=body, headers=admin())
     assert minted.status_code == 201, minted.text
     return {"Authorization": f"Bearer {minted.json()['token']}"}
 
 
 def goal_names(client):
-    listing = client.get("/company/goals", headers=ADMIN)
+    listing = client.get("/company/goals", headers=admin())
     assert listing.status_code == 200, listing.text
     return sorted(row["name"] for row in listing.json()["data"])
 
@@ -205,7 +207,7 @@ def test_a_trailing_newline_is_refused_like_the_plain_path(client, monkeypatch, 
 
 def test_the_scope_lookup_alone_asks_for_the_scopes_of_the_route(client, monkeypatch):
     monkeypatch.setattr(jwt_middleware, "_CONTROL_CHARACTER", re.compile(r"(?!)"))
-    goal = client.post("/company/goals", json={"name": "SDK"}, headers=ADMIN).json()
+    goal = client.post("/company/goals", json={"name": "SDK"}, headers=admin()).json()
     wiki = f"/company/goals/{goal['id']}/wiki%0A"
 
     # goals:read reads the Goal, and its wiki listing asks for wiki:read.
@@ -217,7 +219,7 @@ def test_the_scope_lookup_alone_asks_for_the_scopes_of_the_route(client, monkeyp
 
 @pytest.mark.parametrize("encoded", ["%0A", "%0D", "%00", "%09", "%1F", "%7F", "%C2%85", "%C2%9F"])
 def test_a_path_with_a_control_character_is_not_found(client, encoded):
-    goal = client.post("/company/goals", json={"name": "SDK"}, headers=ADMIN).json()
+    goal = client.post("/company/goals", json={"name": "SDK"}, headers=admin()).json()
     urls = [
         f"/company/goals{encoded}",
         f"/company/goals/{goal['id']}{encoded}",
@@ -228,11 +230,11 @@ def test_a_path_with_a_control_character_is_not_found(client, encoded):
     ]
     for url in urls:
         # The administrator may read every route, so the path alone is what is refused.
-        for caller in (ADMIN, headers([]), {"Authorization": f"Bearer {INTERNAL_TOKEN}"}, {}):
+        for caller in (admin(), headers([]), {"Authorization": f"Bearer {INTERNAL_TOKEN}"}, {}):
             response = client.get(url, headers=caller)
             assert response.status_code == 404, (url, caller)
             assert response.json() == NOT_FOUND, (url, caller)
-    created = client.post(f"/company/goals{encoded}", json={"name": "Control"}, headers=ADMIN)
+    created = client.post(f"/company/goals{encoded}", json={"name": "Control"}, headers=admin())
     assert created.status_code == 404
     assert goal_names(client) == ["SDK"]
 
