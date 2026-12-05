@@ -92,6 +92,13 @@ async def continue_paused_run(
             stream=False,
         )
     else:
+        if isinstance(component, Team) and (session_id or component.session_id):
+            from agno.os.authz.run_context import require_routine_authority
+            from agno.run.authorization import current_authorization
+
+            # A team run that a Company Routine started continues only under the Routine's authority.
+            team_run = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
+            require_routine_authority(team_run, current_authorization())
         result = await component.acontinue_run(  # type: ignore[misc]
             run_id=run_id,
             session_id=session_id,

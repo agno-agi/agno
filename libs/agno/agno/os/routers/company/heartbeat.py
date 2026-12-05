@@ -18,6 +18,7 @@ from agno.company.routines import (
     _require_template_runs_on,
     _routine_executor_endpoint,
     _routine_message,
+    _runs_template_as_written,
     _schedule_fields,
 )
 from agno.db.base import AsyncBaseDb
@@ -544,10 +545,10 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             executor_id = updates.pop("executor_id", row["target_id"])
             if (executor_type, executor_id) != (row["target_type"], row["target_id"]):
                 await super_agent_setter(executor_type, executor_id)
-            # The instructions this edit leaves the Routine with: the ones it sends, or the stored ones.
-            said = updates.get("instructions") or row["payload"].get("message") or ""
-            template = row["payload"]["metadata"].get("template")
-            await call(_require_template_runs_on, executor_type, executor_id, template, said)
+            # A Routine that keeps its template's own instructions needs an executor that can run them.
+            if "instructions" not in updates and await call(_runs_template_as_written, row["payload"]):
+                template = row["payload"]["metadata"].get("template")
+                await call(_require_template_runs_on, executor_type, executor_id, template)
             updates["endpoint"] = await call(
                 _routine_executor_endpoint, executor_type, executor_id, agent_os.registry, agent_os=agent_os
             )

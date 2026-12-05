@@ -391,16 +391,9 @@ class ScheduleExecutor:
         has_authority = AUTHORIZATION_KEY in payload
         snapshot = payload.pop(AUTHORIZATION_KEY, None)
         if schedule.managed_by == "company":
-            unscoped = snapshot is None
-            snapshot = dict(
-                snapshot
-                or {"context": {"principal_id": schedule.user_id}, "service_account": True, "enforce_tools": True}
-            )
-            snapshot["company_routine_unscoped"] = unscoped
-            snapshot["company_routine_id"] = schedule.id
-            snapshot["company_routine_endpoint"] = endpoint
-            snapshot["company_goal_id"] = (payload.get("metadata") or {}).get("goal_id")
-            snapshot["company_routine"] = True
+            from agno.company.routines import _routine_snapshot
+
+            snapshot = _routine_snapshot(schedule.id, schedule.user_id, endpoint, schedule.payload or {})
             has_authority = True
         elif snapshot is not None:
             # The saved authority is the creator's, and nobody is present when the schedule fires.

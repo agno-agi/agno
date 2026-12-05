@@ -11,6 +11,7 @@ from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
 from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
 from agno.guardrails.base import BaseGuardrail
+from agno.run.authorization import RunAuthorization
 from agno.skills import LocalSkills, Skills
 
 
@@ -262,14 +263,21 @@ async def _arequire_super_agent_setter(authority: Any, executor_type: Any, execu
 _NOT_ON_SUPER_AGENT = {"refresh": "refresh_company_goal", "summary": "summarize_company_goal"}
 
 
-def _require_template_runs_on(executor_type: Any, executor_id: Any, template: Any, instructions: str) -> None:
-    """Refuse a Routine on Super Agent whose instructions call a template's tool that Super Agent does not hold."""
+def _require_template_runs_on(executor_type: Any, executor_id: Any, template: Any) -> None:
+    """Refuse a template on Super Agent when it calls a tool Super Agent does not hold."""
     tool = _NOT_ON_SUPER_AGENT.get(template)
-    if tool is not None and tool in instructions and _names_super_agent(executor_type, executor_id):
+    if tool is not None and _names_super_agent(executor_type, executor_id):
         raise ValueError(
             f"Super Agent cannot run the {template} template: it has no {tool} tool. "
             "Run this Routine on Mini Agent, or give it instructions of its own"
         )
+
+
+def _runs_template_as_written(payload: Dict[str, Any]) -> bool:
+    """Whether a stored Routine's instructions are its template's own text."""
+    metadata = payload.get("metadata") or {}
+    skill = load_routine_skills().get_skill(metadata.get("template") or "")
+    return skill is not None and payload.get("message") == _routine_message(metadata["goal_id"], skill.instructions)
 
 
 def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: Any, *, agent_os: Any = None) -> str:
@@ -307,13 +315,13 @@ def _schedule_fields(goal_id: str, routine: Routine, registry: Any, *, agent_os:
     endpoint = _routine_executor_endpoint(routine.executor_type, routine.executor_id, registry, agent_os=agent_os)
     instructions = routine.instructions
     if instructions is None and routine.template is not None:
+        _require_template_runs_on(routine.executor_type, routine.executor_id, routine.template)
         skill = load_routine_skills().get_skill(routine.template)
         if skill is None:
             raise ValueError("Routine template is unavailable")
         instructions = skill.instructions
     if not instructions or not instructions.strip():
         raise ValueError("Routine instructions are required")
-    _require_template_runs_on(routine.executor_type, routine.executor_id, routine.template, instructions)
     fields = dict(
         name=goal_id + "." + routine.name,
         cron_expr=routine.cron_expr or "",
@@ -435,6 +443,8 @@ class _RoutineAuthorization(_ExecutorAuthorization):
         self.endpoint = endpoint
         # A schedule starts every Routine run, and nobody is present in it.
         self.scheduled = True
+        # The person who confirmed a waiting tool call. The rest of the run needs their permission too.
+        self.confirmed_by: Optional[RunAuthorization] = None
 
     @property
     def reads_other_sessions(self) -> bool:
@@ -444,15 +454,23 @@ class _RoutineAuthorization(_ExecutorAuthorization):
         return self.endpoint != f"/teams/{MANAGER_TEAM_ID}/runs"
 
     def run_mark(self) -> Dict[str, Any]:
-        """What a run this Routine starts keeps in its metadata, so a continued run stays the Routine's."""
+        """The run metadata that names this Routine."""
         from agno.db.schemas.scheduler import COMPANY_ROUTINE_METADATA_KEY
 
-        return {
-            COMPANY_ROUTINE_METADATA_KEY: {"id": self.routine_id, "goal_id": self.goal_id, "endpoint": self.endpoint}
-        }
+        return {COMPANY_ROUTINE_METADATA_KEY: {"id": self.routine_id, "endpoint": self.endpoint}}
+
+    def require(self, resource: str, action: str, resource_id: Optional[str] = None) -> None:
+        super().require(resource, action, resource_id)
+        if self.confirmed_by is not None:
+            self.confirmed_by.require(resource, action, resource_id)
+
+    async def arequire(self, resource: str, action: str, resource_id: Optional[str] = None) -> None:
+        await super().arequire(resource, action, resource_id)
+        if self.confirmed_by is not None:
+            await self.confirmed_by.arequire(resource, action, resource_id)
 
     def snapshot(self) -> Dict[str, Any]:
-        return {
+        snapshot = {
             **super().snapshot(),
             "company_routine": True,
             "company_routine_unscoped": self.original is None,
@@ -460,6 +478,41 @@ class _RoutineAuthorization(_ExecutorAuthorization):
             "company_routine_endpoint": self.endpoint,
             "company_goal_id": self.goal_id,
         }
+        if self.confirmed_by is not None:
+            snapshot["company_confirmed_by"] = self.confirmed_by.snapshot()
+        return snapshot
+
+
+def _routine_snapshot(schedule_id: Any, user_id: Any, endpoint: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The authority a Routine's run starts with: the one saved with the Routine, inside the Routine's limits."""
+    from agno.run.authorization import AUTHORIZATION_KEY
+
+    saved = payload.get(AUTHORIZATION_KEY)
+    snapshot = dict(saved or {"context": {"principal_id": user_id}, "service_account": True, "enforce_tools": True})
+    snapshot["company_routine_unscoped"] = saved is None
+    snapshot["company_routine_id"] = schedule_id
+    snapshot["company_routine_endpoint"] = endpoint
+    snapshot["company_goal_id"] = (payload.get("metadata") or {}).get("goal_id")
+    snapshot["company_routine"] = True
+    return snapshot
+
+
+async def _acontinued_routine_authority(app: Any, db: Any, mark: Dict[str, Any], caller: Any) -> Any:
+    """The authority a Routine's run holds once caller continues it: the Routine's own, and caller's permission too."""
+    from agno.os.authz.run_context import restore_authorization
+
+    if isinstance(caller, _RoutineAuthorization):
+        return caller
+    row = await _call(db, "get_schedule", mark.get("id")) if db is not None and mark.get("id") else None
+    if row is None or row.get("managed_by") != "company":
+        raise PermissionError(
+            "A Company Routine started this run and the Routine cannot be read, so it cannot continue"
+        )
+    snapshot = _routine_snapshot(row["id"], row.get("user_id"), mark.get("endpoint"), row.get("payload") or {})
+    authority = restore_authorization(app, snapshot, saved=True)
+    if isinstance(authority, _RoutineAuthorization):
+        authority.confirmed_by = caller
+    return authority
 
 
 async def _authorize_auto_accept(request, policy, agent_os=None):
