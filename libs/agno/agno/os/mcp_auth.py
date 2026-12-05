@@ -399,41 +399,46 @@ def resolve_mcp_auth(os: "AgentOS") -> Optional[AuthProvider]:
         return None
     if isinstance(raw, str):
         raise TypeError(
-            "mcp_auth takes an AuthProvider object, not a string. For the built-in authorization server "
-            "use mcp_auth=AgentOSBuiltinAuth.from_env() (from agno.os), or pass an external provider "
-            "(e.g. AuthKitProvider)."
+            "mcp_auth takes an AuthProvider object, not a string. For the AgentOS's own authorization server "
+            "use mcp_auth=AgentOSAuth.from_env() (sign-in with Agno) or AgentOSBuiltinAuth.from_env() (a connect "
+            "secret), both from agno.os, or pass an external provider (e.g. AuthKitProvider)."
         )
     if not isinstance(raw, AuthProvider):
         raise TypeError(
             f"mcp_auth must be a fastmcp AuthProvider, got {type(raw).__name__!r}. "
-            "See fastmcp.server.auth for the available providers, or AgentOSBuiltinAuth for the built-in one."
+            "See fastmcp.server.auth for the available providers, or AgentOSAuth and AgentOSBuiltinAuth in agno.os."
         )
-    # The built-in AS may be constructed without a db (AgentOSBuiltinAuth.from_env());
-    # bind the AgentOS-level db so a template can hand it straight to AgentOS. Only the
-    # AgentOS db (os.db) is used -- never an agent-attached db, which is that agent's
-    # data store, not the platform's OAuth state.
-    from agno.os.mcp_auth_builtin import AgentOSBuiltinAuth
+    # The first-party authorization servers (AgentOSBuiltinAuth, AgentOSAuth) may be
+    # constructed without a db (``.from_env()``); bind the AgentOS-level db so a template
+    # can hand one straight to AgentOS. Only the AgentOS db (os.db) is used -- never an
+    # agent-attached db, which is that agent's data store, not the platform's OAuth state.
+    from agno.os.mcp_auth_builtin import _AgentOSAuthorizationServer
 
-    is_builtin = isinstance(raw, AgentOSBuiltinAuth)
-    if isinstance(raw, AgentOSBuiltinAuth) and not raw.is_db_bound():
+    is_first_party = isinstance(raw, _AgentOSAuthorizationServer)
+    if isinstance(raw, _AgentOSAuthorizationServer) and not raw.is_db_bound():
         db = getattr(os, "db", None)
         if db is None:
+            name = type(raw).__name__
             raise ValueError(
-                "AgentOSBuiltinAuth needs a database: give AgentOS a Postgres db "
-                "(AgentOS(db=PostgresDb(...), mcp_auth=AgentOSBuiltinAuth.from_env())), or pass db= to "
-                "AgentOSBuiltinAuth directly. It stores clients, codes, and refresh-token state there."
+                f"{name} needs a database: give AgentOS a Postgres db "
+                f"(AgentOS(db=PostgresDb(...), mcp_auth={name}.from_env())), or pass db= to "
+                f"{name} directly. It stores clients, codes, and refresh-token state there."
             )
         raw.bind_db(db)
+    jwt_verifier = _build_jwt_token_verifier(os)
+    # Sign-in on Agno trusts the keys the deployment's JWT auth trusts, loaded once above,
+    # and those of a JWTMiddleware already installed by hand on a base_app. AgentOS binds
+    # again with the finished app, for middleware added after this.
+    _bind_agno_sign_in(os, raw, getattr(os, "base_app", None), jwt_verifier)
     # An external (Tier-2) provider copies the full decoded IdP payload into
-    # AccessToken.claims, so wrap it to strip agno's trust markers -- the built-in AS is
-    # first-party and sets them itself, so it is used unwrapped. This holds whether or not
+    # AccessToken.claims, so wrap it to strip agno's trust markers -- the first-party
+    # servers set them themselves, so they are used unwrapped. This holds whether or not
     # the deployment adds first-party verifiers below (the MultiAuth-less return path too).
-    server: AuthProvider = raw if is_builtin else _MarkerScrubbingProvider(raw)
+    server: AuthProvider = raw if is_first_party else _MarkerScrubbingProvider(raw)
     verifiers: List[TokenVerifier] = []
     service_account_verifier = os._get_service_account_verifier()
     if service_account_verifier is not None:
         verifiers.append(ServiceAccountTokenVerifier(service_account_verifier))
-    jwt_verifier = _build_jwt_token_verifier(os)
     if jwt_verifier is not None:
         verifiers.append(jwt_verifier)
     if not verifiers:
@@ -445,6 +450,61 @@ def resolve_mcp_auth(os: "AgentOS") -> Optional[AuthProvider]:
     # /mcp. Each provider/verifier still enforces its own required_scopes inside
     # verify_token, and the agno tool gates still enforce agno scopes.
     return MultiAuth(server=server, verifiers=verifiers, required_scopes=[])
+
+
+def manual_jwt_validators(app: Any) -> List[Any]:
+    """A validator holding the keys of each agno ``JWTMiddleware`` installed by hand on ``app``.
+
+    ``app.add_middleware(JWTMiddleware, verification_keys=..., jwks_file=...)`` keeps its
+    keys in its own arguments. AgentOS's settings and the ``JWT_*`` variables do not show
+    them, so this reads them from the app. The middleware AgentOS installs itself is read
+    too, and adds no key that is not already known.
+    """
+    from agno.os.middleware.jwt import AuthMiddleware, JWTValidator
+
+    validators: List[Any] = []
+    for middleware in getattr(app, "user_middleware", None) or []:
+        cls = getattr(middleware, "cls", None)
+        if not (isinstance(cls, type) and issubclass(cls, AuthMiddleware)):
+            continue
+        kwargs = getattr(middleware, "kwargs", None) or {}
+        keys, jwks_file = kwargs.get("verification_keys"), kwargs.get("jwks_file")
+        if keys or jwks_file:
+            # validate=False only lets the validator be built to hold the keys.
+            validators.append(
+                JWTValidator(
+                    verification_keys=list(keys) if keys else None,
+                    jwks_file=jwks_file,
+                    algorithm=kwargs.get("algorithm") or "RS256",
+                    validate=False,
+                )
+            )
+    return validators
+
+
+def _bind_agno_sign_in(os: "AgentOS", provider: Any, app: Any, jwt_verifier: Optional[Any]) -> None:
+    from agno.os.mcp_auth_agno import AgentOSAuth
+
+    if not isinstance(provider, AgentOSAuth):
+        return
+    provider.bind_agentos(
+        jwt_verifier._validator if jwt_verifier is not None else None,
+        security_key=getattr(getattr(os, "settings", None), "os_security_key", None),
+        middleware_validators=manual_jwt_validators(app),
+    )
+
+
+def bind_sign_in_to_app(os: "AgentOS", provider: AuthProvider, app: Any) -> None:
+    """Bind ``AgentOSAuth`` to the JWT auth ``app`` has. Any other provider is left alone.
+
+    Sign-in on Agno is limited to the organization that owns the AgentOS only when the
+    provider holds the keys the deployment verifies API tokens with. Called with the app
+    AgentOS built, and again when it starts, it also sees a ``JWTMiddleware`` installed by
+    hand. Raises ValueError, as ``bind_agentos`` does, for JWT auth that could verify no
+    sign-in.
+    """
+    server = getattr(provider, "server", None) or provider  # unwrap MultiAuth
+    _bind_agno_sign_in(os, server, app, _build_jwt_token_verifier(os))
 
 
 def mcp_auth_route_paths(provider: AuthProvider, mcp_path: str = "/mcp") -> List[str]:

@@ -161,6 +161,18 @@ async def manager_lifespan(app: FastAPI, agent_os: "AgentOS"):
 
 
 @asynccontextmanager
+async def mcp_sign_in_lifespan(app: FastAPI, agent_os: "AgentOS"):
+    """Bind MCP sign-in on Agno to the JWT auth the app starts with.
+
+    ``get_app()`` binds it to what is installed then. Auth middleware can still be added to
+    the returned app until it starts, so the keys are read once more here, and a setup
+    that cannot work stops the start instead of the first sign-in.
+    """
+    agent_os._bind_mcp_sign_in(app)
+    yield
+
+
+@asynccontextmanager
 async def http_client_lifespan(_):
     """Manage httpx client lifecycle for proper connection pool cleanup."""
     from agno.utils.http import aclose_default_clients
@@ -496,8 +508,9 @@ class AgentOS:
                 different values is an error.
             mcp_auth: An ``AuthProvider`` object that owns authentication for the MCP
                 endpoint (OAuth for connector clients like claude.ai and ChatGPT). Use
-                ``AgentOSBuiltinAuth.from_env()`` (from ``agno.os``) for the built-in
-                authorization server — it binds to this AgentOS's Postgres db — or an
+                ``AgentOSAuth.from_env()`` (from ``agno.os``) for people to sign in with
+                their Agno account, ``AgentOSBuiltinAuth.from_env()`` for a connect secret
+                and a typed email -- both bind to this AgentOS's Postgres db -- or an
                 external provider such as WorkOS ``AuthKitProvider`` for bring-your-own.
                 When set, fastmcp serves the provider's discovery/OAuth routes and the 401
                 challenge on the MCP surface, agno bridges the verified identity into the
@@ -2170,6 +2183,10 @@ class AgentOS:
             if self.mcp and self._mcp_app:
                 lifespans.append(self._mcp_app.lifespan)
 
+            # MCP sign-in follows the JWT auth the app starts with
+            if self.mcp and self.mcp_auth is not None:
+                lifespans.append(partial(mcp_sign_in_lifespan, agent_os=self))
+
             # The async database lifespan
             lifespans.append(partial(db_lifespan, agent_os=self))
 
@@ -2233,6 +2250,10 @@ class AgentOS:
 
                     self._mcp_app = get_mcp_server(self)
                 lifespans.append(self._mcp_app.lifespan)
+
+            # MCP sign-in follows the JWT auth the app starts with
+            if self.mcp and self.mcp_auth is not None:
+                lifespans.append(partial(mcp_sign_in_lifespan, agent_os=self))  # type: ignore
 
             # Async database initialization lifespan
             lifespans.append(partial(db_lifespan, agent_os=self))  # type: ignore
@@ -2566,6 +2587,8 @@ class AgentOS:
         # agno cannot amend. Fail fast (with the exact paths) rather than 401 connector
         # discovery. (Only agno's own AuthMiddleware is inspected; see the method docstring.)
         self._check_mcp_auth_middleware_composition(fastapi_app)
+        # Sign-in on Agno follows the app's JWT auth, a JWTMiddleware installed by hand included.
+        self._bind_mcp_sign_in(fastapi_app)
         # Interfaces that verify their own requests (Slack) skip the auth middleware and read this flag
         from agno.os.auth import _has_authorization_middleware
 
@@ -2638,6 +2661,23 @@ class AgentOS:
 
             self._resolved_mcp_auth = resolve_mcp_auth(self)
         return self._resolved_mcp_auth
+
+    def _bind_mcp_sign_in(self, app: FastAPI) -> None:
+        """Bind ``AgentOSAuth`` to the JWT auth ``app`` has, when it is the ``mcp_auth`` provider.
+
+        ``resolve_mcp_auth`` gives it the keys of ``AgentOS(authorization=...)`` and the
+        ``JWT_*`` variables. A ``JWTMiddleware`` installed by hand keeps its keys in its own
+        arguments, which only the app shows, so without this the REST API would ask for a
+        token while MCP sign-in stayed open to any Agno account.
+        """
+        if not self.mcp:
+            return
+        provider = self._get_mcp_auth_provider()
+        if provider is None:
+            return
+        from agno.os.mcp_auth import bind_sign_in_to_app
+
+        bind_sign_in_to_app(self, provider, app)
 
     def mcp_auth_exempt_paths(self) -> List[str]:
         """The MCP OAuth routes that must be public (exempt from any auth middleware).
