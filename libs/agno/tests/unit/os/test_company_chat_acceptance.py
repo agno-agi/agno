@@ -543,7 +543,7 @@ def test_the_default_policy_leaves_a_task_in_the_default_project_for_a_person(po
 def test_a_task_added_to_be_started_later_is_not_picked_up_by_the_automation_tick(policy):  # noqa: F811
     tools = CompanyTaskTools(policy.os)
     added = asyncio.run(tools.aadd_company_task("Later", "Do it.", False, _agno_run_context=policy_chat()))
-    assert added.endswith("It is Ready and waits until someone starts it: Company automation leaves it alone."), added
+    assert added.endswith("It is Ready and waits until someone starts it."), added
     held = only_task(policy.db)
     assert held["transitions"][-1]["start_on_request"] is True
     # A Task accepted in the Company pages is still picked up, as before.

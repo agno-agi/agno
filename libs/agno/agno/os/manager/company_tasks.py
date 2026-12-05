@@ -394,7 +394,7 @@ class CompanyTaskTools(Toolkit):
                 )
             added = f"Added {named}, accepted for {kind} {name}."
             if not start:
-                return f"{added} It is Ready and waits until someone starts it: Company automation leaves it alone."
+                return f"{added} It is Ready and waits until someone starts it."
             if app is None:
                 return f"{added} Not started: Company execution is not running here. Start it from AgentOS."
             return f"{added} " + await self._start(agent_os, app, authority, user_id, _agno_run_context, task["id"])
