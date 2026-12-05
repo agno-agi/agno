@@ -4,10 +4,11 @@
 told here, in the unstored message sent right before the person's input, so the answer takes one call
 and the instructions and tool definitions the provider caches stay the same on every turn.
 
-It counts proposed Tasks, proposed Projects, Tasks in review, Tasks whose run asked a person a question
-and Tasks whose run failed, company-wide as the Task list reads them, and names the first few of each by
-title, with how long each Task has waited, so the person can be told what they are without a lookup.
-The cost is four listings of at most three rows for each turn, and a fifth when a Task is in review.
+It counts proposed Tasks, proposed Projects, Tasks in review, Tasks that need input and Tasks whose run
+failed, company-wide as the Task list reads them, and names the first few of each by title, with how long
+each Task has waited, so the person can be told what they are without a lookup. A Task whose run asked a
+person a question needs input: it is counted there, and not with the finished work in review.
+The cost is four listings of at most three rows for each turn, and up to two more when a Task is in review.
 The Company pages also count Routines whose last run failed and automation that keeps failing: those
 take a read of every Goal and of the automation history, which is too much to do before every message,
 so they are left to the Company pages.
@@ -79,10 +80,9 @@ def _note(
 ) -> str:
     """projects is None when the caller may not read Projects: they are then left out, not counted as none.
 
-    asking holds the Tasks in review whose run ended with a question for a person. They are counted in
-    reviews too, as failed Tasks are.
+    asking holds the Tasks whose run ended with a question for a person. reviews does not count them.
     """
-    if not (proposals[1] or reviews[1] or failed[1] or (projects is not None and projects[1])):
+    if not (proposals[1] or reviews[1] or asking[1] or failed[1] or (projects is not None and projects[1])):
         return f"{_HEADER} {_FROM}: nothing."
     now = time.time() if now is None else now
     parts = [_part(proposals, "proposed Task", "proposed Tasks", now=now)]
@@ -93,8 +93,9 @@ def _note(
         rows = asking[0][:_NAMED]
         named = "; ".join(f'"{_one_line(row.get("title"))}"{_waited(row, now)}{_asks(row)}' for row in rows)
         more = f"; and {asking[1] - _NAMED} more" if asking[1] > _NAMED else ""
-        words = "Task needs a person's answer" if asking[1] == 1 else "Tasks need a person's answer"
-        parts.append(f"{asking[1]} {words} ({named}{more})")
+        words = "Task needs input" if asking[1] == 1 else "Tasks need input"
+        # The action is said with the count: a person's answer starts a new attempt of the Task.
+        parts.append(f"{asking[1]} {words}: answer and retry ({named}{more})")
     parts.append(_part(failed, "failed Task", "failed Tasks", now=now))
     return f"{_HEADER} {_FROM}: {', '.join(parts)}."
 
@@ -139,6 +140,8 @@ class Attention:
             failed = manager.list_tasks(failed=True, limit=_NAMED)
             # A Task that asks a person is in review, so with none in review there is nothing to read.
             asking = manager.list_tasks(needs_input=True, limit=_NAMED) if reviews[1] else ([], 0)
+            if asking[1]:
+                reviews = manager.list_tasks(status="in_review", needs_input=False, limit=_NAMED)
             projects: Optional[_Listing] = None
             try:
                 if authority is not None:
@@ -167,6 +170,8 @@ class Attention:
             failed = await manager.list_tasks(failed=True, limit=_NAMED)
             # A Task that asks a person is in review, so with none in review there is nothing to read.
             asking = await manager.list_tasks(needs_input=True, limit=_NAMED) if reviews[1] else ([], 0)
+            if asking[1]:
+                reviews = await manager.list_tasks(status="in_review", needs_input=False, limit=_NAMED)
             projects: Optional[_Listing] = None
             try:
                 if authority is not None:

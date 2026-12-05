@@ -121,7 +121,7 @@ def _summary_report(goal: Any, counts: Any, tasks: Any, narrative: str, previous
     import json
     import re
 
-    from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
+    from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, task_needs_input
 
     if not isinstance(narrative, str) or not narrative.strip():
         raise ValueError("Summary requires the executor's narrative")
@@ -149,7 +149,10 @@ def _summary_report(goal: Any, counts: Any, tasks: Any, narrative: str, previous
         if error and task["status"] in FAILED_RUN_TASK_STATUSES and result.get("status") in {"ERROR", "CANCELLED"}:
             failures.append("- " + task["title"] + " (" + task["id"] + "): " + status + ": " + error)
         elif task["status"] in {"backlog", "in_review"}:
-            waiting.append("- " + task["title"] + ": " + task["status"])
+            asked = task_needs_input(task)
+            waiting.append(
+                "- " + task["title"] + ": " + ("needs input: " + asked["question"] if asked else task["status"])
+            )
     changes = []
     for task_id, state in current.items():
         old = prior.get(task_id)

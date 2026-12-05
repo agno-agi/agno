@@ -110,7 +110,14 @@ def test_a_component_that_paused_in_the_task_leaves_the_question(tmp_path):
         # The run was told to ask, and asked nothing: the Task still says a person is needed.
         assert "Call ask_a_person" in task["result"]["content"]
         assert task["result"]["needs_input"].startswith("The agent helper paused for a person's confirmation")
-        assert listed(system, needs_input=True)["meta"]["total_count"] == 1
+        asking = listed(system, needs_input=True)
+        assert asking["meta"]["total_count"] == 1
+        # The answer starts a new attempt of the Task. It does not continue the run that paused.
+        action = asking["data"][0]["needs_input"]["action"]
+        assert action["name"] == "answer_and_retry"
+        assert action["effect"].endswith(
+            "The paused run of agent helper is not continued: the new attempt works from the answer."
+        )
     finally:
         system.db.close()
 
@@ -125,11 +132,30 @@ def test_the_task_list_and_the_counts_find_the_task_that_asks(system):
     assert [row["id"] for row in asking["data"]] == [task["id"]] and asking["meta"]["total_count"] == 1
     assert asking["data"][0]["result"]["needs_input"] == QUESTION
     assert asking["data"][0]["waiting_since"] == task["transitions"][-1]["created_at"]
+    # The item a page or a reporter shows: which Task, which attempt asked, what it asked and what to do.
+    assert asking["data"][0]["needs_input"] == {
+        "kind": "needs_input",
+        "task_id": task["id"],
+        "goal_id": task["goal_id"],
+        "title": task["title"],
+        "attempt": 1,
+        "question": QUESTION,
+        "waiting_since": task["transitions"][-1]["created_at"],
+        "action": {
+            "name": "answer_and_retry",
+            "label": "Answer and retry",
+            "effect": "The answer is given to a new attempt of the Task, with the question.",
+        },
+    }
     # The other side of the filter is every Task that does not ask.
     assert [row["id"] for row in listed(system, needs_input=False)["data"]] == [other["id"]]
+    assert listed(system, needs_input=False)["data"][0]["needs_input"] is None
+    # Its stored status is still In review, and a listing by status holds it with the item.
+    assert [row["needs_input"]["attempt"] for row in listed(system, status="in_review")["data"]] == [1]
 
+    # It is counted once: as needing input, and not with the finished work in review.
     counts = system.client.get("/company/attention", headers=headers()).json()
-    assert (counts["needs_input"], counts["in_review"], counts["failed"]) == (1, 1, 0)
+    assert (counts["needs_input"], counts["in_review"], counts["failed"]) == (1, 0, 0)
     assert CompanyManager(system.db).attention()["needs_input"] == 1
 
 
@@ -140,7 +166,7 @@ def test_the_task_state_says_what_was_asked_and_since_when(system):
     # The conversation that started the Task is not told it is finished.
     assert _task_words(task) == "its run asked a person a question, waiting for the answer"
     state = _task_state(task)
-    assert state["needs_input"] == QUESTION
+    assert state["needs_input"]["question"] == QUESTION and state["needs_input"]["attempt"] == 1
     assert state["meaning"] == "its run asked a person a question, waiting for the answer"
     assert state["waiting_since"] == task["transitions"][-1]["created_at"]
 
@@ -149,9 +175,14 @@ def test_the_question_is_gone_once_the_task_runs_again(system):
     task = asking_task(system)
     answer = "Use the 2026 rate card."
     sent = system.client.post(
-        f"/company/tasks/{task['id']}/transitions", json={"target": "ready", "reason": answer}, headers=headers()
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "ready", "reason": answer, "attempt": 1},
+        headers=headers(),
     )
     assert sent.status_code == 200, sent.text
+    # The answer is kept in the history with the question and the attempt it answers.
+    assert sent.json()["transitions"][-1]["answers"] == {"attempt": 1, "question": QUESTION}
+    assert sent.json()["needs_input"] is None
     # Answered and not yet started, the Task is no longer in the queue as one that asks.
     assert listed(system, needs_input=True)["meta"]["total_count"] == 0
 
@@ -159,6 +190,9 @@ def test_the_question_is_gone_once_the_task_runs_again(system):
     # The next attempt was given the answer and the result it answers.
     sent_input = json.loads(system.mini.model.input)
     assert sent_input["review_feedback"] == answer and QUESTION in sent_input["previous_result"]["content"]
+    assert sent_input["previous_result"]["needs_input"] == QUESTION
+    assert sent_input["answered_question"] == {"question": QUESTION, "answer": answer}
+    assert "answered_question holds the question" in sent_input["execution_context"]["instructions"]
     assert again["status"] == "in_review" and "needs_input" not in again["result"]
     assert listed(system, needs_input=True)["meta"]["total_count"] == 0
     assert system.client.get("/company/attention", headers=headers()).json()["needs_input"] == 0
@@ -221,7 +255,7 @@ def test_the_filter_reads_the_same_in_both_databases(tmp_path, mode):
         assert [row["id"] for row in asking[0]] == [ids[0]] and asking[1] == 1
         assert {row["id"] for row in rest[0]} == {ids[1], ids[2]} and rest[1] == 2
         assert every[1] == 3
-        assert (counts["needs_input"], counts["in_review"]) == (1, 2)
+        assert (counts["needs_input"], counts["in_review"]) == (1, 1)
     finally:
         db.close()
 
@@ -246,6 +280,28 @@ def test_waiting_since_is_the_last_change_of_status():
     assert public_task(task)["waiting_since"] == created + 180
 
 
+def test_an_edit_of_the_task_leaves_the_wait_alone(system):
+    task = asking_task(system)
+    table = system.db._get_table(table_type="tasks")
+    history = [dict(entry) for entry in system.db.get_task(task["id"])["transitions"]]
+    history[-1]["created_at"] -= 3 * 3600
+    with system.db.Session() as session, session.begin():
+        session.execute(table.update().where(table.c.id == task["id"]).values(transitions=history))
+    edited = system.client.patch(
+        f"/company/tasks/{task['id']}", json={"title": "Write the pricing page copy"}, headers=headers()
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["title"] == "Write the pricing page copy"
+    assert edited.json()["waiting_since"] == history[-1]["created_at"]
+    assert edited.json()["needs_input"]["waiting_since"] == history[-1]["created_at"]
+
+
+def test_a_proposal_has_waited_since_it_was_created(system):
+    proposal = system.proposal()
+    row = listed(system, status="backlog")["data"][0]
+    assert row["transitions"] == [] and row["waiting_since"] == row["created_at"] == proposal["created_at"]
+
+
 def test_a_listing_a_tool_returns_says_since_when_each_task_has_waited(system):
     from agno.tools.company import CompanyTools
 
@@ -254,3 +310,4 @@ def test_a_listing_a_tool_returns_says_since_when_each_task_has_waited(system):
     assert [row["id"] for row in rows] == [task["id"]]
     assert rows[0]["waiting_since"] == task["transitions"][-1]["created_at"]
     assert rows[0]["result"]["needs_input"] == QUESTION
+    assert rows[0]["needs_input"]["attempt"] == 1 and rows[0]["needs_input"]["question"] == QUESTION

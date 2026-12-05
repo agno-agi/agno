@@ -267,10 +267,10 @@ class TaskResponse(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def waiting(cls, value):
-        from agno.db.schemas.tasks import task_waiting_since
+        from agno.db.schemas.tasks import task_needs_input, task_waiting_since
 
         if isinstance(value, dict) and value.get("waiting_since") is None:
-            return {**value, "waiting_since": task_waiting_since(value)}
+            return {**value, "waiting_since": task_waiting_since(value), "needs_input": task_needs_input(value)}
         return value
 
     goal_id: Optional[str] = None
@@ -303,6 +303,8 @@ class TaskResponse(BaseModel):
     metadata: Optional[Dict[str, Any]] = None
     # A result with needs_input holds the question its run left for a person.
     result: Optional[Dict[str, Any]] = None
+    # Set while the Task waits on a person's answer: the question, the attempt that asked it and the action.
+    needs_input: Optional[Dict[str, Any]] = None
     last_run: Optional[TaskLastRun] = None
     allowed_transitions: List[TaskTransitionOption] = Field(default_factory=list)
 
@@ -321,6 +323,8 @@ class TaskTransition(BaseModel):
 
     executor_type: Optional[Literal["agent", "team", "workflow"]] = None
     executor_id: Optional[str] = Field(None, min_length=1)
+    # The attempt this move answers, required to answer a Task that needs input. Another attempt is refused.
+    attempt: Optional[int] = Field(None, ge=1)
 
     @model_validator(mode="after")
     def validate_executor(self) -> "TaskTransition":

@@ -189,6 +189,10 @@ def task_transition_fields(
         # A proposal that was cancelled comes back with the executor it suggests. Nothing was accepted.
         if not _cancelled_proposal(existing):
             fields.update(executor_type=None, executor_id=None)
+    asked = task_needs_input(existing)
+    if target == "ready" and asked is not None and "worker_changed" not in entry:
+        # The reason of this return is a person's answer, kept with the question and the attempt it answers.
+        entry["answers"] = {"attempt": asked["attempt"], "question": asked["question"]}
     fields["transitions"] = [*(existing.get("transitions") or []), entry]
     ended = (existing.get("result") or {}).get("status") in ("ERROR", "CANCELLED")
     if target == "ready" and existing["status"] == "in_progress" and ended:
@@ -299,7 +303,8 @@ def task_run_end_fields(existing: Dict[str, Any], result: Dict[str, Any]) -> Dic
 def task_waiting_since(task: Dict[str, Any]) -> Optional[int]:
     """When the Task entered its current status: its last change of status, or its creation when it has none.
 
-    A move to another Project is in the history too, and it does not restart the wait.
+    An edit of the Task adds nothing to its history, and a move to another Project is in the history
+    without a change of status: neither restarts the wait.
     """
     for entry in reversed(task.get("transitions") or []):
         if entry.get("target") and entry.get("created_at") is not None:
@@ -307,13 +312,54 @@ def task_waiting_since(task: Dict[str, Any]) -> Optional[int]:
     return task.get("created_at")
 
 
+def task_attempt(task: Dict[str, Any]) -> Optional[int]:
+    """The number of the Task's latest attempt, or None when it has not run."""
+    attempts = [entry["attempt"] for entry in task.get("transitions") or [] if entry.get("attempt")]
+    return attempts[-1] if attempts else None
+
+
+# What a Task that needs input is called where a status is put in words.
+NEEDS_INPUT_MEANING = "its run asked a person a question, waiting for the answer"
+# What a person does with a Task that needs input, as a name for code and a label for a page.
+NEEDS_INPUT_ACTION = {"name": "answer_and_retry", "label": "Answer and retry"}
+
+
+def task_needs_input(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What a Task in review waits on a person for, or None when its run asked nothing.
+
+    The item holds the question, the attempt that asked it and the action that is open. An answer names
+    that attempt, so it reaches the question the person read and no later one. The answer starts a new
+    attempt of the Task. A component that paused inside the attempt is not continued by it.
+    """
+    result = task.get("result") or {}
+    if task.get("status") != "in_review" or not result.get(NEEDS_INPUT_KEY):
+        return None
+    effect = "The answer is given to a new attempt of the Task, with the question."
+    paused = [entry for entry in result.get("invoked") or [] if entry.get("status") == "PAUSED"]
+    if paused:
+        names = ", ".join(f"{entry.get('type')} {entry.get('id')}" for entry in paused)
+        effect += f" The paused run of {names} is not continued: the new attempt works from the answer."
+    # The item repeats the Task's ids and title, so it can be shown or kept apart from the Task.
+    return {
+        "kind": NEEDS_INPUT_KEY,
+        "task_id": task.get("id"),
+        "goal_id": task.get("goal_id"),
+        "title": task.get("title"),
+        "attempt": task_attempt(task),
+        "question": result[NEEDS_INPUT_KEY],
+        "waiting_since": task_waiting_since(task),
+        "action": {**NEEDS_INPUT_ACTION, "effect": effect},
+    }
+
+
 def public_task(task: Dict[str, Any]) -> Dict[str, Any]:
-    """Keep persisted caller claims out of API and tool results, and say since when the Task has waited."""
+    """Keep persisted caller claims out of API and tool results, and say what the Task waits on and since when."""
     from agno.run.authorization import AUTHORIZATION_KEY
 
     return {
         **task,
         "waiting_since": task_waiting_since(task),
+        "needs_input": task_needs_input(task),
         "transitions": [
             {k: v for k, v in entry.items() if k != AUTHORIZATION_KEY} for entry in task.get("transitions", [])
         ],

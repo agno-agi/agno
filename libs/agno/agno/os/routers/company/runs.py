@@ -32,8 +32,9 @@ from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.schemas.scheduler import COMPANY_TASK_METADATA_KEY
 from agno.db.schemas.tasks import (
-    NEEDS_INPUT_KEY,
+    NEEDS_INPUT_MEANING,
     TASK_STATUS_MEANING,
+    task_needs_input,
     task_next_attempt,
     task_run_fields,
     task_run_id,
@@ -195,10 +196,11 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
         if value["status"] == "in_review" and result.get("status") in ("ERROR", "CANCELLED"):
             # The run did not finish the work. The Task waits for a person to retry it or close it.
             state["meaning"] = "its run failed or was cancelled, waiting for a person"
-        if value["status"] == "in_review" and result.get(NEEDS_INPUT_KEY):
+        asked = task_needs_input(value)
+        if asked is not None:
             # The run ended to ask a person. Their answer starts the next attempt.
-            state["meaning"] = "its run asked a person a question, waiting for the answer"
-            state["needs_input"] = result[NEEDS_INPUT_KEY]
+            state["meaning"] = NEEDS_INPUT_MEANING
+            state["needs_input"] = asked
     return state
 
 

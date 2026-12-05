@@ -136,10 +136,18 @@ def asking(db, title, question, hours):
 def test_a_task_whose_run_asked_a_person_is_named_with_its_question_and_its_wait(db, mode):
     asking(db, "Write the pricing page", "Which pricing source is approved?", hours=3)
     assert read(Attention(CompanyTools(db)), mode) == (
-        HEADER + '0 proposed Tasks, 0 proposed Projects, 1 Task in review ("Write the pricing page" waiting 3h), '
-        '1 Task needs a person\'s answer ("Write the pricing page" waiting 3h, asks "Which pricing source is '
-        'approved?"), 0 failed Tasks.'
+        HEADER + "0 proposed Tasks, 0 proposed Projects, 0 Tasks in review, 1 Task needs input: answer and retry "
+        '("Write the pricing page" waiting 3h, asks "Which pricing source is approved?"), 0 failed Tasks.'
     )
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_a_task_that_needs_input_is_counted_once_and_not_with_the_finished_work(db, mode):
+    asking(db, "Write the pricing page", "Which guide should I use?", hours=0)
+    stored(CompanyManager(db), "Draft the notes", "in_review")
+    note = read(Attention(CompanyTools(db)), mode)
+    assert '1 Task in review ("Draft the notes"), 1 Task needs input: answer and retry (' in note
+    assert note.count("Write the pricing page") == 1
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
@@ -147,7 +155,7 @@ def test_a_wait_is_said_from_one_hour_and_in_days_from_two(db, mode):
     asking(db, "Just asked", "Where is the guide?", hours=0)
     asking(db, "Asked last week", "Where is the guide?", hours=7 * 24)
     note = read(Attention(CompanyTools(db)), mode)
-    assert "2 Tasks need a person's answer (" in note
+    assert "0 Tasks in review, 2 Tasks need input: answer and retry (" in note
     assert '"Just asked", asks "Where is the guide?"' in note
     assert '"Asked last week" waiting 7d, asks "Where is the guide?"' in note
 

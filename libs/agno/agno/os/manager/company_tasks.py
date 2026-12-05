@@ -20,7 +20,7 @@ from weakref import ReferenceType, ref
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING
+from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING, task_needs_input
 from agno.os.manager.linked_work import link_task
 from agno.run.authorization import FINISHED_WORK_REPORT_REFUSAL, in_finished_work_report
 from agno.tools import Toolkit
@@ -569,6 +569,8 @@ class CompanyTaskTools(Toolkit):
                 "ERROR",
                 "CANCELLED",
             )
+            if task_needs_input(value) is not None:
+                return False, f"'{title}' needs input. The person answers its question: message_company_task."
             if value["status"] == "in_review" and not ended:
                 return False, f"'{title}' is waiting for review. The person completes it or sends it back."
             if value["status"] != "ready" and _pending_task_attempt(value) is None and not ended:
@@ -597,7 +599,12 @@ class CompanyTaskTools(Toolkit):
         return response.status_code == 202, _receipt("Queued", title, task_id, response)
 
     def message_company_task(
-        self, task_id: str, message: str, context: _OptionalContext = None, _agno_run_context: Optional[Any] = None
+        self,
+        task_id: str,
+        message: str,
+        context: _OptionalContext = None,
+        attempt: _OptionalInt = None,
+        _agno_run_context: Optional[Any] = None,
     ) -> str:
         """Send the person's message to a Company Task that has run, and start its next attempt with it.
 
@@ -605,11 +612,17 @@ class CompanyTaskTools(Toolkit):
             task_id: The Task to message: one waiting for review, or one whose last run failed or was cancelled.
             message: What the person asked for, in their words.
             context: More for the run to read beside the brief; null attaches nothing.
+            attempt: The attempt in the Task's needs_input, when the message answers its question; null otherwise.
         """
         return "Messaging a Task needs an asynchronous run. Send the Task back from AgentOS instead."
 
     async def amessage_company_task(
-        self, task_id: str, message: str, context: _OptionalContext = None, _agno_run_context: Optional[Any] = None
+        self,
+        task_id: str,
+        message: str,
+        context: _OptionalContext = None,
+        attempt: _OptionalInt = None,
+        _agno_run_context: Optional[Any] = None,
     ) -> str:
         """Send the person's message to a Company Task that has run, and start its next attempt with it.
         The Task continues in its own session with its earlier work in view, and its executor receives
@@ -626,10 +639,15 @@ class CompanyTaskTools(Toolkit):
         result says to send it through review_company_task, which you call in the same turn without
         asking. The turn does not end: the result is a receipt, not the work.
 
+        A Task that needs input lists needs_input: its question and the attempt that asked it. To answer,
+        pass that attempt, read from the Task where the person read the question. An answer to an earlier
+        attempt's question is refused, and the result says what the Task asks now: tell the person that.
+
         Args:
             task_id: The Task to message.
             message: What the person asked for, in their words, addressed to the Task's executor.
             context: More for the run to read beside the brief; null attaches nothing. CONTEXT_KINDS
+            attempt: The attempt in the Task's needs_input, when the message answers its question; null otherwise.
         """
         from dataclasses import replace
 
@@ -637,7 +655,7 @@ class CompanyTaskTools(Toolkit):
         from agno.company.execution import _call, _project_run_block
         from agno.company.routines import _manager_call
         from agno.company.sandbox import _is_sandboxed
-        from agno.db.schemas.tasks import task_next_attempt
+        from agno.db.schemas.tasks import task_attempt, task_next_attempt
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
         from agno.registry._reserved import MINI_AGENT_ID
         from agno.run.authorization import authorization_scope
@@ -689,6 +707,20 @@ class CompanyTaskTools(Toolkit):
                 )
             if status != "in_review" and not ended:
                 return f"Not sent: '{title}' is {status}, and a message does not reopen a closed Task."
+            # An answer goes to the attempt whose question the person read, and to no later one.
+            asked, latest = task_needs_input(value), task_attempt(value)
+            asks = f" It now asks, in attempt {latest}: {asked['question']}" if asked else ""
+            if attempt is not None and attempt != latest:
+                return (
+                    f"Not sent: the message answers attempt {attempt} of '{title}', which is on attempt {latest}."
+                    f"{asks} Tell the person where the Task stands; nothing was sent."
+                )
+            if asked and attempt is None:
+                return (
+                    f"Not sent: '{title}' needs input.{asks} If the person's message answers that question, "
+                    f"send it again with attempt {latest}. If they answered another question, tell them what "
+                    "the Task asks now. Nothing was sent."
+                )
             # The return to Ready is a fresh acceptance of the same executor, or of Mini Agent when the
             # Task names none: the person must be allowed to run that executor themselves.
             kind, name = value.get("executor_type"), value.get("executor_id")
@@ -763,15 +795,15 @@ class CompanyTaskTools(Toolkit):
                 return f"Not sent: '{title}' changed while the message was being sent.{attached} Read it again."
             link_task(_agno_run_context, record)
             # Only the attempt that follows this return carries the message as its reply.
-            attempt = task_next_attempt(record)
+            following = task_next_attempt(record)
             try:
                 queued, receipt = await self._queue(
-                    agent_os, app, authority, user_id, _agno_run_context, task_id, attempt
+                    agent_os, app, authority, user_id, _agno_run_context, task_id, following
                 )
             except Exception as exc:
                 queued, receipt = False, f"Not started: {exc}"
             if queued:
-                return f"Sent the message to '{title}' as attempt {attempt}, in the Task's own session. {receipt}"
+                return f"Sent the message to '{title}' as attempt {following}, in the Task's own session. {receipt}"
             now = await _call(starter.db, "get_task", task_id) or {}
             if now.get("status") == "ready":
                 then = "It is Ready: start it with start_company_task and the message goes with it."

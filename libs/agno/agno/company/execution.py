@@ -673,6 +673,15 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
                 "status": previous.get("status"),
                 "content": content[:4000] if isinstance(content, str) else content,
             }
+            if previous.get(NEEDS_INPUT_KEY):
+                payload["previous_result"][NEEDS_INPUT_KEY] = previous[NEEDS_INPUT_KEY]
+        answered = [entry for entry in _review_replies(task) if entry.get("answers")]
+        if answered:
+            # The question an earlier attempt asked, with the answer a person gave to that attempt.
+            payload["answered_question"] = {
+                "question": answered[-1]["answers"]["question"],
+                "answer": answered[-1]["reason"],
+            }
     # Only the authorized execution route supplies this flag; a Task dictionary
     # or its brief alone does not establish acceptance.
     if accepted_execution:
@@ -691,6 +700,11 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
                 + (
                     " This continues the same Task: act on review_feedback, a person's reply to "
                     + ("previous_result." if "previous_result" in payload else "its last attempt.")
+                    + (
+                        " answered_question holds the question an earlier attempt asked and the person's answer."
+                        if "answered_question" in payload
+                        else ""
+                    )
                     if feedback
                     else ""
                 )
@@ -715,15 +729,20 @@ def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
     hands: it is a note for people who read the Task's history, never an instruction to the new
     executor.
     """
-    replies: List[str] = []
+    return "\n\n".join(entry["reason"] for entry in _review_replies(task)) or None
+
+
+def _review_replies(task: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The history entries whose reasons are the review feedback of the Task's next attempt, oldest first."""
+    replies: List[Dict[str, Any]] = []
     for entry in task.get("transitions") or []:
         origin, target = entry.get("from"), entry.get("target")
         if target == "backlog" or entry.get("worker_changed") or (target == "in_review" and not entry.get("ended_run")):
             replies = []
         elif target == "ready" and (origin == "in_review" or (origin == "in_progress" and entry.get("ended_run"))):
             if entry.get("reason"):
-                replies.append(entry["reason"])
-    return "\n\n".join(replies) or None
+                replies.append(entry)
+    return replies
 
 
 _RUN_TOOLS = {"run_agent": "agent", "run_team": "team", "run_workflow": "workflow"}

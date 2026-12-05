@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from agno.company.execution import _automatic_task, _review_feedback, _task_input
 from agno.company.manager import CompanyManager
 from agno.db.schemas.scheduler import SCHEDULED_RUN_METADATA_KEY
-from agno.db.schemas.tasks import task_run_id
+from agno.db.schemas.tasks import task_needs_input, task_run_id
 from agno.os.manager import company_tasks
 from agno.os.manager.company_tasks import CompanyTaskTools, _user_isolation
 from agno.os.manager.linked_work import _LISTED, LINKED_WORK_KEY, LinkedWork, _task_phase
@@ -946,3 +946,147 @@ def _chat_headers():
     from tests.unit.os.test_mini_agent_tasks import headers as chat_headers
 
     return chat_headers()
+
+
+# ----------------------------------------------------------------- an answer to a Task that needs input
+
+
+def asks(db, queue, task_id, attempt, question):
+    """Settle the Task's queued run of this attempt as one that ended with a question for a person."""
+    run_id = task_run_id(task_id, attempt)
+
+    async def settle():
+        job = await queue.store.claim_job(queue.worker_id, queue.config.lock_grace_seconds)
+        assert job is not None and job["id"] == run_id
+        assert await queue.store.complete_job(run_id, queue.worker_id, job["attempt"], "completed")
+
+    asyncio.run(settle())
+    db.complete_task_run(
+        task_id,
+        run_id,
+        {"run_id": run_id, "status": "COMPLETED", "content": question, "needs_input": question},
+        expected_transitions=db.get_task(task_id)["transitions"],
+    )
+    assert task_needs_input(db.get_task(task_id))["attempt"] == attempt
+
+
+def test_an_answer_goes_to_the_attempt_that_asked_with_its_question(system):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    started(client, task["id"])
+    asks(db, queue, task["id"], 1, "Which guide should I use?")
+
+    # A message that names no attempt may not be an answer to this question: nothing is sent.
+    unbound = message(agent_os, context(), task["id"], "the staging guide")
+    assert unbound.startswith(
+        "Not sent: 'Draft' needs input. It now asks, in attempt 1: Which guide should I use? If the person's "
+        "message answers that question, send it again with attempt 1."
+    ), unbound
+    assert db.get_task(task["id"])["status"] == "in_review" and len(jobs(queue)) == 1
+
+    reply = message(agent_os, context(), task["id"], "the staging guide", attempt=1)
+    assert reply.startswith("Sent the message to 'Draft' as attempt 2"), reply
+    # The history keeps the answer with the question and the attempt it answers.
+    answer = [entry for entry in db.get_task(task["id"])["transitions"] if entry.get("answers")][-1]
+    assert answer["reason"] == "the staging guide"
+    assert answer["answers"] == {"attempt": 1, "question": "Which guide should I use?"}
+    # The next executor receives both.
+    _, payload = sent_input(db, queue, task["id"])
+    assert payload["review_feedback"] == "the staging guide"
+    assert payload["answered_question"] == {"question": "Which guide should I use?", "answer": "the staging guide"}
+    assert payload["previous_result"]["needs_input"] == "Which guide should I use?"
+    # The mark is cleared once the next attempt is started.
+    assert task_needs_input(db.get_task(task["id"])) is None
+    assert CompanyManager(db).attention()["needs_input"] == 0
+
+
+def test_a_late_answer_to_an_earlier_attempt_does_not_answer_a_later_question(system):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    started(client, task["id"])
+    asks(db, queue, task["id"], 1, "Which guide should I use?")
+    assert message(agent_os, context(), task["id"], "the staging guide", attempt=1).startswith("Sent the message")
+    asks(db, queue, task["id"], 2, "Which section of the staging guide?")
+
+    # A second person answers the first question after the Task has asked another.
+    late = message(agent_os, context(user="bob"), task["id"], "use the production guide", attempt=1)
+    assert late.startswith(
+        "Not sent: the message answers attempt 1 of 'Draft', which is on attempt 2. It now asks, in attempt 2: "
+        "Which section of the staging guide? Tell the person where the Task stands; nothing was sent."
+    ), late
+    over_http = client.post(
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "ready", "reason": "use the production guide", "attempt": 1},
+        headers=headers(),
+    )
+    assert over_http.status_code == 409, over_http.text
+    assert over_http.json()["detail"] == (
+        "This answers attempt 1 of the Task, which is on attempt 2. Read the Task again."
+    )
+    # A page that read the Task before it asked sends no attempt: it is told to read the Task again.
+    unbound = client.post(
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "ready", "reason": "use the production guide"},
+        headers=headers(),
+    )
+    assert unbound.status_code == 409, unbound.text
+    assert unbound.json()["detail"] == (
+        "This Task needs input: attempt 2 asked a question, and this reason is recorded as its answer. "
+        "Read the Task again and send the attempt it shows."
+    )
+    # Nothing moved: the Task still asks its second question, and no run was queued.
+    now = db.get_task(task["id"])
+    assert now["status"] == "in_review" and len(jobs(queue)) == 2
+    assert task_needs_input(now)["question"] == "Which section of the staging guide?"
+    assert not any(entry.get("reason") == "use the production guide" for entry in now["transitions"])
+
+    # An answer to the question it asks now goes through.
+    bound = client.post(
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "ready", "reason": "the deploy section", "attempt": 2},
+        headers=headers(),
+    )
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["transitions"][-1]["answers"] == {
+        "attempt": 2,
+        "question": "Which section of the staging guide?",
+    }
+
+
+def test_the_question_and_its_answer_stay_with_the_task_through_a_run_that_failed(system):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    started(client, task["id"])
+    asks(db, queue, task["id"], 1, "Which guide should I use?")
+    assert message(agent_os, context(), task["id"], "the staging guide", attempt=1).startswith("Sent the message")
+    fail(db, queue, task["id"], 2)
+    # The failed run answered nothing, so a retry is given the question and the answer again.
+    assert client.post(f"/company/tasks/{task['id']}/runs", headers=headers()).status_code == 202
+    _, payload = sent_input(db, queue, task["id"])
+    assert payload["review_feedback"] == "the staging guide"
+    assert payload["answered_question"] == {"question": "Which guide should I use?", "answer": "the staging guide"}
+    assert "needs_input" not in payload["previous_result"]
+
+
+def test_a_decision_that_is_not_an_answer_needs_no_attempt(system):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    # A send-back of finished work is an ordinary review: it names no attempt.
+    in_review(client, db, queue, task["id"])
+    sent_back = client.post(
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "ready", "reason": "Add a section on permissions"},
+        headers=headers(),
+    )
+    assert sent_back.status_code == 200, sent_back.text
+    assert "answers" not in sent_back.json()["transitions"][-1]
+    assert client.post(f"/company/tasks/{task['id']}/runs", headers=headers()).status_code == 202
+    asks(db, queue, task["id"], 2, "Which guide should I use?")
+    # Closing a Task that asks records no answer, so it names no attempt either.
+    closed = client.post(
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "cancelled", "reason": "No longer needed"},
+        headers=headers(),
+    )
+    assert closed.status_code == 200, closed.text
+    assert closed.json()["needs_input"] is None
