@@ -545,10 +545,10 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             executor_id = updates.pop("executor_id", row["target_id"])
             if (executor_type, executor_id) != (row["target_type"], row["target_id"]):
                 await super_agent_setter(executor_type, executor_id)
-            # A Routine that keeps instructions calling its template's tool needs an executor that holds it.
-            if "instructions" not in updates and _calls_template_tool(row["payload"]):
-                template = row["payload"]["metadata"].get("template")
-                await call(_require_template_runs_on, executor_type, executor_id, template)
+                # A Routine that keeps instructions calling its template's tool needs an executor that holds it.
+                if "instructions" not in updates and _calls_template_tool(row["payload"]):
+                    template = row["payload"]["metadata"].get("template")
+                    await call(_require_template_runs_on, executor_type, executor_id, template)
             updates["endpoint"] = await call(
                 _routine_executor_endpoint, executor_type, executor_id, agent_os.registry, agent_os=agent_os
             )

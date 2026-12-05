@@ -294,22 +294,65 @@ async def test_a_run_whose_routine_is_gone_cannot_continue(tmp_path, monkeypatch
         assert s.seen == []
 
 
-async def trigger(s, row, steps):
+async def trigger(s, row, steps, token=None):
     """A person runs the Routine now, through the Routine API."""
-    s.os.manager.model = Recording(steps)
+    model = s.os.manager.model = Recording(steps)
     s.client._transport.app.state.scheduler_executor = s.executor
-    response = await s.client.post(f"/company/routines/{row['id']}/trigger", headers=s.headers, json={})
+    response = await s.client.post(f"/company/routines/{row['id']}/trigger", headers=token or s.headers, json={})
     assert response.status_code == 200, response.text
-    return response.json()
+    return model, response.json()
+
+
+@pytest.mark.parametrize("confirms_with_more", [True, False])
+async def test_a_run_triggered_by_hand_goes_on_with_the_confirming_tokens_permissions(
+    tmp_path, monkeypatch, confirms_with_more
+):
+    async with system(tmp_path, monkeypatch) as s:
+        _, row = await super_agent_routine(s)
+        # Alice triggers with one token and confirms with another. One of the two cannot write Sources.
+        less, more = headers(scopes=without("sources:write")), s.headers
+        first, second = (less, more) if confirms_with_more else (more, less)
+        steps = [("note_authority", {}), ("record_reading", {"value": "42"}), ("note_authority", {})]
+        _, result = await trigger(s, row, steps, token=first)
+        assert result["status"] == "paused", result
+        run = await approve(s, result, approver=second)
+        assert run["status"] == "COMPLETED", run
+        assert [seen["writes_sources"] for seen in s.seen] == [not confirms_with_more, confirms_with_more]
+        assert [seen["changes_schedules"] for seen in s.seen] == [False, False]
+
+
+async def test_a_triggered_run_continued_with_no_caller_keeps_the_saved_authority(tmp_path, monkeypatch):
+    pytest.importorskip("fastmcp")
+    from fastmcp import Client
+
+    from agno.os.mcp import build_mcp_server
+
+    async with system(tmp_path, monkeypatch) as s:
+        _, row = await super_agent_routine(s, scopes=without("sources:write"))
+        steps = [("record_reading", {"value": "42"}), ("note_authority", {})]
+        model, result = await trigger(s, row, steps)
+        assert result["status"] == "paused", result
+        arguments = {
+            "team_id": MANAGER_TEAM_ID,
+            "run_id": result["run_id"],
+            "session_id": result["session_id"],
+            "requirements": confirmed(result),
+            "user_id": "alice",
+        }
+        # The in-process MCP client carries no request, so the continuation has no caller.
+        async with Client(build_mcp_server(s.os)) as client:
+            await client.call_tool("continue_run", arguments)
+        assert "recorded 42" in str(model.sent[-1])
+        assert len(s.seen) == 1 and s.seen[0]["kind"] == "_RoutineAuthorization"
+        assert (s.seen[0]["principal"], s.seen[0]["writes_sources"]) == ("alice", False)
 
 
 async def test_a_run_triggered_by_hand_keeps_that_persons_permissions_after_confirmation(tmp_path, monkeypatch):
     async with system(tmp_path, monkeypatch) as s:
         # The Routine is saved without sources:write. Alice triggers and confirms it with a token that holds it.
         goal, row = await super_agent_routine(s, scopes=without("sources:write"))
-        result = await trigger(
-            s, row, [("note_authority", {}), ("record_reading", {"value": "42"}), ("note_authority", {})]
-        )
+        steps = [("note_authority", {}), ("record_reading", {"value": "42"}), ("note_authority", {})]
+        _, result = await trigger(s, row, steps)
         assert result["status"] == "paused", result
         run = await approve(s, result)
         assert run["status"] == "COMPLETED", run
@@ -563,6 +606,24 @@ async def test_api_refuses_to_move_a_template_routine_to_super_agent(tmp_path, m
         assert (await s.client.patch(path, headers=s.headers, json=plain)).status_code == 200
         assert (await s.client.patch(path, headers=s.headers, json=back)).status_code == 200
         assert (await s.client.patch(path, headers=s.headers, json=move)).status_code == 200
+
+
+@pytest.mark.parametrize("template", ["refresh", "summary"])
+async def test_api_edits_a_super_agent_routine_whose_own_instructions_name_the_tool(tmp_path, monkeypatch, template):
+    async with system(tmp_path, monkeypatch) as s:
+        goal = CompanyManager(s.db).create(name="Customer renewals", user_id="alice")
+        said = f"Write a paragraph here. Skip the {_NOT_ON_SUPER_AGENT[template]} tool."
+        row = (
+            await s.client.post(
+                "/company/routines", headers=s.headers, json={"goal_id": goal["id"], **routine(template, said)}
+            )
+        ).json()
+        path = "/company/routines/" + row["id"]
+        # An edit form sends every field, the unchanged executor included.
+        same = {"executor_type": "team", "executor_id": MANAGER_TEAM_ID}
+        assert (await s.client.patch(path, headers=s.headers, json=same)).status_code == 200
+        response = await s.client.patch(path, headers=s.headers, json={**same, "cron_expr": "0 10 * * 2"})
+        assert response.status_code == 200 and response.json()["cron_expr"] == "0 10 * * 2", response.text
 
 
 async def test_api_refuses_to_move_a_routine_stored_with_an_earlier_template_text(tmp_path, monkeypatch):

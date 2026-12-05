@@ -513,7 +513,7 @@ async def _acontinued_routine_authority(app: Any, db: Any, mark: Dict[str, Any],
             "A Company Routine started this run and the Routine cannot be read, so it cannot continue"
         )
     payload = row.get("payload") or {}
-    if mark.get("triggered"):
+    if mark.get("triggered") and caller is not None:
         # A person started this run by hand, so it goes on with the authority of the person who confirms.
         goal_id = (payload.get("metadata") or {}).get("goal_id")
         present = _RoutineAuthorization(caller, routine_id=row["id"], goal_id=goal_id, endpoint=mark.get("endpoint"))
