@@ -259,6 +259,20 @@ AuthKit login was not claimed because no configured tenant was available.
 
 ---
 
+### oauth_agno.py
+
+**Status:** PASS (local Agno stand-in, 2026-12-05)
+
+**Description:** Ran the cookbook app with SQLite in both JWT modes. The local
+control plane signed assertions with an RSA key and served its public key set.
+
+**Result:** Client registration, consent, PKCE exchange, refresh and an authenticated
+MCP `tools/list` request passed in both modes. The renewed token retained the
+verified account ID `Ada@Example.com`. Production Agno and hosted connector
+clients still need an end-to-end release check.
+
+---
+
 ### toolkit_tools.py
 
 **Status:** PASS
