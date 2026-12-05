@@ -8,7 +8,7 @@ may create Goals and Routines and edit company details under the caller's permis
 import asyncio
 import json
 from dataclasses import asdict
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional, Union
 from uuid import uuid4
 from weakref import ReferenceType
 
@@ -46,7 +46,7 @@ def _public_source(source: Dict[str, Any]) -> Dict[str, Any]:
 _OptionalString = Annotated[Optional[str], BeforeValidator(_empty_to_none)]
 _OptionalInt = Annotated[Optional[int], BeforeValidator(_empty_to_none)]
 _OptionalBool = Annotated[Optional[bool], BeforeValidator(_empty_to_none)]
-_OptionalSourceConfig = Annotated[Optional[Dict[str, Any]], BeforeValidator(_empty_to_none)]
+_OptionalSourceConfig = Annotated[Optional[Dict[str, Union[str, int, List[str]]]], BeforeValidator(_empty_to_none)]
 _OptionalContext = Annotated[Optional[List[ContextRef]], BeforeValidator(_empty_to_none)]
 
 # What each kind of context reference brings into a Task run. The tools that take references share it.
@@ -171,21 +171,23 @@ def _require_edited(edited, stage):
 
 
 _SLACK_SOURCE_NOTE = "Proposals from a Slack channel wait for a person to accept them, also where auto-accept is on."
+_SLACK_PROPOSAL_ONLY = (
+    "Auto-accept is off: this Goal reads a Slack channel, so this Routine's proposals wait for a person to accept them."
+)
 
 
-def _chat_source_type(reference, run_context):
-    """The type of a Source added from chat: a reference that starts with # is a Slack channel, any other a website."""
-    type = "slack" if reference.startswith("#") else "website"
+def _chat_source_type(reference, type, run_context):
+    """The type of a Source added from chat: the one named, else slack for a # reference and website for any other."""
+    type = _empty_to_none(type) or ("slack" if reference.startswith("#") else "website")
     if type == "slack":
         # An automated run acts on text it read, and a channel holds a team's messages.
         _require_human_creation(run_context, "add a Slack channel Source")
     return type
 
 
-def _slack_wait(note, sources):
-    """A Routine's auto-accept note, saying that proposals from a Slack channel wait for a person."""
-    slack = any((source["type"] if isinstance(source, dict) else source.type) == "slack" for source in sources)
-    return f"{note} {_SLACK_SOURCE_NOTE}" if slack else note
+def _reads_slack(sources):
+    """Whether any of a Goal's Sources is a Slack channel, so its new Routines only propose."""
+    return any((source["type"] if isinstance(source, dict) else source.type) == "slack" for source in sources)
 
 
 def _chat_sources(sources, agent, team, run_context):
@@ -420,8 +422,13 @@ class CompanyTools(Toolkit):
             registry=self.registry,
             schedule_db=self._schedule_db,
             automation_history_retention_days=self._automation_history_retention_days,
-            interfaces=self.interfaces,
+            slack=self._slack(),
         )
+
+    def _slack(self):
+        from agno.company.slack_source import slack_access
+
+        return slack_access(self._agent_os_ref() if self._agent_os_ref else None, self.interfaces)
 
     def _async(self):
         if isinstance(self.db, AsyncBaseDb):
@@ -430,7 +437,7 @@ class CompanyTools(Toolkit):
                 registry=self.registry,
                 schedule_db=self._schedule_db,
                 automation_history_retention_days=self._automation_history_retention_days,
-                interfaces=self.interfaces,
+                slack=self._slack(),
             )
         return _AsyncSyncManager(
             CompanyManager(
@@ -438,7 +445,7 @@ class CompanyTools(Toolkit):
                 registry=self.registry,
                 schedule_db=self._schedule_db,
                 automation_history_retention_days=self._automation_history_retention_days,
-                interfaces=self.interfaces,
+                slack=self._slack(),
             )
         )
 
@@ -610,11 +617,13 @@ class CompanyTools(Toolkit):
         Args:
             objective: Goal objective; null leaves it unspecified.
             sources: Source declarations as in config; null adds no Sources. Websites and Slack
-                channels only: {"type": "slack", "reference": "#bugs"}.
+                channels only: {"type": "slack", "reference": "#bugs"}, with no config unless the
+                person asks for one.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
-                Finished work goes to In review. Report each Routine's setting from routines_auto_accept.
+                Finished work goes to In review. With a Slack channel Source, each Routine only
+                proposes. Report each Routine's setting from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
                 proposals then wait for a person.
         """
@@ -648,6 +657,7 @@ class CompanyTools(Toolkit):
                 row = self.add_goal_source(
                     goal_id,
                     source.reference,
+                    type=source.type,
                     config=source.config,
                     _agno_agent=_agno_agent,
                     _agno_team=_agno_team,
@@ -659,8 +669,9 @@ class CompanyTools(Toolkit):
         except Exception:
             manager.discard_goal(goal_id, source_ids=source_ids, schedule_ids=schedule_ids, user_id=identity)
             raise
+        slack = _reads_slack(goal.sources)
         notes = {
-            routine.name: _slack_wait(_auto_accept_left_off(leave_auto_accept_off), goal.sources)
+            routine.name: _SLACK_PROPOSAL_ONLY if slack else _auto_accept_left_off(leave_auto_accept_off)
             for routine, _ in plans
         }
         return _public_json(_with_auto_accept_notes(manager.get(goal_id), notes))
@@ -715,7 +726,7 @@ class CompanyTools(Toolkit):
             agent_os=self._agent_os_ref() if self._agent_os_ref else None,
         )
         rows, sources = manager.list_sources(goal_id=goal_id, limit=100)
-        note = _slack_wait(_auto_accept_left_off(leave_auto_accept_off), rows)
+        note = _SLACK_PROPOSAL_ONLY if _reads_slack(rows) else _auto_accept_left_off(leave_auto_accept_off)
         return _public_json({**_with_source_note(row, routine, sources), "auto_accept": note})
 
     @requires_permission()
@@ -735,11 +746,13 @@ class CompanyTools(Toolkit):
         Args:
             objective: Goal objective; null leaves it unspecified.
             sources: Source declarations as in config; null adds no Sources. Websites and Slack
-                channels only: {"type": "slack", "reference": "#bugs"}.
+                channels only: {"type": "slack", "reference": "#bugs"}, with no config unless the
+                person asks for one.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
-                Finished work goes to In review. Report each Routine's setting from routines_auto_accept.
+                Finished work goes to In review. With a Slack channel Source, each Routine only
+                proposes. Report each Routine's setting from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
                 proposals then wait for a person.
         """
@@ -773,6 +786,7 @@ class CompanyTools(Toolkit):
                 row = await self.aadd_goal_source(
                     goal_id,
                     source.reference,
+                    type=source.type,
                     config=source.config,
                     _agno_agent=_agno_agent,
                     _agno_team=_agno_team,
@@ -787,8 +801,12 @@ class CompanyTools(Toolkit):
             await manager.discard_goal(goal_id, source_ids=source_ids, schedule_ids=schedule_ids, user_id=identity)
             raise
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
+        # A Goal that reads a Slack channel gets Routines that only propose.
+        slack = _reads_slack(goal.sources)
         notes = {
-            routine.name: await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context)
+            routine.name: _SLACK_PROPOSAL_ONLY
+            if slack
+            else await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context)
             for routine, row in written
         }
         return _public_json(_with_auto_accept_notes(await manager.get(goal_id), notes))
@@ -850,8 +868,12 @@ class CompanyTools(Toolkit):
         )
         rows, sources = await manager.list_sources(goal_id=goal_id, limit=100)
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
-        note = await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context)
-        return _public_json({**_with_source_note(row, routine, sources), "auto_accept": _slack_wait(note, rows)})
+        # A Goal that reads a Slack channel gets Routines that only propose.
+        if _reads_slack(rows):
+            note = _SLACK_PROPOSAL_ONLY
+        else:
+            note = await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context)
+        return _public_json({**_with_source_note(row, routine, sources), "auto_accept": note})
 
     @requires_permission()
     def update_goal_objective(
@@ -1698,29 +1720,29 @@ class CompanyTools(Toolkit):
         goal_id: str,
         reference: str,
         config: _OptionalSourceConfig = None,
+        type: _OptionalString = None,
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Save a website or Slack channel Source. Local Sources must be added by a human.
+        """Save a website or a Slack channel as a Source. Local Sources must be added by a human.
 
         A Slack channel is given by name, such as #bugs. Each read returns its recent threads, one
-        document per thread. The Slack bot must be a member of the channel, and only a person in
-        the conversation may add one. Identical additions return the existing Source; conflicting
-        settings are refused.
+        document per thread. It must be a channel this AgentOS is approved to read and the Slack bot
+        is a member of, and only a person in the conversation may add one.
+        Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
-            reference: The page URL, or the Slack channel name starting with #.
+            reference: The page URL for a website; the channel name starting with #, such as #bugs, for Slack.
             config: Optional reader settings; null uses the default configuration. A Slack channel
-                takes {"lookback_hours": N}, how far back each read goes; the default is 24.
+                takes {"lookback_hours": N}: a thread is read while its first message is at most N
+                hours old, so replies that come later are seen. Leave it out for the default, 24,
+                unless the person asks for another window; it is not how often a Routine runs.
+            type: "website" or "slack"; null means slack for a reference that starts with #, else website.
         """
         _permission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
-        type = _chat_source_type(reference, _agno_run_context)
-        if type == "slack":
-            from agno.company.slack_source import check_slack_channel
-
-            check_slack_channel(reference, self.interfaces)
+        type = _chat_source_type(reference, type, _agno_run_context)
         row = self._sync().add_source(
             goal_id=goal_id,
             type=type,
@@ -1914,29 +1936,29 @@ class CompanyTools(Toolkit):
         goal_id: str,
         reference: str,
         config: _OptionalSourceConfig = None,
+        type: _OptionalString = None,
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Save a website or Slack channel Source. Local Sources must be added by a human.
+        """Save a website or a Slack channel as a Source. Local Sources must be added by a human.
 
         A Slack channel is given by name, such as #bugs. Each read returns its recent threads, one
-        document per thread. The Slack bot must be a member of the channel, and only a person in
-        the conversation may add one. Identical additions return the existing Source; conflicting
-        settings are refused.
+        document per thread. It must be a channel this AgentOS is approved to read and the Slack bot
+        is a member of, and only a person in the conversation may add one.
+        Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
-            reference: The page URL, or the Slack channel name starting with #.
+            reference: The page URL for a website; the channel name starting with #, such as #bugs, for Slack.
             config: Optional reader settings; null uses the default configuration. A Slack channel
-                takes {"lookback_hours": N}, how far back each read goes; the default is 24.
+                takes {"lookback_hours": N}: a thread is read while its first message is at most N
+                hours old, so replies that come later are seen. Leave it out for the default, 24,
+                unless the person asks for another window; it is not how often a Routine runs.
+            type: "website" or "slack"; null means slack for a reference that starts with #, else website.
         """
         await _apermission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
-        type = _chat_source_type(reference, _agno_run_context)
-        if type == "slack":
-            from agno.company.slack_source import check_slack_channel
-
-            await asyncio.to_thread(check_slack_channel, reference, self.interfaces)
+        type = _chat_source_type(reference, type, _agno_run_context)
         row = await self._async().add_source(
             goal_id=goal_id,
             type=type,

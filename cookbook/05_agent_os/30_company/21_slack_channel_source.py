@@ -2,16 +2,20 @@
 
     Source(type="slack", reference="#bugs", config={"lookback_hours": 24})
 
-1. Invite the Slack bot to the channel. A channel the bot is not in cannot be read.
-2. The Routine runs on Mini Agent. It lists the channel's recent threads, one document per
+1. Approve the channel: CompanyConfig(slack_source_channels=["#bugs"]). What people write in
+   an approved channel reaches Task titles and briefs on the Company board, so approve only
+   channels whose members expect that. A channel that is not on the list is never read.
+2. Invite the Slack bot to the channel. A channel the bot is not in cannot be read.
+3. The Routine runs on Mini Agent. It lists the channel's recent threads, one document per
    thread, and reads them. The bot's own messages and the threads it started are left out.
-3. For a thread that reports something to fix, it proposes a Task. The Task's evidence link
+4. For a thread that reports something to fix, it proposes a Task. The Task's evidence link
    is the thread's permalink, so it opens the message in Slack.
-4. The Task waits in Backlog for a person. A proposal from a Slack channel is never accepted
+5. The Task waits in Backlog for a person. A proposal from a Slack channel is never accepted
    by a Routine's auto-accept, unless the policy's source_ids names the Source.
+6. The next scan proposes nothing new for the same thread: one thread is one Task.
 
 The channel is read with the token of the Slack interface on AgentOS. A person can also add
-the Source in chat: "Add #bugs as a Source of the Product quality Goal."
+an approved channel in chat: "Add #bugs as a Source of the Product quality Goal."
 
 Slack scopes: channels:history and channels:read for a public channel, groups:history and
 groups:read for a private one. agno/os/interfaces/slack/manifest.json lists all four.
@@ -83,7 +87,8 @@ goals = [
 agent_os = AgentOS(
     id=OS_ID,
     db=db,
-    company=CompanyConfig(model=model, goals=goals),
+    # The operator approves the channels a Source may read. Being in a channel is not enough.
+    company=CompanyConfig(model=model, goals=goals, slack_source_channels=[CHANNEL]),
     manager=OSManager(model=model, access_docs=False),
     queue=QueueConfig(durable=True, db=db, poll_interval=0.5),
     scheduler=True,
@@ -113,12 +118,19 @@ def wait_until_healthy() -> None:
     raise RuntimeError("AgentOS did not start")
 
 
-def wait_for_run(client: httpx.Client, routine_id: str, seconds: int) -> Dict[str, Any]:
-    """Wait for the Routine's run to end, and return it."""
+def scan(client: httpx.Client, routine_id: str, seconds: int = 300) -> Dict[str, Any]:
+    """Start the Routine, wait for its run to end, and return the run."""
+    path = f"/company/routines/{routine_id}/runs"
+    before = len(client.get(path).json()["data"])
+    client.post(f"/company/routines/{routine_id}/trigger").raise_for_status()
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        runs = client.get(f"/company/routines/{routine_id}/runs").json()["data"]
-        if runs and runs[0]["status"] not in ("running", "pending", "queued"):
+        runs = client.get(path).json()["data"]
+        if len(runs) > before and runs[0]["status"] not in (
+            "running",
+            "pending",
+            "queued",
+        ):
             return runs[0]
         time.sleep(3)
     raise TimeoutError("The Routine run did not end in time")
@@ -130,9 +142,12 @@ def main(client: httpx.Client) -> None:
     ).json()["data"][0]
     print(f"Routine '{routine['name']}' reads {CHANNEL}, the last 24 hours.")
 
-    client.post(f"/company/routines/{routine['id']}/trigger").raise_for_status()
-    run = wait_for_run(client, routine["id"], 300)
+    run = scan(client, routine["id"])
     print(f"Routine run ended: {run['status']}")
+    if run["status"] != "success":
+        # A channel that cannot be read fails the run and says why. An empty channel does not.
+        print(f"  {run.get('error')}")
+        return
 
     proposed = tasks(client)
     if not proposed:
@@ -148,6 +163,15 @@ def main(client: httpx.Client) -> None:
             print(f"  Evidence: {item['link']}")
         assert task["status"] == "backlog", "a proposal from Slack waits for a person"
         assert all("/archives/" in item["link"] for item in task["evidence"])
+
+    again = scan(client, routine["id"])
+    after = tasks(client)
+    print(
+        f"\nSecond scan ended: {again['status']}. Tasks before: {len(proposed)}, after: {len(after)}"
+    )
+    assert {task["id"] for task in after} == {task["id"] for task in proposed}, (
+        "one thread is one Task"
+    )
 
 
 if __name__ == "__main__":

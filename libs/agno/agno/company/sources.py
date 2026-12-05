@@ -114,7 +114,7 @@ def browse_source(
     limit: int = 20,
     content_offset: int = 0,
     max_chars: int = 8000,
-    interfaces: Any = None,
+    slack: Any = None,
 ) -> Dict[str, Any]:
     """Page a confined index, or read a bounded fragment of one selected document."""
     validate_source_fields(
@@ -128,16 +128,18 @@ def browse_source(
     path = path or None
     pattern = pattern or None
     if path is None:
+        notes: Dict[str, Any] = {}
         if source["type"] == "website":
             entries = [{"path": source["reference"], "link": source["reference"]}]
         elif source["type"] == "slack":
-            from agno.company.slack_source import slack_index
+            from agno.company.slack_source import slack_index, slack_index_note
 
-            entries = slack_index(source, interfaces)
+            entries = slack_index(source, slack)
+            notes = slack_index_note(source, entries)
         else:
             provider, _, paths, _ = _local_files(source, pattern=pattern)
             entries = [{"path": item, "link": (provider.root / item).as_uri()} for item in paths]
-        page: Dict[str, Any] = {"data": [], "total_count": len(entries), "next_offset": None}
+        page: Dict[str, Any] = {"data": [], "total_count": len(entries), "next_offset": None, **notes}
         for entry in entries[offset : offset + limit]:
             candidate = {**page, "data": [*page["data"], entry], "next_offset": offset + len(page["data"]) + 1}
             if len(json.dumps(candidate).encode()) > 65536:
@@ -153,7 +155,7 @@ def browse_source(
             raise ValueError("Source selection must match the configured page")
         documents = read_source(source, run_id)
     else:
-        documents = read_source(source, run_id, paths=[path], interfaces=interfaces)
+        documents = read_source(source, run_id, paths=[path], slack=slack)
     if len(documents) != 1:
         raise ValueError("Select exactly one Source document")
     item = {key: value for key, value in documents[0].items() if key != "skipped_paths"}
@@ -192,15 +194,15 @@ async def abrowse_source(
     limit: int = 20,
     content_offset: int = 0,
     max_chars: int = 8000,
-    interfaces: Any = None,
+    slack: Any = None,
 ) -> Dict[str, Any]:
     """Offload confined discovery and selected reads without blocking the event loop."""
     return await asyncio.to_thread(
-        browse_source, source, run_id, path, pattern, offset, limit, content_offset, max_chars, interfaces
+        browse_source, source, run_id, path, pattern, offset, limit, content_offset, max_chars, slack
     )
 
 
-def _documents(source: Dict[str, Any], paths: Optional[List[str]] = None, interfaces: Any = None) -> List[Document]:
+def _documents(source: Dict[str, Any], paths: Optional[List[str]] = None, slack: Any = None) -> List[Document]:
     validate_source_fields(
         {
             **{key: source.get(key) for key in ("type", "reference", "credential_ref")},
@@ -215,7 +217,7 @@ def _documents(source: Dict[str, Any], paths: Optional[List[str]] = None, interf
     if source["type"] == "slack":
         from agno.company.slack_source import slack_documents
 
-        return slack_documents(source, interfaces, paths)
+        return slack_documents(source, slack, paths)
     from agno.knowledge.reader.markdown_reader import MarkdownReader
 
     provider, workspace, paths, explicit = _local_files(source, paths=paths)
@@ -251,14 +253,14 @@ def read_source(
     run_id: str,
     paths: Optional[List[str]] = None,
     links: Optional[List[str]] = None,
-    interfaces: Any = None,
+    slack: Any = None,
 ) -> List[Dict[str, Any]]:
     """Return evidence only after every selected document was read successfully."""
     if not run_id:
         raise ValueError("Source evidence requires a run id")
     if links is not None:
         paths = _paths_for_links(source, links)
-    documents = _documents(source, paths=paths, interfaces=interfaces)
+    documents = _documents(source, paths=paths, slack=slack)
     if not documents:
         raise ValueError("Source reader returned no documents")
     return [
@@ -279,10 +281,10 @@ async def aread_source(
     run_id: str,
     paths: Optional[List[str]] = None,
     links: Optional[List[str]] = None,
-    interfaces: Any = None,
+    slack: Any = None,
 ) -> List[Dict[str, Any]]:
     """Offload file/provider reads; native database calls remain async in the manager."""
-    return await asyncio.to_thread(read_source, source, run_id, paths, links, interfaces)
+    return await asyncio.to_thread(read_source, source, run_id, paths, links, slack)
 
 
 def _proposal_fields(source_id: str, proposal: Any, evidence: List[Dict[str, Any]]) -> Dict[str, Any]:

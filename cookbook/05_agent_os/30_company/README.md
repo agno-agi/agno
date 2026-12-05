@@ -611,7 +611,7 @@ retaining a known old ID explicitly is necessary for those references.
 | `14_work_to_done_in_chat.py` | A person takes work from a proposal to Done in a Super Agent chat: approve the Project, accept the Task on Mini Agent, start it, read the result and complete it. Each decision pauses for the person's confirmation. Mini Agent runs another agent to do the work, and the Task records it. Live model; PostgreSQL. |
 | `19_ask_and_start_in_one_message.py` | A person asks Super Agent for work in one message. The Task is created accepted with that person recorded, and started, with no confirmation. A second message adds a Task that stays Ready. Live model; PostgreSQL. |
 | `15_policy_source_to_done.py` | One line in a Routine declaration, `auto_accept=True`. The Routine reads a Source and proposes work, the automation tick approves the Routine's Project and accepts its Task, Mini Agent does the Task, and the result waits In review. Every automatic step is on the record. Live model; PostgreSQL; serves on a free local port. |
-| `21_slack_channel_source.py` | A Slack channel as a Source: `Source(type="slack", reference="#bugs")`. A Routine reads the channel's recent threads and proposes a Task whose evidence link is the thread's permalink. The Task waits in Backlog for a person. Live model; PostgreSQL; a Slack bot that is a member of the channel. |
+| `21_slack_channel_source.py` | A Slack channel as a Source: `Source(type="slack", reference="#bugs")`. The operator approves the channel in `CompanyConfig(slack_source_channels=[...])`. A Routine reads its recent threads and proposes a Task whose evidence link is the thread's permalink. The Task waits in Backlog for a person, and a second scan adds no duplicate. Live model; PostgreSQL; a Slack bot that is a member of the channel. |
 | `17_continue_tasks_from_chat.py` | A worker stops at a decision; what it ran is read from its run. The person's answer from chat sends the Task back after they confirm, and Super Agent starts it again on the same worker session. `--serve` adds the UI demo. Live model; PostgreSQL. |
 
 `06_execute_tasks.py` starts an accepted workflow Task through its ordinary run
@@ -1129,10 +1129,22 @@ and its replies, with who wrote each and when. Its link is the permalink of the 
 message, which opens the thread in Slack, and its `path` in the index is the thread's
 timestamp. `21_slack_channel_source.py` runs it.
 
+- Only a channel the operator approved is read: `CompanyConfig(slack_source_channels=["#bugs"])`,
+  by name or by channel ID. What people write in an approved channel reaches Task titles
+  and briefs on the Company board, and from there what Super Agent reports. The bot being
+  in a channel is not approval. A channel that is not on the list is refused when a Source
+  is added, in chat or through the API, and fails every read, so it can produce no Task.
+- The channel Super Agent posts its own reports to is never read, also when it is on the list.
+- A Source added in chat or through the API is bound to the workspace and channel ID its
+  name stands for that day. A rename does not move it to another channel. Approve by
+  channel ID to keep the approval on one channel through renames as well.
 - The channel is read with the token of the Slack interface on AgentOS. A Slack Source
   takes no `credential_ref`.
-- Only a channel the bot is a member of can be read: invite the bot to it. A channel it
-  is not in is refused when a person adds the Source in chat, and fails the read otherwise.
+- The bot must be a member of the channel: invite it. A channel it is not in fails the read.
+- One thread is one Task: a later scan that proposes work from the same thread gets the
+  Task that exists, whatever key the model gives.
+- A read that finds no thread says the channel was read and nobody posted. A read Slack
+  refuses, as for a missing permission, is an error and fails the Routine run.
 - The bot's own messages are left out, and a thread the bot started is not a document, so
   a Routine never proposes work from what the bot itself posted.
 - A thread is listed when its first message is inside the window. An older thread with a
@@ -1141,8 +1153,10 @@ timestamp. `21_slack_channel_source.py` runs it.
   `groups:history` and `groups:read` for a private one. The manifest in
   `agno/os/interfaces/slack/manifest.json` lists all four. An app installed without one
   of them must add it and be reinstalled to the workspace; the read says which is missing.
-- A person in a conversation can add one through Super Agent: "Add #bugs as a Source of
-  this Goal". A Routine or Task run cannot add one.
+- A person in a conversation can add an approved channel through Super Agent: "Add #bugs
+  as a Source of this Goal". A Routine or Task run cannot add one.
+- A Routine created in chat on a Goal that reads a Slack channel only proposes: its
+  auto-accept is stored off.
 - A proposal whose evidence comes from a Slack channel waits for a person, also where the
   Routine's auto-accept is on. A policy accepts them only when its `source_ids` names the
   Source.

@@ -130,7 +130,10 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         dependencies=[Depends(get_scoped_user_id), Depends(refuse_product_id)],
     )
     db = agent_os._company_db
-    manager = AsyncCompanyManager(db) if isinstance(db, AsyncBaseDb) else CompanyManager(db)
+    from agno.company.slack_source import slack_access
+
+    slack = slack_access(agent_os)
+    manager = AsyncCompanyManager(db, slack=slack) if isinstance(db, AsyncBaseDb) else CompanyManager(db, slack=slack)
     auth = get_authentication_dependency(agent_os.settings)
     schedule_db = agent_os.db
     scheduler = get_schedule_router(

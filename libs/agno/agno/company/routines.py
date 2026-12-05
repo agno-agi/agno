@@ -1162,10 +1162,12 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                 (executor[0] + "s", "run", executor[1]),
             ):
                 await authority.arequire(resource, action, resource_id)
+        from agno.company.slack_source import slack_access
+
         manager = (
-            AsyncCompanyManager(os._company_db, os.registry, interfaces=os.interfaces)
+            AsyncCompanyManager(os._company_db, os.registry, slack=slack_access(os))
             if isinstance(os._company_db, AsyncBaseDb)
-            else CompanyManager(os._company_db, os.registry, interfaces=os.interfaces)
+            else CompanyManager(os._company_db, os.registry, slack=slack_access(os))
         )
         if not completing and policy.source_ids is None and await _from_slack(task, manager):
             # Chat holds jokes and complaints, so a person accepts unless the policy names the Source.
