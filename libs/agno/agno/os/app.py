@@ -814,6 +814,7 @@ class AgentOS:
         self._routine_api_resume: Any = None
         self._routine_api_live_runs: Any = None
         self._routine_api_pause: Any = None
+        self._routine_api_trigger: Any = None
         self._routine_api_delete: Any = None
         self._schedule_api_disable: Any = None
         self._schedule_api_enable: Any = None

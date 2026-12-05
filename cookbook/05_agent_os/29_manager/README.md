@@ -208,6 +208,8 @@ Super Agent holds these tools:
 - Schedule controls include `pause_schedule`, `resume_schedule`, and `delete_schedule`. For example,
   ask “Pause my weekly digest.” If several schedules match, choose one by ID. A deletion asks
   you to confirm the selected schedule and tells you if a deployment declaration will recreate it.
+  With Company on, `run_routine` runs a Routine now: ask “Run the maintenance Routine now.” It
+  starts the run and doesn't wait for it to end. A paused Routine is not run.
 - Docs tools when `access_docs` is on, and `list_files`, `read_file`, `search_content` when `root` is set.
 - Company tools when `company=CompanyConfig(...)` is set: company details, Goals,
   Projects, Tasks, Sources, playbook, Routines and decisions. See `30_company`.
