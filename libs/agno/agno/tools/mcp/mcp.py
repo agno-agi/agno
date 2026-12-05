@@ -4,7 +4,7 @@ import time
 import weakref
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Literal, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, Literal, Optional, Tuple, Union
 
 from agno.tools import Toolkit
 from agno.tools.function import Function
@@ -967,6 +967,18 @@ class MCPTools(Toolkit):
                     stop_after = tool_name in self.stop_after_tool_call_tools
                     show_result = tool_name in self.show_result_tools or stop_after
 
+                    # Forward the MCP server's own display title and behaviour hints
+                    # so an assistant reading the registry sees what the server advertises.
+                    remote_annotations = getattr(tool, "annotations", None)
+                    annotations_dict: Optional[Dict[str, Any]] = None
+                    if remote_annotations is not None:
+                        # MCP ToolAnnotations is a pydantic model with snake_case fields
+                        # and camelCase aliases; agno validates the protocol (camelCase) names.
+                        if hasattr(remote_annotations, "model_dump"):
+                            annotations_dict = remote_annotations.model_dump(by_alias=True, exclude_none=True)
+                        elif isinstance(remote_annotations, dict):
+                            annotations_dict = dict(remote_annotations)
+
                     f = Function(
                         name=tool_name_prefix + tool_name,
                         description=tool.description,
@@ -974,6 +986,8 @@ class MCPTools(Toolkit):
                         entrypoint=entrypoint,
                         # Set skip_entrypoint_processing to True to avoid processing the entrypoint
                         skip_entrypoint_processing=True,
+                        title=getattr(tool, "title", None),
+                        annotations=annotations_dict,
                         # Apply toolkit-level settings for HITL and control flow
                         requires_confirmation=tool_name in self.requires_confirmation_tools,
                         external_execution=tool_name in self.external_execution_required_tools,
