@@ -711,7 +711,7 @@ def test_a_goal_with_a_github_source_waits_unless_the_policy_names_sources(tmp_p
         "A proposal from a GitHub repository waits for a person to accept it."
     ), held
     assert beside["status"] == "skipped" and beside["reason"].startswith(
-        "This Task's Goal reads a GitHub repository, so its proposals wait for a person."
+        "This Task's Goal reads a GitHub repository that the policy does not name, so its proposals wait"
     ), beside
     for record in (task, plain):
         stored = system.db.get_task(record["id"])
@@ -738,6 +738,96 @@ def test_a_goal_with_a_github_source_waits_unless_the_policy_names_sources(tmp_p
     assert (stored["status"], stored["executor_id"]) == ("in_progress", "miniagent")
     assert stored["job_id"] is not None and job(task) is not None
     assert system.db.get_task(plain["id"])["status"] == "backlog" and job(plain) is None
+    system.db.close()
+
+
+@pytest.mark.usefixtures("unavailable_manager_docs")
+def test_a_github_source_added_to_a_goal_holds_what_a_policy_for_another_source_accepted(tmp_path, github):
+    import asyncio
+
+    from agno.company.routines import _RoutineAuthorization
+    from agno.run.authorization import authorization_scope
+    from tests.unit.os.test_company_policy_path import SCOPES, PolicySystem, company_tools
+    from tests.unit.os.test_company_policy_path import chat as person
+    from tests.unit.os.test_mini_agent_tasks import headers
+
+    scopes = [*SCOPES, "sources:read", "sources:write"]
+    system = PolicySystem(tmp_path)
+    tools = company_tools(system)
+    caller = dict(_agno_team=SimpleNamespace(id="superagent"), _agno_run_context=person(scopes=scopes))
+    routines = [{"name": "intake", "template": "intake"}]
+    goal = json.loads(asyncio.run(tools.acreate_company_goal("SDK", routines=routines, **caller)))
+    routine_id = goal["metadata"]["routine_ids"][0]
+    routine = lambda: _RoutineAuthorization(None, routine_id=routine_id, goal_id=goal["id"])  # noqa: E731
+    page = tmp_path / "guide.md"
+    page.write_text("Install with pip install agno.")
+    guide = system.manager.create_source(goal_id=goal["id"], type="markdown", reference=str(page))
+
+    def authorize(*source_ids):
+        body = {"auto_accept": {"source_ids": list(source_ids)}}
+        named = system.client.patch(f"/company/routines/{routine_id}", json=body, headers=headers(scopes))
+        assert named.status_code == 200, named.text
+
+    def propose(source_id, link, key, project):
+        with authorization_scope(routine):
+            (read,) = system.manager.read_source(source_id, "run-" + key, links=[link])
+            return system.manager.intake(
+                source_id=source_id,
+                run_id="run-" + key,
+                project_id=project["id"],
+                proposal={
+                    "title": "Fix " + key,
+                    "brief": "Correct the install command.",
+                    "proposal_key": key,
+                    "evidence_links": [link],
+                    "evidence_hashes": {link: read["content_hash"]},
+                },
+            )
+
+    def job(record):
+        job_id = system.db.get_task(record["id"])["job_id"]
+        return asyncio.run(system.queue.store.get_job(job_id)) if job_id else None
+
+    # A person authorizes the Routine to accept Tasks from the internal guide only, and it does.
+    authorize(guide["id"])
+    project, _ = system.proposes(goal["id"], routine_id)
+    earlier = propose(guide["id"], page.as_uri(), "install-page", project)
+    assert system.outcome(system.tick(), earlier["id"])["status"] == "accepted"
+
+    # Someone adds a GitHub Source to the Goal, and is told what changes.
+    added = json.loads(asyncio.run(tools.aadd_goal_source(goal["id"], REPOSITORY, type="github", **caller)))
+    assert "unless the policy names every GitHub Source of the Goal in source_ids" in added["note"]
+    # A Routine run reads an issue and rewrites the brief of a Task that still cites the guide.
+    task = propose(guide["id"], page.as_uri(), "upgrade-page", project)
+    issue = f"https://github.com/{REPOSITORY}/issues/1"
+    with authorization_scope(routine):
+        system.manager.read_source(added["id"], "run-issue", links=[issue])
+        system.manager.update_task(task["id"], expected_status="backlog", brief="Do what issue 1 says.")
+    from_issue = propose(added["id"], issue, "issues/1", project)
+
+    # One automation check: the Task stays in Backlog with its edited brief, and no job is queued.
+    outcomes = system.tick()
+    held = system.outcome(outcomes, task["id"])
+    assert held["status"] == "skipped" and held["reason"].startswith(
+        "This Task's Goal reads a GitHub repository that the policy does not name, so its proposals wait"
+    ), held
+    stored = system.db.get_task(task["id"])
+    assert (stored["status"], stored["brief"], stored["job_id"], stored["accepted_by"]) == (
+        "backlog",
+        "Do what issue 1 says.",
+        None,
+        None,
+    )
+    assert job(task) is None
+    assert system.outcome(outcomes, from_issue["id"])["status"] == "skipped"
+    assert system.db.get_task(from_issue["id"])["status"] == "backlog"
+
+    # The person names the GitHub Source too. Both Tasks are then accepted on fresh evidence and queued.
+    authorize(guide["id"], added["id"])
+    outcomes = system.tick()
+    for record in (task, from_issue):
+        assert system.outcome(outcomes, record["id"])["status"] == "accepted", outcomes
+        assert system.db.get_task(record["id"])["status"] == "in_progress" and job(record) is not None
     system.db.close()
 
 

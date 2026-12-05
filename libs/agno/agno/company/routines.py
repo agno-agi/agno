@@ -674,21 +674,28 @@ async def _has_source_evidence(task, manager):
 _OPEN_SOURCES = {"github": "a GitHub repository"}
 
 
-async def _open_source_hold(task, manager):
-    """Why a Task waits for a person under a policy that names no Source, or None."""
-    for item in task.get("evidence") or []:
+async def _open_source_hold(task, manager, named):
+    """Why a Task waits for a person, or None. named is the policy's source_ids."""
+    for item in (task.get("evidence") or []) if named is None else []:
         source_id = item.get("source_id") if isinstance(item, dict) else None
         # A Source that was deleted since still decides what its proposals wait for.
         source = await _manager_call(manager, "get_source", source_id, include_deleted=True) if source_id else None
         if source and source["type"] in _OPEN_SOURCES:
-            return f"A proposal from {_OPEN_SOURCES[source['type']]} waits for a person to accept it"
+            return (
+                f"A proposal from {_OPEN_SOURCES[source['type']]} waits for a person to accept it. "
+                "A policy accepts with no person only from the Sources its source_ids names"
+            )
     page = 1
     while task.get("goal_id"):
         rows, total = await _manager_call(manager, "list_sources", goal_id=task["goal_id"], limit=100, page=page)
         for source in rows:
-            if source["type"] in _OPEN_SOURCES:
+            if source["type"] in _OPEN_SOURCES and source["id"] not in (named or []):
                 # A Routine acts on what it reads, so an issue can shape a Task that cites another Source.
-                return f"This Task's Goal reads {_OPEN_SOURCES[source['type']]}, so its proposals wait for a person"
+                return (
+                    f"This Task's Goal reads {_OPEN_SOURCES[source['type']]} that the policy does not name, so its "
+                    "proposals wait for a person. A policy accepts with no person only when its source_ids names "
+                    "every such Source of the Goal"
+                )
         if not rows or page * 100 >= total:
             break
         page += 1
@@ -1185,10 +1192,10 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             if isinstance(os._company_db, AsyncBaseDb)
             else CompanyManager(os._company_db, os.registry)
         )
-        held = None if completing or policy.source_ids is not None else await _open_source_hold(task, manager)
+        held = None if completing else await _open_source_hold(task, manager, policy.source_ids)
         if held is not None:
-            # Anyone can write an issue, so a person accepts unless the policy names its Sources.
-            raise _AutomationSkip(f"{held}. A policy accepts with no person only from the Sources its source_ids names")
+            # Anyone can write an issue, so a person accepts unless the policy names the Goal's open Sources.
+            raise _AutomationSkip(held)
         approving = None
         if not completing:
             project = await _manager_call(manager, "get_project", task["project_id"])

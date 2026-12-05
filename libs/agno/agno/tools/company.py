@@ -54,8 +54,9 @@ def _public_source(source: Dict[str, Any]) -> Dict[str, Any]:
 
 _GITHUB_SOURCE_NOTE = (
     "This Goal has a GitHub Source, and anyone can write an issue. So every proposal a Routine makes for "
-    "the Goal stays in Backlog until a person accepts it, also where auto-accept is on. Auto-accept takes "
-    "proposals only from the Sources its policy names in source_ids, which a person sets through the Routine API."
+    "the Goal stays in Backlog until a person accepts it, also where auto-accept is on, unless the policy "
+    "names every GitHub Source of the Goal in source_ids. Auto-accept then takes proposals only from the "
+    "Sources the policy names. A person sets source_ids through the Routine API."
 )
 
 
