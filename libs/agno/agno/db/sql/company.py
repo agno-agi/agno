@@ -525,15 +525,20 @@ def create_company_source(
     """Serialize Source additions with Goal archives and identical discoveries."""
     lock_goal(sess, goals, source_data["goal_id"])
     if reuse:
-        rows = sess.execute(
-            select(table).where(
-                table.c.goal_id == source_data["goal_id"], table.c.reference == source_data["reference"]
-            )
-        ).all()
+        same_reference = table.c.reference == source_data["reference"]
+        if source_data["type"] == "github":
+            # GitHub reads a repository's name in any case.
+            same_reference = func.lower(table.c.reference) == source_data["reference"].lower()
+        rows = sess.execute(select(table).where(table.c.goal_id == source_data["goal_id"], same_reference)).all()
         for row in rows:
             existing = dict(row._mapping)
             config = {key: value for key, value in (existing.get("config") or {}).items() if key != "metadata"}
             requested = {key: value for key, value in (source_data.get("config") or {}).items() if key != "metadata"}
+            if existing["type"] == source_data["type"] == "github":
+                from agno.company.github_source import filters
+
+                # The same filters written two ways, such as {} and {"days": 7}, are one Source.
+                config, requested = filters(config), filters(requested)
             if (
                 existing.get("deleted_at") is not None
                 or existing["type"] != source_data["type"]
