@@ -76,6 +76,7 @@ from agno.db.utils import (
     deserialize_session,
     deserialize_session_json_fields,
     deserialize_sessions,
+    escape_like_wildcards,
     filter_context_runs,
     get_months_to_calculate_metrics_for,
     goals_table_argument,
@@ -2481,7 +2482,17 @@ class AsyncSqliteDb(AsyncBaseDb):
                     for topic in topics:
                         stmt = stmt.where(func.cast(table.c.topics, String).like(f'%"{topic}"%'))
                 if search_content is not None:
-                    stmt = stmt.where(table.c.memory.ilike(f"%{search_content}%"))
+                    # The memory column is JSON, so the stored text holds JSON
+                    # escapes (e.g. "Z\u00fcrich") -- decode it before
+                    # matching, and escape LIKE wildcards so the query is
+                    # taken literally, as InMemoryDb does (see #12171).
+                    memory_text = case(
+                        (func.json_valid(table.c.memory) == 1, func.json_extract(table.c.memory, "$")),
+                        else_=table.c.memory,
+                    )
+                    stmt = stmt.where(
+                        memory_text.ilike(f"%{escape_like_wildcards(search_content)}%", escape="\\")
+                    )
 
                 # Get total count after applying filtering
                 count_stmt = select(func.count()).select_from(stmt.alias())
