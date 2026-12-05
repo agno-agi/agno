@@ -426,14 +426,10 @@ def resolve_mcp_auth(os: "AgentOS") -> Optional[AuthProvider]:
             )
         raw.bind_db(db)
     jwt_verifier = _build_jwt_token_verifier(os)
-    from agno.os.mcp_auth_agno import AgentOSAuth
-
-    if isinstance(raw, AgentOSAuth):
-        # Sign-in on Agno trusts the keys the deployment's JWT auth trusts, loaded once above.
-        raw.bind_agentos(
-            jwt_verifier._validator if jwt_verifier is not None else None,
-            security_key=getattr(getattr(os, "settings", None), "os_security_key", None),
-        )
+    # Sign-in on Agno trusts the keys the deployment's JWT auth trusts, loaded once above,
+    # and those of a JWTMiddleware already installed by hand on a base_app. AgentOS binds
+    # again with the finished app, for middleware added after this.
+    _bind_agno_sign_in(os, raw, getattr(os, "base_app", None), jwt_verifier)
     # An external (Tier-2) provider copies the full decoded IdP payload into
     # AccessToken.claims, so wrap it to strip agno's trust markers -- the first-party
     # servers set them themselves, so they are used unwrapped. This holds whether or not
@@ -454,6 +450,61 @@ def resolve_mcp_auth(os: "AgentOS") -> Optional[AuthProvider]:
     # /mcp. Each provider/verifier still enforces its own required_scopes inside
     # verify_token, and the agno tool gates still enforce agno scopes.
     return MultiAuth(server=server, verifiers=verifiers, required_scopes=[])
+
+
+def manual_jwt_validators(app: Any) -> List[Any]:
+    """A validator holding the keys of each agno ``JWTMiddleware`` installed by hand on ``app``.
+
+    ``app.add_middleware(JWTMiddleware, verification_keys=..., jwks_file=...)`` keeps its
+    keys in its own arguments. AgentOS's settings and the ``JWT_*`` variables do not show
+    them, so this reads them from the app. The middleware AgentOS installs itself is read
+    too, and adds no key that is not already known.
+    """
+    from agno.os.middleware.jwt import AuthMiddleware, JWTValidator
+
+    validators: List[Any] = []
+    for middleware in getattr(app, "user_middleware", None) or []:
+        cls = getattr(middleware, "cls", None)
+        if not (isinstance(cls, type) and issubclass(cls, AuthMiddleware)):
+            continue
+        kwargs = getattr(middleware, "kwargs", None) or {}
+        keys, jwks_file = kwargs.get("verification_keys"), kwargs.get("jwks_file")
+        if keys or jwks_file:
+            # validate=False only lets the validator be built to hold the keys.
+            validators.append(
+                JWTValidator(
+                    verification_keys=list(keys) if keys else None,
+                    jwks_file=jwks_file,
+                    algorithm=kwargs.get("algorithm") or "RS256",
+                    validate=False,
+                )
+            )
+    return validators
+
+
+def _bind_agno_sign_in(os: "AgentOS", provider: Any, app: Any, jwt_verifier: Optional[Any]) -> None:
+    from agno.os.mcp_auth_agno import AgentOSAuth
+
+    if not isinstance(provider, AgentOSAuth):
+        return
+    provider.bind_agentos(
+        jwt_verifier._validator if jwt_verifier is not None else None,
+        security_key=getattr(getattr(os, "settings", None), "os_security_key", None),
+        middleware_validators=manual_jwt_validators(app),
+    )
+
+
+def bind_sign_in_to_app(os: "AgentOS", provider: AuthProvider, app: Any) -> None:
+    """Bind ``AgentOSAuth`` to the JWT auth ``app`` has. Any other provider is left alone.
+
+    Sign-in on Agno is limited to the organization that owns the AgentOS only when the
+    provider holds the keys the deployment verifies API tokens with. Called with the app
+    AgentOS built, and again when it starts, it also sees a ``JWTMiddleware`` installed by
+    hand. Raises ValueError, as ``bind_agentos`` does, for JWT auth that could verify no
+    sign-in.
+    """
+    server = getattr(provider, "server", None) or provider  # unwrap MultiAuth
+    _bind_agno_sign_in(os, server, app, _build_jwt_token_verifier(os))
 
 
 def mcp_auth_route_paths(provider: AuthProvider, mcp_path: str = "/mcp") -> List[str]:

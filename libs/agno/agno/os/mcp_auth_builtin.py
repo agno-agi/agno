@@ -206,6 +206,15 @@ def _constant_time_equals(a: str, b: str) -> bool:
     return hmac.compare_digest(_hash(a), _hash(b))
 
 
+def _csrf_cookie(txn_id: str) -> str:
+    """The name of the CSRF cookie for one pending authorization's page.
+
+    Each pending authorization has its own, so two pages open in the same browser do not
+    overwrite each other's token, and a token for one does not approve another.
+    """
+    return f"{_CSRF_COOKIE}_{_hash(txn_id)[:16]}"
+
+
 def _is_loopback_host(host: Optional[str]) -> bool:
     return host is not None and host.lower() in {"localhost", "127.0.0.1", "::1"}
 
@@ -443,12 +452,19 @@ class _AgentOSAuthorizationServer(OAuthProvider):
             self._issuers = self._load_issuers()
             self._issuers_ready = True
 
+    def _key_namespace(self) -> str:
+        """Mixed into the signing-key derivation, so a token issued one way never verifies
+        under a server that identifies people another way and shares its database and key
+        material. Empty for the connect-secret server, whose tokens predate the namespace
+        and must keep working."""
+        return ""
+
     def _build_issuer(self, material: str, kid: str) -> Tuple[str, "JWTIssuer"]:
         salt = str(self.base_url).rstrip("/")
         issuer = JWTIssuer(
             issuer=salt,
             audience=str(self._get_resource_url(self._mcp_path or "/mcp")),
-            signing_key=derive_jwt_key(high_entropy_material=material, salt=salt),
+            signing_key=derive_jwt_key(high_entropy_material=material, salt=salt + self._key_namespace()),
         )
         return kid, issuer
 
@@ -835,7 +851,7 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
 </form></div></body></html>"""
         response = HTMLResponse(body, headers=self._consent_headers())
         response.set_cookie(
-            _CSRF_COOKIE,
+            _csrf_cookie(txn_id),
             csrf_token,
             max_age=DEFAULT_TRANSACTION_TTL,
             httponly=True,
@@ -873,9 +889,10 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         if payload is None:
             return self._message_page(_NOT_FOUND_HTML, 404)
 
-        # CSRF double-submit: the form field must match the cookie set with the page.
+        # CSRF double-submit: the form field must match the cookie set with this pending
+        # authorization's page.
         csrf_form = str(form.get("csrf", ""))
-        csrf_cookie = request.cookies.get(_CSRF_COOKIE, "")
+        csrf_cookie = request.cookies.get(_csrf_cookie(txn_id), "")
         if not csrf_form or not csrf_cookie or not _constant_time_equals(csrf_form, csrf_cookie):
             log_warning("MCP consent POST rejected: CSRF token mismatch")
             return self._message_page("<h1>Invalid request.</h1>", 400)

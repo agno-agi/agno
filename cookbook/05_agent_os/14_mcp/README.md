@@ -404,9 +404,10 @@ is no connect secret.
 
 Who can sign in follows the AgentOS's JWT auth:
 
-- With JWT verification keys (`JWT_VERIFICATION_KEY`, `JWT_JWKS_FILE`, or the
-  keys in `AgentOS(authorization=Authorization(verification_keys=...))`), the
-  sign-in page gets their thumbprints. Agno signs only for the AgentOS
+- With JWT verification keys (`JWT_VERIFICATION_KEY`, `JWT_JWKS_FILE`, the
+  keys in `AgentOS(authorization=Authorization(verification_keys=...))`, or the
+  keys of a `JWTMiddleware` you add to the app yourself), the sign-in page gets
+  their thumbprints. Agno signs only for the AgentOS
   registered with one of those keys, in an organization the person belongs to.
   AgentOS verifies the assertion with its own keys and makes no call to Agno.
 - Without them, Agno signs for the AgentOS registered at this address in one of
@@ -416,13 +417,23 @@ Who can sign in follows the AgentOS's JWT auth:
   registered can connect under its own email. With `OS_SECURITY_KEY` set and no
   JWT keys, AgentOS refuses to start and asks you to turn on JWT auth.
 
+Turning JWT auth on or off ends the connections made under the other setting:
+their tokens stop working and each person signs in again.
+
 `AGNO_SIGN_IN_URL` and `AGNO_OS_API_URL` point the sign-in page and the key sets at
 another Agno environment; both must be https, or http on localhost.
+`AgentOSAuth()` with no arguments reads the same variables. Only `from_env()`
+also reads `AGENTOS_MCP_SIGNING_KEY`.
 
 The database, signing key, routes and tokens work as they do for the built-in
 server. Tokens already issued keep working while os.agno.com is down. Only new
 sign-ins need it. A person removed from the Agno organization keeps access
 until their refresh token expires or the signing key is rotated.
+
+Tokens the built-in server issued do not work with `AgentOSAuth`, even on the
+same database and signing key, because their email was typed and not proven.
+After a move from `oauth_builtin.py` to `oauth_agno.py`, each person connects
+again and signs in.
 
 ### WorkOS AuthKit
 
