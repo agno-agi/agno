@@ -1,7 +1,7 @@
 """Read a GitHub repository's issues and pull requests as Company Source documents.
 
     Source(type="github", reference="agno-agi/agno")
-    Source(type="github", reference="acme/app", credential_ref="GITHUB_READ_TOKEN",
+    Source(type="github", reference="acme/app", credential_ref="GH_TOKEN",
            config={"kinds": ["issues"], "state": "open", "labels": ["bug"], "days": 30})
 
 Each issue or pull request is one document: its title, state, labels and body, with its web page
@@ -10,7 +10,7 @@ never more than ``MAX_PAGES`` pages of GitHub's list. A run fetches an item once
 every item whole, so reading and proposing the listed items costs no further request. A public
 repository needs no token; GitHub then allows 60 requests an hour for each IP address.
 ``credential_ref`` names the environment variable that holds a token, for a private repository or a
-higher limit.
+higher limit. Any variable name works, and a Source that names none sends no token.
 
 A proposal is identified by the repository and the items it cites, so an issue is one Task for a
 Goal: through edits to its title, under any proposal key, and after the Task is closed. Anyone can

@@ -73,7 +73,7 @@ def source(**fields):
     ],
 )
 def test_declaration_accepts_a_repository_and_its_config(config):
-    declared = Source(type="github", reference="agno-agi/agno", credential_ref="GITHUB_READ_TOKEN", config=config)
+    declared = Source(type="github", reference="agno-agi/agno", credential_ref="GH_TOKEN", config=config)
     assert declared.type == "github"
 
 
@@ -233,9 +233,13 @@ def test_evidence_links_must_be_items_of_this_repository(github, link):
 
 
 def test_token_comes_only_from_the_named_environment_variable(github, monkeypatch):
+    # A Source that names no variable sends no token, whatever the environment holds.
     monkeypatch.setenv("GITHUB_TOKEN", "ambient")
+    monkeypatch.setenv("GH_TOKEN", "ambient")
     browse_source(source(), "run")
     assert "authorization" not in github.requests[-1].headers
+    browse_source(source(credential_ref="GH_TOKEN"), "run")
+    assert github.requests[-1].headers["authorization"] == "Bearer ambient"
     monkeypatch.setenv("ACME_TOKEN", "secret")
     browse_source(source(credential_ref="ACME_TOKEN"), "run")
     assert github.requests[-1].headers["authorization"] == "Bearer secret"

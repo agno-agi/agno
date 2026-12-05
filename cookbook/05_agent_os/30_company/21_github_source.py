@@ -13,9 +13,10 @@ config narrows what the Source lists. Every key is optional:
     days     items updated in the last N days (the default is 7)
 
 A public repository needs no token. GitHub then allows 60 requests an hour for each IP address.
-For a private repository, or a higher limit, name the environment variable that holds a token:
+For a private repository, or a higher limit, name the environment variable that holds a token.
+Any variable name works; a Source that names none sends no token, also when GH_TOKEN is set:
 
-    Source(type="github", reference="acme/app", credential_ref="GITHUB_READ_TOKEN")
+    Source(type="github", reference="acme/app", credential_ref="GH_TOKEN")
 
 This example:
 
