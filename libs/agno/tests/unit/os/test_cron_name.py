@@ -533,3 +533,77 @@ def test_openapi_names_cron_on_requests_and_responses(system):
     # A response carries both until its readers move to cron.
     for name in ("ScheduleResponse", "RoutineResponse"):
         assert {"cron", "cron_expr"} <= set(schemas[name]["properties"]), name
+
+
+# -- A declaration written for 3.3.0 and the same one written with cron --
+
+YEARLY = "0 9 1 1 *"
+NEW_YORK = "America/New_York"
+
+
+def _declared(tmp_path, folder, **names):
+    """Start an AgentOS with one declared Routine and return its stored row and the two API reads of it."""
+    (tmp_path / folder).mkdir()
+    db = SqliteDb(db_file=str(tmp_path / folder / "company.db"))
+    review = Routine(
+        name="review", executor_type="agent", executor_id="reader", instructions="Review.", timezone=NEW_YORK, **names
+    )
+    company = CompanyConfig(goals=[Goal(id="docs", name="Docs", routines=[review])])
+    os = AgentOS(db=db, agents=[Agent(id="reader", telemetry=False)], company=company, telemetry=False)
+    with TestClient(os.get_app()) as client:
+        routine = client.get("/company/routines").json()["data"][0]
+        schedule = client.get("/schedules/" + routine["id"]).json()
+        stored = db.get_schedule(routine["id"])
+    db.close()
+    return stored, routine, schedule
+
+
+def test_a_declaration_under_either_name_stores_the_same_schedule(tmp_path):
+    earlier, earlier_routine, earlier_schedule = _declared(tmp_path, "earlier", cron_expr=YEARLY)
+    stored, routine, schedule = _declared(tmp_path, "now", cron=YEARLY)
+    for key in ("cron_expr", "timezone", "next_run_at", "enabled"):
+        assert stored[key] == earlier[key], key
+    assert (stored["cron_expr"], stored["timezone"]) == (YEARLY, NEW_YORK)
+    assert stored["next_run_at"] is not None
+    assert "cron" not in stored
+    # A client written against 3.3.0 reads cron_expr, and reads the same from both.
+    for now, before in ((routine, earlier_routine), (schedule, earlier_schedule)):
+        for key in ("cron_expr", "timezone", "next_run_at"):
+            assert now[key] == before[key] == stored[key], key
+        assert now["cron"] == YEARLY
+
+
+def test_a_declaration_without_a_cron_is_on_demand_under_either_name(tmp_path):
+    stored, routine, schedule = _declared(tmp_path, "on-demand")
+    assert stored["next_run_at"] is None
+    assert routine["schedule_type"] == "on_demand"
+    assert routine["cron"] is None and routine["cron_expr"] is None
+    assert schedule["cron"] is None and schedule["cron_expr"] is None
+
+
+# -- What Super Agent is given --
+
+
+def test_super_agent_is_given_cron_and_never_the_earlier_name(tmp_path):
+    from agno.os import OSManager
+    from agno.tools.toolkit import Toolkit
+    from tests.unit.os.test_built_in_wildcards import _FixtureModel
+
+    db = SqliteDb(db_file=str(tmp_path / "os.db"))
+    manager = OSManager(model=_FixtureModel(), access_docs=False)
+    os = AgentOS(db=db, manager=manager, company=CompanyConfig(), scheduler=True, telemetry=False)
+    os.get_app()
+    assert os.manager is not None
+    schemas = {}
+    for owner in [os.manager, *os.manager.members]:
+        for toolkit in owner.tools or []:
+            if not isinstance(toolkit, Toolkit):
+                continue
+            for functions in (toolkit.functions, toolkit.get_async_functions()):
+                for name, function in functions.items():
+                    function.process_entrypoint(strict=False)
+                    schemas[(type(toolkit).__name__, name)] = json.dumps(function.to_dict())
+    assert not [key for key, schema in schemas.items() if "cron_expr" in schema]
+    takes_cron = {key for key, schema in schemas.items() if '"cron"' in schema}
+    assert {("CompanyTools", "create_goal_routine"), ("CompanyTools", "create_company_goal")} <= takes_cron
+    db.close()
