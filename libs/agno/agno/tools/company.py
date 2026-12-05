@@ -8,7 +8,7 @@ may create Goals and Routines and edit company details under the caller's permis
 import asyncio
 import json
 from dataclasses import asdict
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional, Union
 from uuid import uuid4
 from weakref import ReferenceType
 
@@ -46,7 +46,7 @@ def _public_source(source: Dict[str, Any]) -> Dict[str, Any]:
 _OptionalString = Annotated[Optional[str], BeforeValidator(_empty_to_none)]
 _OptionalInt = Annotated[Optional[int], BeforeValidator(_empty_to_none)]
 _OptionalBool = Annotated[Optional[bool], BeforeValidator(_empty_to_none)]
-_OptionalSourceConfig = Annotated[Optional[Dict[str, List[str]]], BeforeValidator(_empty_to_none)]
+_OptionalSourceConfig = Annotated[Optional[Dict[str, Union[str, int, List[str]]]], BeforeValidator(_empty_to_none)]
 _OptionalContext = Annotated[Optional[List[ContextRef]], BeforeValidator(_empty_to_none)]
 
 # What each kind of context reference brings into a Task run. The tools that take references share it.
@@ -176,7 +176,7 @@ def _chat_sources(sources, agent, team, run_context):
     executor = team if team is not None else agent
     for source in sources:
         if source.id or source.credential_ref:
-            raise ValueError("Chat website Sources cannot set id or credential_ref; add them through the Source API")
+            raise ValueError("Chat Sources cannot set id or credential_ref; add them through the Source API")
         _validate_agent_source(
             source.type,
             "team" if team is not None else "agent",
@@ -584,11 +584,11 @@ class CompanyTools(Toolkit):
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Create a Goal for the calling human, optionally with website Sources and Routines.
+        """Create a Goal for the calling human, optionally with website and GitHub Sources and Routines.
 
         Args:
             objective: Goal objective; null leaves it unspecified.
-            sources: Source declarations as in config; null adds no Sources. Websites only.
+            sources: Source declarations as in config; null adds no Sources. Websites and GitHub repositories only.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
@@ -626,6 +626,7 @@ class CompanyTools(Toolkit):
                 row = self.add_goal_source(
                     goal_id,
                     source.reference,
+                    type=source.type,
                     config=source.config,
                     _agno_agent=_agno_agent,
                     _agno_team=_agno_team,
@@ -705,11 +706,11 @@ class CompanyTools(Toolkit):
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Create a Goal for the calling human, optionally with website Sources and Routines.
+        """Create a Goal for the calling human, optionally with website and GitHub Sources and Routines.
 
         Args:
             objective: Goal objective; null leaves it unspecified.
-            sources: Source declarations as in config; null adds no Sources. Websites only.
+            sources: Source declarations as in config; null adds no Sources. Websites and GitHub repositories only.
             routines: Optional Routine declarations. Omit auto_accept from each declaration.
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person.
@@ -747,6 +748,7 @@ class CompanyTools(Toolkit):
                 row = await self.aadd_goal_source(
                     goal_id,
                     source.reference,
+                    type=source.type,
                     config=source.config,
                     _agno_agent=_agno_agent,
                     _agno_team=_agno_team,
@@ -1672,22 +1674,30 @@ class CompanyTools(Toolkit):
         goal_id: str,
         reference: str,
         config: _OptionalSourceConfig = None,
+        type: _OptionalString = None,
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Save a discovered website Source. Local Sources must be added by a human.
+        """Save a website or a GitHub repository as a Source. Local Sources must be added by a human.
 
+        A GitHub Source reads a public repository's issues and pull requests. A private repository
+        needs a token, which a human sets through the Source API.
         Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
-            config: Optional reader settings; null uses the default configuration.
+            reference: The page URL for a website; owner/repository, such as agno-agi/agno, for GitHub.
+            config: Optional reader settings; null uses the default configuration. A GitHub Source
+                takes kinds (a list of "issues" and "pull_requests"; default both), state ("open",
+                "closed" or "all"; default "open"), labels (a list of label names an item must
+                carry) and days (items updated in the last N days; default 7).
+            type: "website" or "github"; null means website.
         """
         _permission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
         row = self._sync().add_source(
             goal_id=goal_id,
-            type="website",
+            type=_empty_to_none(type) or "website",
             reference=reference,
             executor_id=getattr(_agno_team if _agno_team is not None else _agno_agent, "id", None),
             executor_type="team" if _agno_team is not None else "agent",
@@ -1705,8 +1715,9 @@ class CompanyTools(Toolkit):
         """List Goal Sources and their supported operations.
 
         readable means read_goal_source and intake_goal_source support this
-        Source: websites, Markdown and local Git paths. checkout_supported marks
-        Git URLs, which a coding agent clones in its sandbox; they cannot be read.
+        Source: websites, GitHub issues and pull requests, Markdown and local Git
+        paths. checkout_supported marks Git URLs, which a coding agent clones in
+        its sandbox; they cannot be read.
         These flags describe capabilities, not current availability or authorization.
 
         Args:
@@ -1744,6 +1755,8 @@ class CompanyTools(Toolkit):
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.
+        A GitHub Source's index lists issues and pull requests with title, state and
+        labels, most recently updated first; pattern filters titles.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare
@@ -1876,22 +1889,30 @@ class CompanyTools(Toolkit):
         goal_id: str,
         reference: str,
         config: _OptionalSourceConfig = None,
+        type: _OptionalString = None,
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Save a discovered website Source. Local Sources must be added by a human.
+        """Save a website or a GitHub repository as a Source. Local Sources must be added by a human.
 
+        A GitHub Source reads a public repository's issues and pull requests. A private repository
+        needs a token, which a human sets through the Source API.
         Identical additions return the existing Source; conflicting settings are refused.
 
         Args:
-            config: Optional reader settings; null uses the default configuration.
+            reference: The page URL for a website; owner/repository, such as agno-agi/agno, for GitHub.
+            config: Optional reader settings; null uses the default configuration. A GitHub Source
+                takes kinds (a list of "issues" and "pull_requests"; default both), state ("open",
+                "closed" or "all"; default "open"), labels (a list of label names an item must
+                carry) and days (items updated in the last N days; default 7).
+            type: "website" or "github"; null means website.
         """
         await _apermission("sources", "write", _agno_run_context)
         config = _empty_to_none(config)
         row = await self._async().add_source(
             goal_id=goal_id,
-            type="website",
+            type=_empty_to_none(type) or "website",
             reference=reference,
             executor_id=getattr(_agno_team if _agno_team is not None else _agno_agent, "id", None),
             executor_type="team" if _agno_team is not None else "agent",
@@ -1909,8 +1930,9 @@ class CompanyTools(Toolkit):
         """List Goal Sources and their supported operations.
 
         readable means read_goal_source and intake_goal_source support this
-        Source: websites, Markdown and local Git paths. checkout_supported marks
-        Git URLs, which a coding agent clones in its sandbox; they cannot be read.
+        Source: websites, GitHub issues and pull requests, Markdown and local Git
+        paths. checkout_supported marks Git URLs, which a coding agent clones in
+        its sandbox; they cannot be read.
         These flags describe capabilities, not current availability or authorization.
 
         Args:
@@ -1948,6 +1970,8 @@ class CompanyTools(Toolkit):
         to read code.
 
         Omit path for a content-free index; pattern filters filenames with a glob.
+        A GitHub Source's index lists issues and pull requests with title, state and
+        labels, most recently updated first; pattern filters titles.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare

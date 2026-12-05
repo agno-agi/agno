@@ -1479,3 +1479,13 @@ The first wording let a Task be added without a look at the Projects, so the bra
 **Result:** Both Tasks reached review. Claude read `/workspace/Hello-World/README` and reported "Hello World!". Codex looked for `AGENTS.md` and `CLAUDE.md`, read the README, reported "Hello World!" and that the clone was on `master` with no changes. The start-up report logged that the sandbox has no GitHub token, so public repositories can be cloned and nothing can be pushed, and that `octocat/Hello-World` can be cloned.
 
 ---
+
+### 21_github_source.py
+
+**Status:** PASS
+
+**Description:** Ran `PYTHONPATH=libs/agno .venvs/demo/bin/python cookbook/05_agent_os/30_company/21_github_source.py --chat` on December 5, 2026 against the public `agno-agi/agno` with no GitHub token, PostgreSQL in a fresh schema and `gpt-5.6-luna`. The Goal's Source is `Source(type="github", reference="agno-agi/agno", config={"kinds": ["issues"], "labels": ["bug"]})` and its Routine runs on Mini Agent.
+
+**Result:** The first run listed the Source once (`limit: 100`), read `issues/12179` and `issues/9094`, and proposed two Backlog Tasks whose evidence links are `https://github.com/agno-agi/agno/issues/12179` and `https://github.com/agno-agi/agno/issues/9094`, each with its content hash. The second run read the same two issues, found their Tasks and called `intake_goal_source` zero times: two Tasks before, the same two after. Asked in chat to add the open pull requests of the last 3 days to a second Goal, Super Agent called `add_goal_source` with `type: github` and `config: {kinds: [pull_requests], state: open, days: 3}`, and the Source was stored. The whole example made 10 requests to GitHub, of the 60 an hour GitHub allows without a token. Not covered: a private repository with `credential_ref`, authorization on, and SQLite.
+
+---

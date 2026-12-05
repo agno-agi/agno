@@ -18,9 +18,11 @@ from agno.utils.log import log_error
 
 
 def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[str], run_id: Optional[str]) -> None:
-    """An identified agent or team may add website Sources only."""
-    if type != "website":
-        raise PermissionError("Agents may add only website Sources; local repository and path Sources require a human")
+    """An identified agent or team may add website and GitHub Sources only."""
+    if type not in {"website", "github"}:
+        raise PermissionError(
+            "Agents may add only website and GitHub Sources; local repository and path Sources require a human"
+        )
     if executor_type not in {"agent", "team"} or not executor_id or not run_id:
         raise ValueError("Adding a Source requires the calling agent or team and run identity")
 
@@ -1109,7 +1111,7 @@ class CompanyManager:
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Add a website discovered by an identified agent or team without widening an existing Source."""
+        """Add a website or GitHub repository found by an identified agent or team without widening an existing Source."""
         from agno.company.playbook import _require_goal_scope
         from agno.db.schemas.sources import validate_source_fields
 
@@ -2247,7 +2249,7 @@ class AsyncCompanyManager:
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Add a website discovered by an identified agent or team without widening an existing Source."""
+        """Add a website or GitHub repository found by an identified agent or team without widening an existing Source."""
         from agno.company.playbook import _require_goal_scope
         from agno.db.schemas.sources import validate_source_fields
 

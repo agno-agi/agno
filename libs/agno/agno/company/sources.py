@@ -83,6 +83,10 @@ def _paths_for_links(source: Dict[str, Any], links: List[str]) -> Optional[List[
         if set(links) != {source["reference"]}:
             raise ValueError("Proposal evidence must link to the configured page")
         return None
+    if source["type"] == "github":
+        from agno.company.github_source import paths_for_links
+
+        return paths_for_links(source, links)
     if is_remote_git(source):
         raise ValueError("Git URL Sources are for sandbox checkout and publication; HTTP reading is not supported")
     root = Path(source["reference"]).expanduser().resolve()
@@ -123,12 +127,17 @@ def browse_source(
     path = path or None
     pattern = pattern or None
     if path is None:
+        notes: Dict[str, Any] = {}
         if source["type"] == "website":
             entries = [{"path": source["reference"], "link": source["reference"]}]
+        elif source["type"] == "github":
+            from agno.company.github_source import list_items
+
+            entries, notes = list_items(source, run_id, pattern)
         else:
             provider, _, paths, _ = _local_files(source, pattern=pattern)
             entries = [{"path": item, "link": (provider.root / item).as_uri()} for item in paths]
-        page: Dict[str, Any] = {"data": [], "total_count": len(entries), "next_offset": None}
+        page: Dict[str, Any] = {"data": [], "total_count": len(entries), "next_offset": None, **notes}
         for entry in entries[offset : offset + limit]:
             candidate = {**page, "data": [*page["data"], entry], "next_offset": offset + len(page["data"]) + 1}
             if len(json.dumps(candidate).encode()) > 65536:
@@ -202,6 +211,10 @@ def _documents(source: Dict[str, Any], paths: Optional[List[str]] = None) -> Lis
         from agno.knowledge.reader.website_reader import WebsiteReader
 
         return WebsiteReader(chunk=False, max_depth=0, max_links=1, public_only=True).read(reference)
+    if source["type"] == "github":
+        from agno.company.github_source import read_items
+
+        return read_items(source, paths)
     from agno.knowledge.reader.markdown_reader import MarkdownReader
 
     provider, workspace, paths, explicit = _local_files(source, paths=paths)

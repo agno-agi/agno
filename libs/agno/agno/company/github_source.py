@@ -1,0 +1,221 @@
+"""Read a GitHub repository's issues and pull requests as Company Source documents.
+
+    Source(type="github", reference="agno-agi/agno")
+    Source(type="github", reference="acme/app", credential_ref="GITHUB_READ_TOKEN",
+           config={"kinds": ["issues"], "state": "open", "labels": ["bug"], "days": 30})
+
+Each issue or pull request is one document: its title, state, labels and body, with its web page
+as the evidence link. The index lists the items updated in the last ``days`` days, newest first, and
+never more than ``MAX_PAGES`` pages of GitHub's list. A public repository needs no token; GitHub
+then allows 60 requests an hour for each IP address. ``credential_ref`` names the environment
+variable that holds a token, for a private repository or a higher limit.
+"""
+
+import json
+import os
+import re
+from datetime import datetime, timedelta, timezone
+from fnmatch import fnmatch
+from functools import lru_cache
+from typing import Any, Dict, List, Optional, Tuple
+
+import httpx
+
+from agno.knowledge.document import Document
+
+API_URL = "https://api.github.com"
+API_VERSION = "2026-03-10"
+WEB_URL = "https://github.com"
+KINDS = ("issues", "pull_requests")
+STATES = ("open", "closed", "all")
+DEFAULT_DAYS = 7
+# GitHub returns at most 100 items a page.
+PAGE_SIZE = 100
+MAX_PAGES = 3
+
+_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+_PATH = re.compile(r"(issues|pull)/([1-9][0-9]*)")
+
+
+def validate_github_source(fields: Dict[str, Any]) -> None:
+    """Check a GitHub Source's repository name and config."""
+    reference = fields.get("reference")
+    if reference is not None and (not _REFERENCE.fullmatch(reference) or reference.split("/")[1] in {".", ".."}):
+        raise ValueError("GitHub Sources take owner/repository, such as agno-agi/agno")
+    config = fields.get("config")
+    if config is None:
+        return
+    if not isinstance(config, dict) or set(config) - {"kinds", "state", "labels", "days"}:
+        raise ValueError("GitHub Source config supports kinds, state, labels and days")
+    kinds = config.get("kinds", list(KINDS))
+    if not isinstance(kinds, list) or not kinds or not all(kind in KINDS for kind in kinds):
+        raise ValueError("kinds must list issues, pull_requests or both")
+    if config.get("state", "open") not in STATES:
+        raise ValueError("state must be open, closed or all")
+    labels = config.get("labels", [])
+    if not isinstance(labels, list) or not all(
+        isinstance(label, str) and label.strip() and "," not in label for label in labels
+    ):
+        raise ValueError("labels must be a list of label names")
+    days = config.get("days", DEFAULT_DAYS)
+    if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+        raise ValueError("days must be a whole number of days, 1 or more")
+
+
+def _token(source: Dict[str, Any]) -> Optional[str]:
+    name = source.get("credential_ref")
+    if not name:
+        return None
+    token = os.getenv(name)
+    if not token:
+        raise ValueError(f"{name} is not set; this GitHub Source reads its token from it")
+    return token
+
+
+def _get(url: str, token: Optional[str], params: Optional[Dict[str, Any]] = None) -> httpx.Response:
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": API_VERSION, "User-Agent": "agno"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    try:
+        response = httpx.get(url, params=params, headers=headers, timeout=20)
+    except httpx.HTTPError as exc:
+        raise ValueError("GitHub could not be reached") from exc
+    status = response.status_code
+    if status == 200:
+        return response
+    limited = response.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in response.headers
+    if status in (403, 429) and limited:
+        reset = response.headers.get("x-ratelimit-reset", "")
+        until = datetime.fromtimestamp(int(reset), timezone.utc).strftime(" until %H:%M UTC") if reset.isdigit() else ""
+        if token:
+            raise ValueError("GitHub rate limit reached" + until)
+        raise ValueError(
+            "GitHub rate limit reached"
+            + until
+            + ": without a token GitHub allows 60 requests an hour for each IP address; "
+            "set the Source's credential_ref for a higher limit"
+        )
+    if status == 401:
+        raise ValueError("GitHub rejected the Source's token")
+    if status in (301, 404, 410):
+        raise ValueError("GitHub repository or item not found; a private repository needs a credential_ref")
+    raise ValueError(f"GitHub request failed with status {status}")
+
+
+def _kind(item: Dict[str, Any]) -> str:
+    return "pull_requests" if "pull_request" in item else "issues"
+
+
+def _labels(item: Dict[str, Any]) -> List[str]:
+    return sorted(label["name"] if isinstance(label, dict) else str(label) for label in item.get("labels") or [])
+
+
+def _path(item: Dict[str, Any]) -> str:
+    return ("pull/" if _kind(item) == "pull_requests" else "issues/") + str(item["number"])
+
+
+def _config(source: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: value for key, value in (source.get("config") or {}).items() if key != "metadata"}
+
+
+@lru_cache(maxsize=32)
+def _listing(
+    run_id: str, reference: str, credential_ref: Optional[str], config_json: str
+) -> Tuple[Tuple[Dict[str, Any], ...], bool]:
+    """One run lists a repository once, so paging stays stable and requests stay few."""
+    config = json.loads(config_json)
+    kinds = config.get("kinds", list(KINDS))
+    since = datetime.now(timezone.utc) - timedelta(days=config.get("days", DEFAULT_DAYS))
+    query: Dict[str, Any] = {
+        "state": config.get("state", "open"),
+        "sort": "updated",
+        "direction": "desc",
+        "since": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "per_page": PAGE_SIZE,
+    }
+    if config.get("labels"):
+        query["labels"] = ",".join(config["labels"])
+    token = _token({"credential_ref": credential_ref})
+    url = f"{API_URL}/repos/{reference}/issues"
+    params: Optional[Dict[str, Any]] = query
+    more = False
+    entries: List[Dict[str, Any]] = []
+    for _ in range(MAX_PAGES):
+        response = _get(url, token, params)
+        entries.extend(
+            {
+                "path": _path(item),
+                "link": item["html_url"],
+                "title": item["title"],
+                "state": item["state"],
+                "labels": _labels(item),
+                "updated_at": item["updated_at"],
+            }
+            for item in response.json()
+            if _kind(item) in kinds
+        )
+        following = response.links.get("next", {}).get("url")
+        more = following is not None
+        if following is None:
+            break
+        if not following.startswith(API_URL + "/"):
+            raise ValueError("GitHub returned a next page outside its API")
+        # The next page's address carries the query; sending params again would replace it.
+        url, params = following, None
+    return tuple(entries), more
+
+
+def list_items(
+    source: Dict[str, Any], run_id: str, pattern: Optional[str] = None
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """The Source's index: one entry for each issue or pull request, and a note when the list was cut."""
+    entries, more = _listing(
+        run_id, source["reference"], source.get("credential_ref"), json.dumps(_config(source), sort_keys=True)
+    )
+    notes = (
+        {"note": f"GitHub has more matching items; these are from the {MAX_PAGES * PAGE_SIZE} most recently updated."}
+        if more
+        else {}
+    )
+    if pattern:
+        return [entry for entry in entries if fnmatch(entry["title"].lower(), pattern.lower())], notes
+    return list(entries), notes
+
+
+def read_items(source: Dict[str, Any], paths: Optional[List[str]]) -> List[Document]:
+    """Read the selected issues and pull requests, one request each."""
+    if not paths:
+        raise ValueError("Select GitHub items by a path from the Source index")
+    kinds = _config(source).get("kinds", list(KINDS))
+    token = _token(source)
+    documents = []
+    for path in paths:
+        match = _PATH.fullmatch(path)
+        if match is None:
+            raise ValueError("A GitHub Source path is issues/<number> or pull/<number>")
+        # GitHub serves a pull request from the issues endpoint too.
+        item = _get(f"{API_URL}/repos/{source['reference']}/issues/{match.group(2)}", token).json()
+        if _kind(item) not in kinds:
+            raise ValueError("This Source does not include " + _kind(item).replace("_", " "))
+        kind = "Pull request" if _kind(item) == "pull_requests" else "Issue"
+        content = (
+            f"# {item['title']}\n\n"
+            f"{kind} #{item['number']} in {source['reference']}\n"
+            f"State: {item['state']}\n"
+            f"Labels: {', '.join(_labels(item)) or 'none'}\n\n"
+            f"{item.get('body') or ''}"
+        )
+        documents.append(Document(name=_path(item), content=content, meta_data={"url": item["html_url"]}))
+    return documents
+
+
+def paths_for_links(source: Dict[str, Any], links: List[str]) -> List[str]:
+    """The index paths of evidence links, which must be items of this repository."""
+    prefix = f"{WEB_URL}/{source['reference']}/".lower()
+    paths = []
+    for link in links:
+        path = link[len(prefix) :]
+        if not link.lower().startswith(prefix) or _PATH.fullmatch(path) is None:
+            raise ValueError("Proposal evidence must link to issues or pull requests of this Source's repository")
+        paths.append(path)
+    return paths
