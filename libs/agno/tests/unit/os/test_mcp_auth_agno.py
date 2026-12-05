@@ -718,6 +718,10 @@ _BAD_ASSERTIONS = {
     "with iat that is not a number": lambda a, s: a.assertion(s, iat=[1]),
     "with no email": lambda a, s: a.assertion(s, email=_DROP),
     "with an email that is not an address": lambda a, s: a.assertion(s, email="not-an-email"),
+    "with a control character in the address": lambda a, s: a.assertion(s, email="reader\x00@example.org"),
+    "with a path separator in the address": lambda a, s: a.assertion(s, email="reader/admin@example.org"),
+    "with a service account prefix": lambda a, s: a.assertion(s, email="sa:robot@example.org"),
+    "with a connector principal prefix": lambda a, s: a.assertion(s, email="__oauth__:robot@example.org"),
     "with a reserved id for an email": lambda a, s: a.assertion(s, email="sa:admin"),
     "HS256 keyed with the public key": _hs256_with_public_key,
     "with alg none": _alg_none,
@@ -1374,6 +1378,54 @@ async def test_explicit_jwks_file_wins_over_the_environment(tmp_path, agno, monk
         )
         pair, _ = await _connect(client, agno, email=email)
         assert await _whoami(client, pair["access_token"]) == await _whoami(client, token) == email
+
+
+@pytest.mark.parametrize("email", ["o'connor@example.org", "_accounts@example.org", "O'Connor+MCP@Example.org"])
+async def test_verified_email_matches_the_api_identity_after_refresh(tmp_path, agno, email):
+    from fastapi import FastAPI, Request
+
+    from agno.os.authz import Authorization
+
+    db = _db(tmp_path)
+    base = FastAPI()
+
+    @base.get("/current-user")
+    async def current_user(request: Request):
+        return request.state.user_id
+
+    service = _os(
+        _provider(db, agno), db, base_app=base, authorization=Authorization(verification_keys=[_pem(agno.key)])
+    )
+    async with _browser(service) as client:
+        bearer = jwt.encode({"sub": email, "exp": int(time.time()) + 60}, agno.key, algorithm="RS256")
+        pair, client_id = await _connect(client, agno, email=email)
+        rest = await client.get("/current-user", headers={"Authorization": f"Bearer {bearer}"})
+        assert rest.status_code == 200, rest.text
+        assert rest.json() == await _whoami(client, pair["access_token"]) == email
+        renewed = await _refresh(client, client_id, pair["refresh_token"])
+        assert await _whoami(client, renewed["access_token"]) == email
+
+
+@pytest.mark.parametrize("access_ttl, refresh_ttl", [(3600, 300), (120, 300)])
+async def test_access_lifetime_on_initial_issue_and_rotation(tmp_path, agno, monkeypatch, access_ttl, refresh_ttl):
+    now = int(time.time())
+    monkeypatch.setattr(time, "time", lambda: now)
+    async with _connected(tmp_path, agno, access_token_ttl=access_ttl, refresh_token_ttl=refresh_ttl) as client:
+        initial, client_id = await _connect(client, agno)
+        now += 60
+        renewed = await _refresh(client, client_id, initial["refresh_token"])
+        lifetime = min(access_ttl, refresh_ttl)
+        for pair in (initial, renewed):
+            assert pair["expires_in"] == lifetime
+            claims = jwt.decode(pair["access_token"], options={"verify_signature": False})
+            assert claims["exp"] - claims["iat"] == lifetime
+        now += lifetime - 1
+        assert await _whoami(client, renewed["access_token"]) == "ada@example.com"
+        now += 2
+        refused = await client.post(
+            "/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, "Authorization": f"Bearer {renewed['access_token']}"}
+        )
+        assert refused.status_code == 401
 
 
 async def test_connect_secret_code_cannot_cross_upgrade(tmp_path, agno):

@@ -447,7 +447,8 @@ The database, signing key, routes and tokens work as they do for the built-in
 server. Tokens already issued keep working while os.agno.com is down. Only new
 sign-ins need it. Each successful refresh gives the client a new refresh token
 valid for `refresh_token_ttl` (30 days by default). A client that renews in time
-can stay connected. After that window passes without a refresh, sign in again.
+can stay connected. Each access token is valid for the shorter of `access_token_ttl`
+and `refresh_token_ttl`. After the refresh window passes, sign in again.
 
 AgentOS checks its local user directory on MCP requests and applies local roles
 when authorizing tools. To end a user's access, disable them in the AgentOS user

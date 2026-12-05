@@ -73,7 +73,7 @@ from agno.os.mcp_auth_builtin import (
     _is_loopback_host,
     construct_redirect_uri,
 )
-from agno.os.middleware.jwt import MCP_SIGN_IN_CALLBACK_PATH
+from agno.os.middleware.jwt import MCP_SIGN_IN_CALLBACK_PATH, is_reserved_principal
 from agno.utils.log import log_info, log_warning
 
 if TYPE_CHECKING:
@@ -111,9 +111,10 @@ _STATE_COOKIE = "agno_mcp_sign_in"
 _VERIFIED_EMAIL = "verified_email"
 
 
-# A Unicode letter or digit may start an identity or a domain label.
+# A verified mailbox can contain punctuation while its user ID must remain a single path segment.
+_LOCAL_PART = r"""[^@\s()<>\[\]:;,"\\/]+"""
 _DOMAIN_LABEL = r"[^\W_](?:(?:[^\W_]|-)*[^\W_])?"
-_VERIFIED_ADDRESS = re.compile(rf"[^\W_][\w.+-]*@{_DOMAIN_LABEL}(?:\.{_DOMAIN_LABEL})+")
+_VERIFIED_ADDRESS = re.compile(rf"{_LOCAL_PART}@{_DOMAIN_LABEL}(?:\.{_DOMAIN_LABEL})+")
 
 
 class _SignInRefused(Exception):
@@ -265,6 +266,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
     needed only to sign in.
 
     Each successful refresh starts a new refresh_token_ttl window (30 days by default).
+    Access tokens are capped at the shorter of access_token_ttl and refresh_token_ttl.
     With a local user directory, disabling a user blocks their MCP requests immediately.
     Removing them from their Agno organization alone does not end an existing connection.
 
@@ -332,7 +334,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             url=url,
             db=None,
             scopes=scopes,
-            access_token_ttl=access_token_ttl,
+            access_token_ttl=min(access_token_ttl, refresh_token_ttl),
             refresh_token_ttl=refresh_token_ttl,
             auth_code_ttl=auth_code_ttl,
             signing_key_material=signing_key_material,
@@ -602,7 +604,13 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         if int(claims["exp"]) - int(claims["iat"]) > MAX_ASSERTION_LIFETIME:
             raise _SignInRefused("the assertion lives longer than a sign-in assertion may")
         email = claims["email"]
-        if not isinstance(email, str) or len(email) > MAX_EMAIL_LENGTH or not _VERIFIED_ADDRESS.fullmatch(email):
+        if (
+            not isinstance(email, str)
+            or len(email) > MAX_EMAIL_LENGTH
+            or not email.isprintable()
+            or is_reserved_principal(email)
+            or not _VERIFIED_ADDRESS.fullmatch(email)
+        ):
             raise _SignInRefused("the assertion's email cannot be a user id")
         return email
 
