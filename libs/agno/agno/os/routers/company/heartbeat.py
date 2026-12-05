@@ -447,6 +447,9 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             raise HTTPException(409, "Routine is paused")
         return await call(handlers["trigger_schedule"], routine_id, request)
 
+    # Super Agent's chat tools run a Routine through this, as the chatting person.
+    agent_os._routine_api_trigger = trigger_routine
+
     @router.post("/routines", status_code=201, response_model=RoutineResponse)
     async def create_routine(body: RoutineCreate, request: Request, _: bool = Depends(auth)):
         await goal(body.goal_id)

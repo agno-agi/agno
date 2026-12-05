@@ -111,7 +111,7 @@ TASK_RUN_TOOLS = {
 
 
 # Async only. test_super_agent_schedule_control.py checks each with the permissions of the API route it uses.
-SCHEDULE_TOOLS = {"pause_schedule", "resume_schedule", "delete_schedule"}
+SCHEDULE_TOOLS = {"pause_schedule", "resume_schedule", "delete_schedule", "run_routine"}
 # They read the whole platform, so a caller without administrator authority is not offered them.
 PLATFORM_REPORTS = {"get_run_activity", "list_schedules"}
 

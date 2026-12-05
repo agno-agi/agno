@@ -481,7 +481,9 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
         "stop_background_run",
     }
     assert isinstance(agentos, AgentOSTools) and set(agentos.functions) == {"get_run_activity", "list_schedules"}
-    assert set(schedule_control.functions) == {"pause_schedule", "resume_schedule", "delete_schedule"}
+    # A Routine belongs to Company, so the tool that runs one comes with Company.
+    run_routine = {"run_routine"} if company_enabled else set()
+    assert set(schedule_control.functions) == {"pause_schedule", "resume_schedule", "delete_schedule"} | run_routine
     assert schedule_control.requires_confirmation_tools == ["delete_schedule"]
     assert diagnostics.name == "manager_diagnostics" and set(diagnostics.functions) == {"run_diagnostics"}
     if access_docs:
