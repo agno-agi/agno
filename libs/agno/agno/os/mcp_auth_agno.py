@@ -48,9 +48,10 @@ import html
 import secrets
 import time
 import uuid
-from os import getenv
 from collections import deque
-from typing import TYPE_CHECKING, Any, Deque, Dict, List, Optional, Sequence, Union
+from functools import partial
+from os import getenv
+from typing import TYPE_CHECKING, Any, Deque, Dict, Iterable, List, Optional, Sequence, Union
 from urllib.parse import urlencode, urlsplit
 
 from agno.os.mcp_auth_builtin import (
@@ -61,6 +62,7 @@ from agno.os.mcp_auth_builtin import (
     DEFAULT_MAX_CLIENTS,
     DEFAULT_REFRESH_TOKEN_TTL,
     DEFAULT_TRANSACTION_TTL,
+    MIN_SIGNING_KEY_LENGTH,
     _AgentOSAuthorizationServer,
     _constant_time_equals,
     _hash,
@@ -69,16 +71,18 @@ from agno.os.mcp_auth_builtin import (
     _normalize_email,
     construct_redirect_uri,
 )
-from agno.os.middleware.jwt import MCP_SIGN_IN_CALLBACK_PATH, JWTValidator
+from agno.os.middleware.jwt import MCP_SIGN_IN_CALLBACK_PATH
 from agno.utils.log import log_info, log_warning
 
 if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from fastmcp.server.auth import AccessToken
     from starlette.requests import Request
     from starlette.responses import Response
     from starlette.routing import Route
+    from starlette.types import ASGIApp, Receive, Scope, Send
 
-# Where Agno sends the browser back after sign-in, on this AgentOS's public origin. The
-# API-token check refuses any token whose audience ends with it.
+# Shared with the API bearer validator.
 CALLBACK_PATH = MCP_SIGN_IN_CALLBACK_PATH
 DEFAULT_SIGN_IN_URL = "https://os.agno.com/connect/mcp"
 DEFAULT_API_URL = "https://os-api.agno.com/api/v1"
@@ -91,17 +95,11 @@ ASSERTION_CLOCK_LEEWAY = 30
 KEY_SET_TIMEOUT = 5.0
 # How long the key set is reused. A key Agno stops publishing stops verifying within this.
 KEY_SET_MAX_AGE = 5 * 60
-# How soon the key set may be read again, for a key id it does not hold or after a read
-# that failed. Anyone can start a sign-in, so without this each made-up key id, and each
-# sign-in while Agno is down, would be a request to Agno.
+# Throttle attempts even when Agno is unavailable.
 KEY_SET_MIN_REFETCH = 10.0
-# How many key sets are held at once. One Agno publishes no keys for is dropped first, then
-# the least recently used. The os id that picks a key set comes from an assertion not yet
-# verified, so each made-up id adds one.
+# Evict empty sets before the least recently used set.
 KEY_SETS_HELD = 16
-# How many key sets for os ids not held here may be read in a minute, across all of them.
-# Each key set limits its own reads, but a made-up os id has no key set yet, so without
-# this each one would still be a request to Agno.
+# First reads for unknown OS IDs share one budget.
 NEW_KEY_SETS_PER_MINUTE = 5
 # The sign-in page takes at most this many key thumbprints.
 MAX_SIGN_IN_KEYS = 8
@@ -125,10 +123,16 @@ def _https_url(value: str, name: str) -> str:
     The key set is the trust root for every sign-in, so it is never read over plain HTTP
     from another host.
     """
-    parts = urlsplit(value)
+    from pydantic import AnyHttpUrl
+
+    try:
+        AnyHttpUrl(value)
+        parts = urlsplit(value)
+    except ValueError:
+        raise ValueError(f"Configure a valid {name} URL.") from None
     if parts.hostname and (parts.scheme == "https" or (parts.scheme == "http" and _is_loopback_host(parts.hostname))):
         return value.rstrip("/")
-    raise ValueError(f"{name} must be an https URL (http only on localhost), got {value!r}.")
+    raise ValueError(f"{name} must be an https URL (http only on localhost), check the deployment settings.")
 
 
 def _state_cookie(txn_id: str) -> str:
@@ -149,14 +153,14 @@ def _thumbprint(public_key: Any) -> str:
     return base64.urlsafe_b64encode(hashlib.sha256(der).digest()).rstrip(b"=").decode()
 
 
-def _rsa_public_keys(validator: JWTValidator) -> Dict[str, Any]:
+def _rsa_public_keys(verification_keys: Sequence[str], jwks: Iterable[Any] = ()) -> Dict[str, Any]:
     """The RSA public keys a JWT validator holds, by thumbprint. It leaves out HMAC secrets
     and keys of other types, because Agno signs sign-in assertions with RS256."""
     from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, RSAPublicKey
     from jwt.algorithms import RSAAlgorithm
 
-    candidates = [jwk.key for jwk in validator.jwks_keys.values()]
-    for text in validator.verification_keys:
+    candidates = [jwk.key for jwk in jwks if jwk.public_key_use in (None, "sig")]
+    for text in verification_keys:
         try:
             # The same parser PyJWT applies to a key string when it verifies RS256.
             candidates.append(RSAAlgorithm(RSAAlgorithm.SHA256).prepare_key(text))
@@ -243,8 +247,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
 
     A person who connects Claude or ChatGPT signs in on Agno and comes back with their
     verified email, which becomes their user id on this AgentOS. There is no connect
-    secret. Everything after sign-in (the approve page, codes, tokens, refresh rotation,
-    signing keys) is the same as ``AgentOSBuiltinAuth``.
+    secret. The AgentOS handles consent, code exchange, and token rotation locally.
 
     Tokens ``AgentOSBuiltinAuth`` issued do not work here, even on the same database and
     signing key: their email was typed, not proven. A deployment that moves from the
@@ -255,8 +258,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
     needed only to sign in.
 
     The AgentOS checks sign-in once. A person removed from the Agno organization keeps
-    access until their refresh token expires (``refresh_token_ttl``, renewed on every use)
-    or the signing key is rotated.
+    access for at most 30 days from sign-in. A shorter refresh_token_ttl shortens that window.
 
     With JWT auth off, any Agno account that has this address registered can connect under
     its own email. Turning on JWT auth limits sign-in to the organization that owns the
@@ -266,10 +268,8 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
     Args:
         url: The deployment's public origin. Defaults to ``AGENTOS_URL``. Agno sends the
             browser back to ``<url>/mcp-auth/agno/callback``, so it must be exact.
-        verification_keys: JWT verification keys to trust, added to ``JWT_VERIFICATION_KEY``,
-            ``JWT_JWKS_FILE`` and, once AgentOS resolves this provider, the keys of
-            ``AgentOS(authorization=...)`` and of any ``JWTMiddleware`` added to the app
-            by hand.
+        verification_keys: Optional RSA keys for Agno sign-in. When REST also verifies
+            JWTs, only keys trusted by both settings can establish a sign-in identity.
         sign_in_url: The page on Agno where the person signs in. Defaults to
             ``AGNO_SIGN_IN_URL``, then ``https://os.agno.com/connect/mcp``.
         api_url: Agno's API. Defaults to ``AGNO_OS_API_URL``, then
@@ -297,17 +297,27 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         max_clients: int = DEFAULT_MAX_CLIENTS,
         enable_cimd: bool = True,
     ):
-        url = url or getenv("AGENTOS_URL")
-        if not url:
-            raise ValueError(
-                "AgentOSAuth requires the deployment's public origin: set AGENTOS_URL (or pass url=), "
-                "e.g. https://my-os.up.railway.app. Agno sends the browser back there after sign-in."
+        self._settings_error: Optional[str] = None
+        self._unavailable: Optional[str] = "Waiting for AgentOS to finish starting."
+        try:
+            url = _https_url(url or getenv("AGENTOS_URL") or "", "AGENTOS_URL")
+            origin = urlsplit(url)
+            if origin.path or origin.query or origin.fragment or origin.username is not None:
+                raise ValueError("AGENTOS_URL must be a public origin without a path, credentials, query or fragment.")
+            self._sign_in_url = _https_url(
+                sign_in_url or getenv("AGNO_SIGN_IN_URL") or DEFAULT_SIGN_IN_URL, "sign_in_url"
             )
-        sign_in_url = _https_url(sign_in_url or getenv("AGNO_SIGN_IN_URL") or DEFAULT_SIGN_IN_URL, "sign_in_url")
-        api_url = _https_url(api_url or getenv("AGNO_OS_API_URL") or DEFAULT_API_URL, "api_url")
+            self._api_url = _https_url(api_url or getenv("AGNO_OS_API_URL") or DEFAULT_API_URL, "api_url")
+            if signing_key_material is not None and len(signing_key_material) < MIN_SIGNING_KEY_LENGTH:
+                raise ValueError(f"AGENTOS_MCP_SIGNING_KEY needs at least {MIN_SIGNING_KEY_LENGTH} characters.")
+        except ValueError as exc:
+            self._settings_error = str(exc)
+            # FastMCP requires a valid origin to construct its routes, even when they only serve a 503.
+            url = "https://unconfigured.invalid"
+            signing_key_material = None
         super().__init__(
             url=url,
-            db=db,
+            db=None,
             scopes=scopes,
             access_token_ttl=access_token_ttl,
             refresh_token_ttl=refresh_token_ttl,
@@ -317,76 +327,71 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             max_clients=max_clients,
             enable_cimd=enable_cimd,
         )
-        self._sign_in_url = sign_in_url
-        self._api_url = api_url
         self._callback_url = f"{str(self.base_url).rstrip('/')}{CALLBACK_PATH}"
-        # The AgentOS's JWT auth loads its keys with this same validator, from these keys and
-        # the JWT_* variables. validate=False only lets it hold no key at all.
-        self._given_keys = JWTValidator(verification_keys=verification_keys, validate=False)
-        # The RSA public keys trusted to sign an assertion, by thumbprint. Empty means
-        # Agno's published key sets decide, held in ``_key_sets`` by os id.
-        self._trusted_keys = self._keys_from(self._given_keys)
+        self._verification_keys = verification_keys or []
+        self._trusted_keys: Dict[str, Any] = {}
         self._key_sets: Dict[str, _AgnoKeySet] = {}
-        # When a key set was last read for an os id not held, newest last.
         self._new_key_set_reads: Deque[float] = deque()
+        if db is not None:
+            self._bind_store(db)
 
-    @staticmethod
-    def _keys_from(*validators: JWTValidator) -> Dict[str, Any]:
-        """The RSA public keys the validators hold together, by thumbprint.
+    def _bind_store(self, db: Any) -> None:
+        if self.is_db_bound() or self._settings_error:
+            return
+        if db is None:
+            self._settings_error = "AgentOSAuth needs a database. Configure PostgresDb or SqliteDb for MCP sign-in."
+            return
+        try:
+            self.bind_db(db)
+        except ValueError as exc:
+            self._settings_error = str(exc)
 
-        JWT auth whose keys are all HMAC secrets or EC keys could verify no sign-in, so this
-        raises ValueError for it rather than refuse every sign-in later.
-        """
-        keys: Dict[str, Any] = {}
-        for validator in validators:
-            keys.update(_rsa_public_keys(validator))
-        if not keys and any(v.verification_keys or v.jwks_keys for v in validators):
-            raise ValueError(
-                "AgentOSAuth: the JWT verification keys of this AgentOS include no RSA public key, and Agno "
-                "signs MCP sign-ins with RS256, so no sign-in could be verified. Add this AgentOS's public "
-                "key from Agno to JWT_VERIFICATION_KEY or JWT_JWKS_FILE, or pass it as "
-                "AgentOSAuth(verification_keys=[...])."
-            )
-        if len(keys) > MAX_SIGN_IN_KEYS:
-            raise ValueError(
-                f"AgentOSAuth: the sign-in page takes at most {MAX_SIGN_IN_KEYS} verification keys, "
-                f"and this AgentOS has {len(keys)} RSA public keys."
-            )
-        return keys
+    def _bind_to_app(self, app: "FastAPI", oauth_paths: Sequence[str]) -> None:
+        from agno.os.middleware.jwt import AuthMiddleware
 
-    def bind_agentos(
-        self,
-        jwt_validator: Optional[JWTValidator],
-        security_key: Optional[str],
-        middleware_validators: Sequence[JWTValidator] = (),
-    ) -> None:
-        """Take the AgentOS's JWT verification keys and check sign-in against its auth.
+        self._unavailable = self._settings_error
+        if self._unavailable:
+            return
+        # ASGI servers build the stack before lifespan. Direct lifespan callers need the same instances.
+        if app.middleware_stack is None:
+            app.middleware_stack = app.build_middleware_stack()
+        layer: Any = app.middleware_stack
+        key_sets = []
+        if self._verification_keys:
+            key_sets.append(_rsa_public_keys(self._verification_keys))
+        installed = sum(isinstance(mw.cls, type) and issubclass(mw.cls, AuthMiddleware) for mw in app.user_middleware)
+        seen = 0
+        shared_key = False
+        while layer is not None:
+            if isinstance(layer, AuthMiddleware):
+                seen += 1
+                validator = layer.validator
+                if validator is not None:
+                    if not validator.validate or not validator.algorithm.startswith(("RS", "PS")):
+                        self._unavailable = "MCP sign-in requires REST to verify JWTs with an RSA key."
+                        return
+                    key_sets.append(_rsa_public_keys(validator.verification_keys, validator.jwks_keys.values()))
+                shared_key = shared_key or bool(layer.security_key)
+                if (validator is not None or layer.security_key) and not all(
+                    layer._is_route_excluded(path) for path in oauth_paths
+                ):
+                    self._unavailable = "Exempt the MCP OAuth routes from authentication using mcp_auth_exempt_paths()."
+                    return
+            layer = getattr(layer, "app", None)
 
-        AgentOS calls this when it resolves ``mcp_auth``, with the validator its JWT auth
-        uses (None without JWT auth) and its ``OS_SECURITY_KEY``, and again with the app it
-        built, when ``middleware_validators`` hold the keys of any ``JWTMiddleware``
-        installed by hand. Calling it again replaces what an earlier call gave.
-
-        Raises ValueError when the AgentOS has a security key and no verification keys. Its
-        REST API would then take only the shared key, while MCP sign-in would not be limited
-        to the organization that owns the AgentOS.
-        """
-        validators = [self._given_keys, *middleware_validators]
-        if jwt_validator is not None:
-            validators.append(jwt_validator)
-        namespace = self._key_namespace()
-        self._trusted_keys = self._keys_from(*validators)
-        if self._key_namespace() != namespace:
-            # The signing keys follow who may sign in, so they are loaded again.
-            with self._ready_lock:
-                self._issuers_ready = False
-        if security_key and not self._trusted_keys:
-            raise ValueError(
-                "AgentOSAuth: OS_SECURITY_KEY is set but JWT auth is off, so MCP sign-in on Agno would not be "
-                "limited to your organization while the REST API takes only the shared key. Turn on JWT auth "
-                "(JWT_VERIFICATION_KEY, JWT_JWKS_FILE or AgentOS(authorization=...)) with this AgentOS's key "
-                "from Agno."
-            )
+        # Only keys trusted by every configured verifier may establish a sign-in identity.
+        keys = key_sets[0].copy() if key_sets else {}
+        for other in key_sets[1:]:
+            keys = {name: key for name, key in keys.items() if name in other}
+        if seen < installed:
+            self._unavailable = "Cannot determine the effective JWT middleware for MCP sign-in."
+        elif not keys and (key_sets or shared_key):
+            self._unavailable = "Configure an RSA verification key trusted by the AgentOS to enable MCP sign-in."
+        elif len(keys) > MAX_SIGN_IN_KEYS:
+            self._unavailable = f"MCP sign-in supports at most {MAX_SIGN_IN_KEYS} RSA verification keys."
+        with self._ready_lock:
+            self._trusted_keys = keys
+            self._issuers_ready = False
 
     def _key_namespace(self) -> str:
         """Its own signing keys, and separate ones for each way people may sign in.
@@ -395,7 +400,9 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         does one issued while sign-in was open to any registration of this address, once
         verification keys limit it to the organization that owns the AgentOS.
         """
-        return "|agno-sign-in" if self._trusted_keys else "|agno-sign-in|open"
+        if self._trusted_keys:
+            return "|agno-sign-in:v1|" + _hash(",".join(sorted(self._trusted_keys)))
+        return "|agno-sign-in:v1|open"
 
     @classmethod
     def from_env(cls, db: Any = None, server_name: Optional[str] = None) -> "AgentOSAuth":
@@ -416,7 +423,21 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
 
         routes = super().get_routes(mcp_path)
         routes.append(Route(CALLBACK_PATH, endpoint=self._sign_in_callback, methods=["GET"]))
+        for route in routes:
+            route.app = partial(self._serve_oauth_route, route.app)
         return routes
+
+    async def _serve_oauth_route(self, endpoint: "ASGIApp", scope: "Scope", receive: "Receive", send: "Send") -> None:
+        if self._unavailable:
+            response = self._message_page(f"<h1>MCP sign-in unavailable.</h1>{html.escape(self._unavailable)}", 503)
+            await response(scope, receive, send)
+            return
+        await endpoint(scope, receive, send)
+
+    async def load_access_token(self, token: str) -> Optional["AccessToken"]:
+        if self._unavailable:
+            return None
+        return await super().load_access_token(token)
 
     # ==================== Sign-in on Agno ====================
 
@@ -467,9 +488,11 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         secure_cookie = self._deployment_is_https()
 
         if "error" in params:
-            # The person did not sign in. Close the pending authorization and tell the
-            # client, as Deny does, so it is not left waiting for an answer.
-            log_warning(f"MCP sign-in on Agno did not complete: {params.get('error', '')[:64]!r}")
+            # Only the originating browser can cancel a pending sign-in.
+            if params["error"] == "access_denied":
+                log_info("MCP sign-in cancelled")
+            else:
+                log_warning(f"MCP sign-in on Agno did not complete: {params['error'][:64]!r}")
             closed = await self._run(self._consume_transaction_sync, txn_id)
             if closed is None:
                 return self._message_page(_NOT_FOUND_HTML + _RESTART_HTML, 404)
@@ -492,15 +515,20 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
         except _SignInRefused as e:
             return self._refused(str(e))
 
-        # Claim the pending authorization, so one assertion is used once. The verified
-        # email goes under a new id that only this browser's approve page holds: the old
-        # id was in the consent URL, and whoever knows it must not be able to approve.
+        # Rotate the transaction ID so the original consent link cannot approve this identity.
         consumed = await self._run(self._consume_transaction_sync, txn_id)
         if consumed is None:
             return self._message_page(_NOT_FOUND_HTML + _RESTART_HTML, 404)
         approve_txn = secrets.token_urlsafe(32)
         await self._run(
-            self._store_transaction_sync, approve_txn, consumed["client_id"], {**consumed, _VERIFIED_EMAIL: email}
+            self._store_transaction_sync,
+            approve_txn,
+            consumed["client_id"],
+            {
+                **consumed,
+                _VERIFIED_EMAIL: email,
+                "sign_in_expires_at": int(time.time()) + min(DEFAULT_REFRESH_TOKEN_TTL, self._refresh_token_ttl),
+            },
         )
         log_info(f"MCP sign-in on Agno confirmed {email} for client {consumed['client_id']}")
 
@@ -550,8 +578,13 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             raise _SignInRefused("the email is not verified")
         if int(claims["exp"]) - int(claims["iat"]) > MAX_ASSERTION_LIFETIME:
             raise _SignInRefused("the assertion lives longer than a sign-in assertion may")
-        email = _normalize_email(claims["email"])
-        if email is None:
+        email = claims["email"]
+        if (
+            not isinstance(email, str)
+            or not email.isascii()
+            or email != email.strip()
+            or _normalize_email(email) is None
+        ):
             raise _SignInRefused("the assertion's email cannot be a user id")
         return email
 
@@ -583,8 +616,7 @@ class AgentOSAuth(_AgentOSAuthorizationServer):
             key = await key_set.get(kid)
         finally:
             while len(self._key_sets) > KEY_SETS_HELD:
-                # One Agno publishes no keys for goes first, so made-up os ids cannot push
-                # out the key sets in use.
+                # Keep known keys when evicting an unverified OS ID.
                 keyless = next((held for held, kept in self._key_sets.items() if not kept.has_keys), None)
                 del self._key_sets[keyless if keyless is not None else next(iter(self._key_sets))]
         if key is None:

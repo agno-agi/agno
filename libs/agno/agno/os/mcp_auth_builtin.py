@@ -276,6 +276,7 @@ class _AuthorizationCodeWithEmail(AuthorizationCode):
     """
 
     email: Optional[str] = None
+    sign_in_expires_at: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -596,10 +597,14 @@ class _AgentOSAuthorizationServer(OAuthProvider):
         await self._run(self._store_transaction_sync, txn_id, client.client_id, payload)
         return f"{str(self.base_url).rstrip('/')}{CONSENT_PATH}?txn={txn_id}"
 
+    def _grant_key(self, key: str) -> str:
+        """Keep pending grants in their issuing policy. The historical built-in prefix is empty."""
+        return self._key_namespace() + key
+
     def _store_transaction_sync(self, txn_id: str, client_id: str, payload: Dict[str, Any]) -> None:
         now = int(time.time())
         self._require_db().store_mcp_oauth_transaction(
-            txn_id=txn_id,
+            txn_id=self._grant_key(txn_id),
             client_id=client_id,
             params=json.dumps(payload),
             expires_at=now + DEFAULT_TRANSACTION_TTL,
@@ -608,14 +613,14 @@ class _AgentOSAuthorizationServer(OAuthProvider):
         )
 
     def _load_transaction_sync(self, txn_id: str) -> Optional[Dict[str, Any]]:
-        row = self._require_db().get_mcp_oauth_transaction(txn_id)
+        row = self._require_db().get_mcp_oauth_transaction(self._grant_key(txn_id))
         if row is None or row[1] < int(time.time()):
             return None
         return json.loads(row[0])
 
     def _consume_transaction_sync(self, txn_id: str) -> Optional[Dict[str, Any]]:
         """Atomically claim the transaction: the DELETE succeeds on exactly one replica."""
-        row = self._require_db().consume_mcp_oauth_transaction(txn_id, int(time.time()))
+        row = self._require_db().consume_mcp_oauth_transaction(self._grant_key(txn_id), int(time.time()))
         if row is None:
             return None
         return json.loads(row[0])
@@ -898,6 +903,9 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             return self._message_page("<h1>Invalid request.</h1>", 400)
 
         if str(form.get("action", "")) != "approve":
+            if await self._run(self._consume_transaction_sync, txn_id) is None:
+                return self._message_page(_NOT_FOUND_HTML, 404)
+            log_info("MCP consent declined")
             return RedirectResponse(
                 construct_redirect_uri(payload["redirect_uri"], error="access_denied", state=payload.get("state")),
                 status_code=302,
@@ -945,11 +953,16 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             # The grant is server-decided: the requested scopes never reach the code.
             "scopes": self._grant_scopes,
         }
+        if "sign_in_expires_at" in txn_payload:
+            payload["sign_in_expires_at"] = txn_payload["sign_in_expires_at"]
         if email:
             # Who approved: the tokens exchanged for this code are this user's.
             payload[_EMAIL_CLAIM] = email
         self._require_db().store_mcp_oauth_code(
-            code_hash=_hash(code), payload=json.dumps(payload), expires_at=now + self._auth_code_ttl, now=now
+            code_hash=self._grant_key(_hash(code)),
+            payload=json.dumps(payload),
+            expires_at=now + self._auth_code_ttl,
+            now=now,
         )
 
     async def load_authorization_code(
@@ -971,10 +984,11 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             redirect_uri_provided_explicitly=payload["redirect_uri_provided_explicitly"],
             resource=payload.get("resource"),
             email=payload.get(_EMAIL_CLAIM),
+            sign_in_expires_at=payload.get("sign_in_expires_at"),
         )
 
     def _load_code_sync(self, code: str) -> Optional[Any]:
-        row = self._require_db().get_mcp_oauth_code(_hash(code))
+        row = self._require_db().get_mcp_oauth_code(self._grant_key(_hash(code)))
         if row is None or row[1] < time.time():
             return None
         return json.loads(row[0]), row[1]
@@ -992,15 +1006,25 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         # str() narrows it for both. A registration without one never reaches here.
         # The object is the one load_authorization_code returned, so it carries the email.
         email = getattr(authorization_code, _EMAIL_CLAIM, None)
-        return await self._issue_tokens(str(client.client_id), authorization_code.scopes, email=email)
+        return await self._issue_tokens(
+            str(client.client_id),
+            authorization_code.scopes,
+            email=email,
+            sign_in_expires_at=getattr(authorization_code, "sign_in_expires_at", None),
+        )
 
     def _delete_code_sync(self, code: str) -> bool:
-        return self._require_db().delete_mcp_oauth_code(_hash(code))
+        return self._require_db().delete_mcp_oauth_code(self._grant_key(_hash(code)))
 
     # ==================== Tokens ====================
 
     async def _issue_tokens(
-        self, client_id: str, scopes: List[str], family_id: Optional[str] = None, email: Optional[str] = None
+        self,
+        client_id: str,
+        scopes: List[str],
+        family_id: Optional[str] = None,
+        email: Optional[str] = None,
+        sign_in_expires_at: Optional[int] = None,
     ) -> OAuthToken:
         await self._run(self._ensure_ready)
         # A rotation family: minted fresh at the auth-code grant, carried across every
@@ -1010,36 +1034,47 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         # and the refresh token hands the same email to the pair that replaces it. A code
         # or refresh token that carries no email gets a pair without one.
         identity: Dict[str, Any] = {_EMAIL_CLAIM: email} if email else {}
+        access_ttl, refresh_ttl = self._access_token_ttl, self._refresh_token_ttl
+        refresh_claims = {"family_id": family_id, **identity}
+        if sign_in_expires_at is not None:
+            remaining = sign_in_expires_at - int(time.time())
+            if remaining <= 0:
+                raise TokenError("invalid_grant", "Sign in again to renew this connection.")
+            access_ttl, refresh_ttl = min(access_ttl, remaining), min(refresh_ttl, remaining)
+            refresh_claims["sign_in_expires_at"] = sign_in_expires_at
+            identity["sign_in_expires_at"] = sign_in_expires_at
         access_token = self._issuer.issue_access_token(
             client_id=client_id,
             scopes=scopes,
             jti=secrets.token_hex(16),
-            expires_in=self._access_token_ttl,
+            expires_in=access_ttl,
             upstream_claims=identity or None,
         )
         refresh_token = self._issuer.issue_refresh_token(
             client_id=client_id,
             scopes=scopes,
             jti=secrets.token_hex(16),
-            expires_in=self._refresh_token_ttl,
-            upstream_claims={"family_id": family_id, **identity},
+            expires_in=refresh_ttl,
+            upstream_claims=refresh_claims,
         )
-        await self._run(self._store_refresh_sync, refresh_token, client_id, scopes, family_id)
+        await self._run(self._store_refresh_sync, refresh_token, client_id, scopes, family_id, refresh_ttl)
         return OAuthToken(
             access_token=access_token,
             token_type="Bearer",
-            expires_in=self._access_token_ttl,
+            expires_in=access_ttl,
             refresh_token=refresh_token,
             scope=" ".join(scopes),
         )
 
-    def _store_refresh_sync(self, refresh_token: str, client_id: str, scopes: List[str], family_id: str) -> None:
+    def _store_refresh_sync(
+        self, refresh_token: str, client_id: str, scopes: List[str], family_id: str, refresh_ttl: int
+    ) -> None:
         now = int(time.time())
         self._require_db().store_mcp_oauth_refresh(
             token_hash=_hash(refresh_token),
             client_id=client_id,
             scopes=json.dumps(scopes),
-            expires_at=now + self._refresh_token_ttl,
+            expires_at=now + refresh_ttl,
             now=now,
             family_id=family_id,
         )
@@ -1107,6 +1142,8 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             raise TokenError("invalid_scope", "Requested scopes exceed those authorized by the refresh token.")
         # Carry the rotation family forward so the new token stays in the same chain.
         payload = self._verify_any(refresh_token.token, "refresh")
+        if payload is None:
+            raise TokenError("invalid_grant", "Refresh token is invalid or expired.")
         family_id = self._family_id_of(payload)
         # Rotation on every use: deleting the old row is atomic, so a replayed refresh
         # token fails on every replica after its first use.
@@ -1127,6 +1164,7 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             scopes or refresh_token.scopes,
             family_id=family_id,
             email=self._email_of(payload),
+            sign_in_expires_at=(payload.get("upstream_claims") or {}).get("sign_in_expires_at"),
         )
 
     def _delete_refresh_sync(self, refresh_token: str) -> bool:
@@ -1141,6 +1179,9 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         await self._run(self._ensure_ready)
         payload = self._verify_any(token, "access")
         if payload is None:
+            return None
+        deadline = (payload.get("upstream_claims") or {}).get("sign_in_expires_at")
+        if deadline is not None and time.time() >= deadline:
             return None
         client_id = payload.get("client_id", "")
         scopes = str(payload.get("scope", "")).split()
@@ -1193,7 +1234,7 @@ class AgentOSBuiltinAuth(_AgentOSAuthorizationServer):
         secret: The deployer secret typed on the consent page (``MCP_CONNECT_SECRET``).
             Use a dedicated secret, not a root credential.
         db: The AgentOS database (``PostgresDb`` in production; ``SqliteDb`` is accepted
-            for development with a warning). Optional -- when omitted, AgentOS binds its
+            for development). Optional -- when omitted, AgentOS binds its
             own db. Stores clients, pending authorizations, single-use code hashes, and
             refresh-token state.
         scopes: The server-decided grant every connection's token carries (default: the
