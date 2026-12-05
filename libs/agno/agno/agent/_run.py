@@ -3355,8 +3355,10 @@ def _restore_authoritative_continuation_tool(recorded: Any, submitted: Any) -> A
     record first, leaving only the user-owned ones from the caller: the
     confirmation decision and its note, values for the user-input and
     user-feedback fields the run itself defined, and the result a paused tool
-    resumes with. Approval-gated tools get ``confirmed`` re-stamped from the
-    approval record by the gate that runs right after.
+    resumes with. On an approval-gated call the user-input values are further
+    limited to the fields the run left open, because the approval covers the
+    arguments it recorded. Approval-gated tools get ``confirmed`` re-stamped
+    from the approval record by the gate that runs right after.
     """
     if submitted is None or submitted is recorded:
         return recorded
@@ -3377,8 +3379,18 @@ def _restore_authoritative_continuation_tool(recorded: Any, submitted: Any) -> A
     # The run defines which questions exist; the caller only answers them
     submitted.confirmed = confirmed
     submitted.confirmation_note = confirmation_note
+    # The schema carries every parameter, with the model's values already filled
+    # in, so it is a second route to the arguments: a submission that leaves the
+    # tool_args alone can still rewrite an approved argument here. For an
+    # approval-gated call the approval covers the values the run holds, so only
+    # the fields the run left open can take a submitted value. Tools that pause
+    # for user input without approval keep the older overlay, where the caller
+    # may answer a parameter the model already guessed.
+    approval_locked = recorded.approval_type == "required"
     submitted.user_input_schema = deepcopy(recorded.user_input_schema)
     for input_field in submitted.user_input_schema or []:
+        if approval_locked and input_field.value is not None:
+            continue
         if input_field.name in submitted_values:
             input_field.value = submitted_values[input_field.name]
     submitted.user_feedback_schema = deepcopy(recorded.user_feedback_schema)

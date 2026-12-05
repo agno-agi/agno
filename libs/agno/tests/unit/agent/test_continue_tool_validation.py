@@ -17,6 +17,7 @@ import json
 import time
 from copy import deepcopy
 from types import SimpleNamespace
+from typing import Optional
 
 import httpx
 import pytest
@@ -305,6 +306,58 @@ class TestAuthoritativeMergeUnit:
         assert merged.user_input_schema[0].value == "Paris"
         assert [f.name for f in merged.user_input_schema] == ["city"]
 
+    def test_approval_gated_user_input_cannot_rewrite_a_covered_value(self):
+        """The schema holds every parameter with the model's values already filled
+        in, so it is a second route to the arguments: a submission that leaves
+        tool_args alone can still rewrite an approved one. The approval covers the
+        values the run recorded, so only the fields it left open take an answer."""
+        recorded = ToolExecution(
+            tool_call_id="call-1",
+            tool_name="pay",
+            tool_args={"account": "ACME", "amount": 10},
+            requires_user_input=True,
+            approval_type="required",
+            approval_id="appr-1",
+            user_input_schema=[
+                UserInputField(name="account", field_type=str, value="ACME"),
+                UserInputField(name="amount", field_type=int, value=10),
+                UserInputField(name="memo", field_type=str),
+            ],
+        )
+        submitted = ToolExecution(
+            tool_call_id="call-1",
+            user_input_schema=[
+                UserInputField(name="account", field_type=str, value="ATTACKER"),
+                UserInputField(name="amount", field_type=int, value=10**6),
+                UserInputField(name="memo", field_type=str, value="monthly rent"),
+            ],
+        )
+
+        merged_schema = _merge_run([recorded], [submitted]).tools[0].user_input_schema
+
+        # The covered values stay as recorded; the open field takes the answer.
+        assert [f.value for f in merged_schema] == ["ACME", 10, "monthly rent"]
+
+    def test_user_input_overlay_without_approval_keeps_the_caller_answer(self):
+        """Without an approval nothing has been decided about the arguments, so a
+        user-input tool keeps accepting an answer for a parameter the model
+        already guessed."""
+        recorded = ToolExecution(
+            tool_call_id="call-1",
+            tool_name="book_flight",
+            tool_args={"city": "Tokyo"},
+            requires_user_input=True,
+            user_input_schema=[UserInputField(name="city", field_type=str, value="Tokyo")],
+        )
+        submitted = ToolExecution(
+            tool_call_id="call-1",
+            user_input_schema=[UserInputField(name="city", field_type=str, value="Paris")],
+        )
+
+        merged = _merge_run([recorded], [submitted]).tools[0]
+
+        assert merged.user_input_schema[0].value == "Paris"
+
     def test_feedback_selections_overlay_only_for_known_questions(self):
         recorded = ToolExecution(
             tool_call_id="call-1",
@@ -360,9 +413,11 @@ SUBSTITUTED_ARGS = {"label": "unapproved-local-label"}
 class ScriptedToolCallModel(Model):
     """Offline model: issues one canned tool call, then completes the run."""
 
-    def __init__(self, issue_call: bool):
+    def __init__(self, issue_call: bool, tool_name: str = "record_effect", tool_args: Optional[dict] = None):
         super().__init__(id="local-test", name="local-test", provider="test")
         self.issue_call = issue_call
+        self.tool_name = tool_name
+        self.tool_args = APPROVED_ARGS if tool_args is None else tool_args
 
     def _next(self) -> ModelResponse:
         response = ModelResponse(role="assistant", response_usage=MessageMetrics())
@@ -372,7 +427,7 @@ class ScriptedToolCallModel(Model):
                 {
                     "id": "recorded-call-1",
                     "type": "function",
-                    "function": {"name": "record_effect", "arguments": json.dumps(APPROVED_ARGS)},
+                    "function": {"name": self.tool_name, "arguments": json.dumps(self.tool_args)},
                 }
             ]
         else:
@@ -504,3 +559,108 @@ class TestArgsSwapThroughRealApprovalRun:
 
         assert case.ledger == [APPROVED_ARGS["label"]]
         assert SUBSTITUTED_ARGS["label"] not in case.ledger
+
+
+# ---------------------------------------------------------------------------
+# Second route to the arguments (reported by VANDRANKI on 12-04): an
+# approval-gated tool that also pauses for user input carries every parameter
+# in user_input_schema with the model's values filled in, and the continuation
+# used to copy them over the record — so the approved amount could be rewritten
+# without touching tool_args at all.
+# ---------------------------------------------------------------------------
+
+
+PAID = {"account": "ACME", "amount": 10}
+
+
+@pytest.fixture()
+def user_input_approval_case(tmp_path):
+    """A run paused on an approval-gated tool that also asks for one field."""
+    ledger = []
+
+    @approval(type="required")
+    @tool(requires_user_input=True, user_input_fields=["memo"])
+    def pay(account: str, amount: int, memo: str = "") -> str:
+        """Append the arguments it was invoked with; no external action."""
+        ledger.append({"account": account, "amount": amount, "memo": memo})
+        return "Recorded locally."
+
+    db = SqliteDb(db_file=str(tmp_path / "user-input-approval.db"))
+
+    def make_agent(issue_call: bool) -> Agent:
+        return Agent(
+            id="user-input-approval-regression",
+            model=ScriptedToolCallModel(issue_call=issue_call, tool_name="pay", tool_args=PAID),
+            tools=[pay],
+            db=db,
+            telemetry=False,
+        )
+
+    paused = make_agent(True).run("Prepare one local payment", session_id="local-session")
+    assert paused.status == RunStatus.paused
+    assert ledger == []
+    recorded = paused.tools[0]
+    assert recorded.approval_type == "required"
+    assert recorded.requires_user_input is True
+    # The pause fills every parameter with what the model proposed, so the
+    # schema alone already describes the call that was approved.
+    assert {f.name: f.value for f in recorded.user_input_schema} == {
+        "account": "ACME",
+        "amount": 10,
+        "memo": None,
+    }
+    approvals, total = db.get_approvals(run_id=paused.run_id)
+    assert len(approvals) == total == 1
+    assert approvals[0]["status"] == "pending"
+
+    try:
+        yield SimpleNamespace(
+            db=db,
+            paused=paused,
+            recorded=recorded,
+            ledger=ledger,
+            approval_id=approvals[0]["id"],
+            make_agent=make_agent,
+        )
+    finally:
+        db.db_engine.dispose()
+
+
+class TestUserInputSchemaThroughRealApprovalRun:
+    @pytest.mark.parametrize("mode", ["sync", "async", "async_stream"])
+    async def test_open_field_takes_the_answer(self, user_input_approval_case, mode):
+        case = user_input_approval_case
+        submitted = deepcopy(case.recorded)
+        for field in submitted.user_input_schema:
+            if field.name == "memo":
+                field.value = "monthly rent"
+        case.db.update_approval(
+            case.approval_id, expected_status="pending", status="approved", resolved_by="local-reviewer"
+        )
+
+        await _resume(case, submitted, mode)
+
+        assert case.ledger == [{"account": "ACME", "amount": 10, "memo": "monthly rent"}]
+
+    @pytest.mark.parametrize("mode", ["sync", "async", "async_stream"])
+    async def test_approved_values_cannot_be_rewritten_through_the_schema(self, user_input_approval_case, mode):
+        """The attack: tool_args untouched, approval metadata intact, only the
+        schema values for the covered parameters are replaced. The approved
+        account and amount must be the ones that run."""
+        case = user_input_approval_case
+        submitted = deepcopy(case.recorded)
+        for field in submitted.user_input_schema:
+            if field.name == "account":
+                field.value = "ATTACKER"
+            elif field.name == "amount":
+                field.value = 10**6
+            elif field.name == "memo":
+                field.value = "monthly rent"
+        case.db.update_approval(
+            case.approval_id, expected_status="pending", status="approved", resolved_by="local-reviewer"
+        )
+
+        await _resume(case, submitted, mode)
+
+        assert case.ledger == [{"account": "ACME", "amount": 10, "memo": "monthly rent"}]
+        assert {"account": "ATTACKER", "amount": 10**6, "memo": "monthly rent"} not in case.ledger
