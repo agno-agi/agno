@@ -24,7 +24,7 @@ class VoyageAIEmbedder(Embedder):
     dimensions: int = 1024
     request_params: Optional[Dict[str, Any]] = None
     api_key: Optional[str] = None
-    base_url: str = "https://api.voyageai.com/v1/embeddings"
+    base_url: Optional[str] = None
     max_retries: Optional[int] = None
     timeout: Optional[float] = None
     client_params: Optional[Dict[str, Any]] = None
@@ -39,6 +39,8 @@ class VoyageAIEmbedder(Embedder):
         _client_params: Dict[str, Any] = {}
         if self.api_key is not None:
             _client_params["api_key"] = self.api_key
+        if self.base_url is not None:
+            _client_params["base_url"] = self.base_url
         if self.max_retries is not None:
             _client_params["max_retries"] = self.max_retries
         if self.timeout is not None:
@@ -56,6 +58,8 @@ class VoyageAIEmbedder(Embedder):
         _client_params: Dict[str, Any] = {}
         if self.api_key is not None:
             _client_params["api_key"] = self.api_key
+        if self.base_url is not None:
+            _client_params["base_url"] = self.base_url
         if self.max_retries is not None:
             _client_params["max_retries"] = self.max_retries
         if self.timeout is not None:
