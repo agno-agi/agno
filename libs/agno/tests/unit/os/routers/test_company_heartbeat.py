@@ -1512,7 +1512,12 @@ async def test_source_tool_requires_write_scope_and_hides_injected_identity(tmp_
     function = (toolkit.get_async_functions() if async_tools else toolkit.functions)["add_goal_source"]
     function.process_entrypoint()
     assert not any(key.startswith("_agno") for key in function.parameters["properties"])
-    assert "type" not in function.parameters["properties"]
+    # The type an agent names is checked: local Sources still need a human.
+    with pytest.raises(PermissionError, match="require a human"):
+        if async_tools:
+            await fn(**{**arguments, "reference": str(tmp_path), "type": "markdown"})
+        else:
+            fn(**{**arguments, "reference": str(tmp_path), "type": "markdown"})
     db.close()
 
 

@@ -3,7 +3,7 @@
 from typing import Any, Dict, List, Optional, Tuple
 from weakref import ReferenceType, ref
 
-from agno.db.schemas.tasks import TASK_STATUS_MEANING
+from agno.db.schemas.tasks import NEEDS_INPUT_MEANING, TASK_STATUS_MEANING, task_needs_input
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key, ThreadDelivery
 from agno.os.interfaces.slack.helpers import slack_delivery_kwargs
@@ -183,10 +183,10 @@ class TaskDelivery(ThreadDelivery):
     async def _message(self, row: Dict[str, Any], attempt: Dict[str, Any]) -> str:
         from agno.os.routers.company.runs import _TaskStarter
 
-        heading = (
-            f"'{row.get('title')}' (Task {row['id']}, attempt {attempt['attempt']}): "
-            f"{TASK_STATUS_MEANING.get(row['status'], row['status'])}"
-        )
+        meaning = TASK_STATUS_MEANING.get(row["status"], row["status"])
+        if task_needs_input(row) is not None:
+            meaning = NEEDS_INPUT_MEANING
+        heading = f"'{row.get('title')}' (Task {row['id']}, attempt {attempt['attempt']}): {meaning}"
         result = row.get("result") or {}
         if not result or result.get("run_id") != row.get("job_id"):
             return heading + "."

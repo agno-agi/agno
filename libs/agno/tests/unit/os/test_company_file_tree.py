@@ -672,8 +672,8 @@ def test_only_a_person_changes_a_goals_objective(system, use_async):
     assert manager.list_wiki(ids["goal"]) == ([], 0)
     # The run pauses for the person before the tool runs, and Mini Agent is offered it in no run.
     assert company.functions["update_goal_objective"].requires_confirmation is True
-    for toolkit in (*system.mini.tools.routine, *system.mini.tools.task):
-        assert "update_goal_objective" not in toolkit.functions
+    for tool in (*system.mini.tools.routine, *system.mini.tools.task):
+        assert "update_goal_objective" not in (getattr(tool, "functions", None) or [tool.name])
 
 
 @pytest.mark.parametrize("use_async", [False, True])

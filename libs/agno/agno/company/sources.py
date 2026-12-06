@@ -83,6 +83,10 @@ def _paths_for_links(source: Dict[str, Any], links: List[str]) -> Optional[List[
         if set(links) != {source["reference"]}:
             raise ValueError("Proposal evidence must link to the configured page")
         return None
+    if source["type"] == "github":
+        from agno.company.github_source import paths_for_links
+
+        return paths_for_links(source, links)
     if is_remote_git(source):
         raise ValueError("Git URL Sources are for sandbox checkout and publication; HTTP reading is not supported")
     root = Path(source["reference"]).expanduser().resolve()
@@ -123,12 +127,17 @@ def browse_source(
     path = path or None
     pattern = pattern or None
     if path is None:
+        notes: Dict[str, Any] = {}
         if source["type"] == "website":
             entries = [{"path": source["reference"], "link": source["reference"]}]
+        elif source["type"] == "github":
+            from agno.company.github_source import list_items
+
+            entries, notes = list_items(source, run_id, pattern)
         else:
             provider, _, paths, _ = _local_files(source, pattern=pattern)
             entries = [{"path": item, "link": (provider.root / item).as_uri()} for item in paths]
-        page: Dict[str, Any] = {"data": [], "total_count": len(entries), "next_offset": None}
+        page: Dict[str, Any] = {"data": [], "total_count": len(entries), "next_offset": None, **notes}
         for entry in entries[offset : offset + limit]:
             candidate = {**page, "data": [*page["data"], entry], "next_offset": offset + len(page["data"]) + 1}
             if len(json.dumps(candidate).encode()) > 65536:
@@ -190,7 +199,9 @@ async def abrowse_source(
     )
 
 
-def _documents(source: Dict[str, Any], paths: Optional[List[str]] = None) -> List[Document]:
+def _documents(
+    source: Dict[str, Any], paths: Optional[List[str]] = None, run_id: Optional[str] = None
+) -> List[Document]:
     validate_source_fields(
         {
             **{key: source.get(key) for key in ("type", "reference", "credential_ref")},
@@ -202,6 +213,10 @@ def _documents(source: Dict[str, Any], paths: Optional[List[str]] = None) -> Lis
         from agno.knowledge.reader.website_reader import WebsiteReader
 
         return WebsiteReader(chunk=False, max_depth=0, max_links=1, public_only=True).read(reference)
+    if source["type"] == "github":
+        from agno.company.github_source import read_items
+
+        return read_items(source, paths, run_id)
     from agno.knowledge.reader.markdown_reader import MarkdownReader
 
     provider, workspace, paths, explicit = _local_files(source, paths=paths)
@@ -233,14 +248,21 @@ def _documents(source: Dict[str, Any], paths: Optional[List[str]] = None) -> Lis
 
 
 def read_source(
-    source: Dict[str, Any], run_id: str, paths: Optional[List[str]] = None, links: Optional[List[str]] = None
+    source: Dict[str, Any],
+    run_id: str,
+    paths: Optional[List[str]] = None,
+    links: Optional[List[str]] = None,
+    fresh: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Return evidence only after every selected document was read successfully."""
+    """Return evidence only after every selected document was read successfully.
+
+    fresh reads from the Source again where a reader keeps what the run already fetched.
+    """
     if not run_id:
         raise ValueError("Source evidence requires a run id")
     if links is not None:
         paths = _paths_for_links(source, links)
-    documents = _documents(source, paths=paths)
+    documents = _documents(source, paths=paths, run_id=None if fresh else run_id)
     if not documents:
         raise ValueError("Source reader returned no documents")
     return [
@@ -257,13 +279,17 @@ def read_source(
 
 
 async def aread_source(
-    source: Dict[str, Any], run_id: str, paths: Optional[List[str]] = None, links: Optional[List[str]] = None
+    source: Dict[str, Any],
+    run_id: str,
+    paths: Optional[List[str]] = None,
+    links: Optional[List[str]] = None,
+    fresh: bool = False,
 ) -> List[Dict[str, Any]]:
     """Offload file/provider reads; native database calls remain async in the manager."""
-    return await asyncio.to_thread(read_source, source, run_id, paths, links)
+    return await asyncio.to_thread(read_source, source, run_id, paths, links, fresh)
 
 
-def _proposal_fields(source_id: str, proposal: Any, evidence: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[str, Any]]) -> Dict[str, Any]:
     from agno.company.declarations import IntakeProposal
 
     proposal = IntakeProposal.model_validate(proposal)
@@ -277,9 +303,15 @@ def _proposal_fields(source_id: str, proposal: Any, evidence: List[Dict[str, Any
         raise ValueError("Proposal evidence changed; read the Source again before proposing work")
     # A stable issue identity survives edits to the evidence or proposal wording.
     # The database enforces uniqueness within the Goal, including completed Tasks.
+    identity: List[Any] = [source["id"], proposal.proposal_key]
+    if source["type"] == "github":
+        from agno.company.github_source import proposal_identity
+
+        # GitHub numbers its items, so the identity does not depend on the key a model chose.
+        identity = proposal_identity(source, [item["link"] for item in selected])
     return {
         "title": proposal.title,
         "brief": proposal.brief,
-        "dedupe_key": hash_string_sha256(json.dumps([source_id, proposal.proposal_key])),
+        "dedupe_key": hash_string_sha256(json.dumps(identity)),
         "evidence": [{k: v for k, v in item.items() if k != "content"} for item in selected],
     }

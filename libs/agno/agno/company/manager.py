@@ -18,9 +18,11 @@ from agno.utils.log import log_error
 
 
 def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[str], run_id: Optional[str]) -> None:
-    """An identified agent or team may add website Sources only."""
-    if type != "website":
-        raise PermissionError("Agents may add only website Sources; local repository and path Sources require a human")
+    """An identified agent or team may add website and GitHub Sources only."""
+    if type not in {"website", "github"}:
+        raise PermissionError(
+            "Agents may add only website and GitHub Sources; local repository and path Sources require a human"
+        )
     if executor_type not in {"agent", "team"} or not executor_id or not run_id:
         raise ValueError("Adding a Source requires the calling agent or team and run identity")
 
@@ -716,10 +718,12 @@ class CompanyManager:
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
         has_goal=False lists only records with no Goal, and True only records with one.
+        needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
@@ -736,6 +740,7 @@ class CompanyManager:
             sort_by=sort_by,
             sort_order=sort_order,
             has_goal=has_goal,
+            needs_input=needs_input,
         )
 
     def update_task(
@@ -943,7 +948,9 @@ class CompanyManager:
         counts: Dict[str, Any] = {}
         for name, filters in (
             ("proposals", {"status": "backlog"}),
-            ("in_review", {"status": "in_review"}),
+            # A Task whose run asked a person a question is counted as needing input, not as finished work.
+            ("in_review", {"status": "in_review", "needs_input": False}),
+            ("needs_input", {"needs_input": True}),
             ("failed", {"failed": True}),
         ):
             _, counts[name] = self.list_tasks(goal_id=goal_id, limit=1, **filters)
@@ -1109,7 +1116,7 @@ class CompanyManager:
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Add a website discovered by an identified agent or team without widening an existing Source."""
+        """Add a website or GitHub repository found by an identified agent or team without widening an existing Source."""
         from agno.company.playbook import _require_goal_scope
         from agno.db.schemas.sources import validate_source_fields
 
@@ -1182,7 +1189,7 @@ class CompanyManager:
         _require_goal_scope(goal)
         return self.db.restore_source(source_id)
 
-    def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None):
+    def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import read_source
 
@@ -1193,7 +1200,7 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return read_source(source, run_id, links=links)
+        return read_source(source, run_id, links=links, fresh=fresh)
 
     def browse_source(
         self,
@@ -1256,7 +1263,7 @@ class CompanyManager:
         _task_goal(source["goal_id"], project)
         proposal = IntakeProposal.model_validate(proposal)
         evidence = self.read_source(source_id, run_id, links=proposal.evidence_links)
-        fields = _proposal_fields(source_id, proposal, evidence)
+        fields = _proposal_fields(source, proposal, evidence)
         routine_id = _proposal_origin().get("routine_id", routine_id)
         if context:
             from agno.company.context import context_entries, require_context_writer
@@ -1846,10 +1853,12 @@ class AsyncCompanyManager:
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
         has_goal=False lists only records with no Goal, and True only records with one.
+        needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
@@ -1866,6 +1875,7 @@ class AsyncCompanyManager:
             sort_by=sort_by,
             sort_order=sort_order,
             has_goal=has_goal,
+            needs_input=needs_input,
         )
 
     async def update_task(
@@ -2081,7 +2091,9 @@ class AsyncCompanyManager:
         counts: Dict[str, Any] = {}
         for name, filters in (
             ("proposals", {"status": "backlog"}),
-            ("in_review", {"status": "in_review"}),
+            # A Task whose run asked a person a question is counted as needing input, not as finished work.
+            ("in_review", {"status": "in_review", "needs_input": False}),
+            ("needs_input", {"needs_input": True}),
             ("failed", {"failed": True}),
         ):
             _, counts[name] = await self.list_tasks(goal_id=goal_id, limit=1, **filters)
@@ -2247,7 +2259,7 @@ class AsyncCompanyManager:
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Add a website discovered by an identified agent or team without widening an existing Source."""
+        """Add a website or GitHub repository found by an identified agent or team without widening an existing Source."""
         from agno.company.playbook import _require_goal_scope
         from agno.db.schemas.sources import validate_source_fields
 
@@ -2320,7 +2332,7 @@ class AsyncCompanyManager:
         _require_goal_scope(goal)
         return await self.db.restore_source(source_id)
 
-    async def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None):
+    async def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import aread_source
 
@@ -2331,7 +2343,7 @@ class AsyncCompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or await self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return await aread_source(source, run_id, links=links)
+        return await aread_source(source, run_id, links=links, fresh=fresh)
 
     async def browse_source(
         self,
@@ -2394,7 +2406,7 @@ class AsyncCompanyManager:
         _task_goal(source["goal_id"], project)
         proposal = IntakeProposal.model_validate(proposal)
         evidence = await self.read_source(source_id, run_id, links=proposal.evidence_links)
-        fields = _proposal_fields(source_id, proposal, evidence)
+        fields = _proposal_fields(source, proposal, evidence)
         routine_id = _proposal_origin().get("routine_id", routine_id)
         if context:
             from agno.company.context import acontext_entries, require_context_writer
