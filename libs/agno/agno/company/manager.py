@@ -1131,8 +1131,17 @@ class CompanyManager:
             rows, total = self.db.get_sources(goal_id=goal_id, limit=100, page=page)
             existing = slack_source_for_channel(rows, reference, config, self.slack)
             if existing is not None or not rows or page * 100 >= total:
-                return existing
+                return self._slack_bound(existing) if existing else None
             page += 1
+
+    def _slack_bound(self, source: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep a Slack Source declared by name on the channel the name stands for the first time it resolves."""
+        from agno.company.slack_source import slack_binding
+
+        config = slack_binding(source, self.slack)
+        if config is None:
+            return source
+        return self.db.update_source(source["id"], config=config) or {**source, "config": config}
 
     def add_source(
         self,
@@ -1242,7 +1251,7 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return read_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
+        return read_source(self._slack_bound(source), run_id, links=links, fresh=fresh, slack=self.slack)
 
     def browse_source(
         self,
@@ -1265,6 +1274,7 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
+        source = self._slack_bound(source)
         return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
     def intake(
@@ -2319,8 +2329,19 @@ class AsyncCompanyManager:
             rows, total = await self.db.get_sources(goal_id=goal_id, limit=100, page=page)
             existing = await asyncio.to_thread(slack_source_for_channel, rows, reference, config, self.slack)
             if existing is not None or not rows or page * 100 >= total:
-                return existing
+                return await self._slack_bound(existing) if existing else None
             page += 1
+
+    async def _slack_bound(self, source: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep a Slack Source declared by name on the channel the name stands for the first time it resolves."""
+        from agno.company.slack_source import slack_binding
+
+        if source["type"] != "slack" or (source.get("config") or {}).get("channel_id"):
+            return source
+        config = await asyncio.to_thread(slack_binding, source, self.slack)
+        if config is None:
+            return source
+        return await self.db.update_source(source["id"], config=config) or {**source, "config": config}
 
     async def add_source(
         self,
@@ -2431,6 +2452,7 @@ class AsyncCompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or await self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
+        source = await self._slack_bound(source)
         return await aread_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
 
     async def browse_source(
@@ -2454,6 +2476,7 @@ class AsyncCompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or await self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
+        source = await self._slack_bound(source)
         return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
     async def intake(

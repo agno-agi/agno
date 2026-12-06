@@ -1138,7 +1138,9 @@ timestamp. `22_slack_channel_source.py` runs it.
   after it is renamed.
 - A Source added in chat or through the API is stored under the channel's name and bound to
   the workspace and channel ID it stands for that day. A rename does not move it to
-  another channel. A Source declared in code is found by its name on each read.
+  another channel. A Source declared in code is bound the same way, by the first read
+  that finds its channel, and it keeps that channel across restarts. A channel a person
+  added in chat and the same channel declared in code are one Source.
 - The channel is read with the token of the Slack interface on AgentOS. A Slack Source
   takes no `credential_ref`.
 - The bot must be a member of the channel: invite it. Adding a channel it is not in is

@@ -334,13 +334,23 @@ def alert(shape, **fields):
         attachment = {"fallback": HEADLINE, "text": SYMPTOM, "fields": [{"title": "Labels", "value": "bug"}]}
         attachment["actions"] = [{"type": "button", "text": "Open in GitHub", "url": ISSUE}]
         return {**card, "text": HEADLINE, "attachments": [attachment]}
+    if shape == "headline, and the rest in rich text":
+        report = [{"type": "text", "text": SYMPTOM + "\nLabels: bug\n"}]
+        report.append({"type": "link", "url": ISSUE, "text": "Open in GitHub"})
+        section = {"type": "rich_text_section", "elements": report}
+        return {**card, "text": HEADLINE, "blocks": [{"type": "rich_text", "elements": [section]}]}
     # A headline as text and as the first block, and the rest in an attachment's blocks.
     header = {"type": "section", "text": {"type": "mrkdwn", "text": HEADLINE}}
     attachment = {"color": "#36a64f", "blocks": [{**description, "accessory": BUTTON}, labels]}
     return {**card, "text": HEADLINE, "blocks": [header], "attachments": [attachment]}
 
 
-ALERT_SHAPES = ["blocks only", "headline, and the rest in an attachment", "headline, and the rest in attachment blocks"]
+ALERT_SHAPES = [
+    "blocks only",
+    "headline, and the rest in an attachment",
+    "headline, and the rest in attachment blocks",
+    "headline, and the rest in rich text",
+]
 
 
 @pytest.mark.parametrize("shape", ALERT_SHAPES)
@@ -390,6 +400,25 @@ def test_what_a_message_shows_is_read_once(slack):
         text({"text": "export is broken", "blocks": [{"type": "rich_text", "elements": typed}]}) == "export is broken"
     )
     assert text({"text": "", "blocks": [{"type": "rich_text", "elements": typed}]}) == "export is broken"
+    # A person's link, mention, emoji and numbered list are the same text in both, so they are read once.
+    said = "see <https://x.dev/run/42|the run> <@U0BOB> :fire:\n1. export\n2. import"
+    parts = [{"type": "text", "text": "see "}, {"type": "link", "url": "https://x.dev/run/42", "text": "the run"}]
+    parts += [{"type": "text", "text": " "}, {"type": "user", "user_id": "U0BOB"}, {"type": "text", "text": " "}]
+    items = [
+        {"type": "rich_text_section", "elements": [{"type": "text", "text": word}]} for word in ("export", "import")
+    ]
+    mirror = [{"type": "rich_text_section", "elements": [*parts, {"type": "emoji", "name": "fire"}]}]
+    mirror.append({"type": "rich_text_list", "style": "ordered", "elements": items})
+    assert text({"text": said, "blocks": [{"type": "rich_text", "elements": mirror}]}) == said
+    # An app's headline with its report in rich text: the report is read, with a bare link as its address.
+    report = [
+        {"type": "text", "text": "Export fails on large files. "},
+        {"type": "link", "url": "https://x.dev/run/42"},
+    ]
+    block = {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": report}]}
+    assert text({"text": "Run 42 failed", "blocks": [block]}) == (
+        "Run 42 failed\nExport fails on large files. https://x.dev/run/42"
+    )
     # An app's text that repeats its blocks is kept once; a short value that is also a word of the text is kept.
     fields = {"type": "section", "fields": [{"type": "mrkdwn", "text": "open"}]}
     deploy = {"type": "section", "text": {"type": "mrkdwn", "text": "Deploy of the export service finished"}}
@@ -601,7 +630,8 @@ def test_an_agent_adding_a_channel_the_goal_declares_gets_the_declared_source(tm
         await db.create_source(stored) if use_async else db.create_source(stored)
         asked = dict(goal_id=goal["id"], type="slack", reference="#bugs", executor_type="team", run_id="run-1")
         row = await call("add_source", executor_id="superagent", **asked)
-        assert row["id"] == "declared" and row["config"] == {}
+        # The declared Source is the answer, and from now on it is kept on the channel its name stands for.
+        assert row["id"] == "declared" and row["config"] == {"channel_id": "C0BUGS", "team_id": "T0ACME"}
         # The default window written out is the same window.
         same = await call("add_source", executor_id="superagent", config={"lookback_hours": 24}, **asked)
         assert same["id"] == "declared"
@@ -976,6 +1006,8 @@ def test_a_channel_declared_on_a_source_in_python_needs_no_other_setting(policy,
     manager = CompanyManager(policy.db, slack=slack_access(policy.os))
     index = manager.browse_source(saved["id"], "run-1")
     assert [entry["path"] for entry in index["data"]] == [slack.report]
+    # The first read keeps the workspace and channel the name stood for.
+    assert policy.db.get_source(saved["id"])["config"] == {"channel_id": "C0BUGS", "team_id": "T0ACME"}
     task = proposal_from(manager, saved["id"], slack.report)
     assert task["status"] == "backlog" and [item["link"] for item in task["evidence"]] == [link(slack.report)]
 
@@ -1432,3 +1464,142 @@ def test_a_slack_source_added_to_a_goal_holds_what_a_policy_for_another_source_a
     FakeSlack.threads[slack.report].pop()
     assert policy.outcome(policy.tick(), from_thread["id"])["status"] == "accepted"
     assert policy.db.get_task(from_thread["id"])["status"] == "in_progress" and job(from_thread) is not None
+
+
+# ----------------------------------------------------------------- a declared Source keeps its channel
+
+
+def started(policy, *sources):
+    """Start AgentOS with the Goal declared in code, as a deployment does on every start."""
+    slack_source._workspaces.clear()
+    declared = Goal(id="product-quality", name="Product quality", sources=list(sources))
+    row = asyncio.run(
+        arehydrate_goal(policy.db, declared, policy.os.registry, schedule_db=policy.db, agent_os=policy.os)
+    )
+    return row, CompanyManager(policy.db, slack=slack_access(policy.os))
+
+
+def test_a_declared_source_keeps_the_channel_it_first_read_when_the_name_passes_to_another(policy, slack):
+    goal, manager = started(policy, Source(type="slack", reference="#bugs"))
+    (saved,) = policy.db.get_sources(goal_id=goal["id"])[0]
+    # The Source is read, and a person names it in a Routine's auto-accept policy.
+    assert [entry["path"] for entry in manager.browse_source(saved["id"], "run-0")["data"]] == [slack.report]
+    created = policy.api_routine(goal["id"], policy={"source_ids": [saved["id"]]})
+    assert created.status_code == 201, created.text
+
+    # #bugs is renamed to #triage, another channel is given the name #bugs, and AgentOS restarts.
+    FakeSlack.channels = [
+        {"id": "C0BUGS", "name": "triage", "name_normalized": "triage"},
+        {"id": "C0RANDOM", "name": "bugs", "name_normalized": "bugs"},
+        {"id": "C0AGENT", "name": "agentos", "name_normalized": "agentos"},
+    ]
+    goal, manager = started(policy, Source(type="slack", reference="#bugs"))
+    policy.manager.slack = slack_access(policy.os)
+    (kept,) = policy.db.get_sources(goal_id=goal["id"])[0]
+    assert (kept["id"], kept["config"]) == (saved["id"], {"channel_id": "C0BUGS", "team_id": "T0ACME"})
+
+    # Intake after the restart reads the original channel, and nothing of the channel now named #bugs.
+    FakeSlack.calls.clear()
+    index = manager.browse_source(saved["id"], "run-1")
+    assert [entry["path"] for entry in index["data"]] == [slack.report]
+    # A proposal that cites a message of the channel now named #bugs is refused, and leaves no Task.
+    other = link(slack.chatter, "C0RANDOM")
+    cited = {"title": "Fix the login page", "brief": "The login page is down.", "proposal_key": "login"}
+    cited.update(evidence_links=[other], evidence_hashes={other: "0" * 64})
+    with pytest.raises(ValueError, match="Proposal evidence"):
+        manager.intake(source_id=saved["id"], run_id="run-1", proposal=cited)
+    assert policy.db.get_tasks(goal_id=goal["id"])[1] == 0
+    _, task = slack_proposal(policy, goal["id"], created.json()["id"], slack, kept)
+    assert [item["link"] for item in task["evidence"]] == [link(slack.report)]
+    # One automation tick accepts the Task from the original channel, on a fresh read of that channel.
+    policy.tick()
+    record = policy.db.get_task(task["id"])
+    assert record["status"] == "in_progress" and record["job_id"] is not None and receipts(record)
+    tasks, total = policy.db.get_tasks(goal_id=goal["id"])
+    assert total == 1 and [item["link"] for item in tasks[0]["evidence"]] == [link(slack.report)]
+    read = {arguments["channel"] for name, arguments in FakeSlack.calls if name.startswith("conversations.")}
+    assert read == {"C0BUGS"}
+
+    # The bot is removed from the original channel, and Slack refuses the read as it does then.
+    # The read fails and says so, and the Source does not move to the channel now named #bugs.
+    FakeSlack.channels = FakeSlack.channels[1:]
+    FakeSlack.refuse = {"conversations.history": {"error": "not_in_channel"}}
+    slack_source._workspaces.clear()
+    with pytest.raises(ValueError, match="The Slack bot is not in this channel"):
+        manager.browse_source(saved["id"], "run-2")
+    assert policy.db.get_source(saved["id"])["config"]["channel_id"] == "C0BUGS"
+
+
+def test_a_declared_source_is_bound_to_the_channel_that_has_the_name_now(slack):
+    # The channel list was read a moment ago. Then #bugs is renamed and another channel takes the name.
+    browse_source(source(), "run-1", slack=ACCESS)
+    FakeSlack.channels = [
+        {"id": "C0BUGS", "name": "triage", "name_normalized": "triage"},
+        {"id": "C0RANDOM", "name": "bugs", "name_normalized": "bugs"},
+    ]
+    assert slack_source.slack_binding(source(), ACCESS) == {"channel_id": "C0RANDOM", "team_id": "T0ACME"}
+    # A Source that is bound already is left as it is.
+    assert slack_source.slack_binding(source(channel_id="C0BUGS"), ACCESS) is None
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("read", ["browse_source", "read_source", "intake"])
+def test_a_stored_source_with_only_a_name_is_bound_by_its_first_read(tmp_path, slack, use_async, read):
+    db, call = managers(tmp_path, use_async)
+
+    async def run():
+        goal = await call("create", name="Product quality")
+        # A row saved before bindings were kept: the name, and no channel ID.
+        row = {**source_row(goal["id"], "name-only"), "config": {"lookback_hours": 24}}
+        await db.create_source(row) if use_async else db.create_source(row)
+        thread = link(slack.report)
+        if read == "intake":
+            # A proposal with a wrong hash is refused after the Source resolved.
+            proposal = {"title": "Fix export", "brief": SENTENCE, "proposal_key": "export"}
+            proposal.update(evidence_links=[thread], evidence_hashes={thread: "0" * 64})
+            with pytest.raises(ValueError, match="Proposal evidence changed"):
+                await call("intake", source_id="name-only", run_id="run-1", proposal=proposal)
+        else:
+            await call(
+                read, source_id="name-only", run_id="run-1", **({"links": [thread]} if read == "read_source" else {})
+            )
+        stored = await db.get_source("name-only") if use_async else db.get_source("name-only")
+        assert stored["config"] == {"lookback_hours": 24, "channel_id": "C0BUGS", "team_id": "T0ACME"}
+        # A channel the bot cannot read binds nothing.
+        other = {**row, "id": "unread", "reference": "#secret"}
+        await db.create_source(other) if use_async else db.create_source(other)
+        with pytest.raises(ValueError, match="The Slack bot is not in #secret"):
+            await call("browse_source", source_id="unread", run_id="run-1")
+        unread = await db.get_source("unread") if use_async else db.get_source("unread")
+        assert unread["config"] == {"lookback_hours": 24}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("first", ["chat", "code"])
+def test_a_channel_added_in_chat_and_declared_in_code_is_one_source_in_either_order(tmp_path, slack, use_async, first):
+    db, call = managers(tmp_path, use_async)
+    bare = Goal(id="product-quality", name="Product quality")
+    declared = Goal(id="product-quality", name="Product quality", sources=[Source(type="slack", reference="#bugs")])
+
+    async def active(goal_id):
+        rows = await db.get_sources(goal_id=goal_id) if use_async else db.get_sources(goal_id=goal_id)
+        return [(row["id"], {key: row["config"].get(key) for key in ("channel_id", "team_id")}) for row in rows[0]]
+
+    async def run():
+        # Chat first: the Goal exists with no Source and a person says "monitor #bugs". Code first: it is declared.
+        goal = await arehydrate_goal(db, bare if first == "chat" else declared, None)
+        added = await call("add_source", goal_id=goal["id"], reference="#bugs", **CHAT)
+        # The deployment then starts with the channel declared in code, twice.
+        for _ in range(2):
+            slack_source._workspaces.clear()
+            await arehydrate_goal(db, declared, None)
+            assert await active(goal["id"]) == [(added["id"], {"channel_id": "C0BUGS", "team_id": "T0ACME"})]
+        # A person asking again gets the same Source.
+        assert (await call("add_source", goal_id=goal["id"], reference="#bugs", **CHAT))["id"] == added["id"]
+        include = dict(goal_id=goal["id"], include_deleted=True)
+        every = await db.get_sources(**include) if use_async else db.get_sources(**include)
+        assert every[1] == 1
+
+    asyncio.run(run())

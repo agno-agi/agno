@@ -306,35 +306,56 @@ def _link(label: Any, url: Any) -> str:
     return f"{label}: {url}" if label and isinstance(url, str) and url else ""
 
 
-def _rich_text(elements: Any) -> str:
-    """The text a person typed, from the elements of a rich text block."""
+# What a rich text element stands for, written as Slack writes it in a message's text.
+_RICH_MARKS = {"user": "<@{user_id}>", "channel": "<#{channel_id}>", "emoji": ":{name}:", "broadcast": "<!{range}>"}
+
+
+def _rich_text(elements: Any, links: bool = True) -> str:
+    """The text of a rich text block. With links off, a link is its label alone, as for comparing."""
     parts = []
     for element in elements or []:
         if not isinstance(element, dict):
             continue
+        kind = element.get("type") or ""
         if element.get("elements"):
-            parts.append(_rich_text(element["elements"]))
+            parts.append(_rich_text(element["elements"], links))
             # A section, a list item and a quote each end a line.
-            if element.get("type", "").startswith("rich_text"):
+            if kind.startswith("rich_text"):
                 parts.append("\n")
-        elif element.get("type") == "link":
-            parts.append(_link(element.get("text"), element.get("url")) or element.get("url") or "")
+        elif kind == "link":
+            label, url = element.get("text") or "", element.get("url") or ""
+            parts.append((_link(label, url) if links else label) or url)
+        elif kind in _RICH_MARKS:
+            parts.append(
+                _RICH_MARKS[kind].format_map(
+                    {key: element.get(key, "") for key in ("user_id", "channel_id", "name", "range")}
+                )
+            )
         else:
             parts.append(element.get("text") or "")
     return "".join(parts)
 
 
-def _block_lines(blocks: Any, typed: bool) -> List[str]:
-    """What a person sees in a message's blocks: text, fields, and each button that leads somewhere."""
+def _key(text: str) -> str:
+    """A text reduced to its letters and digits, so the same words written two ways compare equal."""
+    text = re.sub(r"<#(\w+)\|[^<>]*>", r"\1", text)
+    text = re.sub(r"<[^<>|]+\|([^<>]*)>", r"\1", text)
+    return "".join(character for character in text.lower() if character.isalnum())
+
+
+def _block_lines(blocks: Any, typed: str) -> List[Tuple[str, str]]:
+    """What a person sees in a message's blocks, each line as shown and as compared with the message's text."""
     lines: List[str] = []
+    rich: List[Tuple[str, str]] = []
     for block in blocks or []:
         if not isinstance(block, dict):
             continue
         kind = block.get("type")
         if kind == "rich_text":
-            # A message a person typed carries its text twice: as text, and as this block.
-            if not typed:
-                lines.extend(_rich_text(block.get("elements")).splitlines())
+            compared = _rich_text(block.get("elements"), links=False)
+            # A message a person typed carries its text again as this block; an app can put its report here.
+            if not (typed and _key(compared) in _key(typed)):
+                rich.extend(zip(_rich_text(block.get("elements")).splitlines(), compared.splitlines()))
             continue
         lines.append(_plain(block.get("text")))
         lines.extend(_plain(field) for field in block.get("fields") or [])
@@ -346,7 +367,7 @@ def _block_lines(blocks: Any, typed: bool) -> List[str]:
                 lines.append(_link(element.get("text"), element.get("url")))
             elif kind == "context":
                 lines.append(_plain(element))
-    return lines
+    return [*rich, *((line, line) for line in lines)]
 
 
 def _attachment_lines(attachment: Dict[str, Any]) -> List[str]:
@@ -357,7 +378,7 @@ def _attachment_lines(attachment: Dict[str, Any]) -> List[str]:
     for field in attachment.get("fields") or []:
         if isinstance(field, dict):
             lines.append(": ".join(part for part in (_plain(field.get("title")), _plain(field.get("value"))) if part))
-    lines.extend(_block_lines(attachment.get("blocks"), typed=False))
+    lines.extend(shown for shown, _ in _block_lines(attachment.get("blocks"), ""))
     for action in attachment.get("actions") or []:
         if isinstance(action, dict):
             lines.append(_link(action.get("text"), action.get("url")))
@@ -367,18 +388,22 @@ def _attachment_lines(attachment: Dict[str, Any]) -> List[str]:
 def _text(message: Dict[str, Any]) -> str:
     """What a person sees in a message: its text, its blocks and attachments, and the names of its files."""
     typed = _plain(message.get("text"))
-    lines = _block_lines(message.get("blocks"), bool(typed))
+    lines = _block_lines(message.get("blocks"), typed)
     for attachment in message.get("attachments") or []:
         if isinstance(attachment, dict):
-            lines.extend(_attachment_lines(attachment))
-    flat = " ".join(typed.split())
-    kept, seen = ([typed] if typed else []), {" ".join(line.split()) for line in typed.splitlines()}
-    for line in lines:
-        shown = " ".join(line.split())
+            lines.extend((line, line) for line in _attachment_lines(attachment))
+    whole = _key(typed)
+    # A numbered line of the text is the same line without its number in a block.
+    seen = {key.lstrip(strip) for key in map(_key, typed.splitlines()) for strip in ("", "0123456789")}
+    kept = [typed] if typed else []
+    for shown, compared in lines:
+        key = _key(compared)
         # An app repeats its text in its blocks; a short value, as a state or a label, is not such a repeat.
-        if shown and shown not in seen and not (len(shown) >= 20 and shown in flat):
-            kept.append(line)
-            seen.add(shown)
+        if not shown.strip() or key in seen or (len(key) >= 20 and key in whole):
+            continue
+        kept.append(shown)
+        if key:
+            seen.add(key)
     files = [item.get("name") or item.get("title") or "file" for item in message.get("files") or []]
     return "\n".join([*kept, *(f"[file: {name}]" for name in files)]).strip()
 
@@ -461,6 +486,28 @@ def bind_slack_channel(
         raise ValueError(f"Invite me to {exc.channel}, then ask me again.") from None
     bound = {"channel_id": channel_id, **({"team_id": workspace.team_id} if workspace.team_id else {})}
     return workspace.channel_name(channel_id), {**unbound_slack_config(config), **bound}
+
+
+def slack_binding(source: Dict[str, Any], access: Optional[SlackAccess]) -> Optional[Dict[str, Any]]:
+    """The config a Source declared by name is kept with: the workspace and channel the name stands for now.
+
+    None for a Source that is already bound. A channel the bot cannot read raises, and nothing is kept.
+    """
+    config = source.get("config") or {}
+    if source.get("type") != "slack" or config.get("channel_id"):
+        return None
+    access = _current(access)
+    workspace = _workspace(access, source["reference"], config.get("team_id"))
+    # The binding is kept, so it is made from the names the channels have now.
+    workspace._member_channels(refresh=True)
+    channel_id = _channel(workspace, access, source["reference"], config)
+    return {**config, "channel_id": channel_id, **({"team_id": workspace.team_id} if workspace.team_id else {})}
+
+
+def declares_slack_source(row: Dict[str, Any], reference: str) -> bool:
+    """Whether a stored Slack Source is the one a declaration names: by the name it is stored under, or its ID."""
+    channel_id = (row.get("config") or {}).get("channel_id")
+    return row.get("type") == "slack" and (reference.lower() == row["reference"].lower() or reference == channel_id)
 
 
 def slack_channel_identity(config: Optional[Dict[str, Any]]) -> Optional[Tuple[Optional[str], str]]:
