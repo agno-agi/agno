@@ -40,9 +40,11 @@ from agno.os.job_queue import (
     _new_queued_run_id,
     aaccept_queued_run,
     aattach_waiting_on,
+    acontinue_after_failure,
     acontinue_via_queue,
     araise_if_ticket_owns_continue,
     aticket_poll_fallback,
+    await_continued_leg,
     component_is_queueable,
     ensure_duplicate_matches_component,
     normalize_idempotency_key,
@@ -1330,7 +1332,10 @@ def get_team_router(
             "**Use Cases:**\n"
             "- Resume execution after tool approval/rejection\n"
             "- Provide manual tool execution results\n"
-            "- Resume after admin approval (requirements can be empty; resolution fetched from DB)\n\n"
+            "- Resume after admin approval (requirements can be empty; resolution fetched from DB)\n"
+            "- Resume a run that stopped mid-flight. A run that rode the durable queue is resumed "
+            "by a queue worker, with or without `background`. Without it the response waits for "
+            "the run, or is a 202 if no worker starts it within 30 seconds\n\n"
             "**Requirements Parameter:**\n"
             "JSON string containing array of requirement objects with tool execution results.\n"
             "Can be empty when an admin-required approval has been resolved."
@@ -1543,6 +1548,57 @@ def get_team_router(
                 detail="Invalid continue_from. Use 'end', 'last_user', or a numeric message index.",
             )
 
+        queue_worker = getattr(request.app.state, "queue_worker", None)
+        continue_payload = {
+            "requirements": requirements_data,
+            "input": input,
+            "continue_from": continue_from_value,
+            "kwargs": kwargs,
+        }
+        continues_on_queue = (
+            queue_worker is not None
+            # LIVE, unlike the submit gates' dead twin: the teams continue
+            # endpoint has no up-front remote rejection, so this is what
+            # routes remote teams past the durable branch (and narrows
+            # the union for the row read below)
+            and not isinstance(team, RemoteTeam)
+            and not fork
+            and not regenerate
+            and component_is_queueable(team, team_id, os.teams, os.db)
+            and payload_is_queueable(continue_payload)
+        )
+        if continues_on_queue and not isinstance(team, RemoteTeam):
+            # A run that rode the queue and stopped mid-flight goes back on its ticket, whatever
+            # background says: background only decides what this response carries.
+            after_failure = await acontinue_after_failure(
+                queue_worker,
+                team,
+                "team",
+                getattr(team, "id", None) or team_id,
+                run_id,
+                session_id,
+                user_id,
+                continue_payload,
+                stream_requested=stream,
+            )
+            if after_failure is not None:
+                if stream:
+                    return StreamingResponse(
+                        queued_run_tail_streamer(run_id, from_index=after_failure.get("tail_from")),
+                        media_type="text/event-stream",
+                    )
+                if background or not await await_continued_leg(
+                    queue_worker, team, run_id, session_id, user_id, request=request
+                ):
+                    return JSONResponse(
+                        status_code=202,
+                        content={"run_id": run_id, "session_id": session_id, "status": "RUNNING"},
+                    )
+                continued = await team.aget_run_output(run_id, session_id=session_id, user_id=user_id)
+                if continued is None:
+                    raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+                return continued.to_dict()
+
         if background:
             # Durable continue: CAS the run's EXISTING paused ticket back to
             # queued (same row, same run_id) so the continuation leg survives
@@ -1551,26 +1607,7 @@ def get_team_router(
             # inside acontinue_run (unknowable at 202 time) and runs that
             # never rode the queue have no ticket to transition; both keep
             # the detached path below.
-            queue_worker = getattr(request.app.state, "queue_worker", None)
-            continue_payload = {
-                "requirements": requirements_data,
-                "input": input,
-                "continue_from": continue_from_value,
-                "kwargs": kwargs,
-            }
-            team_is_queueable = component_is_queueable(team, team_id, os.teams, os.db)
-            if (
-                queue_worker is not None
-                # LIVE, unlike the submit gates' dead twin: the teams continue
-                # endpoint has no up-front remote rejection, so this is what
-                # routes remote teams past the durable branch (and narrows
-                # the union for the row read below)
-                and not isinstance(team, RemoteTeam)
-                and team_is_queueable
-                and not fork
-                and not regenerate
-                and payload_is_queueable(continue_payload)
-            ):
+            if continues_on_queue and not isinstance(team, RemoteTeam):
                 run_row = await team.aget_run_output(run_id, session_id=session_id, user_id=user_id)
                 if run_row is not None and getattr(run_row, "status", None) == RunStatus.paused:
                     continue_outcome = await acontinue_via_queue(
