@@ -26,6 +26,8 @@ from agno.sandbox.postgres import (
 from agno.session import AgentSession
 
 URL = os.environ.get("AGNO_TEST_SANDBOX_DB_URL")
+# Optional URL for AsyncPostgresDb alone, so the async adapter can run over asyncpg while PostgresDb stays on psycopg.
+ASYNC_URL = os.environ.get("AGNO_TEST_SANDBOX_ASYNC_DB_URL")
 pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(not URL, reason="Set AGNO_TEST_SANDBOX_DB_URL")]
 REF = CheckpointRef("a" * 64, 10240)
 
@@ -41,7 +43,7 @@ async def store(request):
 
 def new_db(adapter, suffix):
     return adapter(
-        db_url=URL,
+        db_url=ASYNC_URL if adapter is AsyncPostgresDb and ASYNC_URL else URL,
         session_table="sb_sessions_" + suffix,
         runs_table="sb_runs_" + suffix,
         sandbox_table="sb_bindings_" + suffix,

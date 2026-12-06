@@ -1,4 +1,4 @@
-"""Session-busy conflicts preserve keep-alive; other Agno errors retain their existing handling."""
+"""Session-busy and refused-deletion conflicts preserve keep-alive; other Agno errors retain their existing handling."""
 
 import http.client
 import socket
@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from agno.agents.base import BaseExternalAgent
 from agno.db.sqlite import SqliteDb
-from agno.exceptions import AgnoError, ModelProviderError, SessionBusyError
+from agno.exceptions import AgnoError, ModelProviderError, SandboxDeletionRefused, SessionBusyError
 from agno.os import AgentOS
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
@@ -174,5 +174,28 @@ def test_base_app_catch_all_still_handles_unexpected_errors(tmp_path):
         response = client.get("/test-error")
         assert response.status_code == 500
         assert response.json() == {"custom": "server error"}
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("use_base_app", [False, True])
+@pytest.mark.parametrize("bulk", [False, True])
+def test_sandbox_deletion_refusal_is_handled_not_reraised(tmp_path, monkeypatch, use_base_app, bulk):
+    # A refused deletion is an expected, retryable conflict, like a busy session.
+    def refuse(self, *args, **kwargs):
+        raise SandboxDeletionRefused(["s"], "preservation_unavailable")
+
+    monkeypatch.setattr(SqliteDb, "delete_session", refuse)
+    monkeypatch.setattr(SqliteDb, "delete_sessions", refuse)
+    client = TestClient(_busy_app(tmp_path, FastAPI() if use_base_app else None))
+    try:
+        if bulk:
+            response = client.request("DELETE", "/sessions", json={"session_ids": ["s"], "session_types": ["agent"]})
+        else:
+            response = client.delete("/sessions/s")
+        assert response.status_code == 409
+        body = response.json()
+        assert body["error_id"] == "sandbox_deletion_refused" and body["error_type"] == "sandbox_deletion_refused"
+        assert "Nothing was deleted" in body["detail"]
     finally:
         client.close()

@@ -9,7 +9,7 @@ from agno.db.schemas.mcp_oauth import MCP_OAUTH_TABLE_SCHEMAS
 
 try:
     from sqlalchemy.dialects.postgresql import JSONB
-    from sqlalchemy.types import BigInteger, Boolean, Date, DateTime, Integer, String, Text
+    from sqlalchemy.types import BigInteger, Boolean, Date, DateTime, Integer, Numeric, String, Text
 except ImportError:
     raise ImportError("`sqlalchemy` not installed. Please install it using `pip install sqlalchemy`")
 
@@ -545,9 +545,8 @@ TOOL_RESULTS_TABLE_SCHEMA = {
 }
 
 
-def default_sandbox_table_name(session_table_name: str) -> str:
+def default_sandbox_table_name(session_table_name: str, *, suffix: str = "_sandbox_bindings") -> str:
     """One bindings table per session table, within PostgreSQL's 63-byte identifier limit."""
-    suffix = "_sandbox_bindings"
     name = session_table_name + suffix
     if len(name.encode()) <= 63:
         return name
@@ -555,6 +554,18 @@ def default_sandbox_table_name(session_table_name: str) -> str:
     digest = "_" + hashlib.sha256(session_table_name.encode()).hexdigest()[:8]
     prefix = session_table_name.encode()[: 63 - len(suffix) - len(digest)].decode(errors="ignore")
     return prefix + digest + suffix
+
+
+SANDBOX_CREATES_TABLE_SCHEMA = {
+    "namespace": {"type": String, "primary_key": True, "nullable": False},
+    "session_id": {"type": String, "primary_key": True, "nullable": False},
+    "agent_id": {"type": String, "nullable": False},
+    "generation": {"type": partial(Numeric, precision=39, scale=0), "nullable": False},
+    "epoch": {"type": BigInteger, "nullable": False},
+    "token": {"type": String, "nullable": False},
+    "scope": {"type": JSONB, "nullable": False},
+    "found": {"type": String, "nullable": True},
+}
 
 
 def _get_sandbox_bindings_table_schema(
@@ -779,6 +790,7 @@ def get_table_schema_definition(
         return _get_sandbox_bindings_table_schema(session_table_name, runs_table_name)
 
     schemas = {
+        "sandbox_creates": SANDBOX_CREATES_TABLE_SCHEMA,
         "sessions": SESSION_TABLE_SCHEMA,
         # "runs" is handled by _get_run_table_schema above (needs session_table_name)
         "evals": EVAL_TABLE_SCHEMA,

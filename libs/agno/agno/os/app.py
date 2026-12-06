@@ -22,7 +22,7 @@ from agno.agent.protocol import AgentProtocol
 from agno.agents.base import BaseExternalAgent
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.utils import database_error_message
-from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SessionBusyError
+from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SandboxDeletionRefused, SessionBusyError
 from agno.job_queue import QueueConfig
 from agno.knowledge.knowledge import Knowledge
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
@@ -2400,7 +2400,7 @@ class AgentOS:
 
         # A busy session and a busy agent: a caller-supplied app has no catch-all handler to
         # read their 409 from, so without these it answers 500.
-        for conflict in (SessionBusyError, AgentBusyError):
+        for conflict in (SessionBusyError, AgentBusyError, SandboxDeletionRefused):
             if not any(error_type in fastapi_app.exception_handlers for error_type in (conflict, AgnoError)):
                 fastapi_app.add_exception_handler(conflict, busy_handler)
 
