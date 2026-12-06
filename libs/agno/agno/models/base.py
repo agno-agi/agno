@@ -2012,6 +2012,16 @@ class Model(ABC):
             setattr(metrics, field_name, getattr(effective, field_name))
         if effective.cost is not None:
             metrics.cost = effective.cost
+        # Replacing the counters bypasses the merge MessageMetrics.__add__ does for the
+        # provider-specific extras (Claude's server_tool_use and service_tier, Groq's
+        # prompt/completion/queue/total_time, ...), so carry them over explicitly from the
+        # resolved reading: the summed one has already merged every chunk, while a cumulative
+        # chunk restates the totals, so its extras replace the ones already collected instead of
+        # being added to them.
+        if effective.provider_metrics:
+            merged_provider_metrics = dict(metrics.provider_metrics or {})
+            merged_provider_metrics.update(effective.provider_metrics)
+            metrics.provider_metrics = merged_provider_metrics
 
     def _populate_stream_data(
         self, stream_data: MessageData, model_response_delta: ModelResponse
