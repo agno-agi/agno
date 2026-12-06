@@ -176,11 +176,7 @@ def test_a_slack_source_is_a_channel_name_and_a_number_of_hours():
         Source(type="slack", reference="#bugs", credential_ref="SLACK_TOKEN")
 
 
-def test_the_channel_is_declared_once_on_the_source_and_company_config_has_no_channel_list():
-    assert not hasattr(CompanyConfig(), "slack_source_channels")
-    with pytest.raises(TypeError):
-        CompanyConfig(slack_source_channels=["#bugs"])
-    # AgentOS gives the reader its interfaces and the channel Super Agent reports to, and nothing else.
+def test_agent_os_gives_the_reader_its_interfaces_and_the_channel_super_agent_reports_to():
     reports = SimpleNamespace(config=SimpleNamespace(proactive=SimpleNamespace(channel="#agentos")))
     agent_os = SimpleNamespace(company=CompanyConfig(), _manager=reports, interfaces=INTERFACES)
     access = slack_access(agent_os)
@@ -663,7 +659,7 @@ def test_a_channel_the_bot_has_not_joined_creates_no_source_and_no_task(tmp_path
 
 @pytest.fixture
 def policy(tmp_path):
-    """A deployment with a Slack interface and no setting that names a channel."""
+    """A deployment with a Slack interface."""
     value = PolicySystem(tmp_path)
     value.os.interfaces.extend(INTERFACES)
     value.manager.slack = slack_access(value.os)

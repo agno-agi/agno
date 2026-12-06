@@ -19,7 +19,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING
+from agno.db.schemas.tasks import (
+    FAILED_RUN_TASK_STATUSES,
+    NEEDS_INPUT_MEANING,
+    TASK_STATUS_MEANING,
+    task_needs_input,
+)
 from agno.run.authorization import _caller_authorization
 from agno.utils.log import log_warning
 
@@ -155,6 +160,9 @@ def _task_words(value: Dict[str, Any]) -> str:
             return "started, its run ended in error" + waiting
         if ended == "CANCELLED":
             return "started, its run was cancelled" + waiting
+    if task_needs_input(value) is not None:
+        # A Task whose run ended to ask a person is not finished work either.
+        return NEEDS_INPUT_MEANING
     return words
 
 

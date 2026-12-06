@@ -2,7 +2,7 @@
 
     Source(type="slack", reference="#bugs", config={"lookback_hours": 24})
 
-1. Name the channel once, on the Goal's Source. CompanyConfig takes no list of channels.
+1. Name the channel on the Goal's Source.
 2. Invite the Slack bot to the channel. A channel the bot is a member of can be a Source; one
    it is not in cannot be read. What people write there reaches Task titles and briefs on the
    Company board.
@@ -31,7 +31,7 @@ what the Slack interface needs to accept events from Slack; this example receive
 
 Try it: post "the export button returns a 500 on large files" in the channel, then run
 
-    SLACK_CHANNEL="#bugs" .venvs/demo/bin/python cookbook/05_agent_os/30_company/21_slack_channel_source.py
+    SLACK_CHANNEL="#bugs" .venvs/demo/bin/python cookbook/05_agent_os/30_company/22_slack_channel_source.py
 
 It serves AgentOS on a free local port, because the scheduler starts a Routine over HTTP.
 The server checks no permissions, so keep it local.
