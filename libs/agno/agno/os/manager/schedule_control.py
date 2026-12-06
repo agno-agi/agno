@@ -443,7 +443,7 @@ class ScheduleControlTools(Toolkit):
                     from agno.scheduler.cron import is_on_demand
 
                     summary += f" {warning}"
-                    if not is_on_demand(schedule.cron_expr):
+                    if not is_on_demand(schedule.cron):
                         summary += " Pausing it instead keeps it stopped across restarts."
                 if prepare:
                     if (

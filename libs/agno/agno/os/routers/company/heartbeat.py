@@ -9,7 +9,8 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from agno.company.declarations import AutoAccept, Goal, Routine, Source
 from agno.company.manager import AsyncCompanyManager, CompanyManager
@@ -25,7 +26,13 @@ from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import caller_is_admin, get_scoped_user_id, resolve_run_user_id
 from agno.os.routers.company.schema import MIGRATION_REQUIRED_RESPONSE, refuse_product_id
 from agno.os.routers.schedules.router import get_schedule_router
-from agno.os.routers.schedules.schema import ScheduleCreate, ScheduleResponse, ScheduleRunResponse, ScheduleUpdate
+from agno.os.routers.schedules.schema import (
+    ScheduleCreate,
+    ScheduleResponse,
+    ScheduleRunResponse,
+    ScheduleUpdate,
+    _use_sent_cron,
+)
 from agno.os.schema import PaginatedResponse, PaginationInfo
 from agno.scheduler.cron import is_on_demand
 
@@ -106,7 +113,11 @@ class RoutineUpdate(BaseModel):
     executor_type: Optional[Literal["agent", "team", "workflow"]] = None
     executor_id: Optional[str] = Field(default=None, min_length=1)
     instructions: Optional[str] = None
-    cron_expr: Optional[str] = None
+    cron: Optional[str] = Field(
+        default=None, exclude=True, description="Null makes the Routine on demand. Omit to keep the current cron."
+    )
+    # The earlier name of cron: still read, and left out of the schema.
+    cron_expr: SkipJsonSchema[Optional[str]] = None
     timezone: Optional[str] = None
     auto_accept: Optional[Union[Literal[False], AutoAccept]] = None
 
@@ -115,6 +126,11 @@ class RoutineUpdate(BaseModel):
     def default_policy(cls, value: Any) -> Any:
         """true is the default policy, as in a Routine declaration."""
         return AutoAccept() if value is True else value
+
+    @model_validator(mode="after")
+    def one_cron_value(self) -> "RoutineUpdate":
+        _use_sent_cron(self)
+        return self
 
 
 class Setup(Goal):

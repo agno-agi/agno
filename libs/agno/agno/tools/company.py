@@ -244,7 +244,19 @@ def _task_status(status):
     return value
 
 
-def _routine_declaration(name, executor_type, executor_id, template, instructions, cron_expr, timezone, enabled=True):
+def _hidden_from_model(*names):
+    """Keep a tool's parameters out of the schema the model is given; a caller can still pass them."""
+
+    def mark(function):
+        function._agno_hidden_params = names
+        return function
+
+    return mark
+
+
+def _routine_declaration(
+    name, executor_type, executor_id, template, instructions, cron, timezone, enabled=True, cron_expr=None
+):
     return Routine.model_validate(
         dict(
             name=name,
@@ -252,6 +264,7 @@ def _routine_declaration(name, executor_type, executor_id, template, instruction
             executor_id=executor_id,
             template=_empty_to_none(template),
             instructions=_empty_to_none(instructions),
+            cron=_empty_to_none(cron),
             cron_expr=_empty_to_none(cron_expr),
             timezone=_empty_to_none(timezone) or "UTC",
             enabled=True if _empty_to_none(enabled) is None else enabled,
@@ -266,7 +279,9 @@ _NO_SOURCE_NOTE = (
 
 
 def _with_source_note(row, routine, sources):
-    """A created Routine, with a note when it proposes Tasks from Sources and its Goal has none."""
+    """A created Routine as a tool result, with a note when it proposes Tasks from Sources and its Goal has none."""
+    # The stored row names its cron cron_expr; a tool result names it cron.
+    row = {"cron" if key == "cron_expr" else key: value for key, value in row.items()}
     if routine.template in (None, "intake") and sources == 0:
         return {**row, "note": _NO_SOURCE_NOTE}
     return row
@@ -707,6 +722,7 @@ class CompanyTools(Toolkit):
         }
         return _public_json(_with_auto_accept_notes(_with_setup(manager.get(goal_id), added, plans), notes))
 
+    @_hidden_from_model("cron_expr")
     @requires_permission()
     def create_goal_routine(
         self,
@@ -716,11 +732,12 @@ class CompanyTools(Toolkit):
         executor_id: _OptionalString = None,
         template: _OptionalString = None,
         instructions: _OptionalString = None,
-        cron_expr: _OptionalString = None,
+        cron: _OptionalString = None,
         timezone: _OptionalString = "UTC",
         enabled: _OptionalBool = True,
         leave_auto_accept_off: _OptionalBool = False,
         _agno_run_context: Optional[Any] = None,
+        cron_expr: _OptionalString = None,
     ) -> str:
         """Create a Routine for the calling human; automated runs cannot create Routines.
 
@@ -734,7 +751,7 @@ class CompanyTools(Toolkit):
             executor_id: ID of that component; null with a null executor_type.
             template: Optional intake, refresh or summary template; null requires instructions.
             instructions: Custom instructions; null uses the selected template.
-            cron_expr: Cron expression; null creates an on-demand Routine.
+            cron: Cron expression; null creates an on-demand Routine.
             timezone: Schedule timezone; null uses UTC.
             enabled: Whether the new Routine starts enabled; null uses true. False requires a human to resume it.
             leave_auto_accept_off: Set true if the person wants to accept each proposal themselves.
@@ -746,7 +763,7 @@ class CompanyTools(Toolkit):
         _permission("schedules", "write", _agno_run_context)
         _permission("routines", "write", _agno_run_context)
         routine = _routine_declaration(
-            name, executor_type, executor_id, template, instructions, cron_expr, timezone, enabled
+            name, executor_type, executor_id, template, instructions, cron, timezone, enabled, cron_expr
         )
         manager = self._sync()
         row = manager.create_routine(
@@ -847,6 +864,7 @@ class CompanyTools(Toolkit):
         }
         return _public_json(_with_auto_accept_notes(_with_setup(await manager.get(goal_id), added, plans), notes))
 
+    @_hidden_from_model("cron_expr")
     @requires_permission()
     async def acreate_goal_routine(
         self,
@@ -856,11 +874,12 @@ class CompanyTools(Toolkit):
         executor_id: _OptionalString = None,
         template: _OptionalString = None,
         instructions: _OptionalString = None,
-        cron_expr: _OptionalString = None,
+        cron: _OptionalString = None,
         timezone: _OptionalString = "UTC",
         enabled: _OptionalBool = True,
         leave_auto_accept_off: _OptionalBool = False,
         _agno_run_context: Optional[Any] = None,
+        cron_expr: _OptionalString = None,
     ) -> str:
         """Create a Routine for the calling human; automated runs cannot create Routines.
 
@@ -874,7 +893,7 @@ class CompanyTools(Toolkit):
             executor_id: ID of that component; null with a null executor_type.
             template: Optional intake, refresh or summary template; null requires instructions.
             instructions: Custom instructions; null uses the selected template.
-            cron_expr: Cron expression; null creates an on-demand Routine.
+            cron: Cron expression; null creates an on-demand Routine.
             timezone: Schedule timezone; null uses UTC.
             enabled: Whether the new Routine starts enabled; null uses true. False requires a human to resume it.
             leave_auto_accept_off: Set true if the person wants to accept each proposal themselves.
@@ -886,7 +905,7 @@ class CompanyTools(Toolkit):
         await _apermission("schedules", "write", _agno_run_context)
         await _apermission("routines", "write", _agno_run_context)
         routine = _routine_declaration(
-            name, executor_type, executor_id, template, instructions, cron_expr, timezone, enabled
+            name, executor_type, executor_id, template, instructions, cron, timezone, enabled, cron_expr
         )
         # A synchronous database runs the manager in a worker thread, where only a plain check can run.
         check = (

@@ -37,7 +37,7 @@ def _is_goal_routine(schedule: Any, goal_id: str) -> bool:
     return (
         schedule.managed_by == "company"
         and ((schedule.payload or {}).get("metadata") or {}).get("goal_id") == goal_id
-        and schedule.cron_expr != ""
+        and schedule.cron != ""
     )
 
 
