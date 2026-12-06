@@ -105,6 +105,7 @@ class OpenAIResponses(Model):
     role_map: Dict[str, str] = field(
         default_factory=lambda: {
             "system": "developer",
+            "developer": "developer",
             "user": "user",
             "assistant": "assistant",
             "tool": "tool",
@@ -746,9 +747,10 @@ class OpenAIResponses(Model):
                 )
                 replayed_reasoning = True
 
-            if message.role in ["user", "system"]:
+            if message.role in ["user", "system", "developer"]:
                 message_dict: Dict[str, Any] = {
-                    "role": self.role_map[message.role],
+                    # A role_map set by the caller may not name every role
+                    "role": self.role_map.get(message.role, message.role),
                     "content": message.get_content(use_compressed_content=compress_tool_results),
                 }
                 message_dict = {k: v for k, v in message_dict.items() if v is not None}
