@@ -127,11 +127,11 @@ def _read_selection(args):
     return (None, args.get("pattern") or None, args.get("offset") or 0, args.get("limit") or 20)
 
 
-def _tool_results(output, seen_runs):
-    """Include native team members and workflow steps with the run ID of the actual tool call."""
+def _tool_results(output, seen_runs, workflow_run_id=None):
+    """Yield each tool with the run IDs that its saved evidence can carry."""
     if isinstance(output, list):
         for child in output:
-            yield from _tool_results(child, seen_runs)
+            yield from _tool_results(child, seen_runs, workflow_run_id)
     elif isinstance(output, dict):
         run_id = output.get("run_id")
         # A Workflow stores Team member runs both inside the Team and beside it.
@@ -139,10 +139,13 @@ def _tool_results(output, seen_runs):
             if run_id in seen_runs:
                 return
             seen_runs.add(run_id)
+        evidence_run_ids = {run_id, workflow_run_id} - {None}
         for tool in output.get("tools") or []:
-            yield run_id, tool
-        for key in ("member_responses", "step_results", "steps", "step_executor_runs"):
-            yield from _tool_results(output.get(key), seen_runs)
+            yield evidence_run_ids, tool
+        for key in ("member_responses", "step_results", "steps"):
+            yield from _tool_results(output.get(key), seen_runs, workflow_run_id)
+        # Step tools can receive the enclosing Workflow’s RunContext when they save evidence.
+        yield from _tool_results(output.get("step_executor_runs"), seen_runs, run_id)
 
 
 def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
@@ -164,7 +167,7 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
     index_read_at = {}
     website_indexes = set()
     total_sources = None
-    for position, (run_id, tool) in enumerate(_tool_results(output, set())):
+    for position, (evidence_run_ids, tool) in enumerate(_tool_results(output, set())):
         name = tool.get("tool_name")
         if name not in {"list_goal_sources", "read_goal_source", "intake_goal_source", "propose_company_project"}:
             continue
@@ -234,10 +237,8 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
         if task_id and result.get("evidence"):
             # Intake rereads the evidence before the database returns the new or existing Task.
             read.add(source_id)
-            created = (
-                task_id not in task_links
-                and run_id is not None
-                and any(item.get("run_id") == run_id for item in result["evidence"])
+            created = task_id not in task_links and any(
+                item.get("run_id") in evidence_run_ids for item in result["evidence"]
             )
             counts[(source_id, created)] += 1
             project_id = result.get("project_id")

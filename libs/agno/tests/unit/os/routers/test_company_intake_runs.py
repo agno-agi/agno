@@ -477,12 +477,13 @@ async def test_workflow_intake_checks_coverage_after_both_steps(tmp_path, refuse
 
     system = authorized_system(tmp_path)
     path = tmp_path / "inbox.md"
-    path.write_text("No new issues.")
+    path.write_text("The install command fails. Update the setup instructions.")
     tools = CompanyTools(system.db)
     catalog = Agent(name="Catalog", model=ScriptedModel([("list_goal_sources", {"goal_id": "triage"})]), tools=[tools])
-    reader = Agent(
-        name="Reader", model=ScriptedModel([read("inbox", "../outside.md" if refused else "inbox.md")]), tools=[tools]
-    )
+    reader_steps = [read("inbox", "../outside.md" if refused else "inbox.md")]
+    if not refused:
+        reader_steps.append(("intake_goal_source", propose))
+    reader = Agent(name="Reader", model=ScriptedModel(reader_steps), tools=[tools])
     workflow = Workflow(
         id="scan", name="Scan", db=system.db, steps=[Step(name="list", agent=catalog), Step(name="read", agent=reader)]
     )
@@ -513,7 +514,20 @@ async def test_workflow_intake_checks_coverage_after_both_steps(tmp_path, refuse
     await system.authz.aset_role_scopes("routines", [*ROUTINES, "workflows:scan:run", "workflows:scan:read"])
     assert await _start_company(system.os)
     schedule = system.db.get_schedule_by_name("triage.scan")
-    result = await fire(system, schedule)
+    client = TestClient(system.app)
+
+    async def run_and_check_history():
+        result = await fire(system, schedule)
+        saved = system.db.get_schedule_run(result["id"])
+        response = client.get(f"/company/routines/{schedule['id']}/runs", headers=system.caller("admin", "role"))
+        assert response.status_code == 200
+        row = next(row for row in response.json()["data"] if row["id"] == result["id"])
+        for field in ("status", "output", "error"):
+            assert row[field] == saved[field] == result[field]
+        return result
+
+    assert system.db.get_tasks(goal_id="triage")[1] == 0
+    result = await run_and_check_history()
     assert result["status"] == ("failed" if refused else "success"), result
     assert result["output"]["outcome"] == ("failed" if refused else "complete"), result
     assert ("read_goal_source failed:" in result["output"]["content"]) == refused
@@ -521,11 +535,20 @@ async def test_workflow_intake_checks_coverage_after_both_steps(tmp_path, refuse
     first, second = workflow_run.step_executor_runs
     assert first.status == RunStatus.completed and first.content == "Review complete"
     assert second.status == (RunStatus.error if refused else RunStatus.completed)
-    response = TestClient(system.app).get(
-        f"/company/routines/{schedule['id']}/runs", headers=system.caller("admin", "role")
+    if refused:
+        return
+
+    (task,), total = system.db.get_tasks(goal_id="triage")
+    assert total == 1 and task["evidence"][0]["run_id"] == result["run_id"]
+    link = f"[{task['id']}](/company/projects/{task['project_id']}?task={task['id']})"
+    assert result["output"]["content"] == f"1 Task proposed from {path}.\n\n{link}"
+
+    repeated = await run_and_check_history()
+    assert repeated["run_id"] != result["run_id"]
+    assert repeated["status"] == "success" and repeated["output"]["outcome"] == "complete"
+    assert (
+        repeated["output"]["content"]
+        == f"0 new Tasks proposed. 1 proposal matched an existing Task from {path}.\n\n{link}"
     )
-    assert response.status_code == 200
-    saved = system.db.get_schedule_run(result["id"])
-    (row,) = response.json()["data"]
-    for field in ["status", "output", "error"]:
-        assert result[field] == saved[field] == row[field]
+    (existing,), total = system.db.get_tasks(goal_id="triage")
+    assert total == 1 and existing["id"] == task["id"]
