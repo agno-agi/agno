@@ -76,13 +76,14 @@ async def test_template_routine_and_scheduler_roles_are_both_required(tmp_path):
     scheduler_role = Role("dispatch", scopes=["agents:miniagent:read", "agents:miniagent:run"])
     scheduler = ServiceAccount(name="scheduler-worker", role=scheduler_role)
     auth = Authorization(
-        roles=[role, scheduler_role],
+        roles=[role, scheduler_role, Role("admin", scopes=["agent_os:admin"])],
         service_accounts=[worker],
         scheduler_service_account=scheduler,
         verification_keys=[SECRET],
         algorithm="HS256",
         trust_token_scopes=False,
     )
+    auth.assign("operator@example.com", "admin")
     model = _FixtureModel()
     goal = Goal(
         id="agno-issue-triage",
@@ -127,7 +128,13 @@ async def test_template_routine_and_scheduler_roles_are_both_required(tmp_path):
         for method, path in [("GET", "/sessions"), ("POST", "/teams/superagent/runs"), ("POST", ENDPOINT)]:
             response = await client.request(method, path, headers=headers)
             assert response.status_code == 403, response.text
-        db.update_service_account(scheduler._id, revoked_at=1)
+        admin = _auth("operator@example.com")
+        listing = await client.get("/service-accounts", headers=admin)
+        assert listing.status_code == 200, listing.text
+        account = next(item for item in listing.json()["data"] if item["name"] == scheduler.name)
+        assert account["role"] == scheduler_role.id
+        revoked = await client.delete(f"/service-accounts/{account['id']}", headers=admin)
+        assert revoked.status_code == 204, revoked.text
         denied = await run()
         assert denied["status_code"] == 403 and "revoked" in denied["error"]
 
