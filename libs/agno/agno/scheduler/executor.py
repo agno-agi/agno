@@ -11,8 +11,8 @@ from urllib.parse import quote
 from agno.db.schemas.scheduler import (
     RESERVED_RUN_METADATA_KEYS,
     RUN_ENDPOINT_RE,
-    SCHEDULED_RUN_METADATA_KEY,
     SCHEDULE_OWNER_HEADER,
+    SCHEDULED_RUN_METADATA_KEY,
     Schedule,
     match_run_endpoint,
 )
@@ -282,14 +282,7 @@ class ScheduleExecutor:
                         "output": last_output,
                         "requirements": last_requirements,
                     }
-                    if asyncio.iscoroutinefunction(getattr(db, "update_schedule_run", None)):
-                        await db.update_schedule_run(run_record_id, **updates)
-                    else:
-                        db.update_schedule_run(run_record_id, **updates)
-
-                    if last_status in ("success", "paused", "cancelled"):
-                        break
-
+                    retryable = result.get("retryable", True)
                 except Exception as exc:
                     last_status = "failed"
                     last_error = str(exc)
@@ -300,10 +293,14 @@ class ScheduleExecutor:
                         "status": "failed",
                         "error": last_error,
                     }
-                    if asyncio.iscoroutinefunction(getattr(db, "update_schedule_run", None)):
-                        await db.update_schedule_run(run_record_id, **updates)
-                    else:
-                        db.update_schedule_run(run_record_id, **updates)
+                    retryable = True
+
+                if asyncio.iscoroutinefunction(getattr(db, "update_schedule_run", None)):
+                    await db.update_schedule_run(run_record_id, **updates)
+                else:
+                    db.update_schedule_run(run_record_id, **updates)
+                if last_status in ("success", "paused", "cancelled") or not retryable:
+                    break
 
                 if attempt < max_attempts:
                     log_info(f"Schedule {schedule_id}: retrying in {retry_delay}s (attempt {attempt}/{max_attempts})")
@@ -344,7 +341,7 @@ class ScheduleExecutor:
             # Always release the schedule lock so it doesn't stay stuck
             if release_schedule and schedule_id is not None:
                 try:
-                    next_run_at = next_run_for(sched.cron_expr, sched.timezone or "UTC")
+                    next_run_at = next_run_for(sched.cron, sched.timezone or "UTC")
                 except Exception as e:
                     log_warning(
                         f"Failed to compute next_run_at for schedule {schedule_id}; "
@@ -556,6 +553,7 @@ class ScheduleExecutor:
         except (json.JSONDecodeError, ValueError):
             return {
                 "status": "failed",
+                "retryable": False,
                 "status_code": resp.status_code,
                 "error": f"Invalid JSON in background run response: {resp.text[:500]}",
                 "run_id": None,
@@ -565,12 +563,13 @@ class ScheduleExecutor:
                 "requirements": None,
             }
 
-        run_id = body.get("run_id")
-        session_id = body.get("session_id")
+        run_id = body.get("run_id") if isinstance(body, dict) else None
+        session_id = body.get("session_id") if isinstance(body, dict) else None
 
         if not run_id or not session_id:
             return {
                 "status": "failed",
+                "retryable": False,
                 "status_code": resp.status_code,
                 "error": f"Missing run_id or session_id in background run response: {body}",
                 "run_id": run_id,
@@ -580,23 +579,33 @@ class ScheduleExecutor:
                 "requirements": None,
             }
 
-        active = _active_schedule_run.get()
-        if active is not None:
-            db, record_id = active
-            if asyncio.iscoroutinefunction(db.update_schedule_run):
-                await db.update_schedule_run(record_id, run_id=run_id, session_id=session_id)
-            else:
-                await asyncio.to_thread(db.update_schedule_run, record_id, run_id=run_id, session_id=session_id)
+        try:
+            active = _active_schedule_run.get()
+            if active is not None:
+                db, record_id = active
+                if asyncio.iscoroutinefunction(db.update_schedule_run):
+                    await db.update_schedule_run(record_id, run_id=run_id, session_id=session_id)
+                else:
+                    await asyncio.to_thread(db.update_schedule_run, record_id, run_id=run_id, session_id=session_id)
 
-        return await self._poll_run(
-            client,
-            headers,
-            resource_type,
-            resource_id,
-            run_id,
-            session_id,
-            timeout_seconds,
-        )
+            return await self._poll_run(
+                client,
+                headers,
+                resource_type,
+                resource_id,
+                run_id,
+                session_id,
+                timeout_seconds,
+            )
+        except Exception as exc:
+            # The server already accepted the run. Preserve its identity if observation fails.
+            return {
+                "status": "failed",
+                "retryable": False,
+                "error": str(exc),
+                "run_id": run_id,
+                "session_id": session_id,
+            }
 
     async def _poll_run(
         self,
@@ -619,6 +628,7 @@ class ScheduleExecutor:
             if time.monotonic() >= deadline:
                 return {
                     "status": "failed",
+                    "retryable": False,
                     "status_code": None,
                     "error": f"Polling timed out after {timeout_seconds}s for run {run_id}",
                     "run_id": run_id,
@@ -645,6 +655,7 @@ class ScheduleExecutor:
             if resp.status_code >= 400:
                 return {
                     "status": "failed",
+                    "retryable": False,
                     "status_code": resp.status_code,
                     "error": resp.text,
                     "run_id": run_id,

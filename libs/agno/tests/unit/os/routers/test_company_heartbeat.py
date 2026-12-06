@@ -45,7 +45,12 @@ def test_routine_scheduler_wrappers(system):
     row = response.json()
     assert row["managed_by"] == "company"
     assert row["target_id"] == "reader"
-    assert row["payload"]["metadata"] == {"goal_id": goal["id"], "template": "intake", "auto_accept": False}
+    assert row["payload"]["metadata"] == {
+        "goal_id": goal["id"],
+        "template": "intake",
+        "auto_accept": False,
+        "routine_origin": "caller",
+    }
     assert row["payload"]["message"].endswith(load_routine_skills().get_skill("intake").instructions)
     assert db.get_goal(goal["id"])["metadata"]["routine_ids"] == [row["id"]]
     path = "/company/routines/" + row["id"]
@@ -1246,6 +1251,11 @@ def test_routine_create_recovers_disabled_pending_schedule(system, monkeypatch, 
     assert pending["payload"]["_agno_pending_creation"] is True
     assert db.get_schedules(enabled=True)[1] == 0
     monkeypatch.setattr(db, method, original)
+    if failure == "link":
+        # An interrupted create from 3.3.0 can be retried after upgrading.
+        metadata = dict(pending["payload"]["metadata"])
+        metadata.pop("routine_origin")
+        db.update_schedule(pending["id"], payload={**pending["payload"], "metadata": metadata})
     # A changed request must not repurpose an interrupted creation.
     assert client.post("/company/routines", json={**body, "cron_expr": "30 * * * *"}).status_code == 409
     assert client.post("/company/routines", json={**body, "enabled": not enabled}).status_code == 409
@@ -1512,7 +1522,12 @@ async def test_source_tool_requires_write_scope_and_hides_injected_identity(tmp_
     function = (toolkit.get_async_functions() if async_tools else toolkit.functions)["add_goal_source"]
     function.process_entrypoint()
     assert not any(key.startswith("_agno") for key in function.parameters["properties"])
-    assert "type" not in function.parameters["properties"]
+    # The type an agent names is checked: local Sources still need a human.
+    with pytest.raises(PermissionError, match="require a human"):
+        if async_tools:
+            await fn(**{**arguments, "reference": str(tmp_path), "type": "markdown"})
+        else:
+            fn(**{**arguments, "reference": str(tmp_path), "type": "markdown"})
     db.close()
 
 

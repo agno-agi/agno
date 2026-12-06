@@ -660,6 +660,9 @@ def _register_custom_tool(
         else:
             advice = "Rename one of them so each tool name is unique."
         raise ValueError(f'MCP custom tool name "{tool_obj.name}" collides with {claimant}. {advice}')
+    # A name the tool keeps out of a model's schema is not listed; a call that sends it is still taken.
+    for hidden_name in getattr(entrypoint if callable(entrypoint) else tool, "_agno_hidden_params", ()):
+        tool_obj.parameters.get("properties", {}).pop(hidden_name, None)
     mcp.add_tool(tool_obj)
     return tool_obj.name
 

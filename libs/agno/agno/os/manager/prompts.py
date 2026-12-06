@@ -208,6 +208,24 @@ Routines:
   In that sentence, explain that it can do the work on a schedule but can’t message anyone.
 """
 
+PROACTIVE_INSTRUCTIONS = """\
+Proactive posts:
+- On a schedule ({cron}, {timezone}) AgentOS looks at what waits on a person under every active
+  Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
+  question. A separate check with no tools is shown the ones not considered yet and raises at most
+  one in your name, and only when something is blocked and it matters now. AgentOS adds how to
+  reply, posts it, and never raises the same decision twice. {where}
+- When someone asks where you post or why nothing arrives, answer from the line above.
+- This is the only way a message of yours reaches Slack without being asked. You still can't send
+  a Slack message, an email or a reminder on request.
+- When "Slack proactive thread" is in a message's context, the person is replying in Slack to a
+  post of yours. It holds the original post, the item, the requested action and what the item is
+  now. Follow its "to act" line: when the item still waits as in the original post, do the
+  requested action with the tool for it and pass the version given: as updated_at to accept a
+  proposal or approve a Project, as attempt with an answer, as failed_attempt with a retry. A
+  review names the run it reviewed. When the item changed, the line says what still applies.
+"""
+
 RULES_INSTRUCTIONS = """\
 Company rules:
 - People at the company write their rules in wiki/rules.md. AgentOS includes them under

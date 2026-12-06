@@ -69,6 +69,25 @@ def _recovered_status_conflict(tool: Dict[str, Any], later_tools: List[Dict[str,
     return False
 
 
+def _proposal(tool: Any) -> Any:
+    """What an intake call proposed: its arguments without the evidence hashes and the ones left empty."""
+    arguments = tool.get("tool_args") or {}
+    return {key: value for key, value in arguments.items() if key != "evidence_hashes" and value is not None}
+
+
+def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
+    """Whether a proposal refused for its evidence hash was made again, unchanged but for the hashes, and saved."""
+    # Only the hash refusal is recovered; any other refusal of a proposal stays a failed run.
+    if tool.get("result") != "Proposal evidence changed; read the Source again before proposing work":
+        return False
+    return any(
+        later.get("tool_name") == "intake_goal_source"
+        and not later.get("tool_call_error")
+        and _proposal(later) == _proposal(tool)
+        for later in later_tools
+    )
+
+
 def _routine_failure(output: Any) -> Optional[str]:
     """Read structured execution results, never infer success from model prose."""
     if hasattr(output, "to_dict"):
@@ -94,6 +113,8 @@ def _routine_failure(output: Any) -> Optional[str]:
                 "refresh_company_goal",
             }:
                 if tool["tool_name"] == "update_goal_status" and _recovered_status_conflict(tool, tools[index + 1 :]):
+                    continue
+                if tool["tool_name"] == "intake_goal_source" and _recovered_proposal(tool, tools[index + 1 :]):
                     continue
                 return str(tool["tool_name"]) + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_name") in {"run_agent", "run_team", "run_workflow"}:
@@ -262,7 +283,9 @@ def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: A
     return endpoint
 
 
-def _schedule_fields(goal_id: str, routine: Routine, registry: Any, *, agent_os: Any = None) -> Dict[str, Any]:
+def _schedule_fields(
+    goal_id: str, routine: Routine, registry: Any, *, agent_os: Any = None, trusted: bool = False
+) -> Dict[str, Any]:
     endpoint = _routine_executor_endpoint(routine.executor_type, routine.executor_id, registry, agent_os=agent_os)
     instructions = routine.instructions
     if instructions is None and routine.template is not None:
@@ -272,16 +295,24 @@ def _schedule_fields(goal_id: str, routine: Routine, registry: Any, *, agent_os:
         instructions = skill.instructions
     if not instructions or not instructions.strip():
         raise ValueError("Routine instructions are required")
-    fields = dict(
+    fields: Dict[str, Any] = dict(
         name=goal_id + "." + routine.name,
-        cron_expr=routine.cron_expr or "",
+        cron_expr=routine.cron or "",
         endpoint=endpoint,
         timezone=routine.timezone,
         payload={
             "message": _routine_message(goal_id, instructions),
-            "metadata": {"goal_id": goal_id, "template": routine.template, "auto_accept": False},
+            "metadata": {
+                "goal_id": goal_id,
+                "template": routine.template,
+                "auto_accept": False,
+                "routine_origin": "deployment" if trusted else "caller",
+            },
         },
     )
+
+    if routine.service_account:
+        fields["payload"]["metadata"]["service_account"] = routine.service_account
 
     # Reuse scheduler validation for the composed identity on every creation path.
     from agno.os.routers.schedules.schema import ScheduleCreate
@@ -363,9 +394,11 @@ def _declared_schedule_fields(
     Only the deployment's own declarations (trusted=True) may carry auto_accept. A Routine declared
     through a request or a chat tool needs the Routine API's authorization for it.
     """
+    if routine.service_account and not trusted:
+        raise ValueError("Select a Routine service account in deployment configuration or through the Routine API")
     if routine.auto_accept and not trusted:
         raise ValueError("Authorize automatic acceptance through the Routine API")
-    fields = _schedule_fields(goal_id, routine, registry, agent_os=agent_os)
+    fields = _schedule_fields(goal_id, routine, registry, agent_os=agent_os, trusted=trusted)
     if routine.auto_accept:
         policy = routine.auto_accept
         _require_sent_executor_type(registry, policy)
@@ -382,12 +415,14 @@ class _RoutineAuthorization(_ExecutorAuthorization):
     def __init__(self, original: Any, routine_id: Optional[str] = None, goal_id: Optional[str] = None):
         super().__init__(original)
         self.routine_id = routine_id
+        self.service_account_name: Optional[str] = None
         self.goal_id = goal_id
 
     def snapshot(self) -> Dict[str, Any]:
         return {
             **super().snapshot(),
             "company_routine": True,
+            **({"routine_service_account": self.service_account_name} if self.service_account_name else {}),
             "company_routine_unscoped": self.original is None,
             "company_routine_id": self.routine_id,
             "company_goal_id": self.goal_id,
@@ -660,11 +695,46 @@ async def _has_source_evidence(task, manager):
         if not source or source["goal_id"] != task["goal_id"]:
             return False
         _check_automation_deadline()
-        current = await _manager_call(manager, "read_source", item["source_id"], item["run_id"], links=[item["link"]])
+        # The check is against the Source as it is now, not as the proposing run fetched it.
+        current = await _manager_call(
+            manager, "read_source", item["source_id"], item["run_id"], links=[item["link"]], fresh=True
+        )
         _check_automation_deadline()
         if not any(row["content_hash"] == item["content_hash"] and row["link"] == item["link"] for row in current):
             return False
     return True
+
+
+# Sources that hold what anyone can write, an issue or a message in a channel, as a refusal names them.
+_OPEN_SOURCES = {"github": "a GitHub repository", "slack": "a Slack channel"}
+
+
+async def _open_source_hold(task, manager, named):
+    """Why a Task waits for a person, or None. named is the policy's source_ids."""
+    for item in (task.get("evidence") or []) if named is None else []:
+        source_id = item.get("source_id") if isinstance(item, dict) else None
+        # A Source that was deleted since still decides what its proposals wait for.
+        source = await _manager_call(manager, "get_source", source_id, include_deleted=True) if source_id else None
+        if source and source["type"] in _OPEN_SOURCES:
+            return (
+                f"A proposal from {_OPEN_SOURCES[source['type']]} waits for a person to accept it. "
+                "A policy accepts with no person only from the Sources its source_ids names"
+            )
+    page = 1
+    while task.get("goal_id"):
+        rows, total = await _manager_call(manager, "list_sources", goal_id=task["goal_id"], limit=100, page=page)
+        for source in rows:
+            if source["type"] in _OPEN_SOURCES and source["id"] not in (named or []):
+                # A Routine acts on what it reads, so an issue can shape a Task that cites another Source.
+                return (
+                    f"This Task's Goal reads {_OPEN_SOURCES[source['type']]} that the policy does not name, so its "
+                    "proposals wait for a person. A policy accepts with no person only when its source_ids names "
+                    "every such Source of the Goal"
+                )
+        if not rows or page * 100 >= total:
+            break
+        page += 1
+    return None
 
 
 async def _executor_registered(task, manager):
@@ -726,7 +796,7 @@ async def _ensure_automation_schedule(db, *, enabled=True, cron_expr=_AUTOMATION
         row = Schedule(
             id=_AUTOMATION_SCHEDULE_ID,
             name="Company automation",
-            cron_expr=cron_expr,
+            cron=cron_expr,
             endpoint="/company/attention",
             method="GET",
             managed_by="company",
@@ -785,7 +855,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
 
         sched = Schedule.from_dict(schedule) if isinstance(schedule, dict) else schedule
         if sched.id != _AUTOMATION_SCHEDULE_ID:
-            return await super().execute(schedule, db, release_schedule=release_schedule)
+            return await super().execute(self._service_account_run(sched), db, release_schedule=release_schedule)
         schedule_id = sched.id
         started_at = int(time.time())
         try:
@@ -847,7 +917,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             if release_schedule and schedule_id is not None:
                 try:
                     next_run_at = next_run_for(
-                        sched.cron_expr,
+                        sched.cron,
                         sched.timezone or "UTC",
                     )
                 except Exception as e:
@@ -882,10 +952,64 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                 except Exception as exc:
                     log_error(f"Failed to release schedule {schedule_id}: {exc}")
 
+    def _service_account_run(self, schedule):
+        """Select the account explicitly bound by startup or by an authorized Routine API write."""
+        from dataclasses import replace
+
+        from agno.company.routine_binding import bound_account, stored_binding
+        from agno.os.service_accounts import get_principal
+        from agno.run.authorization import AUTHORIZATION_KEY
+
+        if not getattr(self.agent_os, "authorization", False):
+            if schedule.managed_by == "company" and stored_binding(schedule).get("account"):
+                return replace(
+                    schedule, payload={k: v for k, v in (schedule.payload or {}).items() if k != AUTHORIZATION_KEY}
+                )
+            return schedule
+        name = bound_account(schedule)
+        if not name:
+            return schedule
+        payload = schedule.payload or {}
+        principal = get_principal(name)
+        snapshot = {"context": {"principal_id": principal}, "service_account": True, "routine_service_account": name}
+        metadata = {**payload["metadata"], "service_account": name}
+        return replace(
+            schedule, user_id=principal, payload={**payload, "metadata": metadata, AUTHORIZATION_KEY: snapshot}
+        )
+
     async def _call_endpoint(self, schedule):
         import time
 
+        from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
+
+        account = getattr(self.agent_os, "_scheduler_account", None)
+        if account and schedule.id in (PROACTIVE_SCHEDULE_ID, _AUTOMATION_SCHEDULE_ID):
+            scopes = ["goals:read", "tasks:read", "projects:read"]
+            if schedule.id == _AUTOMATION_SCHEDULE_ID:
+                scopes.extend(["tasks:write", "projects:write"])
+            await account._require_dispatch(
+                self.agent_os._service_account_db, self.agent_os._authz_role_store.provider, scopes
+            )
+        if schedule.id == PROACTIVE_SCHEDULE_ID:
+            # Super Agent's proactive check runs in this process.
+            from agno.os.manager.proactive import _run_proactive_check
+
+            return await _run_proactive_check(self.agent_os, schedule)
         if schedule.id != _AUTOMATION_SCHEDULE_ID:
+            from agno.run.authorization import AUTHORIZATION_KEY
+
+            if schedule.managed_by == "company" and getattr(self.agent_os, "authorization", False):
+                payload = schedule.payload or {}
+                name = (payload.get(AUTHORIZATION_KEY) or {}).get("routine_service_account")
+                if name:
+                    accounts = getattr(self.agent_os._authz_role_store, "service_accounts", {})
+                    if name not in accounts:
+                        raise PermissionError(f"Routine {schedule.name!r} references unknown service account {name!r}")
+                    await accounts[name]._require_active(self.agent_os._service_account_db)
+                elif (payload.get("metadata") or {}).get("service_account") or (
+                    payload.get(AUTHORIZATION_KEY) or {}
+                ).get("routine_binding", {}).get("account"):
+                    raise PermissionError(f"Routine {schedule.name!r} has no authorized service account binding")
             return await super()._call_endpoint(schedule)
         if schedule.managed_by != "company" or schedule.endpoint != "/company/attention" or schedule.method != "GET":
             raise ValueError("Company automation schedule was repointed")
@@ -1152,11 +1276,17 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                 (executor[0] + "s", "run", executor[1]),
             ):
                 await authority.arequire(resource, action, resource_id)
+        from agno.company.slack_source import slack_access
+
         manager = (
-            AsyncCompanyManager(os._company_db, os.registry)
+            AsyncCompanyManager(os._company_db, os.registry, slack=slack_access(os))
             if isinstance(os._company_db, AsyncBaseDb)
-            else CompanyManager(os._company_db, os.registry)
+            else CompanyManager(os._company_db, os.registry, slack=slack_access(os))
         )
+        held = None if completing else await _open_source_hold(task, manager, policy.source_ids)
+        if held is not None:
+            # Anyone can write an issue or a message, so a person accepts unless the policy names such Sources.
+            raise _AutomationSkip(held)
         approving = None
         if not completing:
             project = await _manager_call(manager, "get_project", task["project_id"])
@@ -1332,6 +1462,19 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
         if task.get("executor_type") == "engineering":
             raise _AutomationSkip("Engineering executors cannot be started yet")
         _executor(os.registry, task.get("executor_type"), task.get("executor_id"))
+        scheduler = getattr(os, "_scheduler_account", None)
+        if scheduler:
+            family = task["executor_type"] + "s"
+            try:
+                await scheduler._require_dispatch(
+                    os._service_account_db,
+                    os._authz_role_store.provider,
+                    [f"{family}:run"],
+                    family,
+                    task["executor_id"],
+                )
+            except PermissionError as exc:
+                raise _AutomationSkip(str(exc)) from exc
         if authority is not None:
             await authority.arequire(task["executor_type"] + "s", "run", task["executor_id"])
             await authority.arequire("tasks", "write")
@@ -1389,6 +1532,8 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                     detail = response.json().get("detail", response.text)
                 except ValueError:
                     detail = response.text
+                if response.headers.get("X-Agno-Scheduler-Denied"):
+                    raise _AutomationSkip(detail)
                 if response.status_code == 409 and detail in {
                     "The previous Task run is still active",
                     "Cannot start Task work in a cancelled Project",
