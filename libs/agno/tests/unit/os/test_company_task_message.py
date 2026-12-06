@@ -1134,6 +1134,30 @@ def tick(agent_os):
     return asyncio.run(executor._tick())
 
 
+def test_answer_in_flight_when_answered_task_returns_to_review(system, monkeypatch):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    started(client, task["id"])
+    asks(db, queue, task["id"], 1, "Which guide?")
+    path = f"/company/tasks/{task['id']}/transitions"
+
+    def answer(reason):
+        return client.post(path, json={"target": "ready", "reason": reason, "attempt": 1}, headers=headers())
+
+    late = Held(monkeypatch, agent_os, lambda: answer("Use draft"))
+    try:
+        assert answer("Use published guide").status_code == 200
+        reopened = client.post(path, json={"target": "in_review", "reason": "Review the answer"}, headers=headers())
+        assert reopened.status_code == 200, reopened.text
+        before = db.get_task(task["id"])
+    finally:
+        response = late.release()
+    assert response.status_code == 409, response.text
+    assert answer("Use draft").status_code == 409
+    assert db.get_task(task["id"]) == before
+    assert [step["reason"] for step in before["transitions"] if step.get("answers")] == ["Use published guide"]
+
+
 def test_a_send_back_read_before_a_later_attempt_asked_does_not_answer_it(system, monkeypatch):  # noqa: F811
     client, db, agent_os, queue = system
     _, task = records(client)

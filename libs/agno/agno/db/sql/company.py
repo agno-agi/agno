@@ -202,13 +202,32 @@ def require_move(
 
 
 def needs_input_filter(tasks: Any, wanted: bool) -> Any:
-    """Tasks in review whose result holds a question for a person, or with False every other Task."""
+    """Select the same pending questions as task_needs_input before counting or paging."""
+    from sqlalchemy import cast
+    from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
+
     from agno.db.schemas.tasks import NEEDS_INPUT_KEY
 
+    # An answer closes the question until another attempt starts. Ordinary board moves
+    # leave both the result and the answer in place.
+    if isinstance(tasks.c.transitions.type, JSONB):
+        attempts_and_answers = cast("$[*] ? (exists(@.attempt) || exists(@.answers))", JSONPATH)
+        events = func.jsonb_path_query_array(tasks.c.transitions, attempts_and_answers, type_=JSONB)
+        last_answer = events[-1]["answers"]["attempt"].as_integer()
+    else:
+        steps = func.json_each(tasks.c.transitions).table_valued("key", "value")
+        answer = func.json_extract(steps.c.value, "$.answers.attempt")
+        last_answer = (
+            select(answer)
+            .where(or_(answer.is_not(None), func.json_extract(steps.c.value, "$.attempt").is_not(None)))
+            .order_by(steps.c.key.desc())
+            .limit(1)
+            .correlate(tasks)
+            .scalar_subquery()
+        )
     question = tasks.c.result[NEEDS_INPUT_KEY].as_string()
-    if wanted:
-        return and_(tasks.c.status == "in_review", question.is_not(None))
-    return or_(tasks.c.status != "in_review", question.is_(None))
+    pending = and_(tasks.c.status == "in_review", question.is_not(None), last_answer.is_(None))
+    return pending if wanted else ~pending
 
 
 def existing_task_proposal(
@@ -777,3 +796,66 @@ def update_company_details(
             .returning(table)
         ).first()
     return dict(row._mapping) if row is not None else None
+
+
+def attention_candidates(
+    sess: Any, projects: Any, tasks: Any, goals: Any, read_projects: bool, goal_id: Optional[str]
+) -> List[Dict[str, Any]]:
+    """Read only records that can hold a decision, excluding archived parents and blocked Project work."""
+
+    def visible(stmt, table):
+        stmt = stmt.where(table.c.deleted_at.is_(None))
+        if goal_id is not None:
+            stmt = stmt.where(table.c.goal_id == goal_id)
+        return active_parents(stmt, table, goals) if goals is not None else stmt.where(table.c.goal_id.is_(None))
+
+    rows: List[Dict[str, Any]] = []
+    if read_projects and projects is not None:
+        stmt = select(
+            projects.c.id,
+            projects.c.name,
+            projects.c.outcome,
+            projects.c.status,
+            projects.c.goal_id,
+            projects.c.created_at,
+            projects.c.transitions,
+        ).where(projects.c.status == "proposed")
+        rows.extend(dict(row) for row in sess.execute(visible(stmt, projects)).mappings())
+    if tasks is not None:
+        stmt = select(
+            *(
+                tasks.c[name]
+                for name in (
+                    "id",
+                    "title",
+                    "brief",
+                    "goal_id",
+                    "project_id",
+                    "status",
+                    "transitions",
+                    "result",
+                    "created_at",
+                    "executor_type",
+                    "executor_id",
+                    "job_id",
+                )
+            )
+        )
+        stmt = stmt.where(
+            or_(
+                tasks.c.status.in_(("in_review", "backlog")),
+                and_(tasks.c.status == "in_progress", tasks.c.result["status"].as_string() == "ERROR"),
+            )
+        )
+        if projects is None:
+            stmt = stmt.where(tasks.c.project_id.is_(None))
+        else:
+            stmt = stmt.outerjoin(projects, tasks.c.project_id == projects.c.id).where(
+                or_(
+                    tasks.c.project_id.is_(None),
+                    and_(projects.c.id.is_not(None), projects.c.deleted_at.is_(None), projects.c.status != "cancelled"),
+                )
+            )
+            stmt = stmt.add_columns(projects.c.status.label("project_status"))
+        rows.extend(dict(row) for row in sess.execute(visible(stmt, tasks)).mappings())
+    return rows

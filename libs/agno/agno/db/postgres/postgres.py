@@ -10732,6 +10732,18 @@ class PostgresDb(BaseDb):
             result = sess.execute(stmt).fetchone()
             return dict(result._mapping) if result else None
 
+    def get_attention_candidates(
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Read pending Company records and their parent status without initializing Company tables."""
+        from agno.db.sql.company import attention_candidates
+
+        project_table = self._get_table(table_type="projects")
+        task_table = self._get_table(table_type="tasks") if tasks else None
+        goals = self._get_table(table_type="goals")
+        with self.Session() as sess:
+            return attention_candidates(sess, project_table, task_table, goals, projects, goal_id)
+
     def get_projects(
         self,
         user_id: Optional[str] = None,
@@ -11172,6 +11184,7 @@ class PostgresDb(BaseDb):
         session_user_id: Optional[str] = None,
         requested_from: Optional[Dict[str, Any]] = None,
         context_sent: Optional[List[Dict[str, Any]]] = None,
+        automatic_dispatch: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.tasks import task_run_fields
         from agno.db.sql.company import lock_child
@@ -11193,7 +11206,7 @@ class PostgresDb(BaseDb):
             if existing["transitions"] != expected_transitions:
                 return None
             fields = task_run_fields(
-                existing, attempt, user_id, run_db_id, session_user_id, requested_from, context_sent
+                existing, attempt, user_id, run_db_id, session_user_id, requested_from, context_sent, automatic_dispatch
             )
             stmt = (
                 table.update()
@@ -11293,6 +11306,7 @@ class PostgresDb(BaseDb):
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
@@ -11352,6 +11366,8 @@ class PostgresDb(BaseDb):
             if expected_status is not None and existing["status"] != expected_status:
                 return None
             if expected_job_id is not None and existing["job_id"] != expected_job_id:
+                return None
+            if expected_transitions is not None and existing["transitions"] != expected_transitions:
                 return None
             fields = task_transition_fields(
                 existing, target, reason, accepted_by, executor_type, executor_id, start_on_request=start_on_request

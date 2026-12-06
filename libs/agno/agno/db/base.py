@@ -2114,6 +2114,12 @@ class BaseDb(ABC):
         """Read a Project. None user_id is unscoped; a string filters by owner."""
         raise NotImplementedError("Company projects not supported by the configured database")
 
+    def get_attention_candidates(
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Read pending Company records and their parent status without initializing Company tables."""
+        raise NotImplementedError("Company Attention is not supported by the configured database")
+
     def get_projects(
         self,
         user_id: Optional[str] = None,
@@ -2248,6 +2254,7 @@ class BaseDb(ABC):
         session_user_id: Optional[str] = None,
         requested_from: Optional[Dict[str, Any]] = None,
         context_sent: Optional[List[Dict[str, Any]]] = None,
+        automatic_dispatch: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         """Reserve a Task attempt conditionally; user_id records the starting caller."""
         raise NotImplementedError("Company execution not supported by this database")
@@ -2282,6 +2289,7 @@ class BaseDb(ABC):
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -2289,7 +2297,7 @@ class BaseDb(ABC):
         SQL NULL; omission leaves manual transitions without a timestamp guard.
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
-        the transition applies only while the Task still holds them.
+        the transition applies only while the Task still holds them. expected_transitions also guards its history.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -4345,6 +4353,12 @@ class AsyncBaseDb(ABC):
         """Read a Project. None user_id is unscoped; a string filters by owner."""
         raise NotImplementedError("Company projects not supported by the configured database")
 
+    async def get_attention_candidates(
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Read pending Company records and their parent status without initializing Company tables."""
+        raise NotImplementedError("Company Attention is not supported by the configured database")
+
     async def get_projects(
         self,
         user_id: Optional[str] = None,
@@ -4481,6 +4495,7 @@ class AsyncBaseDb(ABC):
         session_user_id: Optional[str] = None,
         requested_from: Optional[Dict[str, Any]] = None,
         context_sent: Optional[List[Dict[str, Any]]] = None,
+        automatic_dispatch: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         """Reserve a Task attempt conditionally; user_id records the starting caller."""
         raise NotImplementedError("Company execution not supported by this database")
@@ -4515,6 +4530,7 @@ class AsyncBaseDb(ABC):
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -4522,7 +4538,7 @@ class AsyncBaseDb(ABC):
         SQL NULL; omission leaves manual transitions without a timestamp guard.
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
-        the transition applies only while the Task still holds them.
+        the transition applies only while the Task still holds them. expected_transitions also guards its history.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
