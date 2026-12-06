@@ -32,6 +32,35 @@ The HTTP layer records the authenticated caller as the creator. Company records
 are shared: reads need the read scope and writes need the write or delete scope,
 whoever created the Goal. User isolation does not restrict Company records.
 
+### Editing a Goal's Sources
+
+Load `GET /company/sources?goal_id=release` with `sources:read`. Use each row's
+`id` to edit it with `sources:write`. For example, to correct GitHub Source
+`issues` and read issues updated in a 14-day window, send
+
+```http
+PATCH /company/sources/issues
+Content-Type: application/json
+
+{"reference":"acme/sdk","config":{"days":14,"kinds":["issues"]}}
+```
+
+The response contains the saved Source, including its ID, Goal, reference and configuration.
+Omit either field to preserve it. An object replaces the editable configuration, and
+`"config":null` resets it to reader defaults. A reference must be a nonempty string.
+For Slack, edit the channel through `reference` and the read window through
+`config.lookback_hours`. AgentOS supplies the channel and workspace IDs. Other
+server-owned fields, including credentials and provenance, are outside the edit body.
+Multiple Sources can read the same repository or directory with different options.
+On 409, reload if another edit changed the Source. If another Slack Source already
+uses the requested channel, review that Source before retrying. Tasks keep their historical evidence.
+Intake must read the edited Source again before proposing work from it.
+
+If a Routine has auto-accept enabled for a GitHub repository or Slack channel and
+you change the Source to a different repository or channel, its proposals wait for
+a person. Review the new destination and save the Routine’s `auto_accept` policy
+again to approve it. Changing filters or the lookback window keeps the approval.
+
 ### Running a Routine under sign-in
 
 Declare a workspace account and give it the role your Routine needs.

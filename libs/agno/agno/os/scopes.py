@@ -663,6 +663,7 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
                 # Company Sources, scheduler-backed Routines and first-Goal setup.
                 "GET /company/sources": ["sources:read"],
                 "POST /company/sources": ["sources:write"],
+                "PATCH /company/sources/*": ["sources:write"],
                 "DELETE /company/sources/*": ["sources:delete"],
                 "POST /company/sources/*/restore": ["sources:delete"],
                 "GET /company/routines": ["routines:read"],

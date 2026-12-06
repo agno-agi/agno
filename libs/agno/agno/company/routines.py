@@ -518,7 +518,14 @@ def _only_turns_auto_accept_off(stored, payload):
     def rest(value):
         value = {key: item for key, item in (value or {}).items() if key != "_agno_company_acceptance"}
         metadata = value.get("metadata") or {}
-        return {**value, "metadata": {key: item for key, item in metadata.items() if key != "auto_accept"}}
+        return {
+            **value,
+            "metadata": {
+                key: item
+                for key, item in metadata.items()
+                if key not in {"auto_accept", "approved_source_destinations"}
+            },
+        }
 
     return not ((payload or {}).get("metadata") or {}).get("auto_accept") and rest(stored) == rest(payload)
 
@@ -718,8 +725,21 @@ async def _project_active(task, manager):
     return bool(project and project["goal_id"] == task["goal_id"] and project["status"] == "active")
 
 
-async def _has_source_evidence(task, manager):
+def _evidence_for_check(task):
     evidence = task.get("evidence") or []
+    verified = (task.get("metadata") or {}).get("revalidated_hashes") or {}
+    if not verified:
+        return evidence
+    return [
+        {**item, "content_hash": verified[item["content_hash"]]}
+        if isinstance(item, dict) and isinstance(item.get("content_hash"), str) and item["content_hash"] in verified
+        else item
+        for item in evidence
+    ]
+
+
+async def _has_source_evidence(task, manager):
+    evidence = _evidence_for_check(task)
     if not evidence:
         return False
     for item in evidence:
@@ -746,8 +766,27 @@ async def _has_source_evidence(task, manager):
 _OPEN_SOURCES = {"github": "a GitHub repository", "slack": "a Slack channel"}
 
 
-async def _open_source_hold(task, manager, named):
-    """Why a Task waits for a person, or None. named is the policy's source_ids."""
+def _destination_revision(source):
+    return ((source.get("config") or {}).get("metadata") or {}).get("destination_revision")
+
+
+async def _approve_source_destinations(db, metadata):
+    """Record retargeted Sources when the policy is explicitly granted. Older grants cover the original destinations."""
+    metadata.pop("approved_source_destinations", None)
+    policy = metadata.get("auto_accept") or {}
+    approved = {}
+    for source_id in set(policy.get("source_ids") or []):
+        source = await _call(db, "get_source", source_id, include_deleted=True)
+        if source and source["goal_id"] == metadata["goal_id"] and (revision := _destination_revision(source)):
+            approved[source_id] = revision
+    if approved:
+        metadata["approved_source_destinations"] = approved
+
+
+async def _open_source_hold(task, manager, metadata):
+    """Why a Task waits for a person under the Routine's Source policy, or None."""
+    named = metadata["auto_accept"].get("source_ids")
+    approved = metadata.get("approved_source_destinations") or {}
     for item in (task.get("evidence") or []) if named is None else []:
         source_id = item.get("source_id") if isinstance(item, dict) else None
         # A Source that was deleted since still decides what its proposals wait for.
@@ -761,12 +800,19 @@ async def _open_source_hold(task, manager, named):
     while task.get("goal_id"):
         rows, total = await _manager_call(manager, "list_sources", goal_id=task["goal_id"], limit=100, page=page)
         for source in rows:
-            if source["type"] in _OPEN_SOURCES and source["id"] not in (named or []):
+            if source["type"] not in _OPEN_SOURCES:
+                continue
+            if source["id"] not in (named or []):
                 # A Routine acts on what it reads, so an issue can shape a Task that cites another Source.
                 return (
                     f"This Task's Goal reads {_OPEN_SOURCES[source['type']]} that the policy does not name, so its "
                     "proposals wait for a person. A policy accepts with no person only when its source_ids names "
                     "every such Source of the Goal"
+                )
+            if _destination_revision(source) != approved.get(source["id"]):
+                return (
+                    f"Source {source['id']} now reads {source['reference']}. "
+                    "Review the Source and save this Routine's auto-accept policy again."
                 )
         if not rows or page * 100 >= total:
             break
@@ -1212,7 +1258,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             **project,
             "project_id": project["id"],
             "routine_id": routine_id,
-            "evidence": [item for task in tasks for item in (task.get("evidence") or [])],
+            "evidence": [item for task in tasks for item in _evidence_for_check(task)],
         }
 
     async def _accept(self, task, *, completing=False):
@@ -1320,7 +1366,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             if isinstance(os._company_db, AsyncBaseDb)
             else CompanyManager(os._company_db, os.registry, slack=slack_access(os))
         )
-        held = None if completing else await _open_source_hold(task, manager, policy.source_ids)
+        held = None if completing else await _open_source_hold(task, manager, metadata)
         if held is not None:
             # Anyone can write an issue or a message, so a person accepts unless the policy names such Sources.
             raise _AutomationSkip(held)
