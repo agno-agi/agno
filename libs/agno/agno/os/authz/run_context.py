@@ -36,9 +36,27 @@ def restore_authorization(
     provider = (
         _default_authorization_provider() if snapshot.get("service_account") else resolve_authorization_provider(app)
     )
+    name = snapshot.get("routine_service_account")
+    context = AuthorizationContext(**snapshot["context"])
+    if name:
+        from agno.os.service_accounts import get_principal
+
+        store = getattr(app.state, "role_store", None)
+        account = getattr(store, "service_accounts", {}).get(name)
+        if (
+            store is None
+            or not account
+            or not snapshot.get("company_routine")
+            or context.principal_id != get_principal(name)
+        ):
+            raise PermissionError("Routine service account is unavailable")
+        # Only the deployment names the role. The managed provider evaluates its current grants
+        # and denials on both the route and the tools; a bearer token's scopes are never used.
+        context = AuthorizationContext(principal_id=get_principal(name), roles=[account.role.id])
+        provider = store.provider
     authority = RunAuthorization(
         provider,
-        AuthorizationContext(**snapshot["context"]),
+        context,
         bool(snapshot.get("service_account")),
         enforce_tools=snapshot.get("enforce_tools", True),
         scheduled=bool(snapshot.get("scheduled")),
@@ -53,7 +71,7 @@ def restore_authorization(
             routine_id=snapshot.get("company_routine_id"),
             goal_id=_snapshot_goal_id(snapshot),
         )
-        routine_authority.deployment_declared = snapshot.get("deployment_declared") is True
+        routine_authority.service_account_name = name
         routine_authority.context = authority.context
         return routine_authority
     if snapshot.get("company_executor"):

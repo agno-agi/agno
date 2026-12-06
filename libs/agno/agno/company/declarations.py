@@ -2,10 +2,13 @@
 
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Mapping, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from agno.db.schemas.sources import validate_source_fields
 from agno.registry._reserved import MINI_AGENT_ID
+
+if TYPE_CHECKING:
+    from agno.os.authz.service_account import ServiceAccount
 
 
 class Source(BaseModel):
@@ -162,6 +165,23 @@ class Routine(BaseModel):
         "an existing Routine keeps its stored setting.",
     )
 
+    service_account: Optional[str] = Field(default=None, description="Workspace service account for this Routine.")
+
+    @field_validator("service_account", mode="before")
+    @classmethod
+    def account_name(cls, value: Any) -> Any:
+        from agno.db.schemas.service_accounts import is_valid_service_account_name
+
+        name = value
+        if value is not None and not isinstance(value, str):
+            from agno.os.authz.service_account import ServiceAccount
+
+            if isinstance(value, ServiceAccount):
+                name = value.name
+        if name is not None and (not isinstance(name, str) or not is_valid_service_account_name(name)):
+            raise ValueError("Expected a service account name")
+        return name
+
     @model_validator(mode="before")
     @classmethod
     def default_executor(cls, data: Any) -> Any:
@@ -185,6 +205,7 @@ class Routine(BaseModel):
             enabled: Any = True,
             instructions: Any = None,
             auto_accept: Any = False,
+            service_account: Optional[Union[str, "ServiceAccount"]] = None,
             cron_expr: Any = None,
         ) -> None: ...
 

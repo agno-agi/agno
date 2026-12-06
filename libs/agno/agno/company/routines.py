@@ -293,7 +293,7 @@ def _schedule_fields(goal_id: str, routine: Routine, registry: Any, *, agent_os:
         instructions = skill.instructions
     if not instructions or not instructions.strip():
         raise ValueError("Routine instructions are required")
-    fields = dict(
+    fields: Dict[str, Any] = dict(
         name=goal_id + "." + routine.name,
         cron_expr=routine.cron or "",
         endpoint=endpoint,
@@ -303,6 +303,9 @@ def _schedule_fields(goal_id: str, routine: Routine, registry: Any, *, agent_os:
             "metadata": {"goal_id": goal_id, "template": routine.template, "auto_accept": False},
         },
     )
+
+    if routine.service_account:
+        fields["payload"]["metadata"]["service_account"] = routine.service_account
 
     # Reuse scheduler validation for the composed identity on every creation path.
     from agno.os.routers.schedules.schema import ScheduleCreate
@@ -384,6 +387,8 @@ def _declared_schedule_fields(
     Only the deployment's own declarations (trusted=True) may carry auto_accept. A Routine declared
     through a request or a chat tool needs the Routine API's authorization for it.
     """
+    if routine.service_account and not trusted:
+        raise ValueError("Select a Routine service account in deployment configuration or through the Routine API")
     if routine.auto_accept and not trusted:
         raise ValueError("Authorize automatic acceptance through the Routine API")
     fields = _schedule_fields(goal_id, routine, registry, agent_os=agent_os)
@@ -403,14 +408,14 @@ class _RoutineAuthorization(_ExecutorAuthorization):
     def __init__(self, original: Any, routine_id: Optional[str] = None, goal_id: Optional[str] = None):
         super().__init__(original)
         self.routine_id = routine_id
-        self.deployment_declared = False
+        self.service_account_name: Optional[str] = None
         self.goal_id = goal_id
 
     def snapshot(self) -> Dict[str, Any]:
         return {
             **super().snapshot(),
             "company_routine": True,
-            **({"deployment_declared": True} if self.deployment_declared else {}),
+            **({"routine_service_account": self.service_account_name} if self.service_account_name else {}),
             "company_routine_unscoped": self.original is None,
             "company_routine_id": self.routine_id,
             "company_goal_id": self.goal_id,
@@ -822,6 +827,39 @@ class _AutomationSkip(ValueError):
     """An expected policy refusal or concurrent change with no work to record."""
 
 
+def _bound_routine_account(agent_os, schedule) -> Optional[str]:
+    """Resolve the service account from a validated deployment declaration or API binding."""
+    from agno.run.authorization import AUTHORIZATION_KEY
+
+    if not getattr(agent_os, "authorization", False):
+        return None
+    if schedule.managed_by != "company" or schedule.method != "POST":
+        return None
+    payload = dict(schedule.payload or {})
+    saved = payload.get(AUTHORIZATION_KEY) or {}
+    metadata = payload.get("metadata") or {}
+    name = metadata.get("service_account")
+    api_binding = saved.get("bound_routine_account")
+    if not (name and api_binding == name):
+        declared = getattr(agent_os, "_declared_routine_runs", {}).get(schedule.id)
+        if declared is None or AUTHORIZATION_KEY in payload:
+            return None
+        # Older rows may predate the account or name its predecessor. The deployment
+        # chooses the account only when the stored work still matches its declaration.
+        owner, declared_name, endpoint, expected = declared
+        run_payload = {k: v for k, v in payload.items() if k != "_agno_company_acceptance"}
+        run_payload["metadata"] = {**metadata, "service_account": expected["metadata"]["service_account"]}
+        if (owner, declared_name, endpoint, expected) != (
+            schedule.user_id,
+            schedule.name,
+            schedule.endpoint,
+            run_payload,
+        ):
+            return None
+        name = expected["metadata"]["service_account"]
+    return name
+
+
 class _CompanyScheduleExecutor(CompanyScheduleExecutor):
     """Run the existing scheduler's claimed Company tick, without another loop."""
 
@@ -843,7 +881,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
 
         sched = Schedule.from_dict(schedule) if isinstance(schedule, dict) else schedule
         if sched.id != _AUTOMATION_SCHEDULE_ID:
-            return await super().execute(schedule, db, release_schedule=release_schedule)
+            return await super().execute(self._service_account_run(sched), db, release_schedule=release_schedule)
         schedule_id = sched.id
         started_at = int(time.time())
         try:
@@ -940,42 +978,23 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                 except Exception as exc:
                     log_error(f"Failed to release schedule {schedule_id}: {exc}")
 
-    def _declared_run(self, schedule):
-        """Give a matching deployment declaration permission for this firing only."""
+    def _service_account_run(self, schedule):
+        """Select the account explicitly bound by startup or by an authorized Routine API write."""
         from dataclasses import replace
 
+        from agno.os.service_accounts import get_principal
         from agno.run.authorization import AUTHORIZATION_KEY
 
-        declared = getattr(self.agent_os, "_declared_routine_runs", {}).get(schedule.id)
-        if (
-            declared is None
-            or not self.agent_os._auth_configured()
-            or schedule.user_id is not None
-            or schedule.managed_by != "company"
-            or schedule.method != "POST"
-        ):
+        name = _bound_routine_account(self.agent_os, schedule)
+        if not name:
             return schedule
-        payload = dict(schedule.payload or {})
-        # Task acceptance is authorized separately. It never supplies permission to run a Routine.
-        payload.pop("_agno_company_acceptance", None)
-        if declared != (schedule.name, schedule.endpoint, payload):
-            return schedule
-        resource, component_id, _ = schedule.endpoint.strip("/").split("/")
-        # The existing Routine boundary limits Company tools to proposals and the Routine's Goal.
-        scopes = [
-            f"{resource}:{component_id}:run",
-            f"{resource}:{component_id}:read",
-            "goals:read",
-            "sources:read",
-            "projects:read",
-            "projects:write",
-            "tasks:read",
-            "tasks:write",
-            "wiki:read",
-            "wiki:write",
-        ]
-        authority = {"context": {"scopes": scopes}, "service_account": True, "deployment_declared": True}
-        return replace(schedule, payload={**payload, AUTHORIZATION_KEY: authority})
+        payload = schedule.payload or {}
+        principal = get_principal(name)
+        snapshot = {"context": {"principal_id": principal}, "service_account": True, "routine_service_account": name}
+        metadata = {**payload["metadata"], "service_account": name}
+        return replace(
+            schedule, user_id=principal, payload={**payload, "metadata": metadata, AUTHORIZATION_KEY: snapshot}
+        )
 
     async def _call_endpoint(self, schedule):
         import time
@@ -988,7 +1007,19 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
 
             return await _run_proactive_check(self.agent_os, schedule)
         if schedule.id != _AUTOMATION_SCHEDULE_ID:
-            return await super()._call_endpoint(self._declared_run(schedule))
+            from agno.run.authorization import AUTHORIZATION_KEY
+
+            if schedule.managed_by == "company" and getattr(self.agent_os, "authorization", False):
+                payload = schedule.payload or {}
+                name = (payload.get(AUTHORIZATION_KEY) or {}).get("routine_service_account")
+                if name:
+                    accounts = getattr(self.agent_os._authz_role_store, "service_accounts", {})
+                    if name not in accounts:
+                        raise PermissionError(f"Routine {schedule.name!r} references unknown service account {name!r}")
+                    await accounts[name]._require_active(self.agent_os.db)
+                elif (payload.get("metadata") or {}).get("service_account"):
+                    raise PermissionError(f"Routine {schedule.name!r} has no authorized service account binding")
+            return await super()._call_endpoint(schedule)
         if schedule.managed_by != "company" or schedule.endpoint != "/company/attention" or schedule.method != "GET":
             raise ValueError("Company automation schedule was repointed")
         # Stop admitting work before the scheduler's 300-second stale-claim

@@ -218,6 +218,9 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         _: bool = Depends(auth_dependency),
     ) -> ServiceAccountCreateResponse:
         """Mint a service account token. The plaintext token is returned exactly once."""
+        declared = getattr(getattr(request.app.state, "role_store", None), "service_accounts", {})
+        if body.name in declared:
+            raise HTTPException(409, f"Service account {body.name!r} is managed by the deployment")
         requested_scopes = body.scope_strings()
         scopes = requested_scopes if requested_scopes is not None else list(DEFAULT_SERVICE_ACCOUNT_SCOPES)
         await _validate_requested_scopes(request, body, scopes)
@@ -284,9 +287,17 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
             sort_order=sort_order,
             user_id=get_scoped_user_id(request),
         )
+        declared = getattr(getattr(request.app.state, "role_store", None), "service_accounts", {})
+        items = []
+        for row in accounts:
+            item = ServiceAccountResponse.from_dict(row)
+            account = declared.get(item.name)
+            if account and account._id == item.id:
+                item.role = account.role.id
+            items.append(item)
         total_pages = (total_count + limit - 1) // limit if total_count > 0 else 0
         return PaginatedResponse(
-            data=[ServiceAccountResponse.from_dict(account) for account in accounts],
+            data=items,
             meta=PaginationInfo(
                 page=page,
                 limit=limit,

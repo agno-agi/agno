@@ -134,9 +134,7 @@ def _scoped_user(run_context, user_isolation):
             return None
     if user_isolation or (isinstance(user, str) and user.startswith("sa:")):
         if not user:
-            if isinstance(authority, _RoutineAuthorization) and (
-                authority.original is None or authority.deployment_declared
-            ):
+            if isinstance(authority, _RoutineAuthorization) and authority.original is None:
                 # An unowned Routine fires unscoped like any unowned schedule, still bound to its Goal.
                 return None
             if _run_kind(run_context) == "task" and _saved_no_caller(authority):

@@ -268,6 +268,7 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
         if agent_os._authz_role_store is not None:
             # Roles an async database deferred are stored first, so the policy check sees them too
             await agent_os._authz_role_store._aapply_pending_setup()
+            await agent_os._authz_role_store._aprovision_service_accounts(agent_os.db)
             await agent_os._authz_role_store._araise_if_former_manager_policies()
 
         yield
@@ -640,7 +641,7 @@ class AgentOS:
         self._company_db = (company.db if company.db is not None else db) if company is not None else None
         # Whether Company still has to start, because a database was not migrated yet.
         self._company_start_pending = False
-        self._declared_routine_runs: Dict[str, Tuple[str, str, Dict[str, Any]]] = {}
+        self._declared_routine_runs: Dict[str, Tuple[Optional[str], str, str, Dict[str, Any]]] = {}
         if company is not None and self._company_db is not None:
             from agno.company.filesystem import reserve_company_namespace, set_company_filesystem_bytes
 

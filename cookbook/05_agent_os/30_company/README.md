@@ -32,6 +32,36 @@ The HTTP layer records the authenticated caller as the creator. Company records
 are shared: reads need the read scope and writes need the write or delete scope,
 whoever created the Goal. User isolation does not restrict Company records.
 
+### Running a Routine under sign-in
+
+Declare a workspace account and give it the role your Routine needs.
+
+```python
+from agno.company import Routine
+from agno.os.authz import ROUTINES, Authorization, Role, ServiceAccount
+
+routines = Role("routines", scopes=[*ROUTINES])
+routine_worker = ServiceAccount(name="routine-worker", role=routines)
+authorization = Authorization(roles=[routines], service_accounts=[routine_worker])
+
+intake = Routine(
+    name="issue-intake",
+    template="intake",
+    cron="0 * * * *",
+    auto_accept=False,
+    service_account=routine_worker,
+)
+```
+
+Pass `authorization` to AgentOS and include `intake` on your Goal. The `ROUTINES` scopes
+cover Mini Agent and its Company work. For a custom executor, explicitly grant that
+component's run permission in the role. Task acceptance has its own policy.
+
+With authorization enabled, AgentOS provisions the account at startup. Scheduled and
+manually triggered runs record `sa:routine-worker` in their history. Changing the role
+or revoking the account takes effect on the next run. YAML and the Routine API use the
+account name as a string. Binding a service account through the API requires an administrator.
+
 ### Upgrading from agno 3.2.0
 
 In 3.2.0 a Goal was a Product and its objective was its purpose. The new

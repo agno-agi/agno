@@ -96,6 +96,7 @@ class RoutineResponse(ScheduleResponse):
         )
     )
     last_run: Optional[RoutineLastRun] = None
+    service_account: Optional[str] = None
     deleted_at: Optional[int] = None
     auto_accept_note: Optional[str] = Field(
         default=None,
@@ -120,6 +121,8 @@ class RoutineUpdate(BaseModel):
     cron_expr: SkipJsonSchema[Optional[str]] = None
     timezone: Optional[str] = None
     auto_accept: Optional[Union[Literal[False], AutoAccept]] = None
+
+    service_account: Optional[str] = None
 
     @field_validator("auto_accept", mode="before")
     @classmethod
@@ -309,15 +312,19 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         return {**policy.model_dump(), "executor_type": kind, "executor_id": policy.default_executor}
 
     async def routine_responses(rows):
+        from agno.company.routines import _bound_routine_account
+        from agno.db.schemas.scheduler import Schedule
+
         latest = await call(schedule_db.get_latest_schedule_runs, [row["id"] for row in rows])
-        policies = [await returned_policy(stored_metadata(row).get("auto_accept")) for row in rows]
-        rows = [
-            {
-                **row,
-                "payload": {**(row.get("payload") or {}), "metadata": {**stored_metadata(row), "auto_accept": policy}},
-            }
-            for row, policy in zip(rows, policies)
-        ]
+        normalized = []
+        for row in rows:
+            metadata = dict(stored_metadata(row))
+            account = _bound_routine_account(agent_os, Schedule.from_dict(row))
+            if account:
+                metadata["service_account"] = account
+            metadata["auto_accept"] = await returned_policy(metadata.get("auto_accept"))
+            normalized.append({**row, "payload": {**(row.get("payload") or {}), "metadata": metadata}})
+        rows = normalized
         goals: Dict[str, Any] = {}
         for goal_id in {row["payload"]["metadata"].get("goal_id") for row in rows} - {None}:
             goals[goal_id] = await call(manager.get, goal_id, include_deleted=True)
@@ -330,6 +337,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                     **row,
                     "schedule_type": schedule_type(row),
                     "last_run": latest.get(row["id"]),
+                    "service_account": stored_metadata(row).get("service_account"),
                     "deleted_at": row["payload"]["metadata"].get("deleted_at"),
                     "routine_name": row["name"].removeprefix(goal_id + ".") if goal_id else row["name"],
                     "goal_id": goal_id,
@@ -562,6 +570,16 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                     await _authorize_auto_accept(request, policy, agent_os)
                 # Scheduler payload validation re-stamps the grant for this editor, or keeps a waiting one.
                 updates["payload"] = payload
+
+        if "service_account" in updates:
+            account_name = updates.pop("service_account")
+            payload = updates.get("payload", row["payload"])
+            metadata = dict(payload["metadata"])
+            if account_name is None:
+                metadata.pop("service_account", None)
+            else:
+                metadata["service_account"] = account_name
+            updates["payload"] = {**payload, "metadata": metadata}
 
         if "instructions" in updates:
             if not updates["instructions"].strip():

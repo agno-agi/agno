@@ -956,7 +956,10 @@ async def test_human_chat_configures_superagent_routine(tmp_path, tool, enabled)
         kwargs = {"name": "Docs", "routines": [declaration(enabled=enabled).model_dump()]}
         if tool == "create_goal_routine":
             goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
-            kwargs = {"goal_id": goal["id"], **declaration(enabled=enabled).model_dump(exclude={"auto_accept"})}
+            kwargs = {
+                "goal_id": goal["id"],
+                **declaration(enabled=enabled).model_dump(exclude={"auto_accept", "service_account"}),
+            }
         s.os.manager.model = ScriptedModel([(tool, kwargs)])
         response = await s.client.post(
             "/teams/" + MANAGER_TEAM_ID + "/runs", headers=s.headers, data={"message": "Set up a weekly review"}
@@ -980,7 +983,7 @@ async def test_human_chat_routine_needs_runner_permission(tmp_path, tool):
         kwargs = {"name": "Docs", "routines": [declaration().model_dump()]}
         if tool == "create_goal_routine":
             goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
-            kwargs = {"goal_id": goal["id"], **declaration().model_dump(exclude={"auto_accept"})}
+            kwargs = {"goal_id": goal["id"], **declaration().model_dump(exclude={"auto_accept", "service_account"})}
         s.os.manager.model = ScriptedModel([(tool, kwargs)])
         response = await s.client.post(
             "/teams/" + MANAGER_TEAM_ID + "/runs", headers=s.headers, data={"message": "Set up a weekly review"}

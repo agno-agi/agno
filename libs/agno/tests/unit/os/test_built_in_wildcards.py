@@ -77,7 +77,7 @@ def _auth(sub, scopes=None):
 class _System:
     """An AgentOS that serves Super Agent, Mini Agent, one agent and one team of its own."""
 
-    def __init__(self, tmp_path, **authorization):
+    def __init__(self, tmp_path, extra_roles=(), **authorization):
         self.db = SqliteDb(db_file=str(tmp_path / "os.db"))
         self.authz = Authorization(
             verification_keys=[SECRET],
@@ -86,6 +86,7 @@ class _System:
                 Role("member", scopes=MEMBER),
                 Role("platform", scopes=PLATFORM_USER),
                 Role("admin", scopes=["agent_os:admin"]),
+                *extra_roles,
             ],
             **authorization,
         )

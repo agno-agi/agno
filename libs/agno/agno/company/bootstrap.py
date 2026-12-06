@@ -73,7 +73,7 @@ async def arehydrate_goal(
     *,
     agent_os: Any = None,
     trusted: bool = False,
-    declared_runs: Optional[Dict[str, Tuple[str, str, Dict[str, Any]]]] = None,
+    declared_runs: Optional[Dict[str, Tuple[Optional[str], str, str, Dict[str, Any]]]] = None,
 ):
     """Insert declared records once, repair interrupted linking, and retain later edits.
 
@@ -200,10 +200,10 @@ async def arehydrate_goal(
         # An archived Routine stays out of the Goal's routine_ids until it is restored.
         if (schedule.payload or {}).get("metadata", {}).get("deleted_at") is None:
             row = await _call(db, "add_goal_routine", goal_id, schedule.id)
-            if trusted and declared_runs is not None and routine_owner is None:
+            if trusted and declared_runs is not None and routine.service_account:
                 # Remember the deployment's run request, independently of the database payload.
                 # Rehydrating an existing Routine binds its original ID without updating its row.
-                declared_runs[schedule.id] = (fields["name"], fields["endpoint"], fields["payload"])
+                declared_runs[schedule.id] = (routine_owner, fields["name"], fields["endpoint"], fields["payload"])
     return row
 
 
@@ -273,13 +273,20 @@ async def _start_company(agent_os: Any) -> bool:
     from agno.exceptions import MigrationRequiredError
     from agno.utils.log import log_debug, log_error
 
-    declared_runs: Dict[str, Tuple[str, str, Dict[str, Any]]] = {}
+    declared_runs: Dict[str, Tuple[Optional[str], str, str, Dict[str, Any]]] = {}
     try:
         if agent_os._company_db is not None:
             await _seed_company(agent_os)
             await _seed_default_project(agent_os._company_db)
         for declaration in agent_os.company.goals:
             goal = declaration if isinstance(declaration, Goal) else Goal.model_validate(declaration)
+            for routine in goal.routines:
+                if routine.service_account and agent_os.authorization:
+                    registered = getattr(agent_os._authz_role_store, "service_accounts", {})
+                    if routine.service_account not in registered:
+                        raise ValueError(
+                            f"Goal {goal.name!r}, Routine {routine.name!r}: unknown service account {routine.service_account!r}"
+                        )
             await arehydrate_goal(
                 agent_os._company_db,
                 goal,

@@ -113,6 +113,24 @@ def get_schedule_router(
 
         return await _caller_is_admin(agent_os, request)
 
+    async def _stamp_run(payload, request):
+        from agno.run.authorization import AUTHORIZATION_KEY
+
+        stamped = stamp_authorization(payload)
+        if managed_by != "company":
+            return stamped
+        name = ((payload or {}).get("metadata") or {}).get("service_account")
+        if not name or not agent_os.authorization:
+            return stamped
+        account = getattr(agent_os._authz_role_store, "service_accounts", {}).get(name)
+        if not account:
+            raise HTTPException(422, f"Unknown Routine service account {name!r}")
+        snapshot = (stamped or {}).get(AUTHORIZATION_KEY)
+        if not snapshot or snapshot.get("service_account") or not await _administers(request):
+            raise HTTPException(403, "Selecting a Routine service account requires an administrator")
+        snapshot["bound_routine_account"] = name
+        return stamped
+
     async def _owner_scope(request: Request) -> Optional[str]:
         """The owner the caller's schedules are filtered to. None for a caller who sees every schedule.
 
@@ -303,7 +321,7 @@ def get_schedule_router(
                     "update_schedule",
                     existing["id"],
                     user_id=creator_user_id,
-                    payload={**(stamp_authorization(payload) or {}), pending_key: True},
+                    payload={**(await _stamp_run(payload, request) or {}), pending_key: True},
                 )
                 if result is None:
                     raise HTTPException(status_code=500, detail="Failed to recover schedule")
@@ -319,7 +337,7 @@ def get_schedule_router(
             "description": body.description,
             "method": body.method,
             "endpoint": body.endpoint,
-            "payload": stamp_authorization(payload),
+            "payload": await _stamp_run(payload, request),
             "cron_expr": body.cron_expr,
             "timezone": body.timezone,
             "timeout_seconds": body.timeout_seconds,
@@ -469,7 +487,7 @@ def get_schedule_router(
         # Timing and descriptive edits must not replace the saved execution identity.
         # Only changes checked against the target above acquire the editor's authority.
         if execution_changed:
-            updates["payload"] = stamp_authorization(updates.get("payload", existing.get("payload")))
+            updates["payload"] = await _stamp_run(updates.get("payload", existing.get("payload")), request)
         try:
             result = await _db_call("update_schedule", schedule_id, user_id=owner_filter, **updates)
         except Exception as e:
@@ -648,8 +666,11 @@ def get_schedule_router(
         # Firing runs the endpoint under the internal service token, so re-check the caller's own permission.
         await _require_endpoint_permission(request, existing["endpoint"], existing.get("method") or "POST")
 
-        if company_trigger:
-            # A manual Company run uses and records the caller's authority. Keep the
+        from agno.company.routines import _bound_routine_account
+        from agno.db.schemas.scheduler import Schedule
+
+        if company_trigger and not _bound_routine_account(agent_os, Schedule.from_dict(existing)):
+            # A manual Company run without a service account uses and records the caller's authority. Keep the
             # saved owner and authority intact for future scheduled executions. A
             # caller with no identity (auth disabled) keeps the saved owner.
             existing = {
