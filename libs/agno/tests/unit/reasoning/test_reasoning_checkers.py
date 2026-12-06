@@ -249,7 +249,15 @@ def test_openai_like_with_deepseek_r1():
 
 @pytest.mark.parametrize(
     "model_id",
-    ["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-v3.1-terminus", "deepseek-v3.2-exp", "deepseek-reasoner"],
+    [
+        "deepseek-v4-pro",
+        "deepseek-v4-flash",
+        "deepseek-flash",
+        "DeepSeek-Flash",
+        "deepseek-v3.1-terminus",
+        "deepseek-v3.2-exp",
+        "deepseek-reasoner",
+    ],
 )
 def test_openai_like_with_deepseek_thinking_ids(model_id):
     """DeepSeek thinking-mode IDs served over OpenAI-compatible endpoints are native reasoning models (#10277)."""
@@ -540,6 +548,12 @@ def test_deepseek_with_r1_0528_model():
         class_name="DeepSeek",
         model_id="deepseek-r1-0528",
     )
+    assert is_deepseek_reasoning_model(model) is True
+
+
+@pytest.mark.parametrize("model_id", ["deepseek-flash", "DeepSeek-Flash"])
+def test_deepseek_with_flash_model(model_id):
+    model = MockModel(class_name="DeepSeek", model_id=model_id)
     assert is_deepseek_reasoning_model(model) is True
 
 

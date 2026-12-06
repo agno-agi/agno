@@ -16,7 +16,7 @@ def is_deepseek_reasoning_model(reasoning_model: Model) -> bool:
     Matches:
     - Dedicated reasoning models: deepseek-reasoner, deepseek-r1 and variants
       (deepseek-r1-zero, deepseek-r1-0528, deepseek-r1-distill-*, etc.)
-    - Hybrid models that run with thinking mode enabled by default: deepseek-v4-*,
+    - Hybrid models that run with thinking mode enabled by default: deepseek-flash, deepseek-v4-*,
       deepseek-v3.1 (incl. -terminus), deepseek-v3.2 (incl. -exp, -speciale).
 
     Non-reasoning models return False: deepseek-chat, the base deepseek-v3
@@ -26,7 +26,14 @@ def is_deepseek_reasoning_model(reasoning_model: Model) -> bool:
         return False
 
     model_id = reasoning_model.id.lower()
-    return "reasoner" in model_id or "r1" in model_id or "v4" in model_id or "v3.1" in model_id or "v3.2" in model_id
+    return (
+        "reasoner" in model_id
+        or "r1" in model_id
+        or "flash" in model_id
+        or "v4" in model_id
+        or "v3.1" in model_id
+        or "v3.2" in model_id
+    )
 
 
 def get_deepseek_reasoning(
