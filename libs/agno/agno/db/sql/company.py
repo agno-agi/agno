@@ -211,14 +211,57 @@ def needs_input_filter(tasks: Any, wanted: bool) -> Any:
     return or_(tasks.c.status != "in_review", question.is_(None))
 
 
-def existing_task_proposal(sess: Any, tasks: Any, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def existing_task_proposal(
+    sess: Any, tasks: Any, data: Dict[str, Any], proposal_source: Optional[Dict[str, Any]] = None
+) -> Optional[Dict[str, Any]]:
     """A completed proposal remains idempotent even after its Project is completed."""
     if data.get("dedupe_key") is None:
         return None
     row = sess.execute(
-        select(tasks).where(tasks.c.goal_id == data["goal_id"], tasks.c.dedupe_key == data["dedupe_key"])
+        select(tasks)
+        .where(tasks.c.goal_id == data["goal_id"], tasks.c.dedupe_key == data["dedupe_key"])
+        .with_for_update()
     ).first()
-    return dict(row._mapping) if row is not None else None
+    if row is None:
+        return None
+    task = dict(row._mapping)
+    if proposal_source is None or task["status"] != "backlog" or task.get("deleted_at") is not None:
+        return task
+
+    # A new reader revision changes the observation hash even when every cited document is unchanged.
+    # Keep the proposal's evidence intact and record which current hashes verify those same documents.
+    observation = data.get("metadata") or {}
+    current_hashes = observation.get("document_hashes") or {}
+    # Direct-link reads retain their content hashes, but only a matching new observation can renew evidence.
+    if not current_hashes or observation.get("outside_source_filters"):
+        return task
+    metadata = task.get("metadata") or {}
+    original_hashes = metadata.get("document_hashes") or {}
+    original = task.get("evidence") or []
+    observed = {(item["source_id"], item["link"]): item for item in data.get("evidence") or []}
+    if not original or len(original) != len(observed):
+        return task
+    verified = {}
+    for item in original:
+        if not isinstance(item, dict):
+            return task
+        current = observed.get((item.get("source_id"), item.get("link")))
+        original_hash = item.get("content_hash")
+        if not current or not isinstance(original_hash, str):
+            return task
+        # Before the first edit, the observation hash was already the hash of the document alone.
+        if current_hashes.get(current["content_hash"]) != original_hashes.get(original_hash, original_hash):
+            return task
+        if current["content_hash"] != original_hash:
+            verified[original_hash] = current["content_hash"]
+    if not verified or verified == metadata.get("revalidated_hashes"):
+        return task
+    updated = (
+        tasks.update()
+        .where(tasks.c.id == task["id"])
+        .values(metadata={**metadata, "revalidated_hashes": verified}, updated_at=int(time.time()))
+    )
+    return dict(sess.execute(updated.returning(tasks)).mappings().one())
 
 
 def lock_child(
@@ -524,26 +567,35 @@ def create_company_source(
 ) -> Dict[str, Any]:
     """Serialize Source additions with Goal archives and identical discoveries."""
     lock_goal(sess, goals, source_data["goal_id"])
+    if reuse:
+        existing = _matching_source(sess, table, source_data)
+        if existing is not None:
+            return existing
+    return dict(sess.execute(table.insert().values(**source_data).returning(table)).one()._mapping)
+
+
+def _matching_source(sess, table, source_data, exclude=None):
+    peers = select(table).where(table.c.goal_id == source_data["goal_id"])
+    if exclude is not None:
+        peers = peers.where(table.c.id != exclude)
     identity = None
-    if reuse and source_data["type"] == "slack":
+    if source_data["type"] == "slack":
         from agno.company.slack_source import same_slack_source, slack_channel_identity
 
         identity = slack_channel_identity(source_data.get("config"))
     if identity is not None:
         # A Slack channel is its workspace and channel ID: a name can change, and can pass to another channel.
-        rows = sess.execute(
-            select(table).where(table.c.goal_id == source_data["goal_id"], table.c.type == "slack")
-        ).all()
+        rows = sess.execute(peers.where(table.c.type == "slack")).all()
         for row in rows:
             existing = dict(row._mapping)
             if slack_channel_identity(existing.get("config")) == identity:
                 return same_slack_source(existing, source_data["reference"], source_data.get("config") or {})
-    elif reuse:
+    else:
         same_reference = table.c.reference == source_data["reference"]
         if source_data["type"] == "github":
             # GitHub reads a repository's name in any case.
             same_reference = func.lower(table.c.reference) == source_data["reference"].lower()
-        rows = sess.execute(select(table).where(table.c.goal_id == source_data["goal_id"], same_reference)).all()
+        rows = sess.execute(peers.where(same_reference)).all()
         for row in rows:
             existing = dict(row._mapping)
             config = {key: value for key, value in (existing.get("config") or {}).items() if key != "metadata"}
@@ -566,7 +618,54 @@ def create_company_source(
                 )
         if rows:
             return dict(rows[0]._mapping)
-    return dict(sess.execute(table.insert().values(**source_data).returning(table)).one()._mapping)
+    return None
+
+
+def edit_company_source(sess, goals, table, original, reference, config, binding):
+    from agno.db.schemas.sources import SourceChanged
+
+    lock_goal(sess, goals, original["goal_id"])
+    stmt = select(table).where(table.c.id == original["id"], table.c.deleted_at.is_(None)).with_for_update()
+    row = sess.execute(stmt).mappings().first()
+    if row is None:
+        raise LookupError("Source not found")
+    if reference == row["reference"] and config == row["config"]:
+        return dict(row)
+    if any(row[key] != original[key] for key in ("type", "reference", "config", "credential_ref")):
+        raise SourceChanged("The Source changed. Reload it before editing.")
+    # Old deployments may already have two readers for a channel. Binding their original
+    # channel IDs on first read preserves their evidence and lets them continue to deduplicate Tasks.
+    if row["type"] == "slack" and not binding:
+        candidate = {**row, "reference": reference, "config": config}
+        try:
+            duplicate = _matching_source(sess, table, candidate, exclude=row["id"])
+        except ValueError as exc:
+            raise SourceChanged(str(exc)) from exc
+        if duplicate is not None:
+            raise SourceChanged(f"Source {duplicate['id']} already uses this reference")
+    changed = (
+        table.update()
+        .where(table.c.id == row["id"])
+        .values(reference=reference, config=config, updated_at=int(time.time()))
+    )
+    return dict(sess.execute(changed.returning(table)).mappings().one())
+
+
+def require_proposal_source(sess, table, goal_id, source):
+    """The Goal lock serializes the insertion with edits after the reader returned."""
+    from agno.db.schemas.sources import source_revision
+
+    row = (
+        sess.execute(
+            select(table).where(table.c.id == source["id"], table.c.goal_id == goal_id, table.c.deleted_at.is_(None))
+        )
+        .mappings()
+        .first()
+        if table is not None
+        else None
+    )
+    if row is None or source_revision(dict(row)) != source_revision(source) or row["reference"] != source["reference"]:
+        raise ValueError("Proposal evidence changed; read the Source again before proposing work")
 
 
 def link_goal_routine(sess: Any, goals: Any, goal_id: str, schedule_id: str) -> Dict[str, Any]:

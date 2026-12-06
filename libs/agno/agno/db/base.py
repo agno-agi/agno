@@ -2020,6 +2020,12 @@ class BaseDb(ABC):
         """List Sources and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company sources not supported by the configured database")
 
+    def edit_source(
+        self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
+    ) -> Dict[str, Any]:
+        """Edit a Source only while its original configuration still holds."""
+        raise NotImplementedError("Company Sources are not supported by the configured database")
+
     def update_source(self, source_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
         """Update descriptive fields on an active Source within the owner scope."""
         raise NotImplementedError("Company sources not supported by the configured database")
@@ -2164,7 +2170,9 @@ class BaseDb(ABC):
 
     # --- Tasks (Optional) ---
 
-    def create_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
+    def create_task(
+        self, task_data: Dict[str, Any], *, proposal_source: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """Create a Task; task_data carries its owner and timestamps."""
         raise NotImplementedError("Company tasks not supported by the configured database")
 
@@ -4241,6 +4249,12 @@ class AsyncBaseDb(ABC):
         """List Sources and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company sources not supported by the configured database")
 
+    async def edit_source(
+        self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
+    ) -> Dict[str, Any]:
+        """Edit a Source only while its original configuration still holds."""
+        raise NotImplementedError("Company Sources are not supported by the configured database")
+
     async def update_source(
         self, source_id: str, user_id: Optional[str] = None, **fields: Any
     ) -> Optional[Dict[str, Any]]:
@@ -4387,7 +4401,9 @@ class AsyncBaseDb(ABC):
 
     # --- Tasks (Optional) ---
 
-    async def create_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
+    async def create_task(
+        self, task_data: Dict[str, Any], *, proposal_source: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """Create a Task; task_data carries its owner and timestamps."""
         raise NotImplementedError("Company tasks not supported by the configured database")
 

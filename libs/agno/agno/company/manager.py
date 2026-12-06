@@ -1122,16 +1122,19 @@ class CompanyManager:
             reuse=type == "slack",
         )
 
-    def _slack_source(self, goal_id: str, reference: str, config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _slack_source(
+        self, goal_id: str, reference: str, config: Dict[str, Any], exclude: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
         """The Goal's Source that already reads a Slack channel, whatever name it was declared or added under."""
         from agno.company.slack_source import slack_source_for_channel
 
         page = 1
         while True:
             rows, total = self.db.get_sources(goal_id=goal_id, limit=100, page=page)
+            rows = [row for row in rows if row["id"] != exclude]
             existing = slack_source_for_channel(rows, reference, config, self.slack)
-            if existing is not None or not rows or page * 100 >= total:
-                return self._slack_bound(existing) if existing else None
+            if existing is not None or page * 100 >= total:
+                return self._slack_bound(existing) if existing and exclude is None else existing
             page += 1
 
     def _slack_bound(self, source: Dict[str, Any]) -> Dict[str, Any]:
@@ -1141,7 +1144,29 @@ class CompanyManager:
         config = slack_binding(source, self.slack)
         if config is None:
             return source
-        return self.db.update_source(source["id"], config=config) or {**source, "config": config}
+        return self.db.edit_source(source, source["reference"], config, binding=True)
+
+    def edit_source(self, source_id: str, **changes: Any) -> Dict[str, Any]:
+        """Edit the reader in place. Omission preserves a field and null config resets its options."""
+        from agno.company.playbook import _require_goal_scope
+        from agno.company.sources import edited_reader
+        from agno.db.schemas.sources import SourceChanged
+
+        source = self.get_source(source_id)
+        if source is None:
+            raise LookupError("Source not found")
+        _require_goal_scope(source)
+        if self.get(source["goal_id"]) is None:
+            raise LookupError("Goal not found")
+        reference, config = edited_reader(source, changes, self.slack)
+        if source["type"] == "slack" and "reference" in changes:
+            try:
+                duplicate = self._slack_source(source["goal_id"], reference, config, exclude=source_id)
+            except ValueError as exc:
+                raise SourceChanged(str(exc)) from exc
+            if duplicate:
+                raise SourceChanged(f"Source {duplicate['id']} already reads this channel")
+        return self.db.edit_source(source, reference, config)
 
     def add_source(
         self,
@@ -1345,7 +1370,8 @@ class CompanyManager:
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            proposal_source=source,
         )
 
     def refresh(self, goal_id: str, user_id: Optional[str] = None):
@@ -2320,16 +2346,19 @@ class AsyncCompanyManager:
             reuse=type == "slack",
         )
 
-    async def _slack_source(self, goal_id: str, reference: str, config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    async def _slack_source(
+        self, goal_id: str, reference: str, config: Dict[str, Any], exclude: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
         """The Goal's Source that already reads a Slack channel, whatever name it was declared or added under."""
         from agno.company.slack_source import slack_source_for_channel
 
         page = 1
         while True:
             rows, total = await self.db.get_sources(goal_id=goal_id, limit=100, page=page)
+            rows = [row for row in rows if row["id"] != exclude]
             existing = await asyncio.to_thread(slack_source_for_channel, rows, reference, config, self.slack)
-            if existing is not None or not rows or page * 100 >= total:
-                return await self._slack_bound(existing) if existing else None
+            if existing is not None or page * 100 >= total:
+                return await self._slack_bound(existing) if existing and exclude is None else existing
             page += 1
 
     async def _slack_bound(self, source: Dict[str, Any]) -> Dict[str, Any]:
@@ -2341,7 +2370,29 @@ class AsyncCompanyManager:
         config = await asyncio.to_thread(slack_binding, source, self.slack)
         if config is None:
             return source
-        return await self.db.update_source(source["id"], config=config) or {**source, "config": config}
+        return await self.db.edit_source(source, source["reference"], config, binding=True)
+
+    async def edit_source(self, source_id: str, **changes: Any) -> Dict[str, Any]:
+        """Edit the reader in place. Omission preserves a field and null config resets its options."""
+        from agno.company.playbook import _require_goal_scope
+        from agno.company.sources import edited_reader
+        from agno.db.schemas.sources import SourceChanged
+
+        source = await self.get_source(source_id)
+        if source is None:
+            raise LookupError("Source not found")
+        _require_goal_scope(source)
+        if await self.get(source["goal_id"]) is None:
+            raise LookupError("Goal not found")
+        reference, config = await asyncio.to_thread(edited_reader, source, changes, self.slack)
+        if source["type"] == "slack" and "reference" in changes:
+            try:
+                duplicate = await self._slack_source(source["goal_id"], reference, config, exclude=source_id)
+            except ValueError as exc:
+                raise SourceChanged(str(exc)) from exc
+            if duplicate:
+                raise SourceChanged(f"Source {duplicate['id']} already reads this channel")
+        return await self.db.edit_source(source, reference, config)
 
     async def add_source(
         self,
@@ -2547,7 +2598,8 @@ class AsyncCompanyManager:
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            proposal_source=source,
         )
 
     async def refresh(self, goal_id: str, user_id: Optional[str] = None):

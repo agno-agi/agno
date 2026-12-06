@@ -6932,6 +6932,19 @@ class AsyncSqliteDb(AsyncBaseDb):
             rows = (await sess.execute(stmt)).fetchall()
             return [dict(row._mapping) for row in rows], total
 
+    async def edit_source(
+        self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
+    ) -> Dict[str, Any]:
+        """Edit a Source only while its original configuration still holds."""
+        from agno.db.sql.company import edit_company_source
+
+        goals = await self._get_table(table_type="goals")
+        table = await self._get_table(table_type="sources")
+        if table is None or goals is None:
+            raise LookupError("Source not found")
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(edit_company_source, goals, table, original, reference, config, binding)
+
     async def update_source(
         self, source_id: str, user_id: Optional[str] = None, **fields: Any
     ) -> Optional[Dict[str, Any]]:
@@ -7367,18 +7380,23 @@ class AsyncSqliteDb(AsyncBaseDb):
 
     # --- Tasks ---
 
-    async def create_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
-        from agno.db.sql.company import existing_task_proposal, lock_parent, require_project
+    async def create_task(
+        self, task_data: Dict[str, Any], *, proposal_source: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        from agno.db.sql.company import existing_task_proposal, lock_parent, require_project, require_proposal_source
 
         table = await self._get_table(table_type="tasks", create_table_if_not_found=True)
         if table is None:
             raise RuntimeError("Failed to get or create tasks table")
         goals = await self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = await self._get_table(table_type="projects", create_table_if_not_found=True)
+        sources = await self._get_table(table_type="sources") if proposal_source is not None else None
         async with self.async_session_factory() as sess, sess.begin():
             await sess.run_sync(lock_parent, goals, projects, task_data["goal_id"], task_data.get("project_id"))
             await sess.run_sync(require_project, projects, task_data.get("project_id"), task_data["goal_id"])
-            proposal = await sess.run_sync(existing_task_proposal, table, task_data)
+            if proposal_source is not None:
+                await sess.run_sync(require_proposal_source, sources, task_data["goal_id"], proposal_source)
+            proposal = await sess.run_sync(existing_task_proposal, table, task_data, proposal_source)
             if proposal is not None:
                 return proposal
             await sess.run_sync(

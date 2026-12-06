@@ -9400,6 +9400,19 @@ class SqliteDb(BaseDb):
             rows = sess.execute(stmt).fetchall()
             return [dict(row._mapping) for row in rows], total
 
+    def edit_source(
+        self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
+    ) -> Dict[str, Any]:
+        """Edit a Source only while its original configuration still holds."""
+        from agno.db.sql.company import edit_company_source
+
+        goals = self._get_table(table_type="goals")
+        table = self._get_table(table_type="sources")
+        if table is None or goals is None:
+            raise LookupError("Source not found")
+        with self.Session() as sess, sess.begin():
+            return edit_company_source(sess, goals, table, original, reference, config, binding)
+
     def update_source(self, source_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.sources import validate_source_fields
 
@@ -9825,18 +9838,23 @@ class SqliteDb(BaseDb):
 
     # --- Tasks ---
 
-    def create_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
-        from agno.db.sql.company import existing_task_proposal, lock_parent, require_project
+    def create_task(
+        self, task_data: Dict[str, Any], *, proposal_source: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        from agno.db.sql.company import existing_task_proposal, lock_parent, require_project, require_proposal_source
 
         table = self._get_table(table_type="tasks", create_table_if_not_found=True)
         if table is None:
             raise RuntimeError("Failed to get or create tasks table")
         goals = self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
+        sources = self._get_table(table_type="sources") if proposal_source is not None else None
         with self.Session() as sess, sess.begin():
             lock_parent(sess, goals, projects, task_data["goal_id"], task_data.get("project_id"))
             require_project(sess, projects, task_data.get("project_id"), task_data["goal_id"])
-            proposal = existing_task_proposal(sess, table, task_data)
+            if proposal_source is not None:
+                require_proposal_source(sess, sources, task_data["goal_id"], proposal_source)
+            proposal = existing_task_proposal(sess, table, task_data, proposal_source)
             if proposal is not None:
                 return proposal
             require_project(

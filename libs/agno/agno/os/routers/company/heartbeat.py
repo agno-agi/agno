@@ -15,6 +15,7 @@ from pydantic.json_schema import SkipJsonSchema
 from agno.company.declarations import AutoAccept, Goal, Routine, Source
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import (
+    _approve_source_destinations,
     _require_migrated_routine,
     _routine_executor_endpoint,
     _routine_message,
@@ -22,6 +23,7 @@ from agno.company.routines import (
 )
 from agno.db.base import AsyncBaseDb
 from agno.db.schemas.scheduler import routine_write_condition
+from agno.db.schemas.sources import SourceChanged
 from agno.db.utils import get_sort_value
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import caller_is_admin, get_scoped_user_id, resolve_run_user_id
@@ -41,6 +43,48 @@ from agno.scheduler.cron import is_on_demand
 class SourceCreate(Source):
     goal_id: str
     id: None = None
+
+
+class SourceEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reference: Union[str, SkipJsonSchema[None]] = Field(
+        default=None, description="Omit to keep the reference. Explicit null is invalid."
+    )
+    config: Optional[Dict[str, Any]] = Field(
+        default=None, description="Omit to keep options. An object replaces them; null resets reader defaults."
+    )
+
+    @field_validator("reference")
+    @classmethod
+    def require_reference(cls, value):
+        if value is None:
+            raise ValueError("reference cannot be null")
+        return value
+
+
+class SourceResponse(BaseModel):
+    id: str
+    goal_id: str
+    type: Literal["git", "github", "markdown", "website", "slack"]
+    reference: str
+    credential_ref: Optional[str] = None
+    config: Optional[Dict[str, Any]] = None
+    user_id: Optional[str] = None
+    created_at: int
+    updated_at: Optional[int] = None
+    deleted_at: Optional[int] = None
+
+    @field_validator("config")
+    @classmethod
+    def public_config(cls, value):
+        metadata = (value or {}).get("metadata") or {}
+        if "revision" not in metadata:
+            return value
+        provenance = {k: v for k, v in metadata.items() if k not in {"revision", "destination_revision"}}
+        return {
+            **{k: v for k, v in value.items() if k != "metadata"},
+            **({"metadata": provenance} if provenance else {}),
+        }
 
 
 class RoutineCreate(Routine):
@@ -191,6 +235,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             raise HTTPException(404, str(exc))
         except PermissionError as exc:
             raise HTTPException(403, str(exc))
+        except SourceChanged as exc:
+            raise HTTPException(409, str(exc))
         except ValueError as exc:
             raise HTTPException(422, str(exc))
 
@@ -380,7 +426,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             meta=PaginationInfo(page=page, limit=limit, total_count=total, total_pages=(total + limit - 1) // limit),
         )
 
-    @router.get("/sources")
+    @router.get("/sources", response_model=PaginatedResponse[SourceResponse])
     async def list_sources(
         request: Request,
         goal_id: Optional[str] = None,
@@ -395,7 +441,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         )
         return page_response(rows, total, limit, page)
 
-    @router.post("/sources", status_code=201)
+    @router.post("/sources", status_code=201, response_model=SourceResponse)
     async def create_source(body: SourceCreate, request: Request, _: bool = Depends(auth)):
         return await call(
             manager.create_source,
@@ -403,12 +449,16 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             user_id=resolve_run_user_id(request),
         )
 
+    @router.patch("/sources/{source_id}", response_model=SourceResponse)
+    async def edit_source(source_id: str, body: SourceEdit, _: bool = Depends(auth)):
+        return await call(manager.edit_source, source_id, **body.model_dump(exclude_unset=True))
+
     @router.delete("/sources/{source_id}", status_code=204)
     async def delete_source(source_id: str, _: bool = Depends(auth)):
         if not await call(manager.delete_source, source_id):
             raise HTTPException(404, "Source not found")
 
-    @router.post("/sources/{source_id}/restore")
+    @router.post("/sources/{source_id}/restore", response_model=SourceResponse)
     async def restore_source(source_id: str, _: bool = Depends(auth)):
         row = await call(manager.get_source, source_id, include_deleted=True)
         if row is None:
@@ -508,6 +558,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                 policy = chosen.model_dump()
                 await _authorize_auto_accept(request, policy, agent_os)
                 fields["payload"]["metadata"]["auto_accept"] = policy
+                await _approve_source_destinations(db, fields["payload"]["metadata"])
             except HTTPException as exc:
                 if not defaulted:
                     raise
@@ -568,7 +619,9 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             await _authorize_auto_accept(request, policy, agent_os)
             # The request sets auto_accept, so the stored grant is not carried into the new payload.
             kept = {key: value for key, value in row["payload"].items() if key != "_agno_company_acceptance"}
-            updates["payload"] = {**kept, "metadata": {**row["payload"]["metadata"], "auto_accept": policy}}
+            metadata = {**row["payload"]["metadata"], "auto_accept": policy}
+            await _approve_source_destinations(db, metadata)
+            updates["payload"] = {**kept, "metadata": metadata}
         goal_id = row["payload"]["metadata"]["goal_id"]
         if "name" in updates:
             from agno.company.routine_binding import stored_binding
