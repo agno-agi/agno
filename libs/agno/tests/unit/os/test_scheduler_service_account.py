@@ -65,10 +65,11 @@ async def test_scheduler_true_provisions_a_revocable_role_for_dispatch(tmp_path)
 
 @pytest.mark.asyncio
 async def test_template_routine_and_scheduler_roles_are_both_required(tmp_path):
-    from agno.company import Goal, Routine
+    from agno.company import Goal, Routine, Source
     from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID
     from agno.os import CompanyConfig, OSManager
     from agno.os.authz import ROUTINES, ServiceAccount
+    from tests.unit.os.routers.test_company_manager_routines import ScriptedModel
 
     db = SqliteDb(db_file=str(tmp_path / "company.db"))
     role = Role("routines", scopes=[*ROUTINES])
@@ -84,10 +85,19 @@ async def test_template_routine_and_scheduler_roles_are_both_required(tmp_path):
         trust_token_scopes=False,
     )
     auth.assign("operator@example.com", "admin")
-    model = _FixtureModel()
+    path = tmp_path / "issues.md"
+    path.write_text("No open issues.")
+    source = Source(id="issues", type="markdown", reference=str(path))
+    model = ScriptedModel(
+        [
+            ("list_goal_sources", {"goal_id": "agno-issue-triage"}),
+            ("read_goal_source", {"source_id": source.id}),
+        ]
+    )
     goal = Goal(
         id="agno-issue-triage",
         name="Agno issue triage",
+        sources=[source],
         routines=[Routine(name="agno-issue-intake", template="intake", auto_accept=False, service_account=worker)],
     )
     os = AgentOS(
@@ -118,6 +128,7 @@ async def test_template_routine_and_scheduler_roles_are_both_required(tmp_path):
 
         allowed = await run()
         assert (allowed["status"], allowed["user_id"]) == ("success", "sa:routine-worker"), allowed.get("error")
+        assert allowed["output"]["outcome"] == "complete"
         await auth.aset_role_scopes("routines", ["agents:miniagent:read"])
         assert (await run())["status_code"] == 403
         await auth.aset_role_scopes("routines", [*ROUTINES])
