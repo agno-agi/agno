@@ -50,6 +50,13 @@ def _usage(prompt: int, completion: int) -> CompletionUsage:
     return CompletionUsage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt + completion)
 
 
+def _populate(model: OpenAILike, stream_data: MessageData, chunks: List[ChatCompletionChunk]) -> None:
+    """Feed chunks through the real streaming aggregation path."""
+    for chunk in chunks:
+        parsed = model._parse_provider_response_delta(chunk)
+        list(model._populate_stream_data(stream_data, parsed))
+
+
 def _run_stream(model: OpenAILike, chunks: List[ChatCompletionChunk]) -> MessageMetrics:
     """Feed synthetic chunks through the real streaming aggregation path."""
     stream_data = MessageData()
@@ -57,9 +64,7 @@ def _run_stream(model: OpenAILike, chunks: List[ChatCompletionChunk]) -> Message
     stream_data.response_metrics.start_timer()
     assistant_message = Message(role="assistant")
 
-    for chunk in chunks:
-        parsed = model._parse_provider_response_delta(chunk)
-        list(model._populate_stream_data(stream_data, parsed))
+    _populate(model, stream_data, chunks)
 
     model._populate_assistant_message_from_stream_data(assistant_message, stream_data)
     assert assistant_message.metrics is not None
@@ -172,6 +177,51 @@ def test_repeated_identical_cumulative_frames_are_not_summed():
     assert metrics.input_tokens == 38
     assert metrics.output_tokens == 47
     assert metrics.total_tokens == 85
+
+
+def test_delta_verdict_is_sticky_once_a_counter_drops():
+    """A drop proves the stream is deltas, and a later growth must not flip the verdict back.
+
+    First-party OpenAI repeats the prompt tokens on the first frame and then only the completion
+    tokens grow, so the second pair moves ``input_tokens`` backwards. Recomputing the verdict per
+    pair made the third pair look cumulative again, which replaced the summed usage with the last
+    frame and lost the 100 prompt tokens (and the chunks summed before the flip).
+    """
+    chunks = [
+        _chunk(content="AL", usage=_usage(100, 1)),
+        _chunk(content="PH", usage=_usage(0, 1)),
+        _chunk(content="A", usage=_usage(0, 2)),
+        _chunk(content="7", usage=_usage(0, 3), finish_reason="stop"),
+    ]
+
+    model = _model()
+    stream_data = MessageData()
+    stream_data.response_metrics = MessageMetrics()
+    stream_data.response_metrics.start_timer()
+    _populate(model, stream_data, chunks)
+
+    assistant_message = Message(role="assistant")
+    model._populate_assistant_message_from_stream_data(assistant_message, stream_data)
+    assert assistant_message.metrics is not None
+
+    assert stream_data.stream_usage_is_cumulative is False
+    assert stream_data.stream_usage_verdict_locked is True
+    assert assistant_message.metrics.input_tokens == 100
+    assert assistant_message.metrics.output_tokens == 7
+    assert assistant_message.metrics.total_tokens == 107
+
+
+def test_cumulative_stream_stays_cumulative_while_it_grows():
+    """The latch must not cost the cumulative reading when counters only ever grow."""
+    model = _model()
+    stream_data = MessageData()
+    stream_data.response_metrics = MessageMetrics()
+    stream_data.response_metrics.start_timer()
+    _populate(model, stream_data, _cumulative_chunks())
+
+    assert stream_data.stream_usage_is_cumulative is True
+    assert stream_data.stream_usage_verdict_locked is False
+    assert stream_data.response_metrics.total_tokens == 85
 
 
 def test_trailing_zero_usage_frame_does_not_reset_metrics():

@@ -87,6 +87,9 @@ class MessageData:
     stream_usage_sum: Optional[MessageMetrics] = None
     stream_usage_last: Optional[MessageMetrics] = None
     stream_usage_is_cumulative: bool = False
+    # Latched as soon as a counter moves backwards: that proves the stream is not cumulative, so
+    # the verdict must not be recomputed into "cumulative" again when a later pair grows.
+    stream_usage_verdict_locked: bool = False
 
     # Data from the provider that we might need on subsequent messages
     response_provider_data: Optional[Dict[str, Any]] = None
@@ -1996,8 +1999,15 @@ class Model(ABC):
         stream_data.stream_usage_last = usage
         if previous_last is not None:
             relation = _usage_chunk_relation(previous_last, usage)
-            if relation is not None:
-                stream_data.stream_usage_is_cumulative = relation
+            if relation is False:
+                # A counter moved backwards, so the stream can only be carrying per-chunk deltas.
+                # Latch that verdict: a later pair that happens to grow again is just a bigger
+                # delta, not a running total, and switching back would drop the chunks already
+                # summed (their tokens are not in the later frame).
+                stream_data.stream_usage_is_cumulative = False
+                stream_data.stream_usage_verdict_locked = True
+            elif relation is True and not stream_data.stream_usage_verdict_locked:
+                stream_data.stream_usage_is_cumulative = True
 
         effective = (
             stream_data.stream_usage_last if stream_data.stream_usage_is_cumulative else stream_data.stream_usage_sum
