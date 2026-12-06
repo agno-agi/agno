@@ -334,6 +334,9 @@ def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[
 
         # GitHub numbers its items, so the identity does not depend on the key a model chose.
         identity = proposal_identity(source, [item["link"] for item in selected])
+    if source["type"] == "slack":
+        # The key names the workspace, channel and thread, so two Sources on one channel give one Task.
+        identity = ["slack", proposal.proposal_key]
     return {
         "title": proposal.title,
         "brief": proposal.brief,

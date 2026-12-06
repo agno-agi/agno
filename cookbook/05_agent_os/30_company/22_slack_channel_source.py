@@ -13,8 +13,9 @@
    messages and the threads it started are left out.
 4. For a thread that reports something to fix, it proposes a Task. The Task's evidence link
    is the thread's permalink, so it opens the message in Slack.
-5. The Task waits in Backlog for a person. A proposal from a Slack channel is never accepted
-   by a Routine's auto-accept, unless the policy's source_ids names the Source.
+5. The Task waits in Backlog for a person. On a Goal that reads a Slack channel, a Routine's
+   auto-accept takes a proposal only when the policy's source_ids names every Slack channel
+   and GitHub Source of the Goal.
 6. The next scan proposes nothing new for the same thread: one thread is one Task.
 
 The channel is read with the token of the Slack interface on AgentOS. The same setup works
@@ -108,9 +109,16 @@ app = agent_os.get_app()
 
 
 def tasks(client: httpx.Client) -> List[Dict[str, Any]]:
-    return client.get("/company/tasks", params={"goal_id": "product-quality"}).json()[
-        "data"
-    ]
+    """Every Task of the Goal, from all pages of the list."""
+    found: List[Dict[str, Any]] = []
+    page = 1
+    while True:
+        params = {"goal_id": "product-quality", "limit": 100, "page": page}
+        listed = client.get("/company/tasks", params=params).json()
+        found.extend(listed["data"])
+        if not listed["data"] or page >= listed["meta"]["total_pages"]:
+            return found
+        page += 1
 
 
 def wait_until_healthy() -> None:
@@ -150,10 +158,8 @@ def main(client: httpx.Client) -> None:
 
     run = scan(client, routine["id"])
     print(f"Routine run ended: {run['status']}")
-    if run["status"] != "success":
-        # A channel that cannot be read fails the run and says why. An empty channel does not.
-        print(f"  {run.get('error')}")
-        return
+    # A channel that cannot be read fails the run and says why. An empty channel does not.
+    assert run["status"] == "success", run.get("error")
 
     proposed = tasks(client)
     if not proposed:
@@ -175,6 +181,8 @@ def main(client: httpx.Client) -> None:
     print(
         f"\nSecond scan ended: {again['status']}. Tasks before: {len(proposed)}, after: {len(after)}"
     )
+    # The second scan has to finish too: a board that did not change after a failed scan proves nothing.
+    assert again["status"] == "success", again.get("error")
     # A new post between the scans may add a Task; no thread gets a second one.
     threads = [item["link"] for task in after for item in task["evidence"]]
     assert len(threads) == len(set(threads)), "one thread is one Task"

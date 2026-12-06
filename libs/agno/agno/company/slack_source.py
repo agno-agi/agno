@@ -293,14 +293,94 @@ def _readable(workspace: _Workspace, message: Dict[str, Any]) -> bool:
     return message.get("subtype") in _READ_SUBTYPES and not workspace.own(message)
 
 
+def _plain(value: Any) -> str:
+    """The text of a Slack text object, or of a plain string."""
+    if isinstance(value, dict):
+        value = value.get("text")
+    return html.unescape(value).strip() if isinstance(value, str) else ""
+
+
+def _link(label: Any, url: Any) -> str:
+    """A button or a linked title as a line: its label and where it leads."""
+    label = _plain(label)
+    return f"{label}: {url}" if label and isinstance(url, str) and url else ""
+
+
+def _rich_text(elements: Any) -> str:
+    """The text a person typed, from the elements of a rich text block."""
+    parts = []
+    for element in elements or []:
+        if not isinstance(element, dict):
+            continue
+        if element.get("elements"):
+            parts.append(_rich_text(element["elements"]))
+            # A section, a list item and a quote each end a line.
+            if element.get("type", "").startswith("rich_text"):
+                parts.append("\n")
+        elif element.get("type") == "link":
+            parts.append(_link(element.get("text"), element.get("url")) or element.get("url") or "")
+        else:
+            parts.append(element.get("text") or "")
+    return "".join(parts)
+
+
+def _block_lines(blocks: Any, typed: bool) -> List[str]:
+    """What a person sees in a message's blocks: text, fields, and each button that leads somewhere."""
+    lines: List[str] = []
+    for block in blocks or []:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        if kind == "rich_text":
+            # A message a person typed carries its text twice: as text, and as this block.
+            if not typed:
+                lines.extend(_rich_text(block.get("elements")).splitlines())
+            continue
+        lines.append(_plain(block.get("text")))
+        lines.extend(_plain(field) for field in block.get("fields") or [])
+        elements = [block.get("accessory"), *(block.get("elements") or [])]
+        for element in elements:
+            if not isinstance(element, dict):
+                continue
+            if element.get("type") == "button":
+                lines.append(_link(element.get("text"), element.get("url")))
+            elif kind == "context":
+                lines.append(_plain(element))
+    return lines
+
+
+def _attachment_lines(attachment: Dict[str, Any]) -> List[str]:
+    """What a person sees in one attachment; its fallback only when it shows nothing else."""
+    lines = [_plain(attachment.get("pretext"))]
+    lines.append(_link(attachment.get("title"), attachment.get("title_link")) or _plain(attachment.get("title")))
+    lines.append(_plain(attachment.get("text")))
+    for field in attachment.get("fields") or []:
+        if isinstance(field, dict):
+            lines.append(": ".join(part for part in (_plain(field.get("title")), _plain(field.get("value"))) if part))
+    lines.extend(_block_lines(attachment.get("blocks"), typed=False))
+    for action in attachment.get("actions") or []:
+        if isinstance(action, dict):
+            lines.append(_link(action.get("text"), action.get("url")))
+    return lines if any(lines) else [_plain(attachment.get("fallback"))]
+
+
 def _text(message: Dict[str, Any]) -> str:
-    """A message's text, with the text of its attachments when it has none and the names of its files."""
-    text = message.get("text") or ""
-    if not text.strip():
-        attachments = message.get("attachments") or []
-        text = "\n".join(item.get("text") or item.get("fallback") or "" for item in attachments)
+    """What a person sees in a message: its text, its blocks and attachments, and the names of its files."""
+    typed = _plain(message.get("text"))
+    lines = _block_lines(message.get("blocks"), bool(typed))
+    for attachment in message.get("attachments") or []:
+        if isinstance(attachment, dict):
+            lines.extend(_attachment_lines(attachment))
+    flat = " ".join(typed.split())
+    kept, seen = ([typed] if typed else []), {" ".join(line.split()) for line in typed.splitlines()}
+    for line in lines:
+        shown = " ".join(line.split())
+        # An app repeats its text in its blocks; a short value, as a state or a label, is not such a repeat.
+        if shown and shown not in seen and not (len(shown) >= 20 and shown in flat):
+            kept.append(line)
+            seen.add(shown)
     files = [item.get("name") or item.get("title") or "file" for item in message.get("files") or []]
-    return "\n".join([html.unescape(text).strip(), *(f"[file: {name}]" for name in files)]).strip()
+    return "\n".join([*kept, *(f"[file: {name}]" for name in files)]).strip()
 
 
 def _recent_parents(workspace: _Workspace, channel_id: str, hours: int) -> List[Dict[str, Any]]:
@@ -316,7 +396,7 @@ def _recent_parents(workspace: _Workspace, channel_id: str, hours: int) -> List[
             # A reply also sent to the channel belongs to its thread.
             if not _readable(workspace, message) or message.get("thread_ts") not in (None, message.get("ts")):
                 continue
-            # A post with no text and no replies has nothing to read.
+            # A post that shows no text and has no replies has nothing to read.
             if _text(message) or message.get("reply_count"):
                 parents.append(message)
         cursor = (page.get("response_metadata") or {}).get("next_cursor")
@@ -383,31 +463,44 @@ def bind_slack_channel(
     return workspace.channel_name(channel_id), {**unbound_slack_config(config), **bound}
 
 
+def slack_channel_identity(config: Optional[Dict[str, Any]]) -> Optional[Tuple[Optional[str], str]]:
+    """What makes two bound Slack Sources of a Goal the same one: the workspace and the channel ID, not the name."""
+    config = config or {}
+    return (config.get("team_id"), config["channel_id"]) if config.get("channel_id") else None
+
+
+def same_slack_source(row: Dict[str, Any], reference: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    """The Source that already reads a channel, when a new one for it reads the same window; else a refusal."""
+    hours = _lookback_hours(row)
+    if row.get("deleted_at") is not None:
+        raise ValueError(f"Source {row['id']} read {reference} on this Goal and is archived")
+    if hours != _lookback_hours({"config": config}):
+        raise ValueError(
+            f"Source {row['id']} already reads {reference} on this Goal, with lookback_hours {hours}. "
+            f"A Goal reads a channel through one Source"
+        )
+    return row
+
+
 def slack_source_for_channel(
     rows: List[Dict[str, Any]], reference: str, config: Dict[str, Any], access: Optional[SlackAccess]
 ) -> Optional[Dict[str, Any]]:
-    """The Goal's Slack Source that already reads the channel a new one is bound to, when it reads the same window."""
+    """Among a Goal's Sources, the one that already reads the channel a new Source is bound to."""
     access = _current(access)
     for row in rows:
-        stored = row.get("config") or {}
-        if row.get("type") != "slack" or stored.get("team_id") not in (None, config.get("team_id")):
+        if row.get("type") != "slack":
             continue
-        channel_id = stored.get("channel_id")
-        if channel_id is None:
+        stored = row.get("config") or {}
+        identity = slack_channel_identity(stored)
+        if identity is None:
             try:
                 # A Source declared in code is found by its name.
-                channel_id = _workspace(access, row["reference"], stored.get("team_id")).channel_id(row["reference"])
+                workspace = _workspace(access, row["reference"], stored.get("team_id"))
+                identity = (workspace.team_id, workspace.channel_id(row["reference"]))
             except ValueError:
                 continue
-        if channel_id != config["channel_id"]:
-            continue
-        hours = _lookback_hours(row)
-        if hours != _lookback_hours({"config": config}):
-            raise ValueError(
-                f"Source {row['id']} already reads {reference} on this Goal, with lookback_hours {hours}. "
-                f"A Goal reads a channel through one Source"
-            )
-        return row
+        if identity[1] == config["channel_id"] and identity[0] in (None, config.get("team_id")):
+            return same_slack_source(row, reference, config)
     return None
 
 
@@ -494,6 +587,11 @@ def slack_paths_for_links(links: List[str]) -> List[str]:
     return [thread.split("/")[1] for thread in _threads(links)]
 
 
-def slack_proposal_key(links: List[str]) -> str:
-    """The identity of a proposal across scans: the earliest thread it cites, not a key the model chose."""
-    return "slack:" + min(_threads(links), key=lambda thread: thread.split("/")[1])
+def slack_proposal_key(source: Dict[str, Any], links: List[str], access: Optional[SlackAccess]) -> str:
+    """The identity of a proposal in its Goal: the workspace, the channel and the earliest thread it cites.
+
+    It is the same through whichever Source of the Goal reads the channel, and whatever key the model chose.
+    """
+    config = source.get("config") or {}
+    team_id = config.get("team_id") or _workspace(_current(access), source["reference"], None).team_id
+    return f"slack:{team_id}/" + min(_threads(links), key=lambda thread: thread.split("/")[1])

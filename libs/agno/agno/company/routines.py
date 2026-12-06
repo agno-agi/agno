@@ -691,19 +691,8 @@ async def _has_source_evidence(task, manager):
     return True
 
 
-async def _from_slack(task, manager):
-    """Whether any of a Task's evidence was read from a Slack channel."""
-    for item in task.get("evidence") or []:
-        source_id = item.get("source_id") if isinstance(item, dict) else None
-        # An archived Source still says where the evidence came from.
-        source = await _manager_call(manager, "get_source", source_id, include_deleted=True) if source_id else None
-        if source and source["type"] == "slack":
-            return True
-    return False
-
-
-# Sources that people outside the company can write to, as a refusal names them.
-_OPEN_SOURCES = {"github": "a GitHub repository"}
+# Sources that hold what anyone can write, an issue or a message in a channel, as a refusal names them.
+_OPEN_SOURCES = {"github": "a GitHub repository", "slack": "a Slack channel"}
 
 
 async def _open_source_hold(task, manager, named):
@@ -1226,15 +1215,9 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             if isinstance(os._company_db, AsyncBaseDb)
             else CompanyManager(os._company_db, os.registry, slack=slack_access(os))
         )
-        if not completing and policy.source_ids is None and await _from_slack(task, manager):
-            # Chat holds jokes and complaints, so a person accepts unless the policy names the Source.
-            raise _AutomationSkip(
-                "A proposal from a Slack channel waits for a person to accept it. "
-                "A policy accepts them with no person only when its source_ids names the Source"
-            )
         held = None if completing else await _open_source_hold(task, manager, policy.source_ids)
         if held is not None:
-            # Anyone can write an issue, so a person accepts unless the policy names the Goal's open Sources.
+            # Anyone can write an issue or a message, so a person accepts unless the policy names such Sources.
             raise _AutomationSkip(held)
         approving = None
         if not completing:

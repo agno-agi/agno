@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from uuid import uuid4
 
 from agno.company.summary import _serialized_summary
@@ -1104,6 +1104,10 @@ class CompanyManager:
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
+        if type == "slack":
+            existing = self._slack_source(goal_id, str(fields["reference"]), cast(Dict[str, Any], fields["config"]))
+            if existing is not None:
+                return existing
         return self.db.create_source(
             {
                 **fields,
@@ -1113,8 +1117,22 @@ class CompanyManager:
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            # One channel is one Source on a Goal, also when two requests arrive together.
+            reuse=type == "slack",
         )
+
+    def _slack_source(self, goal_id: str, reference: str, config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The Goal's Source that already reads a Slack channel, whatever name it was declared or added under."""
+        from agno.company.slack_source import slack_source_for_channel
+
+        page = 1
+        while True:
+            rows, total = self.db.get_sources(goal_id=goal_id, limit=100, page=page)
+            existing = slack_source_for_channel(rows, reference, config, self.slack)
+            if existing is not None or not rows or page * 100 >= total:
+                return existing
+            page += 1
 
     def add_source(
         self,
@@ -1149,11 +1167,7 @@ class CompanyManager:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
         if type == "slack":
-            from agno.company.slack_source import slack_source_for_channel
-
-            # One channel is one Source on a Goal, whatever name it was added or declared under.
-            rows = self.db.get_sources(goal_id=goal_id, limit=1000)[0]
-            existing = slack_source_for_channel(rows, reference, config or {}, self.slack)
+            existing = self._slack_source(goal_id, reference, config or {})
             if existing is not None:
                 return existing
         row: Dict[str, Any] = {
@@ -1294,7 +1308,8 @@ class CompanyManager:
             from agno.company.slack_source import slack_proposal_key
 
             # One Task per thread across scans, whatever key the model chose.
-            proposal = proposal.model_copy(update={"proposal_key": slack_proposal_key(proposal.evidence_links)})
+            key = slack_proposal_key(source, proposal.evidence_links, self.slack)
+            proposal = proposal.model_copy(update={"proposal_key": key})
         evidence = self.read_source(source_id, run_id, links=proposal.evidence_links)
         fields = _proposal_fields(source, proposal, evidence)
         routine_id = _proposal_origin().get("routine_id", routine_id)
@@ -2275,6 +2290,12 @@ class AsyncCompanyManager:
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
+        if type == "slack":
+            existing = await self._slack_source(
+                goal_id, str(fields["reference"]), cast(Dict[str, Any], fields["config"])
+            )
+            if existing is not None:
+                return existing
         return await self.db.create_source(
             {
                 **fields,
@@ -2284,8 +2305,22 @@ class AsyncCompanyManager:
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            # One channel is one Source on a Goal, also when two requests arrive together.
+            reuse=type == "slack",
         )
+
+    async def _slack_source(self, goal_id: str, reference: str, config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The Goal's Source that already reads a Slack channel, whatever name it was declared or added under."""
+        from agno.company.slack_source import slack_source_for_channel
+
+        page = 1
+        while True:
+            rows, total = await self.db.get_sources(goal_id=goal_id, limit=100, page=page)
+            existing = await asyncio.to_thread(slack_source_for_channel, rows, reference, config, self.slack)
+            if existing is not None or not rows or page * 100 >= total:
+                return existing
+            page += 1
 
     async def add_source(
         self,
@@ -2321,11 +2356,7 @@ class AsyncCompanyManager:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
         if type == "slack":
-            from agno.company.slack_source import slack_source_for_channel
-
-            # One channel is one Source on a Goal, whatever name it was added or declared under.
-            rows = (await self.db.get_sources(goal_id=goal_id, limit=1000))[0]
-            existing = await asyncio.to_thread(slack_source_for_channel, rows, reference, config or {}, self.slack)
+            existing = await self._slack_source(goal_id, reference, config or {})
             if existing is not None:
                 return existing
         row: Dict[str, Any] = {
@@ -2466,7 +2497,8 @@ class AsyncCompanyManager:
             from agno.company.slack_source import slack_proposal_key
 
             # One Task per thread across scans, whatever key the model chose.
-            proposal = proposal.model_copy(update={"proposal_key": slack_proposal_key(proposal.evidence_links)})
+            key = await asyncio.to_thread(slack_proposal_key, source, proposal.evidence_links, self.slack)
+            proposal = proposal.model_copy(update={"proposal_key": key})
         evidence = await self.read_source(source_id, run_id, links=proposal.evidence_links)
         fields = _proposal_fields(source, proposal, evidence)
         routine_id = _proposal_origin().get("routine_id", routine_id)

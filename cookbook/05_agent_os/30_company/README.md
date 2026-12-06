@@ -1158,8 +1158,8 @@ timestamp. `22_slack_channel_source.py` runs it.
   how often a Routine runs. At most 200 threads are listed, and 200 replies read per thread.
 - The index gives, for each thread, the start of its first message and its reply count, so
   the Routine reads only the threads that may hold work. Each thread it reads is one tool
-  call, and a run stops at the tool call limit (96 by default). A post with no text and no
-  replies, as some integrations send, is not listed.
+  call, and a run stops at the tool call limit (96 by default). A post that shows no text
+  and has no replies, as an image alone, is not listed.
 - The read uses only the bot token. The signing secret is what the Slack interface needs
   to accept events from Slack.
 - With several Slack bots attached to AgentOS, a Source says which workspace it reads:
@@ -1177,9 +1177,14 @@ timestamp. `22_slack_channel_source.py` runs it.
   already declares in code returns that Source.
 - A Routine created in chat on a Goal that reads a Slack channel only proposes: its
   auto-accept is stored off.
-- A proposal whose evidence comes from a Slack channel waits for a person, also where the
-  Routine's auto-accept is on. A policy accepts them only when its `source_ids` names the
-  Source.
+- Anyone in the channel can write a message, so every proposal of a Goal that reads a Slack
+  channel waits for a person, also where the Routine's auto-accept is on. A policy accepts
+  them only when its `source_ids` names every Slack channel and GitHub Source of the Goal.
+- An alert an integration posts is read as it shows: the text of its blocks and attachments,
+  its fields, and each button with the link it opens. The evidence link stays the thread's
+  permalink in Slack.
+- A channel is its workspace and channel ID, so one channel is one Source on a Goal however
+  it is named, and one thread is one Task whichever Source read it.
 
 `/company/routines` wraps the scheduler. Writes require both `routines:write`
 and `schedules:write`; histories require `routines:read` and `schedules:read`.

@@ -69,7 +69,12 @@ def _github_wait(note, sources):
     return f"{_GITHUB_SOURCE_NOTE} {note}" if github else note
 
 
-_SLACK_SOURCE_NOTE = "Proposals from a Slack channel wait for a person to accept them, also where auto-accept is on."
+_SLACK_SOURCE_NOTE = (
+    "This Goal has a Slack channel Source, and anyone in the channel can write a message. So every proposal a "
+    "Routine makes for the Goal stays in Backlog until a person accepts it, also where auto-accept is on, "
+    "unless the policy names every Slack channel and GitHub Source of the Goal in source_ids. A person sets "
+    "source_ids through the Routine API."
+)
 
 
 def _added_source(row: Dict[str, Any]) -> str:

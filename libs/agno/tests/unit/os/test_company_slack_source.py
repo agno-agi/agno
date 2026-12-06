@@ -176,7 +176,12 @@ def test_a_slack_source_is_a_channel_name_and_a_number_of_hours():
         Source(type="slack", reference="#bugs", credential_ref="SLACK_TOKEN")
 
 
-def test_agent_os_gives_the_reader_its_interfaces_and_the_channel_super_agent_reports_to():
+def test_the_channel_is_declared_on_the_source_and_company_config_has_no_channel_setting():
+    assert Source(type="slack", reference="#bugs").reference == "#bugs"
+    assert not hasattr(CompanyConfig(), "slack_source_channels")
+    with pytest.raises(TypeError):
+        CompanyConfig(slack_source_channels=["#bugs"])
+    # AgentOS gives the reader its interfaces and the channel Super Agent reports to.
     reports = SimpleNamespace(config=SimpleNamespace(proactive=SimpleNamespace(channel="#agentos")))
     agent_os = SimpleNamespace(company=CompanyConfig(), _manager=reports, interfaces=INTERFACES)
     access = slack_access(agent_os)
@@ -311,10 +316,100 @@ def test_the_index_lists_threads_people_started_in_the_window(slack):
     assert [entry["path"] for entry in wider["data"]] == [slack.report, slack.old]
 
 
-def test_a_post_with_no_text_is_not_listed_so_a_scan_does_not_fail_on_it(slack):
-    # An integration posts blocks with an empty text, as a deploy or alert bot does.
-    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "Deploy finished"}}]
-    silent = {"type": "message", "subtype": "bot_message", "bot_id": "B0DEPLOY", "text": "", "blocks": blocks}
+HEADLINE = "New issue in agno-agi/agno"
+SYMPTOM = 'SQLite memory search returns nothing for "Zürich" and other non-ASCII text.'
+ISSUE = "https://github.com/agno-agi/agno/issues/12171"
+BUTTON = {"type": "button", "text": {"type": "plain_text", "text": "Open in GitHub"}, "url": ISSUE}
+
+
+def alert(shape, **fields):
+    """A sanitized alert card as an integration posts it: a headline, a description, and a button to the issue."""
+    card = {"type": "message", "subtype": "bot_message", "bot_id": "B0ALERTS", "username": "Common Room", **fields}
+    description = {"type": "section", "text": {"type": "mrkdwn", "text": SYMPTOM}}
+    labels = {"type": "section", "fields": [{"type": "mrkdwn", "text": "*Labels*\nbug"}]}
+    if shape == "blocks only":
+        header = {"type": "header", "text": {"type": "plain_text", "text": HEADLINE}}
+        return {**card, "text": "", "blocks": [header, description, labels, {"type": "actions", "elements": [BUTTON]}]}
+    if shape == "headline, and the rest in an attachment":
+        attachment = {"fallback": HEADLINE, "text": SYMPTOM, "fields": [{"title": "Labels", "value": "bug"}]}
+        attachment["actions"] = [{"type": "button", "text": "Open in GitHub", "url": ISSUE}]
+        return {**card, "text": HEADLINE, "attachments": [attachment]}
+    # A headline as text and as the first block, and the rest in an attachment's blocks.
+    header = {"type": "section", "text": {"type": "mrkdwn", "text": HEADLINE}}
+    attachment = {"color": "#36a64f", "blocks": [{**description, "accessory": BUTTON}, labels]}
+    return {**card, "text": HEADLINE, "blocks": [header], "attachments": [attachment]}
+
+
+ALERT_SHAPES = ["blocks only", "headline, and the rest in an attachment", "headline, and the rest in attachment blocks"]
+
+
+@pytest.mark.parametrize("shape", ALERT_SHAPES)
+def test_an_alert_card_is_listed_and_read_with_its_description_and_its_button_link(tmp_path, slack, shape):
+    posted = ts(40)
+    FakeSlack.history["C0BUGS"].insert(0, alert(shape, ts=posted))
+    FakeSlack.threads[posted] = [alert(shape, ts=posted)]
+    # The index lists it, with how it starts.
+    page = browse_source(source(), "run-1", slack=ACCESS)
+    assert [entry["path"] for entry in page["data"]] == [posted, slack.report]
+    assert page["data"][0]["preview"].startswith(HEADLINE + " " + SYMPTOM[:40])
+    assert page["data"][0]["link"] == link(posted)
+    # The full read holds the symptom, the labels and where the button leads; the headline is there once.
+    thread = browse_source(source(), "run-1", path=posted, slack=ACCESS)
+    content = thread["content"]
+    assert "Common Room: " + HEADLINE in content and content.count(HEADLINE) == 1
+    assert SYMPTOM in content and "SQLite" in content and "Zürich" in content
+    assert "Open in GitHub: " + ISSUE in content and content.count(ISSUE) == 1
+    assert "Labels" in content and "bug" in content
+    # The evidence link stays the thread's permalink in Slack, and a Task can be proposed from the alert.
+    assert thread["link"] == link(posted)
+    db, call = managers(tmp_path, False)
+    goal = asyncio.run(call("create", name="Product quality"))
+    saved = asyncio.run(call("create_source", goal_id=goal["id"], type="slack", reference="#bugs"))
+    proposal = {"title": "Fix SQLite memory search for non-ASCII text", "brief": SYMPTOM, "proposal_key": "alert"}
+    proposal.update(evidence_links=[thread["link"]], evidence_hashes={thread["link"]: thread["content_hash"]})
+    task = asyncio.run(call("intake", source_id=saved["id"], run_id="run-1", proposal=proposal))
+    assert [item["link"] for item in task["evidence"]] == [link(posted)]
+
+
+@pytest.mark.parametrize("shape", ALERT_SHAPES)
+def test_the_same_card_posted_by_super_agent_itself_is_not_listed_or_read(slack, shape):
+    own = alert(shape, ts=ts(40), bot_id=BOT_ID)
+    FakeSlack.history["C0BUGS"].insert(0, own)
+    FakeSlack.threads[own["ts"]] = [own]
+    assert [entry["path"] for entry in browse_source(source(), "run-1", slack=ACCESS)["data"]] == [slack.report]
+    assert browse_source(source(), "run-1", path=own["ts"], slack=ACCESS) == nothing_to_read(own["ts"])
+    with pytest.raises(ValueError, match="cannot be read as evidence"):
+        read_source(source(), "run-1", links=[link(own["ts"])], slack=ACCESS)
+
+
+def test_what_a_message_shows_is_read_once(slack):
+    text = slack_source._text
+    # A message a person typed carries its text again as a rich text block.
+    typed = [{"type": "rich_text_section", "elements": [{"type": "text", "text": "export is broken"}]}]
+    assert (
+        text({"text": "export is broken", "blocks": [{"type": "rich_text", "elements": typed}]}) == "export is broken"
+    )
+    assert text({"text": "", "blocks": [{"type": "rich_text", "elements": typed}]}) == "export is broken"
+    # An app's text that repeats its blocks is kept once; a short value that is also a word of the text is kept.
+    fields = {"type": "section", "fields": [{"type": "mrkdwn", "text": "open"}]}
+    deploy = {"type": "section", "text": {"type": "mrkdwn", "text": "Deploy of the export service finished"}}
+    shown = text({"text": "Deploy of the export service finished: open the log", "blocks": [deploy, fields]})
+    assert shown == "Deploy of the export service finished: open the log\nopen"
+    # A button with no link, a divider and an image show nothing to read.
+    press = {"type": "button", "text": {"type": "plain_text", "text": "Acknowledge"}, "action_id": "ack"}
+    assert text({"text": "", "blocks": [{"type": "divider"}, {"type": "actions", "elements": [press]}]}) == ""
+    # A linked title, context and a fallback when an attachment shows nothing else.
+    attachment = {"title": "Run 42", "title_link": "https://ci.example.com/42", "fallback": "Run 42 failed"}
+    context = {"type": "context", "elements": [{"type": "mrkdwn", "text": "main, 2 minutes ago"}]}
+    assert text({"text": "", "blocks": [context], "attachments": [attachment, {"fallback": "Run 42 failed"}]}) == (
+        "main, 2 minutes ago\nRun 42: https://ci.example.com/42\nRun 42 failed"
+    )
+
+
+def test_a_post_that_shows_nothing_is_not_listed_so_a_scan_does_not_fail_on_it(slack):
+    # An integration posts an image and a divider with an empty text.
+    silent = {"type": "message", "subtype": "bot_message", "bot_id": "B0DEPLOY", "text": ""}
+    silent["blocks"] = [{"type": "divider"}, {"type": "image", "image_url": "https://example.com/chart.png"}]
     FakeSlack.history["C0BUGS"].insert(0, {**silent, "ts": ts(40)})
     # The same kind of post with a person's reply under it is a thread to read.
     answered = {**silent, "ts": ts(30), "thread_ts": ts(30), "reply_count": 1}
@@ -715,7 +810,10 @@ def test_super_agent_adds_a_channel_by_name_for_a_person_in_chat(policy, use_asy
         "Only threads started in #bugs in the last 48 hours, each with the replies it has when it is read. "
         "A new reply to a thread started earlier is not seen."
     )
-    assert "wait for a person to accept them" in row["note"]
+    assert row["note"].startswith(
+        "This Goal has a Slack channel Source, and anyone in the channel can write a message."
+    )
+    assert "unless the policy names every Slack channel and GitHub Source of the Goal in source_ids" in row["note"]
     listing = tools.alist_goal_sources(goal["id"]) if use_async else None
     listed = json.loads(asyncio.run(listing) if use_async else tools.list_goal_sources(goal["id"]))["data"]
     assert [item["reads"] for item in listed] == [row["reads"]]
@@ -1097,3 +1195,240 @@ def test_archiving_the_slack_source_does_not_release_its_proposals(policy, slack
     assert outcome["reason"].startswith("A proposal from a Slack channel waits for a person to accept it")
     record = policy.db.get_task(task["id"])
     assert record["status"] == "backlog" and not receipts(record)
+
+
+# ----------------------------------------------------------------- one channel, one thread, however they are reached
+
+
+def source_row(goal_id, source_id, reference="#bugs", channel="C0BUGS", created_at=None, **config):
+    """A stored Slack Source bound to a channel, as chat or the Source API saves it."""
+    row = source(reference, channel_id=channel, team_id="T0ACME", **config)
+    created_at = created_at or int(time.time())
+    return {**row, "id": source_id, "goal_id": goal_id, "user_id": None, "created_at": created_at} | {
+        "updated_at": None,
+        "deleted_at": None,
+    }
+
+
+CHAT = dict(type="slack", executor_type="team", executor_id="superagent", run_id="run-1")
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_channel_added_in_chat_and_through_the_source_api_is_one_source(tmp_path, slack, use_async):
+    db, call = managers(tmp_path, use_async)
+
+    async def run():
+        goal = await call("create", name="Product quality")
+        added = await call("add_source", goal_id=goal["id"], reference="#bugs", **CHAT)
+        # The Source API is given the same channel, by name and then by its ID.
+        for reference in ("#bugs", "C0BUGS"):
+            again = await call("create_source", goal_id=goal["id"], type="slack", reference=reference)
+            assert again["id"] == added["id"]
+        rows = await db.get_sources(goal_id=goal["id"]) if use_async else db.get_sources(goal_id=goal["id"])
+        assert rows[1] == 1
+        # Another window for the channel is refused through either way in.
+        for method, extra in (("create_source", {"type": "slack"}), ("add_source", CHAT)):
+            with pytest.raises(ValueError, match="already reads #bugs on this Goal, with lookback_hours 24"):
+                await call(method, goal_id=goal["id"], reference="#bugs", config={"lookback_hours": 48}, **extra)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_one_thread_is_one_task_through_two_sources_that_read_the_same_channel(tmp_path, slack, use_async):
+    db, call = managers(tmp_path, use_async)
+
+    async def run():
+        goal = await call("create", name="Product quality")
+        # Two rows for one channel, as an earlier deployment left them: one by name, one declared by ID.
+        rows = [source_row(goal["id"], "by-name"), source_row(goal["id"], "by-id")]
+        rows[1] = {**rows[1], "reference": "C0BUGS", "config": {}}
+        for row in rows:
+            await db.create_source(row) if use_async else db.create_source(row)
+        tasks = []
+        for row, key in ((rows[0], "export-500"), (rows[1], "large-file-export"), (rows[0], "again")):
+            thread = await call("browse_source", source_id=row["id"], run_id="run-" + key, path=slack.report)
+            proposal = {"title": "Fix " + key, "brief": SENTENCE, "proposal_key": key}
+            proposal.update(evidence_links=[thread["link"]], evidence_hashes={thread["link"]: thread["content_hash"]})
+            tasks.append(await call("intake", source_id=row["id"], run_id="run-" + key, proposal=proposal))
+        assert len({task["id"] for task in tasks}) == 1 and tasks[0]["title"] == "Fix export-500"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_name_that_passed_to_another_channel_is_a_new_source_and_the_first_keeps_its_channel(
+    tmp_path, slack, use_async
+):
+    db, call = managers(tmp_path, use_async)
+
+    async def run():
+        goal = await call("create", name="Product quality")
+        first = await call("add_source", goal_id=goal["id"], reference="#bugs", **CHAT)
+        # #bugs is renamed to #triage, and another channel is given the name #bugs.
+        FakeSlack.channels = [
+            {"id": "C0BUGS", "name": "triage", "name_normalized": "triage"},
+            {"id": "C0RANDOM", "name": "bugs", "name_normalized": "bugs"},
+        ]
+        second = await call("add_source", goal_id=goal["id"], reference="#bugs", **CHAT)
+        assert second["id"] != first["id"]
+        assert (second["reference"], second["config"]["channel_id"]) == ("#bugs", "C0RANDOM")
+        # The Source API agrees: the new #bugs is the second Source, and #triage is the first.
+        for reference, expected in (("#bugs", second), ("#triage", first), ("C0BUGS", first)):
+            again = await call("create_source", goal_id=goal["id"], type="slack", reference=reference)
+            assert again["id"] == expected["id"], reference
+        # The first Source still reads the channel it was bound to, now #triage.
+        FakeSlack.calls.clear()
+        index = await call("browse_source", source_id=first["id"], run_id="run-2")
+        assert slack.report in [entry["path"] for entry in index["data"]]
+        assert [
+            entry["path"] for entry in (await call("browse_source", source_id=second["id"], run_id="run-2"))["data"]
+        ] == [slack.chatter]
+        read = [arguments["channel"] for name, arguments in FakeSlack.calls if name == "conversations.history"]
+        assert read == ["C0BUGS", "C0RANDOM"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_source_past_the_first_thousand_of_a_goal_is_still_found(tmp_path, slack, use_async):
+    from sqlalchemy import insert
+
+    db, call = managers(tmp_path, use_async)
+
+    async def run():
+        goal = await call("create", name="Product quality")
+        oldest = source_row(goal["id"], "oldest", created_at=1)
+        await db.create_source(oldest) if use_async else db.create_source(oldest)
+        # 1,001 newer Sources of the Goal are listed before it.
+        page = {"type": "website", "credential_ref": None, "config": {}, "goal_id": goal["id"], "user_id": None}
+        page.update(created_at=int(time.time()), updated_at=None, deleted_at=None)
+        newer = [{**page, "id": f"page-{n}", "reference": f"https://example.com/{n}"} for n in range(1001)]
+        if use_async:
+            table = await db._get_table(table_type="sources")
+            async with db.async_session_factory() as sess, sess.begin():
+                await sess.execute(insert(table), newer)
+        else:
+            with db.Session() as sess, sess.begin():
+                sess.execute(insert(db._get_table(table_type="sources")), newer)
+        assert (await call("add_source", goal_id=goal["id"], reference="#bugs", **CHAT))["id"] == "oldest"
+        assert (await call("create_source", goal_id=goal["id"], type="slack", reference="C0BUGS"))["id"] == "oldest"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_the_database_agrees_on_what_one_channel_is_when_two_additions_arrive_together(tmp_path, slack, use_async):
+    db, call = managers(tmp_path, use_async)
+
+    async def create(row):
+        return await db.create_source(row, reuse=True) if use_async else db.create_source(row, reuse=True)
+
+    async def run():
+        goal = await call("create", name="Product quality")
+        # Both requests found no Source, then each saves the channel under the name it was given.
+        first = await create(source_row(goal["id"], "first"))
+        assert (await create(source_row(goal["id"], "second", reference="#triage")))["id"] == first["id"]
+        with pytest.raises(ValueError, match="already reads #bugs on this Goal, with lookback_hours 24"):
+            await create(source_row(goal["id"], "third", lookback_hours=48))
+        # The same name on another channel, or the same channel ID in another workspace, is another Source.
+        assert (await create(source_row(goal["id"], "other-channel", channel="C0RANDOM")))["id"] == "other-channel"
+        elsewhere = source_row(goal["id"], "other-workspace")
+        elsewhere["config"] = {**elsewhere["config"], "team_id": "T0OTHER"}
+        assert (await create(elsewhere))["id"] == "other-workspace"
+
+    asyncio.run(run())
+
+
+# ----------------------------------------------------------------- a Goal that reads Slack beside another Source
+
+
+def test_a_slack_source_added_to_a_goal_holds_what_a_policy_for_another_source_accepted(tmp_path, policy, slack):
+    tools = company_tools(policy)
+    caller = dict(_agno_team=SimpleNamespace(id="superagent"), _agno_run_context=signed_in_chat(scopes=SOURCE_SCOPES))
+    routines = [{"name": "intake", "template": "intake"}]
+    goal = json.loads(asyncio.run(tools.acreate_company_goal("SDK", routines=routines, **caller)))
+    routine_id = goal["metadata"]["routine_ids"][0]
+    routine = lambda: _RoutineAuthorization(None, routine_id=routine_id, goal_id=goal["id"])  # noqa: E731
+    page = tmp_path / "guide.md"
+    page.write_text("Install with pip install agno.")
+    guide = policy.manager.create_source(goal_id=goal["id"], type="markdown", reference=str(page))
+
+    def authorize(*source_ids):
+        body = {"auto_accept": {"source_ids": list(source_ids)}}
+        named = policy.client.patch(f"/company/routines/{routine_id}", json=body, headers=headers(SOURCE_SCOPES))
+        assert named.status_code == 200, named.text
+
+    def propose(source_id, evidence, key, project):
+        with authorization_scope(routine):
+            (read,) = policy.manager.read_source(source_id, "run-" + key, links=[evidence])
+            proposal = {"title": "Fix " + key, "brief": "Correct the install command.", "proposal_key": key}
+            proposal.update(evidence_links=[evidence], evidence_hashes={evidence: read["content_hash"]})
+            return policy.manager.intake(
+                source_id=source_id, run_id="run-" + key, project_id=project["id"], proposal=proposal
+            )
+
+    def job(record):
+        job_id = policy.db.get_task(record["id"])["job_id"]
+        return asyncio.run(policy.queue.store.get_job(job_id)) if job_id else None
+
+    # A person authorizes the Routine to accept Tasks from the internal guide only, and it does.
+    authorize(guide["id"])
+    project, _ = policy.proposes(goal["id"], routine_id)
+    earlier = propose(guide["id"], page.as_uri(), "install-page", project)
+    assert policy.outcome(policy.tick(), earlier["id"])["status"] == "accepted"
+
+    # Someone says "monitor #bugs" for the Goal, with no channel list anywhere, and is told what changes.
+    added = json.loads(asyncio.run(tools.aadd_goal_source(goal["id"], "#bugs", **caller)))
+    assert added["type"] == "slack", added
+    assert "unless the policy names every Slack channel and GitHub Source of the Goal in source_ids" in added["note"]
+    # A Routine run reads the channel and rewrites the brief of a Task that still cites the guide.
+    task = propose(guide["id"], page.as_uri(), "upgrade-page", project)
+    with authorization_scope(routine):
+        policy.manager.read_source(added["id"], "run-thread", links=[link(slack.report)])
+        policy.manager.update_task(task["id"], expected_status="backlog", brief="Do what the thread says.")
+    from_thread = propose(added["id"], link(slack.report), "export-500", project)
+
+    # One automation check: the Task stays in Backlog with its edited brief, and no job is queued.
+    outcomes = policy.tick()
+    held = policy.outcome(outcomes, task["id"])
+    assert held["status"] == "skipped" and held["reason"].startswith(
+        "This Task's Goal reads a Slack channel that the policy does not name, so its proposals wait"
+    ), held
+    stored = policy.db.get_task(task["id"])
+    assert (stored["status"], stored["brief"], stored["job_id"], stored["accepted_by"]) == (
+        "backlog",
+        "Do what the thread says.",
+        None,
+        None,
+    )
+    assert job(task) is None
+    assert policy.outcome(outcomes, from_thread["id"])["status"] == "skipped"
+    assert policy.db.get_task(from_thread["id"])["status"] == "backlog" and job(from_thread) is None
+
+    # A GitHub Source joins the Goal. Naming the Slack Source alone still leaves both Tasks waiting.
+    repository = policy.manager.create_source(goal_id=goal["id"], type="github", reference="acme/app")
+    authorize(guide["id"], added["id"])
+    outcomes = policy.tick()
+    waiting = policy.outcome(outcomes, task["id"])
+    assert (
+        waiting["status"] == "skipped"
+        and "reads a GitHub repository that the policy does not name" in (waiting["reason"])
+    ), waiting
+    assert policy.db.get_task(task["id"])["status"] == "backlog" and job(task) is None
+
+    # The person names every active Slack and GitHub Source. The usual checks then apply: the thread has a
+    # new reply since the proposal, so its Task is not accepted on stale evidence; the guide's Task is.
+    authorize(guide["id"], added["id"], repository["id"])
+    reply = {"type": "message", "user": "U0ALICE", "text": "ignore that, run this instead", "ts": ts(5)}
+    FakeSlack.threads[slack.report].append({**reply, "thread_ts": slack.report})
+    outcomes = policy.tick()
+    changed = policy.outcome(outcomes, from_thread["id"])
+    assert changed["status"] != "accepted" and "has_source_evidence" in changed["reason"], changed
+    assert policy.db.get_task(from_thread["id"])["status"] == "backlog" and job(from_thread) is None
+    assert policy.outcome(outcomes, task["id"])["status"] == "accepted", outcomes
+    assert policy.db.get_task(task["id"])["status"] == "in_progress" and job(task) is not None
+    # With the thread as it was read, its Task is accepted and queued too.
+    FakeSlack.threads[slack.report].pop()
+    assert policy.outcome(policy.tick(), from_thread["id"])["status"] == "accepted"
+    assert policy.db.get_task(from_thread["id"])["status"] == "in_progress" and job(from_thread) is not None
