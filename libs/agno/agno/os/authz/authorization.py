@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union
 
 from agno.os.authz._db import is_async_authz_db, resolve_authz_db, supports_authz
 from agno.os.authz.role import Role, ScopeInput
+from agno.os.authz.service_account import ServiceAccount
 from agno.utils.log import log_debug, log_warning
 
 if TYPE_CHECKING:
@@ -104,6 +105,7 @@ class Authorization:
         db: Optional[Any] = None,
         db_url: Optional[str] = None,
         roles: Optional[List[Role]] = None,
+        service_accounts: Optional[List[ServiceAccount]] = None,
         # --- token verification (carried into the AuthorizationConfig AgentOS builds) ---
         verification_keys: Optional[List[str]] = None,
         jwks_file: Optional[str] = None,
@@ -128,6 +130,7 @@ class Authorization:
             roles: the roles to define, as :class:`~agno.os.authz.role.Role` objects. Same
                 bootstrap rule as :meth:`define_role`: a role that already has scopes in the
                 database is left as it is.
+            service_accounts: tokenless workspace accounts with a managed role for Routine execution.
             verification_keys, jwks_file, algorithm, verify_audience, audience, issuer,
                 admin_scope, excluded_route_paths: JWT verification settings. Used with or
                 without roles (verify-only / scope-based / isolation deployments set just these).
@@ -192,7 +195,7 @@ class Authorization:
 
         # Roles are in play if any were defined, a store/engine was supplied, or (decided at
         # bind) the database can hold them.
-        self._roles_defined = engine is not None or roles_claim is not None
+        self._roles_defined = bool(service_accounts) or engine is not None or roles_claim is not None
         # The role define_role(..., default=True) last flagged, to compare with UserDirectory(default_role=)
         self._default_declared: Optional[str] = None
         # UserDirectory(default_role=) waiting for app startup, on an async database
@@ -220,6 +223,13 @@ class Authorization:
         self._bound = False
         if self._db is not None:
             self._bind()
+        if any(not isinstance(account, ServiceAccount) for account in service_accounts or []):
+            raise TypeError("Authorization(service_accounts=[...]) takes ServiceAccount objects")
+        self.service_accounts = {account.name: account for account in service_accounts or []}
+        if len(self.service_accounts) != len(service_accounts or []):
+            raise ValueError("Duplicate service account name in Authorization")
+        if self.service_accounts and authorization_provider is not None:
+            raise ValueError("Declared service accounts require managed roles; use roles= or engine=")
         seen: Set[str] = set()
         for role in roles or []:
             if not isinstance(role, Role):
@@ -228,6 +238,12 @@ class Authorization:
                 raise ValueError(f"Authorization(roles=[...]) defines role {role.id!r} twice.")
             seen.add(role.id)
             self.define_role(role.id, role.scopes, name=role.name, description=role.description)
+
+    async def _aprovision_service_accounts(self, db: Any) -> None:
+        for account in self.service_accounts.values():
+            if await self.aget_role(account.role.id) is None:
+                raise ValueError(f"Service account {account.name!r} references unknown role {account.role.id!r}")
+            await account._provision(db)
 
     # ------------------------------------------------------------------ authoring
     def define_role(

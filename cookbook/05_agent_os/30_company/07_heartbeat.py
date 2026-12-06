@@ -40,7 +40,7 @@ if __name__ == "__main__":
                     template="intake",
                     executor_type="agent",
                     executor_id=reader.id,
-                    cron_expr="0 9 * * 1-5",
+                    cron="0 9 * * 1-5",
                 )
             ],
         )
