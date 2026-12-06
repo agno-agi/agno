@@ -6,9 +6,17 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from agno.db.schemas.sources import validate_source_fields
+from agno.db.schemas.sources import source_revision, validate_source_fields
 from agno.knowledge.document import Document
 from agno.utils.string import hash_string_sha256
+
+
+class SourceNotFound(LookupError):
+    """The selected Source is no longer available on an active Goal."""
+
+
+class SourceUnavailable(ValueError):
+    """The configured reader is temporarily unavailable."""
 
 
 def is_remote_git(source: Dict[str, Any]) -> bool:
@@ -26,10 +34,10 @@ def _local_files(source: Dict[str, Any], paths: Optional[List[str]] = None, patt
         raise ValueError("Git URL Sources are for sandbox checkout and publication; HTTP reading is not supported")
     root = Path(source["reference"]).expanduser().resolve()
     if not root.exists():
-        raise ValueError("Source root is unavailable")
+        raise SourceUnavailable("Source root is unavailable")
     provider = WorkspaceContextProvider(root=root if root.is_dir() else root.parent, mode=ContextMode.tools)
     if not provider.status().ok:
-        raise ValueError("Source root is unavailable")
+        raise SourceUnavailable("Source root is unavailable")
     workspace = provider.get_tools()[0]
     configured = (source.get("config") or {}).get("paths")
 
@@ -95,7 +103,7 @@ def _paths_for_links(source: Dict[str, Any], links: List[str]) -> Optional[List[
         raise ValueError("Git URL Sources are for sandbox checkout and publication; HTTP reading is not supported")
     root = Path(source["reference"]).expanduser().resolve()
     if not root.exists():
-        raise ValueError("Source root is unavailable")
+        raise SourceUnavailable("Source root is unavailable")
     base = root if root.is_dir() else root.parent
     paths = []
     for link in links:
@@ -134,6 +142,7 @@ def browse_source(
     if path is None:
         notes: Dict[str, Any] = {}
         if source["type"] == "website":
+            notes["source_type"] = "website"  # This index only echoes the configured URL.
             entries = [{"path": source["reference"], "link": source["reference"]}]
         elif source["type"] == "slack":
             from agno.company.slack_source import slack_index, slack_index_note
@@ -143,7 +152,7 @@ def browse_source(
         elif source["type"] == "github":
             from agno.company.github_source import list_items
 
-            entries, notes = list_items(source, run_id, pattern)
+            entries, notes = list_items(source, _reader_run(source, run_id), pattern)
         else:
             provider, _, paths, _ = _local_files(source, pattern=pattern)
             entries = [{"path": item, "link": (provider.root / item).as_uri()} for item in paths]
@@ -229,9 +238,21 @@ def _documents(
     )
     reference = source["reference"]
     if source["type"] == "website":
+        import socket
+
+        import httpx
+
         from agno.knowledge.reader.website_reader import WebsiteReader
 
-        return WebsiteReader(chunk=False, max_depth=0, max_links=1, public_only=True).read(reference)
+        try:
+            return WebsiteReader(chunk=False, max_depth=0, max_links=1, public_only=True).read(reference)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status in (408, 429) or 500 <= status < 600:
+                raise SourceUnavailable(f"Website request failed with status {status}") from exc
+            raise
+        except (httpx.TransportError, socket.gaierror, TimeoutError) as exc:
+            raise SourceUnavailable("Website could not be reached") from exc
     if source["type"] == "slack":
         from agno.company.slack_source import slack_documents
 
@@ -270,6 +291,11 @@ def _documents(
     return documents
 
 
+def _reader_run(source: Dict[str, Any], run_id: str) -> str:
+    revision = source_revision(source)
+    return f"{run_id}:{revision}" if revision else run_id
+
+
 def read_source(
     source: Dict[str, Any],
     run_id: str,
@@ -286,14 +312,23 @@ def read_source(
         raise ValueError("Source evidence requires a run id")
     if links is not None:
         paths = _paths_for_links(source, links)
-    documents = _documents(source, paths=paths, run_id=None if fresh else run_id, slack=slack)
+    documents = _documents(source, paths=paths, run_id=None if fresh else _reader_run(source, run_id), slack=slack)
     if not documents:
         raise ValueError("Source reader returned no documents")
+    revision = source_revision(source)
     return [
         {
+            **(
+                {
+                    "document_hash": hash_string_sha256(document.content),
+                    "matches_filters": document.meta_data.get("matches_filters", True),
+                }
+                if revision and links is not None and not fresh
+                else {}
+            ),
             "source_id": source["id"],
             "run_id": run_id,
-            "content_hash": hash_string_sha256(document.content),
+            "content_hash": hash_string_sha256(f"{revision}:{document.content}" if revision else document.content),
             "link": document.meta_data.get("url") or source["reference"],
             "content": document.content,
             "skipped_paths": document.meta_data.get("skipped_paths", []),
@@ -337,9 +372,64 @@ def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[
     if source["type"] == "slack":
         # The key names the workspace, channel and thread, so two Sources on one channel give one Task.
         identity = ["slack", proposal.proposal_key]
-    return {
+    fields = {
         "title": proposal.title,
         "brief": proposal.brief,
         "dedupe_key": hash_string_sha256(json.dumps(identity)),
-        "evidence": [{k: v for k, v in item.items() if k != "content"} for item in selected],
+        "evidence": [
+            {k: v for k, v in item.items() if k not in {"content", "document_hash", "matches_filters"}}
+            for item in selected
+        ],
     }
+    if all("document_hash" in item for item in selected):
+        metadata: Dict[str, Any] = {
+            "document_hashes": {item["content_hash"]: item["document_hash"] for item in selected}
+        }
+        if not all(item["matches_filters"] for item in selected):
+            metadata["outside_source_filters"] = True
+        fields["metadata"] = metadata
+    return fields
+
+
+def edited_reader(source: Dict[str, Any], changes: Dict[str, Any], slack: Any):
+    """Validate the complete reader, preserving server-owned provenance and Slack bindings."""
+    from uuid import uuid4
+
+    from agno.company.slack_source import bind_slack_channel
+
+    if not changes:
+        return source["reference"], source.get("config")
+    stored = source.get("config") or {}
+    current = {k: v for k, v in stored.items() if k != "metadata"}
+    reference = changes.get("reference", source["reference"])
+    config = changes.get("config", current) or {}
+    if set(changes) - {"reference", "config"} or "metadata" in config:
+        raise ValueError("Only the Source reference and reader configuration can be edited")
+    validate_source_fields(
+        dict(type=source["type"], reference=reference, config=config, credential_ref=source.get("credential_ref"))
+    )
+    destination_changed = source["type"] == "github" and reference.lower() != source["reference"].lower()
+    if source["type"] == "slack":
+        if "config" in changes and any(k in config for k in ("team_id", "channel_id")):
+            raise ValueError("Slack channel and workspace IDs are bound by AgentOS")
+        config = {k: v for k, v in config.items() if k not in ("team_id", "channel_id")}
+        if "reference" in changes or not current.get("channel_id"):
+            reference, config = bind_slack_channel(reference, config, slack, current.get("team_id"))
+            if current.get("channel_id"):
+                destination_changed = config["channel_id"] != current["channel_id"] or (
+                    current.get("team_id") is not None and config.get("team_id") != current["team_id"]
+                )
+            else:
+                # A declaration can name an as-yet unbound channel by name or ID.
+                destination_changed = source["reference"].lower() not in (
+                    reference.lower(),
+                    config["channel_id"].lower(),
+                )
+        else:
+            config.update({k: current[k] for k in ("channel_id", "team_id") if k in current})
+    if reference == source["reference"] and config == current:
+        return reference, source.get("config")
+    metadata = {**(stored.get("metadata") or {}), "revision": str(uuid4())}
+    if destination_changed:
+        metadata["destination_revision"] = metadata["revision"]
+    return reference, {**config, "metadata": metadata}

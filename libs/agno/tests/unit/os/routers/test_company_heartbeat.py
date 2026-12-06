@@ -371,6 +371,51 @@ async def test_summary_uses_telegram_interface_transport(monkeypatch):
     bot.close_session.assert_awaited_once()
 
 
+@pytest.mark.parametrize("archive_peer", [False, True], ids=["active-peer", "archived-peer"])
+@pytest.mark.parametrize(
+    "kind,reference,initial,peer_config,edited_config",
+    [
+        ("github", "acme/sdk", {"kinds": ["issues"]}, {"kinds": ["pull_requests"]}, {"kinds": ["issues"], "days": 14}),
+        ("markdown", None, {"paths": ["guide.md"]}, {"paths": ["news.md"]}, {"paths": ["install.md"]}),
+        ("git", "https://github.com/acme/sdk", {"branch": "main"}, {"branch": "release"}, {"branch": "next"}),
+    ],
+)
+def test_patch_source_options_on_a_shared_reference(
+    system, tmp_path, archive_peer, kind, reference, initial, peer_config, edited_config
+):
+    client, _, _ = system
+    goal = client.post("/company/goals", json={"name": "SDK"}).json()
+    reference = reference or str(tmp_path)
+    source = {"goal_id": goal["id"], "type": kind, "reference": reference}
+    first = client.post("/company/sources", json={**source, "config": initial})
+    peer = client.post("/company/sources", json={**source, "config": peer_config})
+    assert first.status_code == peer.status_code == 201
+    if archive_peer:
+        assert client.delete("/company/sources/" + peer.json()["id"]).status_code == 204
+
+    edited = client.patch("/company/sources/" + first.json()["id"], json={"config": edited_config})
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["reference"] == reference and edited.json()["config"] == edited_config
+
+
+def test_patch_both_github_sources_to_another_repository(system):
+    client, _, _ = system
+    goal = client.post("/company/goals", json={"name": "SDK"}).json()
+    source = {"goal_id": goal["id"], "type": "github", "reference": "acme/old"}
+    issues = client.post("/company/sources", json={**source, "config": {"kinds": ["issues"]}})
+    pulls = client.post("/company/sources", json={**source, "config": {"kinds": ["pull_requests"]}})
+    assert issues.status_code == pulls.status_code == 201
+
+    for row in (issues.json(), pulls.json()):
+        edited = client.patch("/company/sources/" + row["id"], json={"reference": "acme/sdk"})
+        assert edited.status_code == 200, edited.text
+        assert (edited.json()["id"], edited.json()["reference"], edited.json()["config"]) == (
+            row["id"],
+            "acme/sdk",
+            row["config"],
+        )
+
+
 def test_sources_setup_restart_and_diagnostics(system, tmp_path, monkeypatch):
     client, os, db = system
     path = tmp_path / "readme.md"
