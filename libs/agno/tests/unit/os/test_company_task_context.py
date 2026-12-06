@@ -125,7 +125,7 @@ def test_a_started_task_is_not_held_by_a_line_in_its_brief_about_waiting_to_star
 
     told = payload["execution_context"]["instructions"]
     assert payload["brief"] == "Write the notes. Do not start until asked."
-    assert "This Task has been started: a line in the brief about waiting until someone starts the Task is met." in told
+    assert "This Task has been started: any line about waiting until someone starts the Task is met." in told
     # A Task that is read and not executed is given no such line
     assert "execution_context" not in json.loads(asyncio.run(_task_input(system.manager, held)))
 
@@ -150,7 +150,9 @@ def test_mini_agent_is_told_what_the_message_holds_and_to_leave_a_handoff():
 
 def test_super_agent_is_told_a_task_run_starts_with_its_brief_only():
     assert "A Task run starts with only its brief" in COMPANY_INSTRUCTIONS
-    assert "attach what it needs with context" in COMPANY_INSTRUCTIONS
+    assert "Attach any context it needs from wiki pages, the Goal page or earlier Tasks." in " ".join(
+        COMPANY_INSTRUCTIONS.split()
+    )
 
 
 def test_a_task_whose_goal_is_gone_is_still_refused_at_start(system):
@@ -505,7 +507,11 @@ def test_a_task_run_never_changes_a_context_whatever_tools_it_holds(system, use_
 
 def test_mini_agents_task_run_holds_no_tool_that_changes_a_context(system):
     assert "update_company_task_context" not in TASK_COMPANY_TOOLS
-    held = {name for toolkit in system.mini.tools.task for name in toolkit.get_functions()}
+    # A Task run holds toolkits and one bare tool, the question for a person.
+    held = set()
+    for tool in system.mini.tools.task:
+        held |= set(tool.get_functions()) if hasattr(tool, "get_functions") else {tool.name}
+    assert "ask_a_person" in held and "list_company_tasks" in held
     assert not {"update_company_task_context", "propose_company_task", "intake_goal_source"} & held
     routine = {name for toolkit in system.mini.tools.routine for name in toolkit.get_functions()}
     assert {"update_company_task_context", "intake_goal_source"} <= routine

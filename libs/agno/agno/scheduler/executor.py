@@ -11,8 +11,8 @@ from urllib.parse import quote
 from agno.db.schemas.scheduler import (
     RESERVED_RUN_METADATA_KEYS,
     RUN_ENDPOINT_RE,
-    SCHEDULED_RUN_METADATA_KEY,
     SCHEDULE_OWNER_HEADER,
+    SCHEDULED_RUN_METADATA_KEY,
     Schedule,
     match_run_endpoint,
 )
@@ -344,7 +344,7 @@ class ScheduleExecutor:
             # Always release the schedule lock so it doesn't stay stuck
             if release_schedule and schedule_id is not None:
                 try:
-                    next_run_at = next_run_for(sched.cron_expr, sched.timezone or "UTC")
+                    next_run_at = next_run_for(sched.cron, sched.timezone or "UTC")
                 except Exception as e:
                     log_warning(
                         f"Failed to compute next_run_at for schedule {schedule_id}; "

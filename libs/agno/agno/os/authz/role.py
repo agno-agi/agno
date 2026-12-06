@@ -95,3 +95,18 @@ PLATFORM: List[str] = [
     "config:read",
     "filesystem:read",
 ]
+
+
+# Built-in Company Routines read Goal evidence, maintain status and propose work on Mini Agent.
+ROUTINES: List[str] = [
+    "agents:miniagent:read",
+    "agents:miniagent:run",
+    "goals:read",
+    "sources:read",
+    "projects:read",
+    "projects:write",
+    "tasks:read",
+    "tasks:write",
+    "wiki:read",
+    "wiki:write",
+]

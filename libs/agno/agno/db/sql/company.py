@@ -9,7 +9,7 @@ status intact. Only the last archive event may authorize a cascading restore.
 import time
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func, literal, or_, select, union_all
+from sqlalchemy import and_, func, literal, or_, select, union_all
 
 from agno.db.schemas.company import validate_company_details
 from agno.db.schemas.goals import _UNSET_OBJECTIVE, ObjectiveChanged, same_text
@@ -199,6 +199,16 @@ def require_move(
         },
     ]
     return changed
+
+
+def needs_input_filter(tasks: Any, wanted: bool) -> Any:
+    """Tasks in review whose result holds a question for a person, or with False every other Task."""
+    from agno.db.schemas.tasks import NEEDS_INPUT_KEY
+
+    question = tasks.c.result[NEEDS_INPUT_KEY].as_string()
+    if wanted:
+        return and_(tasks.c.status == "in_review", question.is_not(None))
+    return or_(tasks.c.status != "in_review", question.is_(None))
 
 
 def existing_task_proposal(sess: Any, tasks: Any, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -514,16 +524,35 @@ def create_company_source(
 ) -> Dict[str, Any]:
     """Serialize Source additions with Goal archives and identical discoveries."""
     lock_goal(sess, goals, source_data["goal_id"])
-    if reuse:
+    identity = None
+    if reuse and source_data["type"] == "slack":
+        from agno.company.slack_source import same_slack_source, slack_channel_identity
+
+        identity = slack_channel_identity(source_data.get("config"))
+    if identity is not None:
+        # A Slack channel is its workspace and channel ID: a name can change, and can pass to another channel.
         rows = sess.execute(
-            select(table).where(
-                table.c.goal_id == source_data["goal_id"], table.c.reference == source_data["reference"]
-            )
+            select(table).where(table.c.goal_id == source_data["goal_id"], table.c.type == "slack")
         ).all()
+        for row in rows:
+            existing = dict(row._mapping)
+            if slack_channel_identity(existing.get("config")) == identity:
+                return same_slack_source(existing, source_data["reference"], source_data.get("config") or {})
+    elif reuse:
+        same_reference = table.c.reference == source_data["reference"]
+        if source_data["type"] == "github":
+            # GitHub reads a repository's name in any case.
+            same_reference = func.lower(table.c.reference) == source_data["reference"].lower()
+        rows = sess.execute(select(table).where(table.c.goal_id == source_data["goal_id"], same_reference)).all()
         for row in rows:
             existing = dict(row._mapping)
             config = {key: value for key, value in (existing.get("config") or {}).items() if key != "metadata"}
             requested = {key: value for key, value in (source_data.get("config") or {}).items() if key != "metadata"}
+            if existing["type"] == source_data["type"] == "github":
+                from agno.company.github_source import filters
+
+                # The same filters written two ways, such as {} and {"days": 7}, are one Source.
+                config, requested = filters(config), filters(requested)
             if (
                 existing.get("deleted_at") is not None
                 or existing["type"] != source_data["type"]

@@ -4,9 +4,10 @@ description: Inspect configured Sources and propose evidence-backed Backlog work
 ---
 
 Read the Goal identified in the message and list its Sources, Projects and existing Tasks.
-Every new Task must belong to a Project. Reuse a suitable Project; when none fits,
-call propose_company_project and create evidence-backed Backlog Tasks for review.
-Report that the Project needs human approval before its Tasks can be accepted or run.
+A Task that is part of an existing Project's outcome names that Project. A single piece of
+work that fits none goes in the Default Project: leave project_id out. Propose a Project only
+for an outcome that needs several Tasks, and report that it needs human approval before its
+Tasks can be accepted or run.
 Use read_goal_source to inspect evidence, then decide whether it supports
 actionable work. Reading or changing a file alone is not a reason for a Task.
 For each useful proposal, call intake_goal_source with a concise title and
@@ -28,7 +29,7 @@ full-document content_hash across fragments and reread if it changes. Never infe
 content from an index entry. Use intake_goal_source for Task proposals;
 propose_company_task is unavailable to Routines.
 
-When proposing work, name the proposed executor and required Project through the
-Intake tool. If auto_accept metadata names an executor, it is a suggested target,
+Leave the executor out unless these instructions name one. If auto_accept metadata names
+an executor, it is a suggested target,
 not permission to accept work. The server checks the current human authorization
 and its bounds separately; proposals remain Backlog until that check succeeds.
