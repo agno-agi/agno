@@ -1,4 +1,4 @@
-"""Super Agent offers the company's waiting work in Slack, without being asked.
+"""Super Agent posts the company's waiting decisions in Slack, without being asked.
 
 With OSManager(proactive=True), AgentOS looks every 15 minutes at what waits on a person under every
 active Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
@@ -7,12 +7,12 @@ most one, and only when something is blocked and it matters now. AgentOS posts i
 with the one reply that acts on it, and keeps a receipt: a decision is asked once, however long it
 waits. When nothing is new, no model runs.
 
-A person who replies in the thread and mentions the bot talks to Super Agent about that offer.
+A person who replies in the thread and mentions the bot talks to Super Agent about that post.
 
 The channel comes from AGENTOS_PROACTIVE_CHANNEL: a channel name or ID the bot is a member of.
 Proactive(channel="#platform", cron="0 9 * * 1-5", timezone="Europe/London") names the channel
 and the schedule in code. The channel is the audience: everyone in it reads the decisions posted
-there, whether or not they can see those Tasks in AgentOS. Proactive offers need the scheduler,
+there, whether or not they can see those Tasks in AgentOS. Proactive posts need the scheduler,
 Company, a channel and one Slack interface with team=agent_os.manager. Without one of them AgentOS
 still starts, and says in its log what is missing.
 
@@ -55,7 +55,7 @@ app = agent_os.get_app()
 
 
 def add_a_proposed_task() -> None:
-    """One Task that waits for a person, so the first check has something to offer."""
+    """One Task that waits for a person, so the first check has something to post."""
     company = CompanyManager(db)
     goal = company.create(
         name="AgentOS maintenance",

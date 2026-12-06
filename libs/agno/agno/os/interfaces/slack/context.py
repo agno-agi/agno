@@ -164,8 +164,8 @@ class EventContext:
     display_name: Optional[str] = None
     channel_name: Optional[str] = None
     action_token: Optional[str] = None
-    # The proactive offer the thread started with, when the reply is under one
-    thread_offer: Optional[Dict[str, Any]] = None
+    # What Super Agent posted, the action it asked about, and whether that action still applies
+    proactive_thread: Optional[Dict[str, Any]] = None
     authority: Any = None
     streaming_message_ts: List[str] = field(default_factory=list)
     stopped: bool = False
@@ -234,23 +234,23 @@ async def resolve_context(
     return event_context
 
 
-async def resolve_thread_offer(event_context: EventContext, ctx: SlackContext) -> None:
-    """Give a reply under a proactive offer that offer, from the receipt AgentOS kept when it posted."""
+async def resolve_proactive_thread(event_context: EventContext, ctx: SlackContext) -> None:
+    """Give a reply under a proactive post its proactive thread, from the receipt AgentOS kept when it posted."""
     company = ctx.company
     if company is None or event_context.thread_ts == event_context.message_ts:
         return
-    key = f"offer:{event_context.channel}:{event_context.thread_ts}"
-    # A thread that did not start with an offer never becomes one.
+    key = f"proactive_thread:{event_context.channel}:{event_context.thread_ts}"
+    # A thread that did not start with a proactive post never becomes one.
     if ctx.lookup_cache.get(key) == "":
         return
     try:
-        offer = await company.thread_offer(event_context.channel, event_context.thread_ts)
+        told = await company.proactive_thread(event_context.channel, event_context.thread_ts)
     except Exception as exc:
-        log_warning(f"Could not read the offer for thread {event_context.thread_ts}: {exc}")
+        log_warning(f"Could not read the proactive thread for thread {event_context.thread_ts}: {exc}")
         return
-    if offer is None:
+    if told is None:
         ctx.lookup_cache.set(key, "")
-    event_context.thread_offer = offer
+    event_context.proactive_thread = told
 
 
 async def event_context_from_run(

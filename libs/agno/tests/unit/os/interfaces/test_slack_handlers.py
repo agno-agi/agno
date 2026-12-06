@@ -269,26 +269,28 @@ async def test_handle_message_refused_principal_gets_ephemeral():
     assert client.chat_postEphemeral.call_args.kwargs["text"] == "Not run: User is disabled"
 
 
-# -- a reply under a proactive offer --
+# -- a reply under a proactive post --
 
-OFFER_TS = "1796492745.000100"
-OFFER = {
-    "your message": "Upgrade to Agno 3.3.2 is proposed.",
+POST_TS = "1796492745.000100"
+PROACTIVE_THREAD = {
+    "original post": "Upgrade to Agno 3.3.2 is proposed.",
     "item": 'Task "Upgrade to Agno 3.3.2" (ID task-1) under Goal "AgentOS maintenance"',
-    "state now": "still waiting, as offered",
+    "state now": "still waiting, as in the original post",
 }
 
 
-def _offer_ctx(offer):
+def _proactive_ctx(thread):
     ctx = make_ctx()
     ctx.bot_id, ctx.bot_user_id = BOT_ID, BOT_USER_ID
-    ctx.company = SimpleNamespace(thread_offer=AsyncMock(return_value=offer), authorize=AsyncMock(return_value=None))
+    ctx.company = SimpleNamespace(
+        proactive_thread=AsyncMock(return_value=thread), authorize=AsyncMock(return_value=None)
+    )
     return ctx
 
 
 async def _reply(ctx, **event):
     body = make_event_body(
-        text="<@U_SELF> start it", thread_ts=OFFER_TS, event_type="app_mention", channel_type="channel", **event
+        text="<@U_SELF> start it", thread_ts=POST_TS, event_type="app_mention", channel_type="channel", **event
     )
     client = make_async_client_mock()
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
@@ -297,47 +299,47 @@ async def _reply(ctx, **event):
 
 
 @pytest.mark.asyncio
-async def test_a_reply_under_a_proactive_offer_is_given_the_offer_from_its_receipt():
-    from agno.os.interfaces.slack.executor import THREAD_OFFER_DEPENDENCY, _slack_dependencies
+async def test_a_reply_under_a_proactive_post_is_given_its_proactive_thread_from_the_receipt():
+    from agno.os.interfaces.slack.executor import PROACTIVE_THREAD_DEPENDENCY, _slack_dependencies
 
-    ctx = _offer_ctx(OFFER)
+    ctx = _proactive_ctx(PROACTIVE_THREAD)
     event_context, client = await _reply(ctx)
-    ctx.company.thread_offer.assert_awaited_once_with("C123", OFFER_TS)
-    assert _slack_dependencies(event_context)[THREAD_OFFER_DEPENDENCY] == OFFER
+    ctx.company.proactive_thread.assert_awaited_once_with("C123", POST_TS)
+    assert _slack_dependencies(event_context)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
     # The thread keeps Slack's own conversation, and Slack's history is not read for it.
-    assert event_context.session_id == f"agent-1:C123:{OFFER_TS}"
+    assert event_context.session_id == f"agent-1:C123:{POST_TS}"
     assert not client.conversations_replies.called and not client.conversations_history.called
     # Every reply is given the item as it is now, so the receipt is read each time.
     await _reply(ctx, ts="1796492900.000200", event_id="Ev2")
-    assert ctx.company.thread_offer.await_count == 2
+    assert ctx.company.proactive_thread.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_a_thread_that_did_not_start_with_an_offer_is_looked_up_once():
-    from agno.os.interfaces.slack.executor import THREAD_OFFER_DEPENDENCY, _slack_dependencies
+async def test_a_thread_that_did_not_start_with_a_proactive_post_is_looked_up_once():
+    from agno.os.interfaces.slack.executor import PROACTIVE_THREAD_DEPENDENCY, _slack_dependencies
 
-    ctx = _offer_ctx(None)
+    ctx = _proactive_ctx(None)
     first, _ = await _reply(ctx)
     second, _ = await _reply(ctx, ts="1796492900.000200", event_id="Ev2")
-    assert first.thread_offer is None and second.thread_offer is None
-    assert THREAD_OFFER_DEPENDENCY not in _slack_dependencies(first)
-    assert ctx.company.thread_offer.await_count == 1
+    assert first.proactive_thread is None and second.proactive_thread is None
+    assert PROACTIVE_THREAD_DEPENDENCY not in _slack_dependencies(first)
+    assert ctx.company.proactive_thread.await_count == 1
 
 
 @pytest.mark.asyncio
-async def test_a_top_level_message_an_interface_without_company_and_a_failed_read_get_no_offer():
-    ctx = _offer_ctx(OFFER)
+async def test_a_top_level_message_an_interface_without_company_and_a_failed_read_get_no_proactive_thread():
+    ctx = _proactive_ctx(PROACTIVE_THREAD)
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
         await handle_message(make_event_body(text="hello"), make_async_client_mock(), ctx)
-    assert run_event.call_args.args[0].thread_offer is None
-    ctx.company.thread_offer.assert_not_awaited()
+    assert run_event.call_args.args[0].proactive_thread is None
+    ctx.company.proactive_thread.assert_not_awaited()
     # An interface that serves another agent has no Company to ask.
     plain = make_ctx()
-    assert (await _reply(plain))[0].thread_offer is None
+    assert (await _reply(plain))[0].proactive_thread is None
     # The receipt cannot be read: the reply still runs.
-    broken = _offer_ctx(OFFER)
-    broken.company.thread_offer = AsyncMock(side_effect=RuntimeError("database is down"))
-    assert (await _reply(broken))[0].thread_offer is None
+    broken = _proactive_ctx(PROACTIVE_THREAD)
+    broken.company.proactive_thread = AsyncMock(side_effect=RuntimeError("database is down"))
+    assert (await _reply(broken))[0].proactive_thread is None
 
 
 @pytest.mark.asyncio

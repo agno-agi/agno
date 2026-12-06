@@ -96,8 +96,8 @@ _STOP_ELSEWHERE_MESSAGE = (
 )
 _STOPPED_NOTE = "Stopped by user"
 _WAITS_FOR_STOP_MESSAGE = "The stopped reply ends at its next step. Yours runs after it."
-# How a run's context names the proactive offer its thread started with.
-THREAD_OFFER_DEPENDENCY = "Slack thread starts with your offer"
+# How a run's context names the proactive thread its reply is in.
+PROACTIVE_THREAD_DEPENDENCY = "Slack proactive thread"
 APPROVAL_NOT_RECORDED_MESSAGE = "Could not record the decision. Please try again."
 NO_LONGER_ACTIVE_MESSAGE = "This approval is no longer active."
 
@@ -139,9 +139,9 @@ def _slack_dependencies(event_context: "EventContext") -> Dict[str, Any]:
     # Only a human sender can be mentioned; a bot sender's id is left out
     if event_context.event.get("user"):
         dependencies["Slack user_id"] = event_context.owner
-    # A reply under a proactive offer is given the offer and what its item is now.
-    if event_context.thread_offer:
-        dependencies[THREAD_OFFER_DEPENDENCY] = event_context.thread_offer
+    # A reply under a proactive post is given the post, its requested action and what its item is now.
+    if event_context.proactive_thread:
+        dependencies[PROACTIVE_THREAD_DEPENDENCY] = event_context.proactive_thread
     return dependencies
 
 

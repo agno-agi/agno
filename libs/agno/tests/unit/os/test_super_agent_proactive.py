@@ -1,4 +1,4 @@
-"""With OSManager(proactive=True), Super Agent offers the company's waiting work in Slack: each decision once."""
+"""With OSManager(proactive=True), Super Agent posts the company's waiting decisions in Slack: each decision once."""
 
 import asyncio
 import json
@@ -79,7 +79,7 @@ class FakeSlack:
         self.messages: list = []
         self.calls: list = []
         self.refuses: dict = {}
-        # Pages of other people's messages that come before the offers in the channel's history.
+        # Pages of other people's messages that come before the proactive posts in the channel's history.
         self.pages_before = 0
         # An error Slack answers with after it took the message.
         self.fails_after_taking = None
@@ -208,24 +208,24 @@ class System:
         return result
 
     def receipts(self):
-        return asyncio.run(proactive._Offers(self.db).aload())[0]
+        return asyncio.run(proactive._ProactiveReceipts(self.db).aload())[0]
 
     def age(self, days):
         """Make every receipt as old as if its check ran this many days ago."""
 
         async def rewrite():
-            store = proactive._Offers(self.db)
-            offers, version = await store.aload()
-            for offer in offers:
-                offer["at"] = int(time.time()) - days * DAY
-                if "claimed_at" in offer:
-                    offer["claimed_at"] = offer["at"]
-            await store.asave(offers, version)
+            store = proactive._ProactiveReceipts(self.db)
+            receipts, version = await store.aload()
+            for receipt in receipts:
+                receipt["at"] = int(time.time()) - days * DAY
+                if "claimed_at" in receipt:
+                    receipt["claimed_at"] = receipt["at"]
+            await store.asave(receipts, version)
 
         asyncio.run(rewrite())
 
     def thread(self, ts, channel=CHANNEL_ID):
-        return asyncio.run(proactive._athread_offer(self.os, channel, ts))
+        return asyncio.run(proactive._aproactive_thread(self.os, channel, ts))
 
     def restart(self, tmp_path):
         """The same database and the same Slack workspace, in a new process."""
@@ -444,9 +444,9 @@ def test_startup_says_a_channel_slack_cannot_find_and_agentos_still_starts(tmp_p
     ]
 
 
-def test_super_agent_is_told_nothing_about_offers_while_they_are_off(tmp_path):
+def test_super_agent_is_told_nothing_about_proactive_posts_while_they_are_off(tmp_path):
     off = System(tmp_path, setting=False)
-    assert "Proactive offers:" not in instructions(off)
+    assert "Proactive posts:" not in instructions(off)
     off.close()
 
 
@@ -587,7 +587,7 @@ def test_each_kind_of_waiting_work_has_one_action_and_the_version_it_is_checked_
         result={"status": "ERROR"},
         transitions=[{"target": "in_progress", "attempt": 3, "created_at": 1}],
     )
-    # A cancelled run leaves its Task in review. It is not finished work and is not offered for a retry.
+    # A cancelled run leaves its Task in review. It is not finished work and is not raised for a retry.
     cancelled = system.in_review("Rebuild the index", content="Cancelled.")
     system.put(cancelled["id"], result={"status": "CANCELLED", "content": "Cancelled."})
     project = system.company.create_project(name="Docs refresh", goal_id=GOAL)
@@ -641,8 +641,8 @@ def test_intake_gives_one_target_version_one_task_and_a_newer_target_another(sys
         )
 
     first = propose("run-1", "upgrade-agno-3.3.2", UPGRADE, "Upstream pins agno 3.3.2. This installation runs 3.3.1.")
-    offered = system.check(item=1, message=FOUND)
-    assert tally(offered, waiting=1, new=1, posted=1, model_runs=1)
+    posted = system.check(item=1, message=FOUND)
+    assert tally(posted, waiting=1, new=1, posted=1, model_runs=1)
     assert 'Proposed by the Routine "agentos-maintenance", from what it read at "' in system.model.runs[0]["sent"]
     # The Routine reads again: other words, and the upstream file changed so its hash did. Same key, same Task.
     page.write_text("agno==3.3.2\n# released with a fix\n")
@@ -650,7 +650,7 @@ def test_intake_gives_one_target_version_one_task_and_a_newer_target_another(sys
     assert again["id"] == first["id"] and again["title"] == UPGRADE
     for _ in range(2):
         assert tally(system.check(item=1, message=FOUND), waiting=1)
-    # Upstream moves on: another target is another Task, and one more offer.
+    # Upstream moves on: another target is another Task, and one more post.
     page.write_text("agno==3.3.3\n")
     newer = propose("run-3", "upgrade-agno-3.3.3", "Upgrade to Agno 3.3.3", "Upstream pins agno 3.3.3.")
     assert newer["id"] != first["id"]
@@ -795,7 +795,7 @@ def test_an_item_kept_for_later_is_shown_at_the_next_check(system):
     assert tally(system.check(item=1, message="x"), waiting=3)
 
 
-def test_an_ignored_offer_is_never_posted_again_and_a_new_decision_is_offered_once(system, tmp_path):
+def test_an_ignored_post_is_never_posted_again_and_a_new_decision_is_posted_once(system, tmp_path):
     upgrade = system.propose()
     system.check(item=1, message=FOUND)
     assert len(system.slack.posts) == 1
@@ -817,13 +817,13 @@ def test_an_ignored_offer_is_never_posted_again_and_a_new_decision_is_offered_on
         assert tally(system.check(item=1, message=FOUND), waiting=26)
     upgrades = [post for post in system.slack.posts if UPGRADE in post["markdown_text"]]
     assert len(upgrades) == 1 and len(system.slack.posts) == 26 and system.model.runs == []
-    # Its thread still finds its offer.
+    # Its thread still finds its post.
     assert system.thread("1796492745.000001")["item"].startswith(f'Task "{UPGRADE}"')
 
     # A newer target version is another decision: it is shown once, beside what was already asked.
     newer = system.propose("Upgrade to Agno 3.3.3")
-    offered = system.check(item=1, message="Upstream moved to Agno 3.3.3. This replaces the 3.3.2 upgrade.")
-    assert tally(offered, waiting=27, new=1, posted=1, model_runs=1)
+    posted = system.check(item=1, message="Upstream moved to Agno 3.3.3. This replaces the 3.3.2 upgrade.")
+    assert tally(posted, waiting=27, new=1, posted=1, model_runs=1)
     shown = system.model.runs[0]["sent"]
     assert '1. Task "Upgrade to Agno 3.3.3"' in shown and f'2. Task "{UPGRADE}"' not in shown
     assert "Already raised in Slack and still waiting. They are never raised again:" in shown
@@ -836,7 +836,7 @@ def test_an_ignored_offer_is_never_posted_again_and_a_new_decision_is_offered_on
     system.close()
 
 
-def test_an_old_offer_a_long_backlog_hides_from_the_listing_keeps_its_receipt(system):
+def test_an_old_post_a_long_backlog_hides_from_the_listing_keeps_its_receipt(system):
     upgrade = system.propose()
     passed = system.in_review("Write release note 1", content="Done.")
     listed = numbers(system)
@@ -883,17 +883,17 @@ def test_an_open_question_is_asked_once_whatever_attempt_asks_it_and_in_whatever
     # A reply in the old thread answers the attempt the person saw, never the one that asks now.
     told = system.thread("1796492745.000001")
     assert told["state now"] == (
-        'the Task is on attempt 2, which asks: "Can you link the staging guide?". The offer was about attempt 1'
+        'the Task is on attempt 2, which asks: "Can you link the staging guide?". The original post was about attempt 1'
     )
     assert told["act on version"] == {"attempt": 1}
-    assert told["to act"].startswith("Pass the attempt this offer was about, never the current one")
+    assert told["to act"].startswith("Pass the attempt the original post was about, never the current one")
     assert "send nothing to the current attempt unless they ask for it" in told["to act"]
-    # A person answered. What the Task asks next is a new question, offered once.
+    # A person answered. What the Task asks next is a new question, asked once.
     system.finish(task["id"], 3, answered=1, needs_input="Which region should it cover?")
     fresh = system.check(item=1, message="The checklist has a new question.")
     assert tally(fresh, waiting=1, new=1, posted=1, model_runs=1) and len(system.slack.posts) == 2
     assert system.thread("1796492745.000001")["state now"] == (
-        'no longer as offered: its question was answered, and the Task now asks: "Which region should it cover?"'
+        'changed since the original post: its question was answered, and the Task now asks: "Which region should it cover?"'
     )
     assert tally(system.check(item=1, message="x"), waiting=1)
 
@@ -956,7 +956,7 @@ def test_a_retry_that_succeeds_is_the_one_post_of_its_check(system):
     system.slack.refuses.clear()
     system.in_review("Publish the pricing page", needs_input="Which price list is approved?")
     recovered = system.check(item=1, message="The pricing page is blocked on one answer.")
-    # The refused offer goes out. The new item waits for the next check, and no model ran.
+    # The refused post goes out. The new item waits for the next check, and no model ran.
     assert tally(recovered, waiting=2, new=1, posted=1) and recovered["output"]["raised"] == UPGRADE
     assert [post["markdown_text"] for post in system.slack.posts] == [f"{FOUND}\n\n{REPLY_LINE}"]
     following = system.check(item=1, message="The pricing page is blocked on one answer.")
@@ -969,19 +969,19 @@ def test_a_retry_that_succeeds_is_the_one_post_of_its_check(system):
 def test_a_worker_that_stops_after_slack_accepted_the_post_does_not_post_it_again(system, tmp_path, monkeypatch):
     system.propose()
     saves = {"count": 0}
-    real = proactive._Offers.asave
+    real = proactive._ProactiveReceipts.asave
 
-    async def stops_after_the_post(self, offers, version):
+    async def stops_after_the_post(self, receipts, version):
         saves["count"] += 1
         # The first save is the receipt at "sending". The worker is gone before the second.
         if saves["count"] == 2:
             raise asyncio.CancelledError()
-        return await real(self, offers, version)
+        return await real(self, receipts, version)
 
-    monkeypatch.setattr(proactive._Offers, "asave", stops_after_the_post)
+    monkeypatch.setattr(proactive._ProactiveReceipts, "asave", stops_after_the_post)
     with pytest.raises(asyncio.CancelledError):
         system.check(item=1, message=FOUND)
-    monkeypatch.setattr(proactive._Offers, "asave", real)
+    monkeypatch.setattr(proactive._ProactiveReceipts, "asave", real)
     assert len(system.slack.posts) == 1 and system.receipts()[0]["state"] == "sending"
 
     system = system.restart(tmp_path)
@@ -991,7 +991,7 @@ def test_a_worker_that_stops_after_slack_accepted_the_post_does_not_post_it_agai
     assert len(system.slack.posts) == 1 and "conversations.history" in system.slack.calls
     receipt = system.receipts()[0]
     assert (receipt["state"], receipt["ts"]) == ("posted", "1796492745.000001")
-    assert system.thread(receipt["ts"])["state now"] == "still waiting, as offered"
+    assert system.thread(receipt["ts"])["state now"] == "still waiting, as in the original post"
     assert tally(system.check(item=1, message=FOUND), waiting=1)
     system.close()
 
@@ -999,21 +999,21 @@ def test_a_worker_that_stops_after_slack_accepted_the_post_does_not_post_it_agai
 def stop_after_the_post(system, monkeypatch):
     """One check whose worker stops after Slack took the post and before the receipt says so."""
     saves = {"count": 0}
-    real = proactive._Offers.asave
+    real = proactive._ProactiveReceipts.asave
 
-    async def stops(self, offers, version):
+    async def stops(self, receipts, version):
         saves["count"] += 1
         if saves["count"] == 2:
             raise asyncio.CancelledError()
-        return await real(self, offers, version)
+        return await real(self, receipts, version)
 
-    monkeypatch.setattr(proactive._Offers, "asave", stops)
+    monkeypatch.setattr(proactive._ProactiveReceipts, "asave", stops)
     with pytest.raises(asyncio.CancelledError):
         system.check(item=1, message=FOUND)
-    monkeypatch.setattr(proactive._Offers, "asave", real)
+    monkeypatch.setattr(proactive._ProactiveReceipts, "asave", real)
 
 
-def test_a_search_that_runs_out_of_pages_leaves_the_offer_pending_and_goes_on_later(system, monkeypatch):
+def test_a_search_that_runs_out_of_pages_leaves_the_post_pending_and_goes_on_later(system, monkeypatch):
     system.propose()
     stop_after_the_post(system, monkeypatch)
     # The channel is busy: the post is on the sixth page of its history, and one search reads five.
@@ -1032,7 +1032,7 @@ def test_a_search_that_runs_out_of_pages_leaves_the_offer_pending_and_goes_on_la
     assert len(system.slack.posts) == 1 and len(system.model.runs) == 1
 
 
-def test_only_a_search_read_to_its_end_sends_the_offer_again(system, monkeypatch):
+def test_only_a_search_read_to_its_end_sends_the_post_again(system, monkeypatch):
     system.propose()
     system.slack.refuses["chat.postMessage"] = TimeoutError("no answer")
     first = system.check(item=1, message=FOUND)
@@ -1052,7 +1052,7 @@ def test_only_a_search_read_to_its_end_sends_the_offer_again(system, monkeypatch
     assert len(system.model.runs) == 1
 
 
-def test_an_offer_that_may_be_in_slack_is_not_sent_again_while_the_channel_cannot_be_read(system, monkeypatch):
+def test_a_post_that_may_be_in_slack_is_not_sent_again_while_the_channel_cannot_be_read(system, monkeypatch):
     warned = []
     monkeypatch.setattr(proactive, "log_warning", lambda message: warned.append(message))
     system.propose()
@@ -1093,15 +1093,15 @@ def test_an_answer_that_cannot_be_read_posts_nothing_and_records_nothing(system)
 
 def test_only_one_check_works_at_a_time(system):
     system.propose()
-    lease = asyncio.run(proactive._Offers(system.db).aclaim())
+    lease = asyncio.run(proactive._ProactiveReceipts(system.db).aclaim())
     held = system.check(item=1, message=FOUND)
     assert held["status"] == "success" and held["output"] == {"skipped": "another check is running"}
     assert system.model.runs == []
-    asyncio.run(proactive._Offers(system.db).arelease(lease))
+    asyncio.run(proactive._ProactiveReceipts(system.db).arelease(lease))
     assert system.check(item=1, message=FOUND)["output"]["posted"] == 1
 
 
-def test_an_offer_made_outlives_its_item_and_a_passed_receipt_goes_with_its_item(system):
+def test_a_post_outlives_its_item_and_a_passed_receipt_goes_with_its_item(system):
     upgrade = system.propose()
     note = system.in_review("Write release note 1", content="Done.")
     system.check(item=numbers(system)[UPGRADE], message=FOUND)
@@ -1109,28 +1109,28 @@ def test_an_offer_made_outlives_its_item_and_a_passed_receipt_goes_with_its_item
     system.put(note["id"], status="done")
     system.propose("Rotate the GitHub token")
     system.check(item=None)
-    # A late reply still finds its offer. The review that is done was read, and its receipt is gone.
+    # A late reply still finds its post. The review that is done was read, and its receipt is gone.
     assert {receipt["title"]: receipt["state"] for receipt in system.receipts()} == {
         UPGRADE: "posted",
         "Rotate the GitHub token": "passed",
     }
     system.age(91)
     system.check(item=None)
-    # The offer is old and its Task no longer waits as offered. The token proposal still waits and keeps its receipt.
+    # The post is old and its Task no longer waits as posted. The token proposal still waits and keeps its receipt.
     assert [receipt["title"] for receipt in system.receipts()] == ["Rotate the GitHub token"]
 
 
-def test_thousands_of_offers_fit_in_the_receipts(system):
+def test_thousands_of_posts_fit_in_the_receipts(system):
     system.in_review("Publish the pricing page", needs_input="Which price list is approved? " + "Details. " * 100)
     system.check(item=1, message="The pricing page is blocked on one answer. " * 5)
     made = system.receipts()[0]
     assert len(json.dumps(made)) < 1200
 
     async def fill():
-        store = proactive._Offers(system.db)
-        offers, version = await store.aload()
-        offers += [{**made, "id": f"offer-{number}", "key": f"task:{number}:proposed"} for number in range(3000)]
-        await store.asave(offers, version)
+        store = proactive._ProactiveReceipts(system.db)
+        receipts, version = await store.aload()
+        receipts += [{**made, "id": f"receipt-{number}", "key": f"task:{number}:proposed"} for number in range(3000)]
+        await store.asave(receipts, version)
 
     asyncio.run(fill())
     assert len(system.receipts()) == 3001
@@ -1146,7 +1146,7 @@ def test_a_check_reads_the_whole_company_where_users_are_isolated_and_permission
     result = system.check(item=1, message=FOUND)
     run = system.model.runs[0]
     system.close()
-    # The channel is the audience: a Task one person owns is offered there.
+    # The channel is the audience: a Task one person owns is posted there.
     assert result["status"] == "success" and result["output"]["posted"] == 1
     assert UPGRADE in run["sent"] and run["offered"] == set()
 
@@ -1154,16 +1154,20 @@ def test_a_check_reads_the_whole_company_where_users_are_isolated_and_permission
 # ----------------------------------------------------------------- a reply in the thread
 
 
-def test_a_reply_is_given_its_offer_and_the_version_to_act_on(system):
+def test_a_reply_is_given_its_proactive_thread_and_the_version_to_act_on(system):
     task = system.propose()
     system.check(item=1, message=FOUND)
     told = system.thread("1796492745.000001")
-    assert told["your message"] == f"{FOUND}\n\n{REPLY_LINE}"
+    assert told["original post"] == f"{FOUND}\n\n{REPLY_LINE}"
     assert told["item"] == f'Task "{UPGRADE}" (ID {task["id"]}) under Goal "AgentOS maintenance"'
-    assert told["offered action"] == "Start it: a reply that asks for it accepts the proposed Task and starts the work"
-    assert told["state now"] == "still waiting, as offered" and told["act on version"] == {"updated_at": None}
+    assert (
+        told["requested action"] == "Start it: a reply that asks for it accepts the proposed Task and starts the work"
+    )
+    assert told["state now"] == "still waiting, as in the original post" and told["act on version"] == {
+        "updated_at": None
+    }
     assert "Where that tool takes a version" in told["to act"]
-    # Another thread, another channel and a thread from before the offers are no offer.
+    # Another thread, another channel and a thread from before the posts are no proactive thread.
     assert system.thread("1796400000.000001") is None and system.thread("1796492745.000001", channel="C0OTHER") is None
 
 
@@ -1173,36 +1177,38 @@ def test_a_stale_reply_is_told_to_change_nothing(system):
     # Someone edited the Task after the post: the person replying saw other words.
     system.put(task["id"], brief="Upgrade and also move to Python 3.13.", updated_at=1796500000)
     edited = system.thread("1796492745.000001")
-    assert edited["state now"] == "edited since the offer; its updated_at is now 1796500000"
+    assert edited["state now"] == "edited since the original post; its updated_at is now 1796500000"
     # The first reply is shown the new words. A confirmation after that acts on the version it was shown.
     assert "When it has not, show it and ask them to confirm." in edited["to act"]
-    assert "When it has and they confirm, do the offered action with the current version." in edited["to act"]
+    assert "When it has and they confirm, do the requested action with the current version." in edited["to act"]
     assert edited["current version"] == {"updated_at": 1796500000} and "act on version" not in edited
-    # The offered action was done, here or elsewhere: it is not done twice, and the thread stays a conversation.
+    # The requested action was done, here or elsewhere: it is not done twice, and the thread stays a conversation.
     system.put(task["id"], status="ready")
     taken = system.thread("1796492745.000001")
-    assert taken["state now"] == "no longer as offered: its status is now ready"
-    assert taken["to act"].startswith("The offered action no longer applies. Do not do it because of this offer")
+    assert taken["state now"] == "changed since the original post: its status is now ready"
+    assert taken["to act"].startswith(
+        "The requested action no longer applies. Do not do it because of the original post"
+    )
     assert "Anything else the person asks about this item is an ordinary request" in taken["to act"]
     system.put(task["id"], deleted_at=1796500100)
     assert system.thread("1796492745.000001")["state now"] == (
-        "no longer as offered: it no longer exists, or it was archived"
+        "changed since the original post: it no longer exists, or it was archived"
     )
 
 
 def test_the_instructions_name_the_context_slack_gives_a_thread_reply(system):
-    from agno.os.interfaces.slack.executor import THREAD_OFFER_DEPENDENCY
+    from agno.os.interfaces.slack.executor import PROACTIVE_THREAD_DEPENDENCY
 
     resolve(system)
     said = instructions(system)
-    assert f'"{THREAD_OFFER_DEPENDENCY}"' in said
+    assert PROACTIVE_THREAD_DEPENDENCY == "Slack proactive thread" and f'"{PROACTIVE_THREAD_DEPENDENCY}"' in said
     assert "On a schedule (*/15 * * * *, UTC)" in said and "AgentOS posts them to the Slack channel #agentos" in said
 
 
 # ----------------------------------------------------------------- found in review
 
 
-def test_a_task_whose_project_waits_for_approval_is_not_offered_before_the_project(system):
+def test_a_task_whose_project_waits_for_approval_is_not_raised_before_the_project(system):
     project = system.company.create_project(name="Docs refresh", goal_id=GOAL)
     task = system.propose("Rewrite the quickstart", project_id=project["id"])
     # Starting the Task would be refused until the Project is approved, so the Project is the decision.
@@ -1263,7 +1269,7 @@ def test_a_channel_slack_refuses_later_is_looked_up_again_and_super_agent_says_s
         "Proactive checks cannot post: the bot is not a member of #agentos (C0AGENTOS). Invite it to the channel."
     )
     assert "cannot post: the bot is not a member of #agentos" in instructions(system)
-    # Invited again: the refused offer goes out once.
+    # Invited again: the refused post goes out once.
     system.slack.refuses.clear()
     system.slack.channels[0]["is_member"] = True
     assert tally(system.check(item=1, message=FOUND), waiting=1, posted=1) and len(system.slack.posts) == 1
@@ -1348,7 +1354,7 @@ def set_project(system, project_id, status):
         session.execute(table.update().where(table.c.id == project_id).values(status=status))
 
 
-def test_a_task_of_a_cancelled_project_is_not_offered(system):
+def test_a_task_of_a_cancelled_project_is_not_raised(system):
     project = system.company.create_project(name="Docs refresh", goal_id=GOAL)
     system.propose("Rewrite the quickstart", project_id=project["id"])
     system.check(item=1, message="The Docs refresh Project waits for approval.")
@@ -1419,7 +1425,7 @@ def test_a_question_the_model_did_not_raise_is_shown_again_and_a_chore_is_not(sy
     assert tally(system.check(item=1, message="x"), waiting=2)
 
 
-def test_no_retry_and_no_answer_is_offered_under_a_cancelled_project(system):
+def test_no_retry_and_no_answer_is_asked_for_under_a_cancelled_project(system):
     project = system.company.create_project(name="Docs refresh", goal_id=GOAL)
     set_project(system, project["id"], "active")
     failed = system.propose("Sync the docs", project_id=project["id"])
@@ -1433,14 +1439,14 @@ def test_no_retry_and_no_answer_is_offered_under_a_cancelled_project(system):
     system.finish(asked["id"], 1, needs_input="Which quickstart is current?")
     assert {item["kind"] for item in decisions(system)} == {"failed", "needs_input"}
     system.check(item=numbers(system)["Sync the docs"], message="The docs sync failed.")
-    # The Project is cancelled: it refuses another attempt, so neither a retry nor an answer is offered.
+    # The Project is cancelled: it refuses another attempt, so neither a retry nor an answer is asked for.
     set_project(system, project["id"], "cancelled")
     assert decisions(system) == []
     assert tally(system.check(item=1, message="x")) and len(system.slack.posts) == 1
-    # A reply under the offer made before is told why its action no longer applies.
+    # A reply under the post made before is told why its action no longer applies.
     told = system.thread("1796492745.000001")
     assert told["state now"] == (
-        "no longer as offered: its Project stops the work: Cannot start Task work in a cancelled Project"
+        "changed since the original post: its Project stops the work: Cannot start Task work in a cancelled Project"
     )
 
 
@@ -1449,3 +1455,35 @@ def test_the_post_is_sent_once_by_the_client_whatever_happens_to_the_connection(
     system.check(item=1, message=FOUND)
     # A post Slack took and whose answer was lost is settled by the next check, not sent again by the client.
     assert system.slack.resends is False and len(system.slack.posts) == 1
+
+
+# ----------------------------------------------------------------- stored names
+
+
+def test_receipts_and_posts_keep_their_stored_names_across_a_restart(system, tmp_path):
+    """The file, its key and the Slack metadata keep the names they were first written with."""
+    system.propose()
+    asked = system.in_review("Publish the pricing page")
+    system.finish(asked["id"], 2, needs_input="Which price list is approved?")
+    system.check(item=numbers(system)["Publish the pricing page"], message="The pricing page waits on one answer.")
+    stored = asyncio.run(proactive._ProactiveReceipts(system.db).files.aread_with_meta("offers.json"))
+    receipts = json.loads(stored.content)["offers"]
+    assert {receipt["title"]: receipt["state"] for receipt in receipts} == {
+        UPGRADE: "passed",
+        "Publish the pricing page": "posted",
+    }
+    posted = next(receipt for receipt in receipts if receipt["state"] == "posted")
+    assert system.slack.posts[0]["metadata"] == {
+        "event_type": "agno_proactive_offer",
+        "event_payload": {"offer_id": posted["id"]},
+    }
+
+    restarted = system.restart(tmp_path)
+    # The upgrade nobody raised stays quiet, and the question is not asked twice.
+    assert tally(restarted.check(item=1, message="x"), waiting=2) and len(restarted.slack.posts) == 1
+    # A reply to the original post still reaches its Task and the attempt that asked.
+    told = restarted.thread(posted["ts"])
+    assert told["item"] == f'Task "Publish the pricing page" (ID {asked["id"]}) under Goal "AgentOS maintenance"'
+    assert told["act on version"] == {"attempt": 2} and told["state now"] == "still waiting, as in the original post"
+    assert told["requested action"].startswith("Answer and retry")
+    restarted.close()

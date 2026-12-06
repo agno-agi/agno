@@ -16,7 +16,7 @@ MANAGER_TEAM_NAME = "Super Agent"
 
 @dataclass
 class Proactive:
-    """Have Super Agent offer the company's waiting work in Slack, without being asked.
+    """Have Super Agent post the company's waiting decisions in Slack, without being asked.
 
     OSManager(proactive=True) is this with every default. On a schedule AgentOS reads what waits on
     a person under every active Goal: a proposed Task or Project, a Task in review, a failed Task,
@@ -118,7 +118,7 @@ class OSManager:
         report_finished_work: Tell a conversation when a Task or background run it started has
             finished, without waiting for the person's next message. Each report is a
             model run. Enabled by default; pass False to disable.
-        proactive: Offer the company's waiting work in a Slack channel without being asked. Off by
+        proactive: Post the company's waiting decisions in a Slack channel without being asked. Off by
             default. True posts to the channel in AGENTOS_PROACTIVE_CHANNEL; pass a Proactive to
             name the channel or the schedule. A model runs only when an item is new.
     """

@@ -1,13 +1,14 @@
-"""Super Agent's proactive check: offer the company's waiting work in Slack, one decision per post.
+"""Super Agent's proactive check: post the company's waiting decisions in Slack, one decision per post.
 
-- _missing and _aresolve_destination say where offers go, or what stops them.
+- _missing and _aresolve_destination say where posts go, or what stops them.
 - _ensure_proactive_schedule keeps one built-in schedule in step with OSManager(proactive=...).
-- _adecisions lists what waits on a person under every active Goal, each with the one action offered.
+- _adecisions lists what waits on a person under every active Goal, each with its requested action.
 - _run_proactive_check is what the schedule runs. Decisions with no receipt go together, with their
   details, to one run of Super Agent's model that has no tools and raises at most one. Nothing without
   a receipt means no model run. The chosen item is read again before it is posted.
-- _Offers keeps a receipt per decision: asked, or passed over. A decision is asked once, and a reply in
-  the thread is given its offer. A receipt is dropped only after its own item was read.
+- _ProactiveReceipts keeps a receipt per decision: asked, or passed over. A decision is asked once, and a
+  reply in the thread is given what was posted and whether its action still applies. A receipt is
+  dropped only after its own item was read.
 """
 
 import asyncio
@@ -32,21 +33,24 @@ PROACTIVE_LABEL = "Proactive check from AgentOS"
 # Where OSManager(proactive=True) reads its Slack channel.
 CHANNEL_ENV = "AGENTOS_PROACTIVE_CHANNEL"
 
-# The Slack message metadata that marks a post as one offer.
-OFFER_EVENT = "agno_proactive_offer"
+# The Slack message metadata that marks a proactive post. These names are on posts already in Slack.
+POST_EVENT = "agno_proactive_offer"
+_POST_EVENT_ID = "offer_id"
 
 # Why the built-in schedule is switched off when the setting is removed or incomplete.
 _OFF_REASON = "proactive_off"
 
 _NAMESPACE = "company/proactive"
-_OFFERS_PATH = "offers.json"
+# Where the receipts are stored. These names are on receipts already written.
+_RECEIPTS_PATH = "offers.json"
+_RECEIPTS_KEY = "offers"
 _LOCK_PATH = "check-lock.json"
-# Seconds one check holds the offers.
+# Seconds one check holds the receipts.
 _LEASE_SECONDS = 900
-# Decisions one model run is shown, the rest wait for the next check; and offers it is told were made.
+# Decisions one model run is shown, the rest wait for the next check; and posts it is told were made.
 _SHOWN = 25
 _ASKED_SHOWN = 30
-# Seconds a receipt is kept whatever became of its item, so a late reply still finds its offer.
+# Seconds a receipt is kept whatever became of its item, so a late reply still finds its post.
 _KEPT_SECONDS = 90 * 24 * 60 * 60
 # Seconds before a receipt left at "sending" is looked for in the channel.
 _SETTLE_SECONDS = 60
@@ -61,7 +65,7 @@ _CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9]{6,}$")
 _CHANNEL_PAGES = 20
 # Rows one listing of waiting work reads. Past it, items wait for a later check and keep their receipts.
 _LISTED = 500
-# Pages of channel history, and seconds, one search for a sent offer may take before it is left unsettled.
+# Pages of channel history, and seconds, one search for a sent post may take before it is left unsettled.
 _HISTORY_PAGES = 20
 _SEARCH_SECONDS = 120
 # Characters of an item's brief or result a check is shown, and Tasks under way it is told of per status.
@@ -79,7 +83,7 @@ _UNSETTLED_ERRORS = frozenset({"internal_error", "fatal_error"})
 # What Slack turns into a notification: <!channel>, <@U123>, and @channel written plainly.
 _PING_TOKEN = re.compile(r"<[!@][^>]*>")
 _PING_WORD = re.compile(r"@(?=(?:channel|here|everyone)\b)", re.IGNORECASE)
-# The kinds whose offered action starts an attempt of the Task.
+# The kinds whose requested action starts an attempt of the Task.
 _STARTS_WORK = frozenset({"proposed", "failed", "needs_input"})
 
 # What a reply does, per kind of waiting item.
@@ -173,7 +177,7 @@ def _missing(agent_os: Any) -> Optional[str]:
 
 @dataclass
 class _Destination:
-    """Where offers are posted, as Slack resolved it, or the problem that stops them."""
+    """Where proactive posts go, as Slack resolved it, or the problem that stops them."""
 
     channel: Optional[str] = None
     channel_id: Optional[str] = None
@@ -251,7 +255,7 @@ async def _alookup_destination(interface: Any, channel: str) -> _Destination:
 
 
 async def _aresolve_destination(agent_os: Any) -> _Destination:
-    """Where offers go right now. A resolved channel is remembered; a problem is looked up again."""
+    """Where posts go right now. A resolved channel is remembered; a problem is looked up again."""
     config = _setting(agent_os)
     if config is None:
         return _Destination(problem="proactive checks are not turned on.")
@@ -280,7 +284,7 @@ async def _acheck_destination(agent_os: Any) -> None:
 
 
 def _instructions(agent_os: Any) -> Optional[str]:
-    """What Super Agent is told about its proactive offers: where they go, or what stops them."""
+    """What Super Agent is told about its proactive posts: where they go, or what stops them."""
     from agno.os.manager.prompts import PROACTIVE_INSTRUCTIONS
 
     config = _setting(agent_os)
@@ -321,7 +325,7 @@ async def _ensure_proactive_schedule(agent_os: Any) -> Optional[Dict[str, Any]]:
         row = Schedule(
             id=PROACTIVE_SCHEDULE_ID,
             name="Super Agent proactive check",
-            description="Offers the company's waiting work in Slack: one post per decision that needs a person.",
+            description="Posts the company's waiting decisions in Slack: one post per decision that needs a person.",
             cron_expr=config.cron,
             timezone=config.timezone,
             endpoint=f"/teams/{manager.config.id}/runs",
@@ -350,7 +354,7 @@ async def _ensure_proactive_schedule(agent_os: Any) -> Optional[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# Decisions: what waits on a person, and the one action offered for each
+# Decisions: what waits on a person, and the requested action for each
 # ---------------------------------------------------------------------------
 
 
@@ -376,7 +380,7 @@ def _kind(row: Dict[str, Any], project: bool = False) -> Optional[str]:
         return "project_proposed" if status == "proposed" else None
     result = row.get("result") or {}
     if status in FAILED_RUN_TASK_STATUSES and result.get("status") == "CANCELLED":
-        # A run a person cancelled is not finished work and is not offered for a retry.
+        # A run a person cancelled is not finished work and is not raised for a retry.
         return None
     if status in FAILED_RUN_TASK_STATUSES and result.get("status") == "ERROR":
         return "failed"
@@ -462,7 +466,7 @@ async def _adecisions(agent_os: Any) -> List[Dict[str, Any]]:
         for row in await _apages(db, "get_tasks", has_goal=True, **filters):
             tasks.setdefault(row["id"], row)
     projects = await _apages(db, "get_projects", status="proposed")
-    # A Project that is proposed or cancelled refuses Task work, so no start, retry or answer is offered under it.
+    # A Project that is proposed or cancelled refuses Task work, so no start, retry or answer is asked for under it.
     closed: Dict[Any, bool] = {row["id"]: True for row in projects}
     found = []
     for row in tasks.values():
@@ -482,20 +486,23 @@ async def _adecisions(agent_os: Any) -> List[Dict[str, Any]]:
     return sorted(decisions, key=lambda decision: decision["waiting_since"] or 0)
 
 
-async def _anow(db: Any, offer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The decision the offered item holds right now, or None when it waits on nobody."""
+async def _anow(db: Any, receipt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The decision the receipt's item holds right now, or None when it waits on nobody."""
     from agno.company.execution import _call, _project_run_block
 
-    project = offer["item_type"] == "project"
-    row = await _call(db, "get_project" if project else "get_task", offer["item_id"])
+    project = receipt["item_type"] == "project"
+    row = await _call(db, "get_project" if project else "get_task", receipt["item_id"])
     if row is None or row.get("deleted_at") is not None:
         return None
     kind = _kind(row, project=project)
-    # A Project that is proposed or cancelled refuses the attempt the offered action would start.
+    # A Project that is proposed or cancelled refuses the attempt the requested action would start.
     refused = await _project_run_block(db, row) if kind in _STARTS_WORK else None
     if kind is None or refused is not None:
         return {"status": row.get("status"), "refused": refused}
-    return {**_decision(kind, row, {"id": row.get("goal_id"), "name": offer.get("goal_name")}), "status": row["status"]}
+    return {
+        **_decision(kind, row, {"id": row.get("goal_id"), "name": receipt.get("goal_name")}),
+        "status": row["status"],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -503,7 +510,7 @@ async def _anow(db: Any, offer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-class _Offers:
+class _ProactiveReceipts:
     """The receipts of proactive checks, and the lease one check holds while it works.
 
     A receipt says a decision was asked ("posted") or considered and left out ("passed"). One being sent
@@ -517,18 +524,18 @@ class _Offers:
         self.files = FileSystem(company_db, namespace=_NAMESPACE, user_scoped=False, max_file_bytes=_RECEIPT_BYTES)
 
     async def aload(self) -> Tuple[List[Dict[str, Any]], int]:
-        existing = await self.files.aread_with_meta(_OFFERS_PATH)
+        existing = await self.files.aread_with_meta(_RECEIPTS_PATH)
         if existing is None:
             return [], 0
         try:
-            offers = json.loads(existing.content).get("offers") or []
+            receipts = json.loads(existing.content).get(_RECEIPTS_KEY) or []
         except ValueError:
-            offers = []
-        return [offer for offer in offers if isinstance(offer, dict)], existing.metadata.version or 0
+            receipts = []
+        return [receipt for receipt in receipts if isinstance(receipt, dict)], existing.metadata.version or 0
 
-    async def asave(self, offers: List[Dict[str, Any]], version: int) -> int:
-        content = json.dumps({"offers": offers}, ensure_ascii=False)
-        saved = await self.files.awrite(_OFFERS_PATH, content, expected_version=version)
+    async def asave(self, receipts: List[Dict[str, Any]], version: int) -> int:
+        content = json.dumps({_RECEIPTS_KEY: receipts}, ensure_ascii=False)
+        saved = await self.files.awrite(_RECEIPTS_PATH, content, expected_version=version)
         return saved.version or 0
 
     async def aclaim(self) -> Optional[int]:
@@ -570,73 +577,75 @@ def _when(at: Any, timezone: str) -> str:
         return "earlier"
 
 
-async def _athread_offer(agent_os: Any, channel_id: str, thread_ts: str) -> Optional[Dict[str, Any]]:
-    """The offer a Slack thread started with, as the run that answers a reply is given it, or None."""
+async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> Optional[Dict[str, Any]]:
+    """What Super Agent posted at the top of a Slack thread, its requested action and whether that still applies."""
     config = _setting(agent_os)
     db = getattr(agent_os, "_company_db", None)
     if config is None or db is None:
         return None
-    offers, _ = await _Offers(db).aload()
-    offer = next(
+    receipts, _ = await _ProactiveReceipts(db).aload()
+    receipt = next(
         (
-            offer
-            for offer in offers
-            if offer.get("state") == "posted" and offer.get("ts") == thread_ts and offer.get("channel_id") == channel_id
+            receipt
+            for receipt in receipts
+            if receipt.get("state") == "posted"
+            and receipt.get("ts") == thread_ts
+            and receipt.get("channel_id") == channel_id
         ),
         None,
     )
-    if offer is None:
+    if receipt is None:
         return None
-    kind = "Project" if offer["item_type"] == "project" else "Task"
-    action = offer["action"]
+    kind = "Project" if receipt["item_type"] == "project" else "Task"
+    action = receipt["action"]
     told: Dict[str, Any] = {
-        "your message": offer.get("text"),
-        "posted": _when(offer.get("at"), config.timezone),
-        "item": f'{kind} "{offer.get("title")}" (ID {offer["item_id"]}) under Goal "{offer.get("goal_name")}"',
-        "offered action": f"{action['label']}: a reply that asks for it {action['effect']}",
+        "original post": receipt.get("text"),
+        "posted": _when(receipt.get("at"), config.timezone),
+        "item": f'{kind} "{receipt.get("title")}" (ID {receipt["item_id"]}) under Goal "{receipt.get("goal_name")}"',
+        "requested action": f"{action['label']}: a reply that asks for it {action['effect']}",
     }
-    now = await _anow(db, offer)
-    if now is None or now.get("key") != offer.get("key"):
+    now = await _anow(db, receipt)
+    if now is None or now.get("key") != receipt.get("key"):
         if now is None:
             state = "it no longer exists, or it was archived"
-        elif now.get("kind") == "needs_input" and offer.get("kind") == "needs_input":
+        elif now.get("kind") == "needs_input" and receipt.get("kind") == "needs_input":
             state = "its question was answered, and the Task now asks: " + json.dumps(now.get("question"))
         elif now.get("refused"):
             state = f"its Project stops the work: {now['refused']}"
         else:
             state = f"its status is now {now.get('status')}"
-        told["state now"] = f"no longer as offered: {state}"
+        told["state now"] = f"changed since the original post: {state}"
         told["to act"] = (
-            "The offered action no longer applies. Do not do it because of this offer, and when the reply "
+            "The requested action no longer applies. Do not do it because of the original post, and when the reply "
             "asks for it, say what changed. Anything else the person asks about this item is an ordinary "
             "request: handle it as in any conversation."
         )
-    elif now["version"] != offer.get("version") and "updated_at" in now["version"]:
-        told["state now"] = f"edited since the offer; its updated_at is now {now['version']['updated_at']}"
+    elif now["version"] != receipt.get("version") and "updated_at" in now["version"]:
+        told["state now"] = f"edited since the original post; its updated_at is now {now['version']['updated_at']}"
         told["current version"] = now["version"]
         told["to act"] = (
-            "The person saw the item as it was. Before the offered action, this thread must have shown them "
+            "The person saw the item as it was. Before the requested action, this thread must have shown them "
             "what it says now. When it has not, show it and ask them to confirm. When it has and they "
-            "confirm, do the offered action with the current version. Anything else they ask is an "
+            "confirm, do the requested action with the current version. Anything else they ask is an "
             "ordinary request."
         )
-    elif now["version"] != offer.get("version"):
+    elif now["version"] != receipt.get("version"):
         # The reply answers the attempt the person saw, never a later one, whatever that one asks.
         told["state now"] = (
             f"the Task is on attempt {now['version'].get('attempt')}, which asks: {json.dumps(now.get('question'))}. "
-            f"The offer was about attempt {(offer.get('version') or {}).get('attempt')}"
+            f"The original post was about attempt {(receipt.get('version') or {}).get('attempt')}"
         )
-        told["act on version"] = offer.get("version")
+        told["act on version"] = receipt.get("version")
         told["to act"] = (
-            "Pass the attempt this offer was about, never the current one: the person answered the question "
+            "Pass the attempt the original post was about, never the current one: the person answered the question "
             "they saw. The tool refuses an answer to an attempt the Task has left. Then tell the person what "
             "the Task asks now, and send nothing to the current attempt unless they ask for it."
         )
     else:
-        told["state now"] = "still waiting, as offered"
-        told["act on version"] = offer.get("version")
+        told["state now"] = "still waiting, as in the original post"
+        told["act on version"] = receipt.get("version")
         told["to act"] = (
-            "When the reply asks for the offered action, do it with the tool for it. Where that tool takes a "
+            "When the reply asks for the requested action, do it with the tool for it. Where that tool takes a "
             "version (the Task's updated_at, or the attempt), pass this one: an item that changed in the "
             "meantime is then refused."
         )
@@ -700,7 +709,7 @@ Task under "later".
 - A proposal that reacts to a change outside this AgentOS which left it behind. The usual case is an \
 upgrade: its brief or its evidence shows that the upstream released a version newer than the one this \
 installation runs, and nothing accepted, running, finished or already raised moves the installation \
-to that version or a newer one. An offer for an older version does not cover a newer one.
+to that version or a newer one. A post about an older version does not cover a newer one.
 
 Usually not worth a post:
 - A proposal that is an idea, a clean-up, an improvement or a routine chore. It loses nothing by \
@@ -748,7 +757,8 @@ def _check_input(
     if asked:
         lines.append("Already raised in Slack and still waiting. They are never raised again:")
         lines += [
-            f"- {_quoted(offer.get('title'), 200)}, posted {_when(offer.get('at'), config.timezone)}" for offer in asked
+            f"- {_quoted(receipt.get('title'), 200)}, posted {_when(receipt.get('at'), config.timezone)}"
+            for receipt in asked
         ]
     if underway:
         lines.append("Work under the same Goals that is accepted, running or lately finished:")
@@ -822,14 +832,14 @@ def _post_text(answer: str, decision: Dict[str, Any], destination: _Destination,
     return f"{calm}\n\n{decision['action']['reply'].format(mention=mention)}"
 
 
-def _message(interface: Any, channel: str, text: str, offer_id: str) -> Dict[str, Any]:
+def _message(interface: Any, channel: str, text: str, receipt_id: str) -> Dict[str, Any]:
     from agno.os.interfaces.slack.helpers import slack_delivery_kwargs
 
     ctx = interface.ctx
-    # The mark is how a later check knows this offer reached the channel.
+    # The mark is how a later check knows this post reached the channel.
     kwargs: Dict[str, Any] = {
         "channel": channel,
-        "metadata": {"event_type": OFFER_EVENT, "event_payload": {"offer_id": offer_id}},
+        "metadata": {"event_type": POST_EVENT, "event_payload": {_POST_EVENT_ID: receipt_id}},
     }
     if ctx.markdown and len(text) <= _MARKDOWN_LIMIT:
         kwargs.update(markdown_text=text, unfurl_links=ctx.unfurl_links, unfurl_media=ctx.unfurl_media)
@@ -838,8 +848,8 @@ def _message(interface: Any, channel: str, text: str, offer_id: str) -> Dict[str
     return kwargs
 
 
-async def _afind_posted(destination: _Destination, offer: Dict[str, Any]) -> Optional[str]:
-    """The timestamp of the channel message that carries this offer's mark.
+async def _afind_posted(destination: _Destination, receipt: Dict[str, Any]) -> Optional[str]:
+    """The timestamp of the channel message that carries this receipt's mark.
 
     None only when the history around the send was read to its end and the mark is not there. Raises
     while the channel cannot be read or the search is unfinished: the receipt keeps where it stopped.
@@ -847,13 +857,13 @@ async def _afind_posted(destination: _Destination, offer: Dict[str, Any]) -> Opt
     from agno.os.interfaces.slack.helpers import slack_error_code
 
     client = destination.interface.ctx.web()
-    cursor: Optional[str] = offer.get("search_cursor")
+    cursor: Optional[str] = receipt.get("search_cursor")
     for _ in range(_HISTORY_PAGES):
         kwargs: Dict[str, Any] = {
-            "channel": offer.get("channel_id") or destination.channel_id,
+            "channel": receipt.get("channel_id") or destination.channel_id,
             # The post left within one Slack call of the claim, so a short window finds it in a busy channel.
-            "oldest": str(int(offer.get("claimed_at") or 0) - 60),
-            "latest": str(int(offer.get("claimed_at") or 0) + 4 * _SLACK_SECONDS),
+            "oldest": str(int(receipt.get("claimed_at") or 0) - 60),
+            "latest": str(int(receipt.get("claimed_at") or 0) + 4 * _SLACK_SECONDS),
             "limit": 200,
             "include_all_metadata": True,
         }
@@ -864,49 +874,49 @@ async def _afind_posted(destination: _Destination, offer: Dict[str, Any]) -> Opt
         except Exception as exc:
             if cursor and slack_error_code(exc) == "invalid_cursor":
                 # Slack forgot the place: the next search starts at the first page.
-                offer.pop("search_cursor", None)
+                receipt.pop("search_cursor", None)
             raise
         for message in response.get("messages") or []:
             metadata = message.get("metadata") or {}
             if (
-                metadata.get("event_type") == OFFER_EVENT
-                and (metadata.get("event_payload") or {}).get("offer_id") == offer["id"]
+                metadata.get("event_type") == POST_EVENT
+                and (metadata.get("event_payload") or {}).get(_POST_EVENT_ID) == receipt["id"]
             ):
-                offer.pop("search_cursor", None)
+                receipt.pop("search_cursor", None)
                 return str(message.get("ts"))
         cursor = (response.get("response_metadata") or {}).get("next_cursor")
         if not cursor:
-            offer.pop("search_cursor", None)
+            receipt.pop("search_cursor", None)
             return None
         # The pages read so far hold no mark, so a later check goes on from here.
-        offer["search_cursor"] = cursor
+        receipt["search_cursor"] = cursor
     raise RuntimeError(f"the search of the channel's history is unfinished after {_HISTORY_PAGES} pages")
 
 
-async def _areconcile(destination: _Destination, offers: List[Dict[str, Any]]) -> bool:
+async def _areconcile(destination: _Destination, receipts: List[Dict[str, Any]]) -> bool:
     """Settle receipts a stopped worker left at "sending". True when any receipt changed."""
     changed = False
-    for offer in offers:
-        if offer.get("state") != "sending" or (offer.get("claimed_at") or 0) > time.time() - _SETTLE_SECONDS:
+    for receipt in receipts:
+        if receipt.get("state") != "sending" or (receipt.get("claimed_at") or 0) > time.time() - _SETTLE_SECONDS:
             continue
-        reached = offer.get("search_cursor")
+        reached = receipt.get("search_cursor")
         try:
-            ts = await asyncio.wait_for(_afind_posted(destination, offer), timeout=_SEARCH_SECONDS)
+            ts = await asyncio.wait_for(_afind_posted(destination, receipt), timeout=_SEARCH_SECONDS)
         except Exception as exc:
             # History unread, or not read to its end: the post may be there, so it is not sent a second time.
-            changed = changed or offer.get("search_cursor") != reached
-            if not offer.get("error"):
-                offer["error"] = str(exc)[:300] or type(exc).__name__ or "unknown"
+            changed = changed or receipt.get("search_cursor") != reached
+            if not receipt.get("error"):
+                receipt["error"] = str(exc)[:300] or type(exc).__name__ or "unknown"
                 changed = True
-                log_warning(f"A proactive offer for {offer.get('title')!r} may or may not be in Slack: {exc}")
+                log_warning(f"A proactive post for {receipt.get('title')!r} may or may not be in Slack: {exc}")
             continue
         changed = True
-        offer.pop("error", None)
+        receipt.pop("error", None)
         if ts is not None:
-            offer.update(state="posted", ts=ts, at=offer.get("claimed_at"))
+            receipt.update(state="posted", ts=ts, at=receipt.get("claimed_at"))
         else:
             # Slack never got it: it is sent on this check, with no second model run.
-            offer["state"] = "unsent"
+            receipt["state"] = "unsent"
     return changed
 
 
@@ -958,11 +968,11 @@ def _result(status: str, **fields: Any) -> Dict[str, Any]:
     return result
 
 
-async def _asend(destination: _Destination, offer: Dict[str, Any]) -> Optional[str]:
-    """Post one offer. Its receipt becomes posted, or unsent when Slack refused it. Returns the error."""
+async def _asend(destination: _Destination, receipt: Dict[str, Any]) -> Optional[str]:
+    """Send one post. Its receipt becomes posted, or unsent when Slack refused it. Returns the error."""
     from agno.os.interfaces.slack.helpers import slack_error_code
 
-    message = _message(destination.interface, str(destination.channel_id), offer["text"], offer["id"])
+    message = _message(destination.interface, str(destination.channel_id), receipt["text"], receipt["id"])
     client = destination.interface.ctx.web()
     # The Slack client sends a post again after a dropped connection. Here the next check settles it instead.
     client.retry_handlers = []
@@ -972,11 +982,11 @@ async def _asend(destination: _Destination, offer: Dict[str, Any]) -> Optional[s
         code = slack_error_code(exc)
         if code is not None and code not in _UNSETTLED_ERRORS:
             # Slack answered with a refusal, so nothing is in the channel.
-            offer["state"] = "unsent"
+            receipt["state"] = "unsent"
             return f"Slack refused the post to {destination.label}: {code}"
         # No clear answer: the receipt stays at "sending" and a later check looks in the channel.
         return f"Slack did not confirm the post to {destination.label}: {code or str(exc) or type(exc).__name__}"
-    offer.update(state="posted", ts=str(response["ts"]), channel_id=str(response["channel"]), at=int(time.time()))
+    receipt.update(state="posted", ts=str(response["ts"]), channel_id=str(response["channel"]), at=int(time.time()))
     return None
 
 
@@ -988,7 +998,7 @@ async def _run_proactive_check(agent_os: Any, schedule: Any) -> Dict[str, Any]:
     destination = await _aresolve_destination(agent_os)
     if destination.problem is not None:
         return _result("failed", error=f"Proactive checks cannot post: {destination.problem}")
-    store = _Offers(agent_os._company_db)
+    store = _ProactiveReceipts(agent_os._company_db)
     lease = await store.aclaim()
     if lease is None:
         return _result("success", status_code=200, output={"skipped": "another check is running"})
@@ -1007,86 +1017,86 @@ def _considered(decision: Dict[str, Any], receipt: Optional[Dict[str, Any]]) -> 
     return True
 
 
-async def _akept(db: Any, offers: List[Dict[str, Any]], current: Dict[str, Any]) -> List[Dict[str, Any]]:
+async def _akept(db: Any, receipts: List[Dict[str, Any]], current: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The receipts a check keeps. One is dropped only when its own item no longer holds the decision.
 
     The listing of waiting work is cut at a number of rows, so a receipt missing from it proves nothing.
-    An offer that was made is kept for a while whatever became of its item, so a late reply finds it.
+    The receipt of a post is kept for a while whatever became of its item, so a late reply finds it.
     """
     horizon = time.time() - _KEPT_SECONDS
     kept: List[Dict[str, Any]] = []
-    for offer in offers:
-        made = offer.get("state") != "passed"
-        recent = max(offer.get("at") or 0, offer.get("claimed_at") or 0) > horizon
-        if offer.get("key") in current or (made and recent):
-            kept.append(offer)
+    for receipt in receipts:
+        made = receipt.get("state") != "passed"
+        recent = max(receipt.get("at") or 0, receipt.get("claimed_at") or 0) > horizon
+        if receipt.get("key") in current or (made and recent):
+            kept.append(receipt)
             continue
-        now = await _anow(db, offer)
-        if now is not None and now.get("key") == offer.get("key"):
-            kept.append(offer)
+        now = await _anow(db, receipt)
+        if now is not None and now.get("key") == receipt.get("key"):
+            kept.append(receipt)
     return kept
 
 
-async def _astill(db: Any, offer: Dict[str, Any]) -> bool:
-    """Whether the item, read again, is as the offer describes it: same decision, same version, same active Goal."""
+async def _astill(db: Any, receipt: Dict[str, Any]) -> bool:
+    """Whether the item, read again, is as the receipt describes it: same decision, same version, same active Goal."""
     from agno.company.execution import _call
 
-    now = await _anow(db, offer)
-    if now is None or now.get("key") != offer.get("key") or now.get("version") != offer.get("version"):
+    now = await _anow(db, receipt)
+    if now is None or now.get("key") != receipt.get("key") or now.get("version") != receipt.get("version"):
         return False
-    if not now.get("goal_id") or now["goal_id"] != offer.get("goal_id"):
+    if not now.get("goal_id") or now["goal_id"] != receipt.get("goal_id"):
         return False
     # An archived Goal is not returned.
     return await _call(db, "get_goal", now["goal_id"]) is not None
 
 
 async def _acheck(
-    agent_os: Any, schedule: Any, config: Proactive, destination: _Destination, store: _Offers
+    agent_os: Any, schedule: Any, config: Proactive, destination: _Destination, store: _ProactiveReceipts
 ) -> Dict[str, Any]:
     db = agent_os._company_db
-    offers, version = await store.aload()
-    changed = await _areconcile(destination, offers)
+    receipts, version = await store.aload()
+    changed = await _areconcile(destination, receipts)
     decisions = await _adecisions(agent_os)
     current = {decision["key"]: decision for decision in decisions}
-    kept = await _akept(db, offers, current)
-    changed = changed or len(kept) != len(offers)
-    offers = kept
+    kept = await _akept(db, receipts, current)
+    changed = changed or len(kept) != len(receipts)
+    receipts = kept
     counts = {"waiting": len(decisions), "new": 0, "posted": 0, "passed": 0, "dropped": 0, "model_runs": 0}
     said: Dict[str, Any] = {}
     errors: List[str] = []
     ids: Dict[str, Any] = {}
 
-    async def send(offer: Dict[str, Any]) -> None:
+    async def send(receipt: Dict[str, Any]) -> None:
         nonlocal version
         # The item is read again right before the post: a person may have settled it in the meantime.
-        if not await _astill(db, offer):
-            offers.remove(offer)
+        if not await _astill(db, receipt):
+            receipts.remove(receipt)
             counts["dropped"] += 1
-            version = await store.asave(offers, version)
+            version = await store.asave(receipts, version)
             return
         # The receipt is saved before Slack is called, so a stop in between is found by a later check.
-        offer.update(state="sending", claimed_at=int(time.time()), channel_id=destination.channel_id)
-        version = await store.asave(offers, version)
-        error = await _asend(destination, offer)
-        version = await store.asave(offers, version)
+        receipt.update(state="sending", claimed_at=int(time.time()), channel_id=destination.channel_id)
+        version = await store.asave(receipts, version)
+        error = await _asend(destination, receipt)
+        version = await store.asave(receipts, version)
         if error is not None:
             errors.append(error)
-            if offer.get("state") == "unsent":
+            if receipt.get("state") == "unsent":
                 # Slack refused the channel: the next check looks it up again, and Super Agent says what is wrong.
                 destination.problem = error
         else:
             counts["posted"] += 1
-            said["raised"] = offer.get("title")
+            said["raised"] = receipt.get("title")
 
-    # An offer chosen earlier that Slack never got is sent now, with no model run. It is this check's one post.
-    for offer in [offer for offer in offers if offer.get("state") == "unsent"]:
+    # A post chosen earlier that Slack never got is sent now, with no model run. It is this check's one post.
+    for receipt in [receipt for receipt in receipts if receipt.get("state") == "unsent"]:
         if not counts["posted"] and not errors:
-            await send(offer)
-    known = {offer.get("key"): offer for offer in offers}
+            await send(receipt)
+    known = {receipt.get("key"): receipt for receipt in receipts}
     shown = [decision for decision in decisions if not _considered(decision, known.get(decision["key"]))][:_SHOWN]
     counts["new"] = len(shown)
     if shown and not errors and not counts["posted"]:
-        asked = [offer for offer in offers if offer.get("state") == "posted" and offer.get("key") in current]
+        asked = [receipt for receipt in receipts if receipt.get("state") == "posted" and receipt.get("key") in current]
         # The run ends inside the lease, so no second check starts beside it.
         seconds = min(getattr(schedule, "timeout_seconds", None) or _CHECK_SECONDS, _CHECK_SECONDS)
         counts["model_runs"] = 1
@@ -1104,7 +1114,7 @@ async def _acheck(
             for index, decision in enumerate(shown):
                 if index in later:
                     continue
-                offers[:] = [offer for offer in offers if offer.get("key") != decision["key"]]
+                receipts[:] = [receipt for receipt in receipts if receipt.get("key") != decision["key"]]
                 if index != raised and decision["kind"] == "needs_input":
                     # A question is never passed over: it is shown at each check until it is raised or answered.
                     continue
@@ -1118,21 +1128,21 @@ async def _acheck(
                         **ids,
                     }
                     chosen["text"] = _post_text(text, decision, destination, agent_os._manager.config.name)
-                    offers.append(chosen)
+                    receipts.append(chosen)
                 else:
                     # Considered and left out: it is not shown again unless its words change.
                     passed = {name: decision.get(name) for name in _PASSED_KEPT}
-                    offers.append(
+                    receipts.append(
                         {**passed, "title": str(passed["title"])[:120], "state": "passed", "at": int(time.time())}
                     )
                     counts["passed"] += 1
             if chosen is not None:
                 await send(chosen)
             else:
-                version = await store.asave(offers, version)
+                version = await store.asave(receipts, version)
             changed = False
     if changed:
-        version = await store.asave(offers, version)
+        version = await store.asave(receipts, version)
     # The run record holds counts and what was posted. What was shown and passed over stays in the receipts.
     output = {**counts, **said, "channel": destination.channel_id}
     if errors:

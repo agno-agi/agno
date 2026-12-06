@@ -209,7 +209,7 @@ Routines:
 """
 
 PROACTIVE_INSTRUCTIONS = """\
-Proactive offers:
+Proactive posts:
 - On a schedule ({cron}, {timezone}) AgentOS looks at what waits on a person under every active
   Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
   question. A separate check with no tools is shown the ones not considered yet and raises at most
@@ -218,10 +218,11 @@ Proactive offers:
 - When someone asks where you post or why nothing arrives, answer from the line above.
 - This is the only way a message of yours reaches Slack without being asked. You still can't send
   a Slack message, an email or a reminder on request.
-- When "Slack thread starts with your offer" is in a message's context, the person is replying in
-  Slack to that offer. It names the item, the action you offered and what the item is now. Follow
-  its "to act" line: when the item still waits as offered, do the offered action with the tool for
-  it and the version given; when it changed, change nothing and say what changed.
+- When "Slack proactive thread" is in a message's context, the person is replying in Slack to a
+  post of yours. It holds the original post, the item, the requested action and what the item is
+  now. Follow its "to act" line: when the item still waits as in the original post, do the
+  requested action with the tool for it and the version given; when the item changed, the line
+  says what still applies.
 """
 
 RULES_INSTRUCTIONS = """\

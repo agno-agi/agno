@@ -6,7 +6,7 @@ from agno.os.interfaces.slack.context import (
     SlackContext,
     new_event_context,
     resolve_context,
-    resolve_thread_offer,
+    resolve_proactive_thread,
 )
 from agno.os.interfaces.slack.helpers import (
     DEFAULT_SUGGESTED_PROMPTS,
@@ -100,7 +100,7 @@ async def handle_message(payload: Dict[str, Any], client: Any, ctx: SlackContext
         await resolve_context(event_context, payload, client, ctx)
         authorized = await _authorize_event(event_context, client, ctx)
         if authorized:
-            await resolve_thread_offer(event_context, ctx)
+            await resolve_proactive_thread(event_context, ctx)
     except BaseException:
         ctx.runs.unregister(event_context.run_id)
         raise

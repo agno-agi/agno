@@ -156,7 +156,7 @@ class _ManagerInstructions:
         # Whether this model is sent the linked-work block. When it is not, the sentences that
         # describe the block are left out too.
         self.linked_work: Any = None
-        # Returns what to say about proactive offers, or None when they are not turned on.
+        # Returns what to say about proactive posts, or None when they are not turned on.
         self.proactive: Any = None
 
     def _said(self, parts: List[str], run_context: Any = None) -> List[str]:
