@@ -1,0 +1,61 @@
+"""Deployment and operator edits of the same Goal on persistent SQLite and PostgreSQL."""
+
+import asyncio
+
+import pytest
+
+from agno.company import Goal
+from agno.company.bootstrap import arehydrate_goal
+from agno.company.execution import _call
+from tests.integration.db.test_company_playbook_parity import db as company_db
+
+db = company_db
+
+
+@pytest.mark.asyncio
+async def test_syncs_fields_independently_and_only_from_deployment(db, monkeypatch):
+    warnings = []
+    monkeypatch.setattr("agno.utils.log.log_warning", warnings.append)
+    goal = Goal(id="triage", name="Triage", objective="All issues", sync_on_deploy=True)
+
+    async def deploy(declaration):
+        return await arehydrate_goal(db, declaration, trusted=True)
+
+    first = await deploy(goal)
+    assert (first["name"], first["objective"], first["updated_at"]) == ("Triage", "All issues", None)
+    assert await deploy(goal) == first
+
+    edited = await _call(db, "update_goal", goal.id, objective="Billing issues")
+    assert await deploy(goal) == edited
+    changed = goal.model_copy(update={"name": "SDK triage", "objective": "SDK issues"})
+    assert await arehydrate_goal(db, changed) == edited  # A caller cannot advance the baseline.
+    merged = await deploy(changed)
+    assert (merged["name"], merged["objective"]) == ("SDK triage", "Billing issues")
+    assert len(warnings) == 1 and "triage" in warnings[0] and "objective" in warnings[0]
+    assert await deploy(changed) == merged
+    assert len(warnings) == 1
+
+    aligned = changed.model_copy(update={"objective": "Billing issues"})
+    assert await deploy(aligned) == merged  # Both sides arrived at the same value.
+    omitted = Goal(id=goal.id, name=changed.name, sync_on_deploy=True)
+    assert await deploy(omitted) == merged
+    assert (await deploy(aligned.model_copy(update={"objective": None})))["objective"] is None
+    assert (await deploy(aligned))["objective"] == "Billing issues"
+    await _call(db, "delete_goal", goal.id)
+    archived = await _call(db, "get_goal", goal.id, include_deleted=True)
+    assert archived["deleted_at"] is not None
+    assert await deploy(goal) == archived
+
+
+@pytest.mark.asyncio
+async def test_deploy_racing_an_operator_edit_keeps_the_edit(db):
+    goal = Goal(id="triage", name="Triage", objective="All issues", sync_on_deploy=True)
+    await arehydrate_goal(db, goal, trusted=True)
+    for index in range(5):
+        await _call(db, "update_goal", goal.id, objective=goal.objective)
+        goal = goal.model_copy(update={"objective": f"SDK issues {index}"})
+        await asyncio.gather(
+            arehydrate_goal(db, goal, trusted=True),
+            _call(db, "update_goal", goal.id, objective="Billing bugs"),
+        )
+        assert (await _call(db, "get_goal", goal.id))["objective"] == "Billing bugs"

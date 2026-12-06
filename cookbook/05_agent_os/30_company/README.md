@@ -32,6 +32,32 @@ The HTTP layer records the authenticated caller as the creator. Company records
 are shared: reads need the read scope and writes need the write or delete scope,
 whoever created the Goal. User isolation does not restrict Company records.
 
+### Sync a declared Goal on deploy
+
+By default, AgentOS seeds a Goal once. To let future deploys update its name and
+objective, give the Goal a stable ID and enable sync in your deployment configuration.
+
+```python
+from agno.company import Goal
+from agno.os import CompanyConfig
+
+company = CompanyConfig(goals=[
+    Goal(id="issue-triage", name="Issue triage", objective="Triage SDK bugs.", sync_on_deploy=True)
+])
+```
+
+For example, after deploying this declaration, change the objective in Git to
+“Triage SDK regressions.” On restart, a Goal that still says “Triage SDK bugs.”
+picks up the change. A team that edited the objective to “Triage billing bugs.”
+keeps its wording. The name syncs independently. Omitting the objective leaves it
+alone. An explicit `objective=None` declares an empty objective.
+
+On first opt-in, AgentOS records the declaration and preserves any differing saved
+values. When a field conflicts, the startup log names the Goal ID and field. To
+resume syncing it, set the saved field to the current declaration through Super
+Agent, the UI or the Goal API, or change the declaration to match the saved text
+and deploy it. The next change in Git then applies normally.
+
 ### Editing a Goal's Sources
 
 Load `GET /company/sources?goal_id=release` with `sources:read`. Use each row's

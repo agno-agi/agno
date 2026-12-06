@@ -103,10 +103,13 @@ async def arehydrate_goal(
 ):
     """Insert declared records once, repair interrupted linking, and retain later edits.
 
-    trusted marks the deployment's own code and YAML declarations, which may carry auto_accept. The
+    Only trusted deployment declarations may sync Goal fields or carry auto_accept. The
     policy is saved when a Routine is first created; an existing Routine keeps its stored setting.
     """
     import time
+
+    from agno.company.routines import _require_routine_goal
+    from agno.utils.log import log_warning
 
     goal_id = _declared_goal_id(goal)
     routine_fields = []
@@ -120,32 +123,31 @@ async def arehydrate_goal(
                 f"Goal {goal.name!r}, Routine {routine.name!r}, "
                 f"executor {routine.executor_type} {routine.executor_id!r}: {exc}"
             ) from exc
-    row = await _call(db, "get_goal", goal_id, include_deleted=True)
-    if row is None:
-        try:
-            row = await _call(
-                db,
-                "create_goal",
-                {
-                    "id": goal_id,
-                    "name": goal.name,
-                    "objective": goal.objective,
-                    "metadata": goal.metadata,
-                    "user_id": goal.user_id,
-                    "created_at": int(time.time()),
-                    "updated_at": None,
-                    "deleted_at": None,
-                },
-            )
-        except Exception as exc:
-            if not is_unique_violation(exc):
-                raise
-            row = await _call(db, "get_goal", goal_id, include_deleted=True)
-    if row is None:
-        raise RuntimeError("Goal rehydration failed")
-    from agno.company.playbook import _require_goal_scope
-
-    _require_goal_scope(row)
+    _require_routine_goal(goal_id)
+    seed = {
+        **goal.model_dump(include={"name", "objective"}, exclude_unset=True),
+        "id": goal_id,
+        "metadata": goal.metadata,
+        "user_id": goal.user_id,
+        "created_at": int(time.time()),
+        "updated_at": None,
+        "deleted_at": None,
+    }
+    if trusted and goal.sync_on_deploy:
+        row, conflicts = await _call(db, "sync_goal_declaration", seed)
+        for field in conflicts:
+            log_warning(f"Goal {goal_id!r} has a deployment conflict on {field!r}. Keeping the saved value.")
+    else:
+        row = await _call(db, "get_goal", goal_id, include_deleted=True)
+        if row is None:
+            try:
+                row = await _call(db, "create_goal", {**seed, "objective": goal.objective})
+            except Exception as exc:
+                if not is_unique_violation(exc):
+                    raise
+                row = await _call(db, "get_goal", goal_id, include_deleted=True)
+        if row is None:
+            raise RuntimeError("Goal rehydration failed")
     archived = row.get("deleted_at") is not None
     reconcile_accounts = trusted and getattr(agent_os, "authorization", False)
     if archived and not reconcile_accounts:
@@ -185,7 +187,6 @@ async def arehydrate_goal(
     schedules = ScheduleManager(schedule_db)
     from agno.company.manager import _routine_provenance
     from agno.company.routine_binding import reconcile_binding
-    from agno.utils.log import log_warning
 
     routine_owner = goal.user_id if goal.user_id is not None else row["user_id"]
     linked: dict[str, list[dict[str, Any]]] = {}

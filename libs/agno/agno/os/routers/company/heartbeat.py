@@ -186,6 +186,7 @@ class RoutineUpdate(BaseModel):
 
 
 class Setup(Goal):
+    sync_on_deploy: SkipJsonSchema[Literal[False]] = False
     id: None = None
     user_id: None = None
 

@@ -875,6 +875,13 @@ class SqliteDb(BaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
 
+        elif table_type == "goal_declarations":
+            return self._get_or_create_table(
+                table_name=self.goal_declarations_table_name,
+                table_type=table_type,
+                create_table_if_not_found=create_table_if_not_found,
+            )
+
         elif table_type == "goals":
             return self._get_or_create_table(
                 table_name=self.goals_table_name,
@@ -3126,8 +3133,8 @@ class SqliteDb(BaseDb):
                 session_ids.add(record["session_id"])
         return session_ids
 
-    def _get_metrics_table(self, table_type: str, table_name: str) -> Optional[Table]:
-        """Get a metrics table, creating it on first use."""
+    def _get_table_on_first_use(self, table_type: str, table_name: str) -> Optional[Table]:
+        """Create a table on first use, or resolve it if another process created it concurrently."""
         try:
             return self._get_table(table_type=table_type, create_table_if_not_found=True)
         except Exception as exc:
@@ -3700,9 +3707,9 @@ class SqliteDb(BaseDb):
         Raises:
             Exception: If an error occurs during metrics calculation.
         """
-        table = self._get_metrics_table("component_metrics", self.component_metrics_table_name)
-        aggregate_metrics_table = self._get_metrics_table("aggregate_metrics", self.aggregate_metrics_table_name)
-        refreshes_table = self._get_metrics_table("metrics_refreshes", self.metrics_refreshes_table_name)
+        table = self._get_table_on_first_use("component_metrics", self.component_metrics_table_name)
+        aggregate_metrics_table = self._get_table_on_first_use("aggregate_metrics", self.aggregate_metrics_table_name)
+        refreshes_table = self._get_table_on_first_use("metrics_refreshes", self.metrics_refreshes_table_name)
         sessions_table = self._get_table(table_type="sessions")
         if table is None or aggregate_metrics_table is None or refreshes_table is None or sessions_table is None:
             log_debug("No session data found. Won't calculate metrics.")
@@ -9490,6 +9497,14 @@ class SqliteDb(BaseDb):
             return update_company_details(sess, table, expected_updated_at, fields)
 
     # --- Goals ---
+
+    def sync_goal_declaration(self, seed: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+        from agno.db.sql.company import sync_goal_declaration
+
+        goals = self._get_table_on_first_use("goals", self.goals_table_name)
+        declarations = self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+        with self.Session() as sess, sess.begin():
+            return sync_goal_declaration(sess, goals, declarations, seed)
 
     def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         from agno.db.schemas.goals import goal_metadata

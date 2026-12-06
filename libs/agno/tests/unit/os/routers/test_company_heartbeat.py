@@ -513,6 +513,42 @@ def test_yaml_and_code_rehydrate_without_reset(tmp_path):
     db.close()
 
 
+def test_first_opt_in_after_api_customization_survives_restarts(tmp_path):
+    path = tmp_path / "company.db"
+    goal = Goal(id="triage", name="Triage", objective="All issues")
+    endpoint = "/company/goals/triage"
+
+    def restart(declaration):
+        db = SqliteDb(db_file=str(path), goals_table="team_goals")
+        return db, TestClient(AgentOS(db=db, company=CompanyConfig(goals=[declaration]), telemetry=False).get_app())
+
+    original, app = restart(goal)
+    with app as client:
+        assert client.post("/company/setup", json={"name": "Other", "sync_on_deploy": True}).status_code == 422
+        response = client.patch(endpoint, json={"objective": "Billing", "metadata": {"baseline": "team note"}})
+        assert response.status_code == 200
+    assert not original.table_exists(original.goal_declarations_table_name)
+    original.close()
+
+    goal = goal.model_copy(update={"name": "Issue triage"})
+    for opt_in in (False, True):
+        db, app = restart(goal.model_copy(update={"sync_on_deploy": opt_in}))
+        with app as client:
+            saved = client.get(endpoint).json()
+            assert (saved["name"], saved["objective"]) == ("Triage", "Billing")
+            assert saved["metadata"]["baseline"] == "team note"
+            if opt_in:
+                assert client.patch(endpoint, json={"name": goal.name}).status_code == 200
+        assert db.table_exists(db.goal_declarations_table_name) == opt_in
+        db.close()
+
+    db, app = restart(goal.model_copy(update={"sync_on_deploy": True, "name": "SDK triage"}))
+    with app as client:
+        saved = client.get(endpoint).json()
+        assert (saved["name"], saved["objective"]) == ("SDK triage", "Billing")
+    db.close()
+
+
 @pytest.mark.parametrize("isolation", [False, True])
 def test_sources_and_routines_need_scopes_not_ownership(tmp_path, isolation):
     from datetime import datetime, timedelta, timezone

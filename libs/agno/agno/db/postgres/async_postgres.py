@@ -728,6 +728,13 @@ class AsyncPostgresDb(AsyncBaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
 
+        if table_type == "goal_declarations":
+            return await self._get_or_create_table(
+                table_name=self.goal_declarations_table_name,
+                table_type=table_type,
+                create_table_if_not_found=create_table_if_not_found,
+            )
+
         if table_type == "goals":
             return await self._get_or_create_table(
                 table_name=self.goals_table_name,
@@ -2628,8 +2635,8 @@ class AsyncPostgresDb(AsyncBaseDb):
                 session_ids.add(record["session_id"])
         return session_ids
 
-    async def _get_metrics_table(self, table_type: str, table_name: str) -> Optional[Table]:
-        """Get a metrics table, creating it on first use."""
+    async def _get_table_on_first_use(self, table_type: str, table_name: str) -> Optional[Table]:
+        """Create a table on first use, or resolve it if another process created it concurrently."""
         try:
             return await self._get_table(table_type=table_type, create_table_if_not_found=True)
         except Exception as exc:
@@ -3245,9 +3252,11 @@ class AsyncPostgresDb(AsyncBaseDb):
         Raises:
             Exception: If an error occurs during metrics calculation.
         """
-        table = await self._get_metrics_table("component_metrics", self.component_metrics_table_name)
-        aggregate_metrics_table = await self._get_metrics_table("aggregate_metrics", self.aggregate_metrics_table_name)
-        refreshes_table = await self._get_metrics_table("metrics_refreshes", self.metrics_refreshes_table_name)
+        table = await self._get_table_on_first_use("component_metrics", self.component_metrics_table_name)
+        aggregate_metrics_table = await self._get_table_on_first_use(
+            "aggregate_metrics", self.aggregate_metrics_table_name
+        )
+        refreshes_table = await self._get_table_on_first_use("metrics_refreshes", self.metrics_refreshes_table_name)
         sessions_table = await self._get_table(table_type="sessions")
         if table is None or aggregate_metrics_table is None or refreshes_table is None or sessions_table is None:
             log_debug("No session data found. Won't calculate metrics.")
@@ -7854,6 +7863,14 @@ class AsyncPostgresDb(AsyncBaseDb):
             return await sess.run_sync(lambda sync: update_company_details(sync, table, expected_updated_at, fields))
 
     # --- Goals ---
+
+    async def sync_goal_declaration(self, seed: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+        from agno.db.sql.company import sync_goal_declaration
+
+        goals = await self._get_table_on_first_use("goals", self.goals_table_name)
+        declarations = await self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(sync_goal_declaration, goals, declarations, seed)
 
     async def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         from agno.db.schemas.goals import goal_metadata
