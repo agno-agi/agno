@@ -1019,3 +1019,39 @@ async def test_edit_saved_source_with_evidence(heartbeat, tmp_path):
     repeat = await call("intake", source_id=source_id, proposal=replacement, run_id="recheck")
     assert repeat["id"] == saved["id"] and repeat["evidence"] == saved["evidence"]
     assert await _has_source_evidence(repeat, manager)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archive_peer", [False, True], ids=["active-peer", "archived-peer"])
+async def test_edit_github_source_options_on_a_shared_repository(heartbeat, archive_peer):
+    _, _, call = heartbeat
+    goal = await call("create", name="SDK")
+    source = {"goal_id": goal["id"], "type": "github", "reference": "acme/sdk"}
+    issues = await call("create_source", **source, config={"kinds": ["issues"]})
+    pulls = await call("create_source", **source, config={"kinds": ["pull_requests"]})
+    if archive_peer:
+        assert await call("delete_source", pulls["id"])
+
+    edited = await call("edit_source", issues["id"], config={"kinds": ["issues"], "days": 14})
+    assert (edited["id"], edited["reference"]) == (issues["id"], "acme/sdk")
+    assert edited["config"]["kinds"] == ["issues"] and edited["config"]["days"] == 14
+    peer = await call("get_source", pulls["id"], include_deleted=True)
+    assert peer["config"] == {"kinds": ["pull_requests"]}
+    assert (peer["deleted_at"] is not None) == archive_peer
+
+
+@pytest.mark.asyncio
+async def test_edit_github_source_to_an_archived_repository(heartbeat):
+    from agno.db.schemas.sources import SourceChanged
+
+    _, _, call = heartbeat
+    goal = await call("create", name="SDK")
+    source = {"goal_id": goal["id"], "type": "github"}
+    issues = await call("create_source", **source, reference="acme/old")
+    peer = await call("create_source", **source, reference="acme/sdk")
+
+    with pytest.raises(SourceChanged):
+        await call("edit_source", issues["id"], reference="acme/sdk")
+    assert await call("delete_source", peer["id"])
+    edited = await call("edit_source", issues["id"], reference="acme/sdk")
+    assert (edited["id"], edited["reference"]) == (issues["id"], "acme/sdk")

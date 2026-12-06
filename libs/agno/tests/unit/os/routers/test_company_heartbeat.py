@@ -371,6 +371,38 @@ async def test_summary_uses_telegram_interface_transport(monkeypatch):
     bot.close_session.assert_awaited_once()
 
 
+@pytest.mark.parametrize("archive_peer", [False, True], ids=["active-peer", "archived-peer"])
+def test_patch_github_source_options_on_a_shared_repository(system, archive_peer):
+    client, _, _ = system
+    goal = client.post("/company/goals", json={"name": "SDK"}).json()
+    source = {"goal_id": goal["id"], "type": "github", "reference": "acme/sdk"}
+    issues = client.post("/company/sources", json={**source, "config": {"kinds": ["issues"]}})
+    pulls = client.post("/company/sources", json={**source, "config": {"kinds": ["pull_requests"]}})
+    assert issues.status_code == pulls.status_code == 201
+    if archive_peer:
+        assert client.delete("/company/sources/" + pulls.json()["id"]).status_code == 204
+
+    config = {"kinds": ["issues"], "days": 14}
+    edited = client.patch("/company/sources/" + issues.json()["id"], json={"config": config})
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["reference"] == "acme/sdk" and edited.json()["config"] == config
+
+
+def test_patch_github_source_to_an_archived_repository(system):
+    client, _, _ = system
+    goal = client.post("/company/goals", json={"name": "SDK"}).json()
+    source = {"goal_id": goal["id"], "type": "github"}
+    issues = client.post("/company/sources", json={**source, "reference": "acme/old"}).json()
+    peer = client.post("/company/sources", json={**source, "reference": "acme/sdk"}).json()
+    url = "/company/sources/" + issues["id"]
+
+    assert client.patch(url, json={"reference": "acme/sdk"}).status_code == 409
+    assert client.delete("/company/sources/" + peer["id"]).status_code == 204
+    edited = client.patch(url, json={"reference": "acme/sdk"})
+    assert edited.status_code == 200, edited.text
+    assert (edited.json()["id"], edited.json()["reference"]) == (issues["id"], "acme/sdk")
+
+
 def test_sources_setup_restart_and_diagnostics(system, tmp_path, monkeypatch):
     client, os, db = system
     path = tmp_path / "readme.md"

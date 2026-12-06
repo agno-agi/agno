@@ -576,6 +576,8 @@ def _matching_source(sess, table, source_data, exclude=None):
     peers = select(table).where(table.c.goal_id == source_data["goal_id"])
     if exclude is not None:
         peers = peers.where(table.c.id != exclude)
+        if source_data["type"] == "github":
+            peers = peers.where(table.c.deleted_at.is_(None))
     identity = None
     if source_data["type"] == "slack":
         from agno.company.slack_source import same_slack_source, slack_channel_identity
@@ -633,7 +635,9 @@ def edit_company_source(sess, goals, table, original, reference, config, binding
         raise SourceChanged("The Source changed. Reload it before editing.")
     # Old deployments may already have two readers for a channel. Binding their original
     # channel IDs on first read preserves their evidence and lets them continue to deduplicate Tasks.
-    if not binding:
+    # GitHub Sources may share a repository and read different kinds of items.
+    same_repository = row["type"] == "github" and row["reference"].lower() == reference.lower()
+    if not binding and not same_repository:
         candidate = {**row, "reference": reference, "config": config}
         try:
             duplicate = _matching_source(sess, table, candidate, exclude=row["id"])
