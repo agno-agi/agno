@@ -30,14 +30,7 @@ def _work_digest(schedule: Schedule) -> str:
 
 def stored_binding(schedule: Schedule) -> Dict[str, Any]:
     snapshot = (schedule.payload or {}).get(AUTHORIZATION_KEY) or {}
-    binding = snapshot.get("routine_binding")
-    if binding:
-        return binding
-    # Rows written by the initial Routine API already have a trusted administrator grant.
-    legacy = snapshot.get("bound_routine_account")
-    if legacy and legacy == ((schedule.payload or {}).get("metadata") or {}).get("service_account"):
-        return {"source": "api", "account": legacy, "work": _work_digest(schedule)}
-    return {}
+    return snapshot.get("routine_binding") or {}
 
 
 def approves_work(binding: Dict[str, Any], schedule: Schedule) -> bool:
@@ -68,7 +61,6 @@ def binding_payload(
     binding: Dict[str, Any] = {"source": source, "account": account}
     if account and not needs_adoption:
         binding["work"] = _work_digest(schedule)
-    snapshot.pop("bound_routine_account", None)
     snapshot["routine_binding"] = binding
     payload[AUTHORIZATION_KEY] = snapshot
     return payload

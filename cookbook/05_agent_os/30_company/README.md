@@ -54,26 +54,31 @@ intake = Routine(
 ```
 
 Pass `authorization` to AgentOS and include `intake` on your Goal. The `ROUTINES` scopes
-grant Mini Agent read and run access, Goal and Source reads, and Project, Task and Wiki reads and writes. For a custom executor, explicitly grant that
-component's run permission in the role. Task acceptance has its own policy.
+grant Mini Agent read and run access, Goal and Source reads, and Project, Task and Wiki reads and writes. For a custom executor, grant both run and read on that component.
+For example, `agents:research:run` starts the run and `agents:research:read` lets the scheduler
+poll for completion. The packaged refresh Routine also needs `projects:delete` and `tasks:delete`
+to archive old work. Add those scopes to the refresh account's role. Task acceptance has its own policy.
 
 With authorization enabled, AgentOS provisions the account at startup. Scheduled and
 manually triggered runs record `sa:routine-worker` in their history. Changing the role
 or revoking the account takes effect on the next run. YAML and the Routine API use the
 account name as a string. An administrator can set `service_account` by name with `PATCH /company/routines/{id}`, or clear it with
-`{"service_account": null}`. Either choice survives restart. Updating the instructions or executor of a
+`{"service_account": null}`. Approving the account selected by the deployment keeps future rotations in code. Selecting a different account or clearing it creates an API override that survives restart. Updating the instructions or executor of a
 bound Routine requires an administrator. Pausing, archiving, restoring and changing acceptance preserve its account.
 
 | Operation | What the operator sees |
 | --- | --- |
 | Read a Routine | `service_account` gives the effective account, or null when the Routine has no approved account. `service_account_source` identifies deployment or API management. |
 | Upgrade an existing deployment | Matching work keeps its ID and history. If the stored work differs, `service_account_needs_adoption` is true. Review the work and explicitly bind the account through the API. |
+| Clear an account | When an administrator clears another owner's binding, the Routine needs a new grant for scheduled runs. To resume automatic runs, assign an account or have the owner save an authorized change to the work. An ownerless Routine needs an execution grant as well. |
+| Check account availability | `service_account_status` reports `active`, `revoked`, `expired` or `unavailable` for the assigned account. Revocation is permanent for that identity. Declare a fresh account name, then rotate the declaration or update the API override. An existing token account with the same name also requires a fresh name. |
 | Rotate a deployment-managed account | Set the new account on the declaration and restart. A binding managed through the API keeps its administrator's choice. |
 | Inspect a run | `user_id` identifies the account that executed the Routine, including manual runs. |
 
 Deployments already on 3.3.0 can use Routine service accounts with their existing database schema.
 A saved Routine can need approval even if nobody edited it. For example, the packaged intake
-instructions have changed since 3.3.0. If `service_account_needs_adoption` is true, review
+instructions have changed since 3.3.0. A Routine already authorized by a person's saved grant
+also needs explicit approval to switch identities, even if its work matches. If `service_account_needs_adoption` is true, review
 the stored instructions before assigning the account.
 
 ### Upgrading from agno 3.2.0

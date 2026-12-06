@@ -141,7 +141,9 @@ def get_schedule_router(
             if name and name not in getattr(agent_os._authz_role_store, "service_accounts", {}):
                 raise HTTPException(422, f"Unknown Routine service account {name!r}")
         source: Literal["api", "deployment"] = (
-            "deployment" if not selected and previous.get("source") == "deployment" else "api"
+            "deployment"
+            if previous.get("source") == "deployment" and name is not None and name == previous.get("account")
+            else "api"
         )
         if name or (selected and schedule.user_id != resolve_run_user_id(request)):
             # Approval to assign an account never lends the administrator's personal grants to its owner.
@@ -639,6 +641,8 @@ def get_schedule_router(
             updates["payload"] = {key: value for key, value in existing["payload"].items() if key != pending_key}
         result = await _db_call("update_schedule", schedule_id, user_id=owner_filter, **updates)
         if result is None:
+            if "expected_routine" in updates:
+                raise HTTPException(409, "Routine changed during this edit. Read it again and retry.")
             raise HTTPException(status_code=500, detail="Failed to enable schedule")
         log_info(f"Schedule '{existing.get('name', schedule_id)}' enabled (next_run_at={next_run_at})")
         return result
@@ -668,6 +672,8 @@ def get_schedule_router(
             updates["payload"] = {key: value for key, value in existing["payload"].items() if key != pending_key}
         result = await _db_call("update_schedule", schedule_id, user_id=owner_filter, **updates)
         if result is None:
+            if "expected_routine" in updates:
+                raise HTTPException(409, "Routine changed during this edit. Read it again and retry.")
             raise HTTPException(status_code=500, detail="Failed to disable schedule")
         log_info(f"Schedule '{existing.get('name', schedule_id)}' disabled")
         return result

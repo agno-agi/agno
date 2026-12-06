@@ -163,14 +163,16 @@ async def arehydrate_goal(
     # POST /company/routines. Code declarations use the Goal owner.
     routine_owner = goal.user_id if goal.user_id is not None else row["user_id"]
     linked = {}
-    for schedule_id in (row.get("metadata") or {}).get("routine_ids") or []:
-        found = await _call(schedule_db, "get_schedule", schedule_id)
-        if found is not None:
-            linked[found["name"]] = found
+    if not trusted:
+        # Setup retries can come from another caller. Keep the previously linked Routine in that case.
+        for schedule_id in (row.get("metadata") or {}).get("routine_ids") or []:
+            found = await _call(schedule_db, "get_schedule", schedule_id)
+            if found is not None:
+                linked[found["name"]] = found
     for routine, fields in zip(goal.routines, routine_fields):
         fields["cron"] = fields.pop("cron_expr")
         existing = linked.get(fields["name"]) or await _call(
-            schedule_db, "get_schedule_by_name", fields["name"], user_id=row["user_id"]
+            schedule_db, "get_schedule_by_name", fields["name"], user_id=routine_owner if trusted else row["user_id"]
         )
         # Restore keeps the stored Routine, so rotate its account even while the Goal is archived.
         # Archived Goals never seed new Routines or claim a name belonging to another Goal.

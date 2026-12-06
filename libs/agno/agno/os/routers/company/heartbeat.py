@@ -100,6 +100,7 @@ class RoutineResponse(ScheduleResponse):
     last_run: Optional[RoutineLastRun] = None
     service_account: Optional[str] = None
     service_account_source: Optional[Literal["deployment", "api"]] = None
+    service_account_status: Optional[Literal["active", "revoked", "expired", "unavailable"]] = None
     service_account_needs_adoption: bool = False
     deleted_at: Optional[int] = None
     auto_accept_note: Optional[str] = Field(
@@ -321,15 +322,21 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
 
         latest = await call(schedule_db.get_latest_schedule_runs, [row["id"] for row in rows])
         normalized = []
+        statuses = {}
         for row in rows:
             metadata = dict(stored_metadata(row))
             schedule = Schedule.from_dict(row)
             account = bound_account(schedule) if agent_os.authorization else None
             binding = stored_binding(schedule)
+            name = binding.get("account")
+            if agent_os.authorization and name and name not in statuses:
+                declared = getattr(agent_os._authz_role_store, "service_accounts", {}).get(name)
+                statuses[name] = await declared._status(agent_os.db) if declared else "unavailable"
             row = {
                 **row,
                 "service_account": account,
                 "service_account_source": binding.get("source"),
+                "service_account_status": statuses.get(name),
                 "service_account_needs_adoption": bool(
                     agent_os.authorization
                     and (binding.get("account") or metadata.get("service_account"))
@@ -691,17 +698,25 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
     @router.post("/routines/{routine_id}/archive", response_model=RoutineResponse)
     async def archive_routine(routine_id: str, request: Request, _: bool = Depends(auth)):
         row = await routine(routine_id, request, needs_goal=False)
+        from agno.db.schemas.scheduler import _require_mutable_schedule
+
+        try:
+            _require_mutable_schedule(routine_id)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         if await running_runs(row, request):
             raise HTTPException(
                 409, f"Wait for the run to stop, or cancel it with POST /company/routines/{routine_id}/cancel"
             )
-        await call(handlers["disable_schedule"], routine_id, request)
         metadata = {**row["payload"]["metadata"], "deleted_at": int(time.time())}
+        payload = {**row["payload"], "metadata": metadata}
+        payload.pop("_agno_pending_creation", None)
         changed = await call(
             schedule_db.update_schedule,
             routine_id,
             expected_routine=routine_write_condition(row),
-            payload={**row["payload"], "metadata": metadata},
+            enabled=False,
+            payload=payload,
         )
         if changed is None:
             raise HTTPException(409, "Routine changed during this edit. Read it again and retry.")
