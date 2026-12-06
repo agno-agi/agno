@@ -321,15 +321,14 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         existing = await _db_call("get_service_account", service_account_id, user_id=scoped_user_id)
         if existing is None:
             raise HTTPException(status_code=404, detail=f"Service account '{service_account_id}' not found")
-        # Workspace accounts have no individual owner. A managed administrator may revoke a declared one.
-        if scoped_user_id is not None and existing.get("user_id") is None:
+        store = getattr(request.app.state, "role_store", None)
+        declared = getattr(store, "service_accounts", {}).get(existing["name"])
+        if declared is not None and declared._id == service_account_id:
             from agno.os.authz.admin_router import _make_require_admin
 
-            store = getattr(request.app.state, "role_store", None)
-            declared = getattr(store, "service_accounts", {}).get(existing["name"])
-            if declared is None or declared._id != service_account_id:
-                raise HTTPException(status_code=403, detail="Cannot revoke a workspace-level service account")
             await _make_require_admin(store)(request)
+        elif scoped_user_id is not None and existing.get("user_id") is None:
+            raise HTTPException(status_code=403, detail="Cannot revoke a workspace-level service account")
         if existing.get("revoked_at") is None:
             updated = await _db_call("update_service_account", service_account_id, revoked_at=int(time.time()))
             if updated is None:

@@ -141,6 +141,8 @@ async def test_disabled_on_demand_routine_recovers_through_resume_without_runnin
         assert paused.status_code == 409, paused.text
         assert paused.json()["detail"] == "On-demand Routines cannot be paused"
     assert await stored_state(db, routine) == disabled
+    # Resume repairs a link left missing by interrupted setup.
+    await _call(db, "update_goal", disabled[2]["id"], metadata={**disabled[2]["metadata"], "routine_ids": []})
     links = spy_goal_links(db, monkeypatch)
     resumed = await client.post(path + "/resume")
     assert resumed.status_code == 200, resumed.text

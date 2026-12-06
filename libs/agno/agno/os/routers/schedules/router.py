@@ -140,11 +140,12 @@ def get_schedule_router(
                 )
             if name and name not in getattr(agent_os._authz_role_store, "service_accounts", {}):
                 raise HTTPException(422, f"Unknown Routine service account {name!r}")
-        source: Literal["api", "deployment"] = (
-            "deployment"
-            if previous.get("source") == "deployment" and name is not None and name == previous.get("account")
-            else "api"
-        )
+        declared_account = previous.get("declared_account")
+        source: Literal["api", "deployment"] = "api"
+        if (selected and name and name == declared_account) or (
+            not selected and previous.get("source") == "deployment"
+        ):
+            source = "deployment"
         if name or (selected and schedule.user_id != resolve_run_user_id(request)):
             # Approval to assign an account never lends the administrator's personal grants to its owner.
             schedule.payload = {**(payload or {}), AUTHORIZATION_KEY: {"context": {"principal_id": schedule.user_id}}}
@@ -152,6 +153,7 @@ def get_schedule_router(
             schedule,
             name,
             source,
+            declared_account=declared_account,
             needs_adoption=bool(previous.get("account") and not previous.get("work") and not selected),
         )
 
@@ -635,9 +637,12 @@ def get_schedule_router(
 
         next_run_at = next_run_for(existing["cron_expr"], existing.get("timezone", "UTC"))
         updates: Dict[str, Any] = {"enabled": True, "next_run_at": next_run_at}
+        if managed_by == "company":
+            if ((existing.get("payload") or {}).get("metadata") or {}).get("deleted_at") is not None:
+                raise HTTPException(409, "Restore the archived Routine before resuming it.")
+            updates["expected_routine"] = routine_write_condition(existing)
         if defer_activation and pending_key in (existing.get("payload") or {}):
             # Activation and completion of creation are one scheduler storage update.
-            updates["expected_routine"] = routine_write_condition(existing)
             updates["payload"] = {key: value for key, value in existing["payload"].items() if key != pending_key}
         result = await _db_call("update_schedule", schedule_id, user_id=owner_filter, **updates)
         if result is None:

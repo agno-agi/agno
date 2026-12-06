@@ -47,7 +47,12 @@ def bound_account(schedule: Schedule) -> Optional[str]:
 
 
 def binding_payload(
-    schedule: Schedule, account: Optional[str], source: Literal["deployment", "api"], *, needs_adoption: bool = False
+    schedule: Schedule,
+    account: Optional[str],
+    source: Literal["deployment", "api"],
+    *,
+    declared_account: Optional[str],
+    needs_adoption: bool = False,
 ) -> Dict[str, Any]:
     payload = dict(schedule.payload or {})
     metadata = dict(payload.get("metadata") or {})
@@ -59,6 +64,8 @@ def binding_payload(
     # This envelope is overwritten at each caller-controlled persistence boundary.
     snapshot = dict(payload.get(AUTHORIZATION_KEY) or {"context": {"principal_id": schedule.user_id}})
     binding: Dict[str, Any] = {"source": source, "account": account}
+    if declared_account is not None:
+        binding["declared_account"] = declared_account
     if account and not needs_adoption:
         binding["work"] = _work_digest(schedule)
     snapshot["routine_binding"] = binding
@@ -75,7 +82,7 @@ async def reconcile_binding(
     for _ in range(3):
         payload = schedule.payload or {}
         binding = stored_binding(schedule)
-        if binding.get("source") == "api" or (not binding and not account):
+        if not binding and not account:
             return
         if binding:
             # An out-of-band work edit or a legacy mismatch still needs explicit adoption.
@@ -89,7 +96,17 @@ async def reconcile_binding(
                 or schedule.endpoint != fields["endpoint"]
                 or _work(payload) != _work(fields["payload"])
             )
-        if not account:
+        if binding.get("source") == "api":
+            if binding.get("declared_account") == account:
+                return
+            # Keep the approved work and override intact when deployment configuration changes.
+            remembered = dict(binding)
+            if account is None:
+                remembered.pop("declared_account", None)
+            else:
+                remembered["declared_account"] = account
+            updated = {**payload, AUTHORIZATION_KEY: {**payload[AUTHORIZATION_KEY], "routine_binding": remembered}}
+        elif not account:
             # Restore ordinary scheduling when the deployment removes its assignment.
             updated = dict(payload)
             snapshot = dict(updated.pop(AUTHORIZATION_KEY, {}) or {})
@@ -100,7 +117,9 @@ async def reconcile_binding(
             metadata.pop("service_account", None)
             updated["metadata"] = metadata
         else:
-            updated = binding_payload(schedule, account, "deployment", needs_adoption=needs_adoption)
+            updated = binding_payload(
+                schedule, account, "deployment", declared_account=account, needs_adoption=needs_adoption
+            )
         if updated == payload:
             return
         result = await _call(

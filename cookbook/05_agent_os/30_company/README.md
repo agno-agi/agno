@@ -71,11 +71,14 @@ bound Routine requires an administrator. Pausing, archiving, restoring and chang
 | Read a Routine | `service_account` gives the effective account, or null when the Routine has no approved account. `service_account_source` identifies deployment or API management. |
 | Upgrade an existing deployment | Matching work keeps its ID and history. If the stored work differs, `service_account_needs_adoption` is true. Review the work and explicitly bind the account through the API. |
 | Clear an account | When an administrator clears another owner's binding, the Routine needs a new grant for scheduled runs. To resume automatic runs, assign an account or have the owner save an authorized change to the work. An ownerless Routine needs an execution grant as well. |
-| Check account availability | `service_account_status` reports `active`, `revoked`, `expired` or `unavailable` for the assigned account. Revocation is permanent for that identity. Declare a fresh account name, then rotate the declaration or update the API override. An existing token account with the same name also requires a fresh name. |
-| Rotate a deployment-managed account | Set the new account on the declaration and restart. A binding managed through the API keeps its administrator's choice. |
+| Check account availability | `service_account_status` reports `active`, `revoked`, `expired` or `unavailable` for the assigned account. Only an administrator can revoke a declared account, regardless of user isolation. Revocation is permanent for that identity. Declare a fresh account name, then rotate the declaration or update the API override. An existing token account with the same name also requires a fresh name. |
+| Rotate a deployment-managed account | Set the new account on the declaration and restart. An API override keeps its selection until an administrator selects the account currently named in the declaration. That hands future rotations back to the deployment. |
+| Rename a Routine | A service-account declaration identifies its Routine by name. The API returns 409 for a rename, including while an API override is active. To replace it, archive the old Routine and update the deployment declaration. |
 | Inspect a run | `user_id` identifies the account that executed the Routine, including manual runs. |
 
 Deployments already on 3.3.0 can use Routine service accounts with their existing database schema.
+Changing the Goal owner in code preserves its stored owner, Routine IDs and history. A caller-owned Routine already linked under the declaration's name also keeps its ID. When several linked Routines share that name and startup cannot identify the intended one, it logs the ambiguity and skips the declaration. Resolve the names before restarting.
+
 A saved Routine can need approval even if nobody edited it. For example, the packaged intake
 instructions have changed since 3.3.0. A Routine already authorized by a person's saved grant
 also needs explicit approval to switch identities, even if its work matches. If `service_account_needs_adoption` is true, review

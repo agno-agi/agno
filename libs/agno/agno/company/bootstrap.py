@@ -94,6 +94,7 @@ async def arehydrate_goal(
                 f"executor {routine.executor_type} {routine.executor_id!r}: {exc}"
             ) from exc
     row = await _call(db, "get_goal", goal_id, include_deleted=True)
+    existing_goal = row is not None
     if row is None:
         try:
             row = await _call(
@@ -157,23 +158,55 @@ async def arehydrate_goal(
     schedule_db = schedule_db if schedule_db is not None else db
     schedules = ScheduleManager(schedule_db)
     from agno.company.manager import _routine_provenance
+    from agno.company.routine_binding import stored_binding
     from agno.db.schemas.scheduler import Schedule
+    from agno.utils.log import log_warning
 
-    # An existing Routine keeps its owner on a retry; only a new one belongs to its declarer, as on
-    # POST /company/routines. Code declarations use the Goal owner.
-    routine_owner = goal.user_id if goal.user_id is not None else row["user_id"]
-    linked = {}
-    if not trusted:
-        # Setup retries can come from another caller. Keep the previously linked Routine in that case.
-        for schedule_id in (row.get("metadata") or {}).get("routine_ids") or []:
-            found = await _call(schedule_db, "get_schedule", schedule_id)
-            if found is not None:
-                linked[found["name"]] = found
+    # Startup retains the stored Goal owner. API setup gives a new Routine to its declarer.
+    routine_owner = row["user_id"] if trusted or goal.user_id is None else goal.user_id
+    linked: dict[str, list[dict[str, Any]]] = {}
+    for schedule_id in (row.get("metadata") or {}).get("routine_ids") or []:
+        found = await _call(schedule_db, "get_schedule", schedule_id)
+        if found is not None:
+            linked.setdefault(found["name"], []).append(found)
+    archived_by_name: Optional[dict[str, list[dict[str, Any]]]] = None
     for routine, fields in zip(goal.routines, routine_fields):
         fields["cron"] = fields.pop("cron_expr")
-        existing = linked.get(fields["name"]) or await _call(
-            schedule_db, "get_schedule_by_name", fields["name"], user_id=routine_owner if trusted else row["user_id"]
-        )
+        name = fields["name"]
+        candidates = linked.get(name, [])
+        if trusted:
+            # A caller-owned Routine can already represent this declaration on a 3.3.0 Goal.
+            declared = [item for item in candidates if stored_binding(Schedule.from_dict(item)).get("declared_account")]
+            existing = (
+                declared[0]
+                if len(declared) == 1
+                else await _call(schedule_db, "get_schedule_by_name", name, user_id=routine_owner)
+            )
+            if existing is None and existing_goal:
+                if archived_by_name is None:
+                    # Archived Routines are unlinked and can belong to a former declarer.
+                    archived_by_name = {}
+                    for paused in await schedules.alist_all(enabled=False, raise_on_error=False):
+                        metadata = (paused.payload or {}).get("metadata") or {}
+                        if (
+                            paused.managed_by == "company"
+                            and metadata.get("goal_id") == goal_id
+                            and metadata.get("deleted_at") is not None
+                        ):
+                            archived_by_name.setdefault(paused.name, []).append(paused.to_dict())
+                matches = candidates + archived_by_name.get(name, [])
+                if len(matches) > 1:
+                    log_warning(
+                        f"Multiple Routines match {name!r} on Goal {goal_id!r}. Resolve their names to apply the deployment declaration."
+                    )
+                    continue
+                existing = matches[0] if matches else None
+        else:
+            existing = (
+                candidates[-1]
+                if candidates
+                else await _call(schedule_db, "get_schedule_by_name", name, user_id=row["user_id"])
+            )
         # Restore keeps the stored Routine, so rotate its account even while the Goal is archived.
         # Archived Goals never seed new Routines or claim a name belonging to another Goal.
         if archived and (

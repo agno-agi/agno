@@ -571,7 +571,15 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             updates["payload"] = {**kept, "metadata": {**row["payload"]["metadata"], "auto_accept": policy}}
         goal_id = row["payload"]["metadata"]["goal_id"]
         if "name" in updates:
+            from agno.company.routine_binding import stored_binding
+            from agno.db.schemas.scheduler import Schedule
+
             updates["name"] = goal_id + "." + updates["name"]
+            if updates["name"] != row["name"] and stored_binding(Schedule.from_dict(row)).get("declared_account"):
+                raise HTTPException(
+                    409,
+                    "This Routine is declared by name in the deployment. Keep its name or retire the declaration before replacing it.",
+                )
         if "executor_type" in updates or "executor_id" in updates:
             # Cancel reaches a live run through the Routine's executor, so the executor stays until it ends.
             if await running_runs(row, request):
@@ -632,7 +640,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
     async def resume_routine(routine_id: str, request: Request, _: bool = Depends(auth)):
         row = await routine(routine_id, request)
         goal_id = row["payload"]["metadata"]["goal_id"]
-        await active_goal(row)
+        stored_goal = await active_goal(row)
         # A disabled on-demand routine still resumes: that is its only checked way back to usable.
         if is_on_demand(row["cron_expr"]) and row["enabled"]:
             raise HTTPException(409, "On-demand Routine is already enabled")
@@ -642,7 +650,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             await call(
                 _routine_executor_endpoint, row["target_type"], row["target_id"], agent_os.registry, agent_os=agent_os
             )
-        await call(db.add_goal_routine, goal_id, routine_id)
+        if routine_id not in ((stored_goal.get("metadata") or {}).get("routine_ids") or []):
+            await call(db.add_goal_routine, goal_id, routine_id)
         return await routine_response(await call(handlers["enable_schedule"], routine_id, request))
 
     # The Scheduler API resumes a Routine through this when an administrator enables one there.
