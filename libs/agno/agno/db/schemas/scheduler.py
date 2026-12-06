@@ -380,8 +380,6 @@ class ScheduleRun:
     user_id: Optional[str] = None
     created_at: Optional[int] = None
 
-    triggered_by: Optional[str] = None
-
     def __post_init__(self) -> None:
         self.created_at = now_epoch_s() if self.created_at is None else to_epoch_s(self.created_at)
         if self.triggered_at is not None:
@@ -396,7 +394,6 @@ class ScheduleRun:
             "schedule_id": self.schedule_id,
             "attempt": self.attempt,
             "triggered_at": self.triggered_at,
-            "triggered_by": self.triggered_by,
             "completed_at": self.completed_at,
             "status": self.status,
             "status_code": self.status_code,
@@ -418,7 +415,6 @@ class ScheduleRun:
             "schedule_id",
             "attempt",
             "triggered_at",
-            "triggered_by",
             "completed_at",
             "status",
             "status_code",

@@ -294,7 +294,7 @@ async def test_manual_trigger_uses_bound_account(tmp_path, goals):
         assert response.status_code == 200, response.text
         assert response.json()["status"] == "success", response.text
         last = system.db.get_latest_schedule_runs([row["id"]])[row["id"]]
-        assert (last["user_id"], last["triggered_by"]) == ("sa:routine-worker", "admin@example.com")
+        assert response.json()["user_id"] == last["user_id"] == "sa:routine-worker"
 
 
 @pytest.mark.asyncio

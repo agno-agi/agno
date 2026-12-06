@@ -1643,17 +1643,3 @@ async def test_a_database_of_a_development_build_gets_the_task_context_column(da
     assert (await _call(db.get_task, created["id"]))["context"] is None
     changed = await _call(_manager(db).change_task_context, created["id"], add=[{"kind": "task", "ref": created["id"]}])
     assert [item["ref"] for item in changed["context"]] == [created["id"]]
-
-
-async def test_current_schedule_history_gains_manual_actor_without_rewriting_runs(database):
-    _write_schedules_3_2_0(database)
-    db = database.db()
-    table = db.schedule_runs_table_name
-    # Recreate the history shape from before triggered_by, including a current-version stamp.
-    database.execute(f"ALTER TABLE {database._ref(table)} DROP COLUMN triggered_by")
-    await _call(db.upsert_schema_version, table, "3.3.0")
-    migration = MigrationManager(db)
-    await migration.up(table_type="schedule_runs")
-    await migration.up(table_type="schedule_runs")
-    run = await _call(db.get_schedule_run, "failure-1")
-    assert run["status"] == "failed" and run["triggered_by"] is None

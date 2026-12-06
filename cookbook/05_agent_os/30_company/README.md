@@ -66,14 +66,15 @@ bound Routine requires an administrator. Pausing, archiving, restoring and chang
 
 | Operation | What the operator sees |
 | --- | --- |
-| Read a Routine | `service_account` gives the selected account. `service_account_source` identifies deployment or API management. |
+| Read a Routine | `service_account` gives the effective account, or null when the Routine has no approved account. `service_account_source` identifies deployment or API management. |
 | Upgrade an existing deployment | Matching work keeps its ID and history. If the stored work differs, `service_account_needs_adoption` is true. Review the work and explicitly bind the account through the API. |
 | Rotate a deployment-managed account | Set the new account on the declaration and restart. A binding managed through the API keeps its administrator's choice. |
-| Inspect a run | `user_id` identifies the execution principal. For a manual service-account run, `triggered_by` identifies the caller. |
+| Inspect a run | `user_id` identifies the account that executed the Routine, including manual runs. |
 
-For an existing SQL deployment, apply `await MigrationManager(db).up(table_type="schedule_runs")`
-on the scheduler database before running the upgraded workers. Import `MigrationManager` from
-`agno.db.migrations.manager`. Existing run records have an empty `triggered_by`.
+Deployments already on 3.3.0 can use Routine service accounts with their existing database schema.
+A saved Routine can need approval even if nobody edited it. For example, the packaged intake
+instructions have changed since 3.3.0. If `service_account_needs_adoption` is true, review
+the stored instructions before assigning the account.
 
 ### Upgrading from agno 3.2.0
 
@@ -1801,8 +1802,7 @@ execution history.
 Create, read, update, pause, and resume responses include `schedule_type`
 (`scheduled` or `on_demand`) and `last_run`. The latter is null before the first
 run, then contains `status`, `triggered_at`, `completed_at`, `run_id`,
-`session_id`, `error`, the execution principal (`user_id`) and the manual caller for
-a service-account run (`triggered_by`). List pages fetch the latest runs together in one
+`session_id`, `error` and the execution principal (`user_id`). List pages fetch the latest runs together in one
 query. Run history remains at `GET /company/routines/{id}/runs`.
 
 Omit `cron` (or use null) to create an on-demand Routine in code, YAML,

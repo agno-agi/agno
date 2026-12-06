@@ -721,12 +721,7 @@ def get_schedule_router(
 
         executor = getattr(request.app.state, "scheduler_executor", None)
         if executor is not None:
-            if account:
-                return await executor.execute(
-                    existing, os_db, release_schedule=False, triggered_by=resolve_run_user_id(request)
-                )
-            run = await executor.execute(existing, os_db, release_schedule=False)
-            return run
+            return await executor.execute(existing, os_db, release_schedule=False)
 
         raise HTTPException(status_code=503, detail="Scheduler is not running")
 

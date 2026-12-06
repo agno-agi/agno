@@ -503,7 +503,6 @@ def _get_schedule_runs_table_schema(
             "ondelete": "CASCADE",
         },
         "attempt": {"type": BigInteger, "nullable": False},
-        "triggered_by": {"type": String, "nullable": True},
         "triggered_at": {"type": BigInteger, "nullable": True},
         "completed_at": {"type": BigInteger, "nullable": True},
         "status": {"type": String, "nullable": False, "index": True},

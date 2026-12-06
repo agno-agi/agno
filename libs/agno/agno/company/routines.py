@@ -837,7 +837,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
         self.agent_os = agent_os
         self.app = app
 
-    async def execute(self, schedule, db, release_schedule=True, *, triggered_by=None):
+    async def execute(self, schedule, db, release_schedule=True):
         """Persist automation history only after work or an execution failure."""
         import time
 
@@ -848,9 +848,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
 
         sched = Schedule.from_dict(schedule) if isinstance(schedule, dict) else schedule
         if sched.id != _AUTOMATION_SCHEDULE_ID:
-            return await super().execute(
-                self._service_account_run(sched), db, release_schedule=release_schedule, triggered_by=triggered_by
-            )
+            return await super().execute(self._service_account_run(sched), db, release_schedule=release_schedule)
         schedule_id = sched.id
         started_at = int(time.time())
         try:

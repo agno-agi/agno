@@ -30,7 +30,6 @@ In the database that holds the schedules (SQLite, PostgreSQL or MongoDB):
 - A Routine whose executor is ``company-manager-internal``, the agent that ran Routines before 3.2,
   gets Mini Agent as its executor. It keeps its cron, its enabled state and its run history.
 - The ``disabled_reason`` ``company_product_archived`` becomes ``company_goal_archived``.
-- The schedule run history gains a nullable ``triggered_by`` column for the manual caller.
 - ``automation_failure.product_id`` in the output of a schedule run becomes ``goal_id``.
 
 The Company tables change as one unit. MigrationManager calls ``up`` once for each table type, so
@@ -528,31 +527,26 @@ def _add_compaction_owner(sql: _Sql, table_name: str) -> bool:
     return True
 
 
-def _missing_column(sess: Any, db: Any, table_name: str, column: str) -> bool:
-    sql = _Sql(sess, type(db).__name__, getattr(db, "db_schema", None))
-    return sql.table_exists(table_name) and column not in sql.columns(table_name)
-
-
-def column_pending(db: Any, table_name: str, column: str) -> bool:
-    if not _is_db_type(db, SQL_DB_TYPES):
-        return False
-    with db.Session() as sess:
-        return _missing_column(sess, db, table_name, column)
-
-
-async def acolumn_pending(db: Any, table_name: str, column: str) -> bool:
-    if not _is_db_type(db, SQL_DB_TYPES):
-        return False
-    async with db.async_session_factory() as sess:
-        return await sess.run_sync(_missing_column, db, table_name, column)
-
-
 def compaction_owner_pending(db: Any) -> bool:
-    return column_pending(db, db.compactions_table_name, "owner_id")
+    """Whether this database holds a compactions table without its owner column."""
+    if not _is_db_type(db, SQL_DB_TYPES):
+        return False
+    schema = getattr(db, "db_schema", None)
+    with db.Session() as sess:
+        return _compaction_owner_pending(_Sql(sess, type(db).__name__, schema), db.compactions_table_name)
 
 
 async def acompaction_owner_pending(db: Any) -> bool:
-    return await acolumn_pending(db, db.compactions_table_name, "owner_id")
+    """Async version of compaction_owner_pending."""
+    if not _is_db_type(db, SQL_DB_TYPES):
+        return False
+    schema = getattr(db, "db_schema", None)
+    async with db.async_session_factory() as sess:
+        return await sess.run_sync(
+            lambda sync_sess: _compaction_owner_pending(
+                _Sql(sync_sess, type(db).__name__, schema), db.compactions_table_name
+            )
+        )
 
 
 def _rename_pending(sess: Any, db_type: str, tables: _CompanyTables) -> bool:
@@ -765,9 +759,7 @@ def _rename_failures(sess: Any, db_type: str, schema: Optional[str], table_name:
     if not sql.table_exists(table_name):
         return False
     rows = table(table_name, column("id"), column("schedule_id"), column("output", sql.json), schema=sql.schema)
-    changed = "triggered_by" not in sql.columns(table_name)
-    if changed:
-        sess.execute(text(f"ALTER TABLE {sql.ref(table_name)} ADD COLUMN {sql.quote('triggered_by')} VARCHAR"))
+    changed = False
     runs = sess.execute(select(rows.c.id, rows.c.output).where(rows.c.schedule_id == COMPANY_AUTOMATION_SCHEDULE_ID))
     for run in runs.all():
         output = _goal_failure(run.output)

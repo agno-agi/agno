@@ -48,7 +48,6 @@ class RoutineCreate(Routine):
 
 
 class RoutineLastRun(BaseModel):
-    triggered_by: Optional[str] = None
     user_id: Optional[str] = None
     status: str
     triggered_at: Optional[int] = None

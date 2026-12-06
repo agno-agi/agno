@@ -211,7 +211,6 @@ class ScheduleStateResponse(BaseModel):
 
 
 class ScheduleRunResponse(BaseModel):
-    triggered_by: Optional[str] = None
     id: str
     schedule_id: str
     # Execution identity: the principal used to execute the run, including a bound Routine service account.

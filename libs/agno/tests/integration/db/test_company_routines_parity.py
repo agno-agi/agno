@@ -61,7 +61,6 @@ async def test_trigger_read_pause_and_latest_run(system):
     assert set(last) == {
         "status",
         "triggered_at",
-        "triggered_by",
         "user_id",
         "completed_at",
         "run_id",
