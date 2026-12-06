@@ -77,6 +77,7 @@ from agno.db.utils import (
     deserialize_run,
     deserialize_session,
     deserialize_sessions,
+    escape_like_wildcards,
     filter_context_runs,
     get_months_to_calculate_metrics_for,
     goals_table_argument,
@@ -2327,7 +2328,14 @@ class AsyncPostgresDb(AsyncBaseDb):
                     for topic in topics:
                         stmt = stmt.where(func.cast(table.c.topics, String).like(f'%"{topic}"%'))
                 if search_content is not None:
-                    stmt = stmt.where(func.cast(table.c.memory, postgresql.TEXT).ilike(f"%{search_content}%"))
+                    # The memory column is JSONB; `#>> '{}'` extracts the
+                    # decoded text (a cast to TEXT keeps the JSON escapes),
+                    # and LIKE wildcards in the query are escaped so it
+                    # matches literally, as InMemoryDb does (see #12171).
+                    memory_text = table.c.memory.op("#>>")("{}")
+                    stmt = stmt.where(
+                        memory_text.ilike(f"%{escape_like_wildcards(search_content)}%", escape="\\")
+                    )
 
                 # Get total count after applying filtering
                 count_stmt = select(func.count()).select_from(stmt.alias())

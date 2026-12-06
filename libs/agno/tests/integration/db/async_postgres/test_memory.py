@@ -404,3 +404,39 @@ async def test_get_all_memory_topics_tenant_isolation(async_postgres_db_real: As
     assert "alice_only" not in bob_topics
     assert "bob_only" in bob_topics
     assert "bob_only" not in alice_topics
+
+
+# Regression tests for #12171: `search_content` must match a literal
+# substring of the memory text, as InMemoryDb does.
+MEMORY_SEARCH_CASES = [
+    ("Lives", ["m1"]),
+    ("Zürich", ["m1"]),
+    ("绿茶", ["m2"]),
+    ('"please"', ["m3"]),
+    ("file_a", ["m4"]),
+    ("_", ["m4"]),
+    ("%", []),
+]
+
+
+def _search_test_memories():
+    return [
+        UserMemory(memory_id="m1", memory="Lives in Zürich", user_id="u1"),
+        UserMemory(memory_id="m2", memory="喜欢喝绿茶", user_id="u1"),
+        UserMemory(memory_id="m3", memory='Always says "please"', user_id="u1"),
+        UserMemory(memory_id="m4", memory="Edits file_a", user_id="u1"),
+        UserMemory(memory_id="m5", memory="Edits fileXa", user_id="u1"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query,expected", MEMORY_SEARCH_CASES)
+async def test_search_content_matches_memory_text_literally(
+    async_postgres_db_real: AsyncPostgresDb, query, expected
+):
+    """search_content matches a literal substring of the memory text (#12171)."""
+    for memory in _search_test_memories():
+        await async_postgres_db_real.upsert_user_memory(memory)
+
+    found = sorted(row.memory_id for row in await async_postgres_db_real.get_user_memories(search_content=query))
+    assert found == expected
