@@ -63,6 +63,10 @@ _CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # below cannot drift.
 MCP_OAUTH_PRINCIPAL_PREFIX = "__oauth__:"
 
+# Where Agno sends the browser back after MCP sign-in, on the AgentOS's public origin.
+# A sign-in assertion names that full URL as its ``aud``, and no API token does.
+MCP_SIGN_IN_CALLBACK_PATH = "/mcp-auth/agno/callback"
+
 # Server-assigned identity namespaces a human JWT must never claim as its subject.
 # Service accounts live in ``sa:``, the scheduler is ``__scheduler__``, and the built-in
 # MCP OAuth server assigns ``__oauth__:`` to a connection that gave no email.
@@ -118,6 +122,21 @@ def verification_keys_from_env(algorithm: str) -> List[str]:
     if (algorithm or "").upper().startswith("HS"):
         return [value]
     return [key.strip() for key in value.split(",") if key.strip()]
+
+
+def _refuse_mcp_sign_in_assertion(payload: Dict[str, Any]) -> None:
+    """Raise ``InvalidAudienceError`` for an MCP sign-in assertion.
+
+    Agno signs a sign-in assertion with the same OS key that verifies this AgentOS's API
+    tokens, so for its minute of life it would pass as an API token for its email. Its
+    ``aud`` ends with the sign-in callback path, which no API token's does. The check
+    holds whether or not audience verification is on.
+    """
+    import jwt
+
+    audience = payload.get("aud")
+    if isinstance(audience, str) and audience.endswith(MCP_SIGN_IN_CALLBACK_PATH):
+        raise jwt.InvalidAudienceError("An MCP sign-in assertion is not an API token")
 
 
 def _route_action(required_scopes: List[str]) -> Optional[str]:
@@ -328,7 +347,9 @@ class JWTValidator:
         if not self.validate:
             decode_options["verify_signature"] = False
             decode_kwargs["options"] = decode_options
-            return jwt.decode(token, **decode_kwargs)
+            unverified = jwt.decode(token, **decode_kwargs)
+            _refuse_mcp_sign_in_assertion(unverified)
+            return unverified
 
         if decode_options:
             decode_kwargs["options"] = decode_options
@@ -375,6 +396,8 @@ class JWTValidator:
             if last_exception:
                 raise last_exception
             raise jwt.InvalidTokenError("No verification keys configured")
+
+        _refuse_mcp_sign_in_assertion(payload)
 
         # Manually verify audience if expected_audience was provided
         if expected_audience:
