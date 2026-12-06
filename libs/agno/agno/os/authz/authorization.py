@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union
 
 from agno.os.authz._db import is_async_authz_db, resolve_authz_db, supports_authz
 from agno.os.authz.role import SCHEDULER, Role, ScopeInput
-from agno.os.authz.service_account import ServiceAccount
+from agno.os.authz.service_account import ServiceAccount, _DefaultSchedulerAccount
 from agno.utils.log import log_debug, log_warning
 
 if TYPE_CHECKING:
@@ -259,7 +259,7 @@ class Authorization:
     def _configure_scheduler_account(self, *, provision: bool) -> ServiceAccount:
         self._provision_default_scheduler |= provision
         if self.scheduler_service_account is None:
-            account = ServiceAccount("scheduler-worker", Role("scheduler", scopes=[*SCHEDULER]))
+            account = _DefaultSchedulerAccount("scheduler-worker", Role("scheduler", scopes=[*SCHEDULER]))
             if account.name in self.service_accounts:
                 raise ValueError("Select an existing scheduler-worker with scheduler_service_account=")
             self.service_accounts[account.name] = account
@@ -272,15 +272,25 @@ class Authorization:
             if self._default_scheduler_account and account == self.scheduler_service_account:
                 if not self._provision_default_scheduler:
                     continue  # An API-only replica verifies the account provisioned by its poller.
-                # Preserve an edited or removed role on restart.
                 from agno.company.execution import _call
 
-                if (
-                    not await _call(db, "get_service_account", account._id)
-                    and await self.aget_role(account.role.id) is None
-                ):
-                    await self.aset_role_scopes(account.role.id, account.role.scopes)
-            elif await self.aget_role(account.role.id) is None:
+                # An existing account owns its role lifecycle, including an empty or deleted role.
+                existing = await _call(db, "get_service_account", account._id)
+                if existing and existing["created_by"] != account._created_by:
+                    log_warning(
+                        "An existing service account owns the scheduler-worker name. "
+                        "Select the intended identity with Authorization(scheduler_service_account=...)."
+                    )
+                if existing is None:
+                    if await self.aget_role(account.role.id) is not None:
+                        log_warning(
+                            "Scheduler role 'scheduler' already exists. Select a dedicated role and account "
+                            "with Authorization(scheduler_service_account=...) to enable scheduled dispatch."
+                        )
+                    elif await account._provision(db):
+                        await self.aset_role_scopes(account.role.id, account.role.scopes)
+                continue
+            if await self.aget_role(account.role.id) is None:
                 raise ValueError(f"Service account {account.name!r} references unknown role {account.role.id!r}")
             await account._provision(db)
 
@@ -502,7 +512,7 @@ class Authorization:
         Omitting ``default`` never clears an existing default: that is left to the admin API."""
         self._require_sync_setup()
         store = self._ensure_role_store()
-        keep_empty = self.scheduler_service_account is not None and self.scheduler_service_account.role.id == slug
+        keep_empty = slug == (self.scheduler_service_account.role.id if self.scheduler_service_account else "scheduler")
         if store.get_role_scopes(slug) or (keep_empty and store.get_role(slug) is not None):
             if default and store.default_role() != slug:  # no write, and no audit event, when unchanged
                 store.set_role_meta(slug, is_default=True)
@@ -989,7 +999,9 @@ class Authorization:
         while self._role_defs:
             slug, scopes, default, name, description = self._role_defs.pop(0)
             # Same bootstrap rule as the sync path: a role that has scopes keeps them
-            keep_empty = self.scheduler_service_account is not None and self.scheduler_service_account.role.id == slug
+            keep_empty = slug == (
+                self.scheduler_service_account.role.id if self.scheduler_service_account else "scheduler"
+            )
             if await store.aget_role_scopes(slug) or (keep_empty and await store.aget_role(slug) is not None):
                 if default and await store.adefault_role() != slug:
                     await store.aset_role_meta(slug, is_default=True)

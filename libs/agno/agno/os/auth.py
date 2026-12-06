@@ -450,6 +450,32 @@ INTERNAL_SERVICE_SCOPES: List[str] = [
 ]
 
 
+def internal_http_scopes(method: str, path: str) -> List[str]:
+    if method == "POST" and path.startswith("/company/tasks/"):
+        from agno.company.execution import _automatic_task
+
+        task = _automatic_task.get()
+        if task is not None and path == f"/company/tasks/{task['id']}/runs":
+            return [*INTERNAL_SERVICE_SCOPES, "tasks:write", "wiki:read"]
+    return INTERNAL_SERVICE_SCOPES.copy()
+
+
+def scheduler_http_scopes(app: Any, method: str, path: str, required: List[str]) -> List[str]:
+    """Return the live grants needed for a dispatchable route. An empty result denies dispatch."""
+    if required:
+        return required if set(required).issubset(internal_http_scopes(method, path)) else []
+    custom = getattr(app.state, "scheduler_custom_routes", ())
+    if custom:
+        from starlette.routing import Match
+
+        # Use the same method, path parameters, router prefixes and precedence as the server.
+        scope = {"type": "http", "method": method, "path": path, "root_path": ""}
+        for route in app.routes:
+            if route.matches(scope)[0] == Match.FULL:
+                return ["schedules:run"] if any(route is registered for registered in custom) else []
+    return []
+
+
 def get_auth_token_from_request(request: Request) -> Optional[str]:
     """
     Extract the JWT/Bearer token from the Authorization header.

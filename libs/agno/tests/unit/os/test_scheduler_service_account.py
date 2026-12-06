@@ -177,3 +177,146 @@ async def test_api_replica_enforces_live_scheduler_account_without_a_poller(tmp_
             AsyncClient(transport=ASGITransport(app=server), base_url="http://test") as client,
         ):
             assert (await client.get("/agents/research", headers=headers)).status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_empty_scheduler_role_survives_role_declaration_at_startup(tmp_path, use_async):
+    from agno.db.sqlite import AsyncSqliteDb
+    from agno.os.authz import SCHEDULER
+
+    db = (AsyncSqliteDb if use_async else SqliteDb)(db_file=str(tmp_path / "restart.db"))
+
+    def replica(roles=None):
+        auth = Authorization(db=db, roles=roles, verification_keys=[SECRET], algorithm="HS256")
+        app = AgentOS(id=OS_ID, db=db, authorization=auth, scheduler=True, telemetry=False).get_app()
+        return app, auth
+
+    first, auth = replica()
+    async with first.router.lifespan_context(first):
+        await auth.aset_role_scopes("scheduler", [])
+
+    restarted, auth = replica([Role("scheduler", scopes=[*SCHEDULER])])
+    async with restarted.router.lifespan_context(restarted):
+        assert await auth.aget_role_scopes("scheduler") == []
+        assert await auth.scheduler_service_account._status(db) == "active"
+
+
+@pytest.mark.asyncio
+async def test_existing_scheduler_role_requires_explicit_selection(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "roles.db"))
+    auth = Authorization(db=db, verification_keys=[SECRET], roles=[Role("scheduler", scopes=["sessions:read"])])
+    auth.assign("operator", "scheduler")
+    app = AgentOS(db=db, authorization=auth, scheduler=True, telemetry=False).get_app()
+    async with app.router.lifespan_context(app):
+        assert await auth.aget_role_scopes("scheduler") == ["sessions:read"]
+        assert await auth.scheduler_service_account._status(db) == "unavailable"
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+def test_provider_override_keeps_its_existing_scheduler_transport(tmp_path, as_list):
+    from agno.os.authz import ScopeAuthorizationProvider
+
+    db = SqliteDb(db_file=str(tmp_path / "override.db"))
+    provider = ScopeAuthorizationProvider()
+    auth = Authorization(
+        roles=[Role("reader", scopes=["agents:read"])],
+        verification_keys=[SECRET],
+        authorization_provider=[provider] if as_list else provider,
+    )
+    os = AgentOS(db=db, authorization=auth, scheduler=True, internal_service_token=SECRET, telemetry=False)
+    assert os._scheduler_account is None
+    assert os._scheduler_token is None
+    assert os._internal_service_token == SECRET
+
+
+@pytest.mark.asyncio
+async def test_mongo_schedule_store_uses_sql_account_store(tmp_path):
+    from unittest.mock import MagicMock
+
+    pytest.importorskip("pymongo")
+    from agno.db.mongo import MongoDb
+
+    db = MongoDb(db_client=MagicMock(), db_name="scheduler")
+    sql = SqliteDb(db_file=str(tmp_path / "auth.db"))
+    auth = Authorization(db=sql, verification_keys=[SECRET], algorithm="HS256")
+    os = AgentOS(db=db, authorization=auth, scheduler=True, telemetry=False)
+    app = os.get_app()
+    await auth._aprovision_service_accounts(os._service_account_db)
+    assert os.db is db
+    assert app.state.scheduler_account_db is sql
+    assert os._get_service_account_verifier().db is sql
+    assert await auth.scheduler_service_account._status(sql) == "active"
+
+
+@pytest.mark.asyncio
+async def test_custom_schedule_fires_and_checks_live_role(tmp_path):
+    from fastapi import APIRouter, FastAPI
+
+    base = FastAPI()
+    router = APIRouter()
+    calls = []
+
+    @router.post("/jobs/{name}")
+    async def job(name: str):
+        calls.append(name)
+        return {"name": name}
+
+    base.include_router(router, prefix="/custom")
+    db = SqliteDb(db_file=str(tmp_path / "custom.db"))
+    auth = Authorization(verification_keys=[SECRET], algorithm="HS256")
+    app = AgentOS(id=OS_ID, base_app=base, db=db, authorization=auth, scheduler=True, telemetry=False).get_app()
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        body = {"name": "nightly", "cron": "0 0 1 1 *", "endpoint": "/custom/jobs/nightly"}
+        admin = _auth("operator", ["agent_os:admin"])
+        catalog = await client.get("/authz/scopes", headers=admin)
+        assert catalog.status_code == 200, catalog.text
+        assert "schedules:run" in {scope["raw"] for scope in catalog.json()}
+        response = await client.post("/schedules", headers=admin, json=body)
+        assert response.status_code == 201, response.text
+        executor = app.state.scheduler_executor
+        executor._client = client
+        row = db.get_schedule(response.json()["id"])
+        assert (await executor.execute(row, db, release_schedule=False))["status_code"] == 200
+        await auth.aset_role_scopes("scheduler", [])
+        assert (await executor.execute(row, db, release_schedule=False))["status_code"] == 403
+        assert calls == ["nightly"]
+        response = await client.post("/schedules", headers=admin, json={**body, "endpoint": "/missing"})
+        assert response.status_code == 422
+
+
+def test_company_http_scopes_are_limited_to_current_automatic_task():
+    from fastapi import FastAPI
+
+    from agno.company.execution import _automatic_task
+    from agno.os.auth import scheduler_http_scopes
+
+    app = FastAPI()
+    scopes = ["tasks:write", "wiki:read"]
+    token = _automatic_task.set({"id": "example"})
+    try:
+        assert scheduler_http_scopes(app, "POST", "/company/tasks/example/runs", scopes) == scopes
+        assert scheduler_http_scopes(app, "POST", "/company/tasks", ["tasks:write"]) == []
+        assert scheduler_http_scopes(app, "GET", "/company/goals", ["goals:read"]) == []
+    finally:
+        _automatic_task.reset(token)
+    assert scheduler_http_scopes(app, "POST", "/company/tasks/example/runs", scopes) == []
+
+
+@pytest.mark.asyncio
+async def test_scheduler_checks_the_component_of_the_stored_run():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from agno.os.middleware.user_scope import verify_run_belongs_to_component
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(authorization_enabled=True, is_internal_service=True, _agno_scheduler_account=True)
+    )
+    db = Mock()
+    db.get_run.return_value = SimpleNamespace(agent_id="research")
+    await verify_run_belongs_to_component(request, db, component_type="agents", component_id="research", run_id="run")
+    db.get_run.assert_called_once_with(run_id="run")

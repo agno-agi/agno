@@ -124,6 +124,7 @@ SCHEDULER: List[str] = [
     "agents:miniagent:read",
     "agents:miniagent:run",
     "schedules:read",
+    "schedules:run",
     "goals:read",
     "projects:read",
     "projects:write",

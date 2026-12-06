@@ -268,7 +268,7 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
         if agent_os._authz_role_store is not None:
             # Roles an async database deferred are stored first, so the policy check sees them too
             await agent_os._authz_role_store._aapply_pending_setup()
-            await agent_os._authz_role_store._aprovision_service_accounts(agent_os.db)
+            await agent_os._authz_role_store._aprovision_service_accounts(agent_os._service_account_db)
             await agent_os._authz_role_store._araise_if_former_manager_policies()
 
         yield
@@ -790,6 +790,12 @@ class AgentOS:
         if queue is not None:
             apply_queue_config(queue)
 
+        from agno.os.authz._db import supports_service_accounts
+
+        self._service_account_db = self.db
+        if self.db is not None and self._authz_role_store is not None and not supports_service_accounts(self.db):
+            self._service_account_db = self._authz_role_store._db
+
         # Scheduler configuration
         self._scheduler_enabled = scheduler
         self._scheduler_poll_interval = scheduler_poll_interval
@@ -803,7 +809,12 @@ class AgentOS:
         self._internal_service_token = internal_service_token
         self._scheduler_token: Optional[str] = None
         self._scheduler_account = None
-        if (scheduler or shared_internal_token) and self._authz_role_store is not None and internal_service_token:
+        if (
+            (scheduler or shared_internal_token)
+            and self._authz_role_store is not None
+            and self._authz_role_store.roles_decide
+            and internal_service_token
+        ):
             import hmac
 
             self._scheduler_account = self._authz_role_store._configure_scheduler_account(provision=scheduler)
@@ -1191,7 +1202,7 @@ class AgentOS:
                 )
             )
             updated_routers.append(get_approval_router(os_db=self.db, settings=self.settings))
-            updated_routers.append(get_service_accounts_router(os_db=self.db, settings=self.settings))
+            updated_routers.append(get_service_accounts_router(os_db=self._service_account_db, settings=self.settings))
             updated_routers.extend(self._admin_api_routers())
         else:
             for prefix, tag in [
@@ -2165,6 +2176,14 @@ class AgentOS:
             if self._base_app_prepared:
                 return fastapi_app
 
+            from fastapi.routing import APIRoute
+
+            fastapi_app.state.scheduler_custom_routes = tuple(
+                route
+                for route in fastapi_app.routes
+                if isinstance(route, APIRoute) or hasattr(route, "original_router")
+            )
+
             # Initialize MCP server if enabled
             if self.mcp and self._mcp_app is None:
                 try:
@@ -2366,7 +2385,7 @@ class AgentOS:
                 )
             )
             routers.append(get_approval_router(os_db=self.db, settings=self.settings))
-            routers.append(get_service_accounts_router(os_db=self.db, settings=self.settings))
+            routers.append(get_service_accounts_router(os_db=self._service_account_db, settings=self.settings))
         else:
             log_debug(
                 "Components, Scheduler, Approval, and Service Account routers not enabled: "
@@ -2504,7 +2523,7 @@ class AgentOS:
         if self._scheduler_token:
             fastapi_app.state.scheduler_token = self._scheduler_token
             fastapi_app.state.scheduler_account = self._scheduler_account
-            fastapi_app.state.scheduler_account_db = self.db
+            fastapi_app.state.scheduler_account_db = self._service_account_db
 
         # Install the single auth layer whenever any credential is configured. It
         # covers the REST routes and the mounted /mcp app together (one middleware on
@@ -2642,16 +2661,15 @@ class AgentOS:
     def _get_service_account_verifier(self) -> Optional[Any]:
         """Get (lazily creating) the verifier for service account tokens.
 
-        Returns None when the AgentOS has no db - service accounts live in the
-        AgentOS database, so there is nothing to verify against without one.
+        Account operations share the storage selected when AgentOS wires authorization.
         """
-        if self.db is None:
+        if self._service_account_db is None:
             return None
         if self._service_account_verifier is None:
             from agno.os.service_accounts import ServiceAccountVerifier
 
             self._service_account_verifier = ServiceAccountVerifier(
-                db=self.db,
+                db=self._service_account_db,
                 cache_ttl_seconds=self.settings.service_account_cache_ttl_seconds,
             )
         return self._service_account_verifier

@@ -251,3 +251,24 @@ async def test_managed_role_revocation_withdraws_ready_task(system, tmp_path, is
             assert (await _call(db, "get_schedule_runs", schedule["id"]))[1] == 1
     finally:
         auth_db.close()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_executor_denial_preserves_ready_acceptance(system, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    client, db, _, os, _ = system
+    task = await accepted(client)
+    before = await _call(db, "get_task", task["id"])
+    executor, _ = await automation(system)
+
+    async def require_dispatch(db, provider, scopes, *resource):
+        if "agents:run" in scopes:
+            raise PermissionError("Scheduler role lacks the executor grant")
+
+    monkeypatch.setattr(os, "_scheduler_account", SimpleNamespace(_require_dispatch=require_dispatch))
+    monkeypatch.setattr(os, "_authz_role_store", SimpleNamespace(provider=AsyncMock()))
+    result = await tick(executor, db)
+    assert "Scheduler role lacks the executor grant" in str(result), result
+    current = await _call(db, "get_task", task["id"])
+    assert current["status"] == "ready" and current["transitions"] == before["transitions"]

@@ -16,9 +16,10 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from agno.os.auth import (
     INTERNAL_SCHEDULER_USER_ID,
-    INTERNAL_SERVICE_SCOPES,
     aprovision_user_with_default_role,
     build_insufficient_permissions_detail,
+    internal_http_scopes,
+    scheduler_http_scopes,
 )
 from agno.os.middleware.cors import OriginPolicy
 from agno.os.scopes import (
@@ -1625,16 +1626,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             setattr(request.state, _AUTH_COMPLETE_ATTR, True)
             request.state.user_id = INTERNAL_SCHEDULER_USER_ID
             request.state.session_id = None
-            internal_scopes = list(INTERNAL_SERVICE_SCOPES)
-            if method == "POST" and path.startswith("/company/tasks/"):
-                from agno.company.execution import _automatic_task
-
-                task = _automatic_task.get()
-                # Only the in-process Company tick can enter this path. The
-                # saved accepting identity is checked below as for every schedule.
-                # A network caller cannot supply this request-local observation.
-                if task is not None and path == f"/company/tasks/{task['id']}/runs":
-                    internal_scopes.extend(["tasks:write", "wiki:read"])
+            internal_scopes = internal_http_scopes(method, path)
             request.state.scopes = internal_scopes
             # Trusted internal caller: mark AFTER the constant-time hmac match above so the
             # provider-backed per-resource gate (check_resource_access) short-circuits — the
@@ -1872,6 +1864,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         required = self._get_required_scopes(method, path)
         resource_type, resource_id = get_resource_context_from_path(path)
         try:
+            required = scheduler_http_scopes(request.app, method, path, required)
+            if not required:
+                raise PermissionError("Endpoint is outside the scheduler's HTTP permissions")
             await account._require_dispatch(
                 request.app.state.scheduler_account_db,
                 request.app.state.role_store.provider,
@@ -1893,11 +1888,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 scopes=[],
                 reason="provider_error" if unavailable else "scheduler_account_denied",
             )
-            return (
+            response = (
                 self._create_error_response(503, "Scheduler authorization unavailable")
                 if unavailable
                 else self._create_error_response(403, str(exc))
             )
+            if not unavailable:
+                response.headers["X-Agno-Scheduler-Denied"] = "1"
+            return response
 
         await self._arecord_decision(
             request,

@@ -13,9 +13,8 @@ in the service-account listing and manage its live scopes in the roles API.
 `from agno.os.authz import SCHEDULER` gives you the default scope list.
 
 The default role can dispatch ordinary agents, teams, workflows and Mini Agent,
-poll runs and perform Company's scheduled checks. A deployment that schedules
-Super Agent or Platform Builder must explicitly grant that component's read and
-run scopes. Session browsing is outside the default role.
+poll runs and perform Company's scheduled checks. Session browsing is outside
+the default role.
 
 To limit scheduled dispatch to one component, configure the account alongside
 your other roles. The entrypoint still uses `scheduler=True`.
@@ -38,6 +37,34 @@ automation tick also needs Task and Project writes. Automatic Task dispatch
 checks the scheduler's permission for the actual executor and the saved Task
 acceptance. The Mini Agent-only example therefore runs the Routine but cannot
 run those Company-wide checks.
+
+### Upgrading existing schedulers
+
+Upgrade the API replicas before starting the new pollers. An older API replica
+cannot verify the new scheduler credential. If the same replicas serve HTTP
+and poll, pause polling during the rollout. Keep the shared
+`internal_service_token` consistent across replicas.
+
+Grant the scheduler the component-specific read and run scopes before resuming
+existing schedules targeting Super Agent or Platform Builder. Super Agent
+uses `teams:superagent:read` and `teams:superagent:run`. Platform Builder
+uses `agents:platform-builder:read` and `agents:platform-builder:run`.
+The REST API directs new schedules for manager specialists to Super Agent.
+The schedule owner also needs permission. A polling denial records the accepted run ID in schedule
+history so you can inspect the work already started.
+
+Deployments with an existing `scheduler` role or `scheduler-worker` identity
+can select a dedicated role and account with `scheduler_service_account=`.
+The implicit account leaves a pre-existing role's grants alone. If the schedule
+database cannot store service accounts (for example, MongoDB), the accounts
+use the configured SQL authorization database. Deployments using a custom
+authorization provider keep their existing scheduler transport.
+
+Administrators can schedule custom FastAPI endpoints registered on `base_app`.
+For an endpoint without a route scope mapping, the scheduler role needs
+`schedules:run`, which the default role includes. Company read and write grants
+apply to the in-process checks. The automatic Task dispatch can also submit
+the Task it is processing to its run endpoint.
 
 ## Files
 

@@ -331,7 +331,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             name = binding.get("account")
             if agent_os.authorization and name and name not in statuses:
                 declared = getattr(agent_os._authz_role_store, "service_accounts", {}).get(name)
-                statuses[name] = await declared._status(agent_os.db) if declared else "unavailable"
+                statuses[name] = await declared._status(agent_os._service_account_db) if declared else "unavailable"
             row = {
                 **row,
                 "service_account": account,
