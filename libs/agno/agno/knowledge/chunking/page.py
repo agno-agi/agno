@@ -75,11 +75,14 @@ def page_intro(text: str, limit: int = 300) -> str:
 def _sections(text: str, split_level: int) -> list[tuple[list[str], str]]:
     """[(heading_trail, body)] splitting on headings of level <= split_level, outside code fences.
 
+    The trail is keyed by heading level: a heading drops every stored heading at its level or deeper,
+    so a skipped level (H1 then H3) leaves the two H3 sections siblings instead of nesting them.
+
     A section with nothing but headings is folded into the next section (or, at the end of the
     page, into the previous one), so a chunk is never a bare title. A page of headings only
     yields no sections.
     """
-    trail: list[str] = []
+    trail: list[tuple[int, str]] = []
     sections: list[tuple[list[str], list[str]]] = [([], [])]
     fence: FenceState | None = None
     for line in text.splitlines():
@@ -88,8 +91,8 @@ def _sections(text: str, split_level: int) -> list[tuple[list[str], str]]:
         if match and len(match.group(1)) <= split_level:
             level = len(match.group(1))
             title = clean_heading(match.group(2), page_title=level == 1)
-            trail = trail[: level - 1] + [title]
-            sections.append((list(trail), [line]))
+            trail = [entry for entry in trail if entry[0] < level] + [(level, title)]
+            sections.append(([entry[1] for entry in trail], [line]))
             continue
         sections[-1][1].append(line)
     folded: list[tuple[list[str], str]] = []
