@@ -334,6 +334,10 @@ def get_schedule_router(
                 generated_keys.add("_agno_company_acceptance")
             observed["payload"] = {key: value for key, value in stored_payload.items() if key not in generated_keys}
             expected["payload"] = {key: value for key, value in (payload or {}).items() if key not in generated_keys}
+            if defer_activation and stored_payload.get(pending_key) is True:
+                # An unfinished 3.3.0 API create predates the origin field. The pending marker identifies its caller origin.
+                stored_metadata = stored_payload.get("metadata") or {}
+                observed["payload"]["metadata"] = {"routine_origin": "caller", **stored_metadata}
             if (
                 defer_activation
                 and stored_payload.get(pending_key) is True

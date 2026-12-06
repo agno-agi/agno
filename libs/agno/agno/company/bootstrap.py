@@ -80,18 +80,14 @@ async def _deployment_routines(schedule_db: Any) -> dict[str, dict[str, list[str
     return by_goal
 
 
-def _matches_previous_owner(row: dict[str, Any], goal_id: str, fields: dict[str, Any]) -> bool:
-    from agno.company.routine_binding import matches_declared_work
-    from agno.run.authorization import AUTHORIZATION_KEY
-
-    payload = row.get("payload") or {}
-    metadata = payload.get("metadata") or {}
+def _matches_previous_owner(row: dict[str, Any], goal_id: str) -> bool:
+    metadata = (row.get("payload") or {}).get("metadata") or {}
     if row.get("managed_by") != "company" or metadata.get("goal_id") != goal_id:
         return False
-    if metadata.get("deleted_at") is not None and AUTHORIZATION_KEY in payload:
-        # An archived personal grant for different work does not reserve the new owner's name.
-        return matches_declared_work(Schedule.from_dict(row), fields)
-    return True
+    # An edit can give a declared Routine a personal grant. Only its creation can establish its origin.
+    # On 3.3.0 the API also recorded initial_enabled for Routines created disabled.
+    caller_created = metadata.get("routine_origin") == "caller" or "initial_enabled" in metadata
+    return metadata.get("deleted_at") is None or not caller_created
 
 
 async def arehydrate_goal(
@@ -216,7 +212,7 @@ async def arehydrate_goal(
                 if (
                     exact is not None
                     and exact.get("user_id") != routine_owner
-                    and not _matches_previous_owner(exact, goal_id, fields)
+                    and not _matches_previous_owner(exact, goal_id)
                 ):
                     exact = None
                 matches = [exact] if exact is not None else candidates

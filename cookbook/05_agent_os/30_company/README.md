@@ -81,7 +81,7 @@ Changing the Goal owner in code preserves existing records and their history. Ne
 
 Removing a Routine from its declaration keeps the last account selection. Adding it back under the same name applies the current declared account. An explicit API override, including a clear, survives that round trip.
 
-An archived Routine previously adopted by a declaration still follows account rotations. An archived 3.3.0 Routine that matches the declared work stays archived when the Goal owner changes. An archived personal Routine under another owner can share the name without taking over the declaration.
+An archived Routine previously adopted by a declaration still follows account rotations. An archived 3.3.0 Routine stays archived when the Goal owner changes, including when someone edited its instructions before archiving it. A personal Routine with a known origin can share the name under another owner. When 3.3.0 left no creation origin and the archived row has the same name, Goal and stored Goal owner, startup keeps that row and its history. To schedule separate work in this case, give the new declaration a different name.
 
 A saved Routine can need approval even if nobody edited it. For example, the packaged intake
 instructions have changed since 3.3.0. A Routine already authorized by a person's saved grant

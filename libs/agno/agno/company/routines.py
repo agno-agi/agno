@@ -283,7 +283,9 @@ def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: A
     return endpoint
 
 
-def _schedule_fields(goal_id: str, routine: Routine, registry: Any, *, agent_os: Any = None) -> Dict[str, Any]:
+def _schedule_fields(
+    goal_id: str, routine: Routine, registry: Any, *, agent_os: Any = None, trusted: bool = False
+) -> Dict[str, Any]:
     endpoint = _routine_executor_endpoint(routine.executor_type, routine.executor_id, registry, agent_os=agent_os)
     instructions = routine.instructions
     if instructions is None and routine.template is not None:
@@ -300,7 +302,12 @@ def _schedule_fields(goal_id: str, routine: Routine, registry: Any, *, agent_os:
         timezone=routine.timezone,
         payload={
             "message": _routine_message(goal_id, instructions),
-            "metadata": {"goal_id": goal_id, "template": routine.template, "auto_accept": False},
+            "metadata": {
+                "goal_id": goal_id,
+                "template": routine.template,
+                "auto_accept": False,
+                "routine_origin": "deployment" if trusted else "caller",
+            },
         },
     )
 
@@ -391,7 +398,7 @@ def _declared_schedule_fields(
         raise ValueError("Select a Routine service account in deployment configuration or through the Routine API")
     if routine.auto_accept and not trusted:
         raise ValueError("Authorize automatic acceptance through the Routine API")
-    fields = _schedule_fields(goal_id, routine, registry, agent_os=agent_os)
+    fields = _schedule_fields(goal_id, routine, registry, agent_os=agent_os, trusted=trusted)
     if routine.auto_accept:
         policy = routine.auto_accept
         _require_sent_executor_type(registry, policy)

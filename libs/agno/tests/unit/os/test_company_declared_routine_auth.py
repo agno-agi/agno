@@ -746,10 +746,15 @@ async def test_rotation_updates_declaration_behind_clear(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("account", [None, "routine-worker"])
 @pytest.mark.parametrize(
-    ("original_owner", "declaring_owner"), [(None, None), ("admin@example.com", "platform@example.com")]
+    ("original_owner", "declaring_owner", "legacy_disabled"),
+    [
+        (None, None, False),
+        ("admin@example.com", "platform@example.com", False),
+        ("admin@example.com", "platform@example.com", True),
+    ],
 )
 async def test_archived_personal_routine_does_not_consume_new_declaration(
-    tmp_path, account, original_owner, declaring_owner
+    tmp_path, account, original_owner, declaring_owner, legacy_disabled
 ):
     system = system_at(tmp_path)
     system.os.company.goals[0].user_id = original_owner
@@ -757,10 +762,17 @@ async def test_archived_personal_routine_does_not_consume_new_declaration(
     async with system.app.router.lifespan_context(system.app):
         admin = system.caller("admin", "role")
         personal = system.client.post(
-            "/company/routines", headers=admin, json={"name": "review", "goal_id": "docs", "instructions": "Personal."}
+            "/company/routines",
+            headers=admin,
+            json={"name": "review", "goal_id": "docs", "instructions": "Personal.", "enabled": not legacy_disabled},
         )
         assert personal.status_code == 201, personal.text
         ident = personal.json()["id"]
+        if legacy_disabled:
+            payload = system.db.get_schedule(ident)["payload"]
+            assert payload["metadata"]["initial_enabled"] is False
+            payload["metadata"].pop("routine_origin")
+            system.db.update_schedule(ident, payload=payload)
         assert system.client.post(f"/company/routines/{ident}/archive", headers=admin).status_code == 200
         stored = system.db.get_schedule(ident)
     system = system_at(tmp_path, account)
@@ -840,7 +852,8 @@ async def test_new_routine_on_existing_goal_uses_declaring_owner(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("old_owner", [None, "admin@example.com"])
-async def test_owner_change_keeps_unmarked_archived_declaration(tmp_path, old_owner):
+@pytest.mark.parametrize("edited", [False, True])
+async def test_owner_change_keeps_unmarked_archived_declaration(tmp_path, old_owner, edited):
     system = system_at(tmp_path, account=None)
     goal = system.os.company.goals[0]
     goal.user_id = old_owner
@@ -848,12 +861,23 @@ async def test_owner_change_keeps_unmarked_archived_declaration(tmp_path, old_ow
         old = system.db.get_schedule_by_name("docs.review", user_id=old_owner)
         url = "/company/routines/" + old["id"]
         admin = system.caller("admin", "role")
+        # Tagged 3.3.0 stored no creation origin. A later API edit stamps the editor's grant.
+        metadata = dict(old["payload"]["metadata"])
+        metadata.pop("routine_origin")
+        system.db.update_schedule(old["id"], payload={**old["payload"], "metadata": metadata})
+        if edited:
+            assert (
+                system.client.patch(url, headers=admin, json={"instructions": "Review the release notes."}).status_code
+                == 200
+            )
+        stored_message = system.db.get_schedule(old["id"])["payload"]["message"]
         assert system.client.post(url + "/archive", headers=admin).status_code == 200
         goal.user_id = "platform@example.com"
         goal.routines[0].service_account = "routine-worker"
         assert await _start_company(system.os)
         assert system.db.get_schedule_by_name("docs.review", user_id=goal.user_id) is None
         saved = system.db.get_schedule(old["id"])
+        assert saved["payload"]["message"] == stored_message
         assert not saved["enabled"] and saved["payload"]["metadata"]["deleted_at"]
         assert old["id"] not in system.db.get_goal("docs")["metadata"]["routine_ids"]
         assert system.client.post(url + "/restore", headers=admin).json()["service_account_needs_adoption"]
