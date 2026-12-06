@@ -65,15 +65,18 @@ def corrected_proposal_source(context, requested_id, links, hashes):
 
 def _document_source(path, sources, indexes):
     candidates = set()
-    indexed = set()
+    pages = defaultdict(list)
     for args, index in indexes:
         if args.get("path"):
             continue
         entries = index.get("data")
         if not isinstance(entries, list):
             continue
-        if not args.get("offset") and not args.get("pattern") and index.get("next_offset") is None:
-            indexed.add(args.get("source_id"))
+        if not args.get("pattern"):
+            next_offset = index.get("next_offset")
+            end = index.get("total_count") if next_offset is None else next_offset
+            if isinstance(end, int):
+                pages[args.get("source_id")].append((end - len(entries), end, next_offset is None))
         if any(entry.get("path") == path for entry in entries):
             candidates.add(args.get("source_id"))
     matches = [source for source in sources if source["id"] in candidates]
@@ -83,11 +86,23 @@ def _document_source(path, sources, indexes):
     # Issue numbers are repository-local, thread timestamps are channel-local, and file
     # names are workspace-local. An unscanned peer could have returned the same path.
     if any(
-        source["id"] != match["id"] and source["id"] not in indexed and _could_contain(source, path)
+        source["id"] != match["id"] and _could_contain(source, path) and not _fully_indexed(pages[source["id"]])
         for source in sources
     ):
         return None
     return match["id"]
+
+
+def _fully_indexed(pages):
+    """The unfiltered pages must cover every offset from zero through a terminal page."""
+    covered = 0
+    for offset, end, last in sorted(pages):
+        if offset > covered:
+            break
+        if last:
+            return True
+        covered = max(covered, end)
+    return False
 
 
 def _could_contain(source, path):
@@ -157,8 +172,8 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
         if tool.get("tool_call_error"):
             reason = legacy_read_skip(tool)
             if not reason:
-                if name == "read_goal_source":
-                    refused.add(args.get("source_id"))
+                if name == "read_goal_source" and isinstance(args.get("source_id"), str):
+                    refused.add(args["source_id"])
                 continue
             result = {"skipped": reason}
         else:

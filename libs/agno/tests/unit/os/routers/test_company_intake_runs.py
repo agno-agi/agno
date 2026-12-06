@@ -72,6 +72,7 @@ async def scan(system, steps, outcome, *, list_first=True):
     row = next(row for row in response.json()["data"] if row["id"] == result["id"])
     assert row["output"] == saved["output"] == result["output"]
     assert row["status"] == saved["status"] == result["status"]
+    assert row["error"] == saved["error"] == result["error"]
     return agent_run
 
 
@@ -419,3 +420,112 @@ async def test_proposal_typo_requires_evidence_from_the_corrected_read(intake, g
     run = await scan(intake, [read("repo"), read("typo", "issues/1"), ("intake_goal_source", different_hash)], "failed")
     assert "intake_goal_source failed: Source not found" in run.content
     assert intake.db.get_tasks(goal_id="triage")[1] == 0
+
+
+async def test_malformed_source_id_preserves_saved_task(intake, github):  # noqa: F811
+    run = await scan(intake, [read("repo", "issues/1"), ("intake_goal_source", propose), read(["repo"])], "failed")
+    (task,) = intake.db.get_tasks(goal_id="triage")[0]
+    assert "read_goal_source failed:" in run.content and "source_id" in run.content
+    assert "1 Task proposed from GitHub." in run.content
+    assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
+
+
+@pytest.mark.parametrize(
+    ("peer_pages", "pattern", "corrected"),
+    [
+        ([0, 1, 2], None, True),
+        ([0, 2], None, False),
+        ([1, 2], None, False),
+        ([0, 1, 2], "*.md", False),
+    ],
+    ids=["complete", "gap", "missing-first", "filtered"],
+)
+async def test_correction_after_paged_peer_index(intake, tmp_path, peer_pages, pattern, corrected):
+    manager = CompanyManager(intake.db)
+    for source_id, names in [("docs", ["target.md"]), ("peer", ["a.md", "b.md", "c.md"])]:
+        root = tmp_path / source_id
+        root.mkdir()
+        for name in names:
+            (root / name).write_text(name)
+        manager.create_source(goal_id="triage", type="markdown", reference=str(root), source_id=source_id)
+    run = await scan(
+        intake,
+        [
+            read("docs"),
+            *(read("peer", offset=i, limit=1, pattern=pattern) for i in peer_pages),
+            read("typo", "target.md"),
+        ],
+        "partial",
+    )
+    last = json.loads(run.tools[-1].result)
+    if corrected:
+        assert last["source_id"] == "docs" and last["content"] == "target.md"
+        assert "Source not found" not in run.content
+    else:
+        assert last["skipped"] == "Source not found" and "typo (target.md)" in run.content
+
+
+@pytest.mark.parametrize("refused", [False, True])
+async def test_workflow_intake_checks_coverage_after_both_steps(tmp_path, refused):
+    from fastapi.testclient import TestClient
+
+    from agno.agent import Agent
+    from agno.os import AgentOS, CompanyConfig
+    from agno.os.authz import ROUTINES
+    from agno.tools.company import CompanyTools
+    from agno.workflow import Step, Workflow
+
+    system = authorized_system(tmp_path)
+    path = tmp_path / "inbox.md"
+    path.write_text("No new issues.")
+    tools = CompanyTools(system.db)
+    catalog = Agent(name="Catalog", model=ScriptedModel([("list_goal_sources", {"goal_id": "triage"})]), tools=[tools])
+    reader = Agent(
+        name="Reader", model=ScriptedModel([read("inbox", "../outside.md" if refused else "inbox.md")]), tools=[tools]
+    )
+    workflow = Workflow(
+        id="scan", name="Scan", db=system.db, steps=[Step(name="list", agent=catalog), Step(name="read", agent=reader)]
+    )
+    goal = Goal(
+        id="triage",
+        name="Triage",
+        sources=[Source(id="inbox", type="markdown", reference=str(path))],
+        routines=[
+            Routine(
+                name="scan",
+                template="intake",
+                executor_type="workflow",
+                executor_id="scan",
+                service_account=routine_worker,
+            )
+        ],
+    )
+    system.os = AgentOS(
+        id=system.os.id,
+        db=system.db,
+        authorization=system.authz,
+        workflows=[workflow],
+        company=CompanyConfig(goals=[goal], model=ScriptedModel()),
+        telemetry=False,
+    )
+    system.app = system.os.get_app()
+    await system.authz._aprovision_service_accounts(system.db)
+    await system.authz.aset_role_scopes("routines", [*ROUTINES, "workflows:scan:run", "workflows:scan:read"])
+    assert await _start_company(system.os)
+    schedule = system.db.get_schedule_by_name("triage.scan")
+    result = await fire(system, schedule)
+    assert result["status"] == ("failed" if refused else "success"), result
+    assert result["output"]["outcome"] == ("failed" if refused else "complete"), result
+    assert ("read_goal_source failed:" in result["output"]["content"]) == refused
+    workflow_run = await workflow.aget_run_output(result["run_id"], result["session_id"])
+    first, second = workflow_run.step_executor_runs
+    assert first.status == RunStatus.completed and first.content == "Review complete"
+    assert second.status == (RunStatus.error if refused else RunStatus.completed)
+    response = TestClient(system.app).get(
+        f"/company/routines/{schedule['id']}/runs", headers=system.caller("admin", "role")
+    )
+    assert response.status_code == 200
+    saved = system.db.get_schedule_run(result["id"])
+    (row,) = response.json()["data"]
+    for field in ["status", "output", "error"]:
+        assert result[field] == saved[field] == row[field]

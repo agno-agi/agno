@@ -173,9 +173,13 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
     return None
 
 
-def _routine_result(output):
+def _routine_result(output, *, workflow_step=False):
     if hasattr(output, "to_dict"):
         output = output.to_dict()
+    # A Workflow step can list Sources for another step to read. Its guardrail still
+    # blocks refused operations; only the assembled Workflow can report coverage.
+    if workflow_step and isinstance(output, dict) and (output.get("metadata") or {}).get("template") == "intake":
+        return _operation_failure(output, intake=True), None
     report = intake_report(output) if isinstance(output, dict) else None
     error = _operation_failure(output, intake=report is not None)
     if report is not None:
@@ -195,20 +199,22 @@ def _routine_failure(output: Any) -> Optional[str]:
 class _RoutineResultGuardrail(BaseGuardrail):
     """Use the runtime's blocking output-check path for failed Company operations."""
 
-    def check(self, run_input: Any = None, run_output: Any = None) -> None:
+    def check(self, run_input: Any = None, run_output: Any = None, run_context: Any = None) -> None:
         from agno.exceptions import OutputCheckError
         from agno.run.authorization import current_authorization
 
         if isinstance(current_authorization(), _RoutineAuthorization):
-            error, report = _routine_result(run_output)
+            error, report = _routine_result(
+                run_output, workflow_step=getattr(run_context, "workflow_id", None) is not None
+            )
             if error:
                 run_output.content = error
                 raise OutputCheckError(error)
             if report:
                 run_output.content = report["content"]
 
-    async def async_check(self, run_input: Any = None, run_output: Any = None) -> None:
-        self.check(run_input, run_output)
+    async def async_check(self, run_input: Any = None, run_output: Any = None, run_context: Any = None) -> None:
+        self.check(run_input, run_output, run_context)
 
 
 def _run_kind(run_context: Any = None) -> Optional[str]:
