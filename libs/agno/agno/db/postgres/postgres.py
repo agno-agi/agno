@@ -10125,6 +10125,15 @@ class PostgresDb(BaseDb):
             log_debug(f"Error listing service accounts: {e}")
             return [], 0
 
+    def _finish_scheduler_account_setup(self, account_id: str) -> None:
+        from agno.db.sql.service_accounts import finish_scheduler_setup
+
+        table = self._get_table(table_type="service_accounts")
+        if table is None:
+            raise RuntimeError("Service account table is unavailable")
+        with self.Session() as sess, sess.begin():
+            sess.execute(finish_scheduler_setup(table, account_id))
+
     def update_service_account(
         self, service_account_id: str, return_record: bool = True, **kwargs: Any
     ) -> Optional[Dict[str, Any]]:
