@@ -93,15 +93,25 @@ class ScriptedModel(Model):
         return self._next()
 
 
-def _build_agent(db_file: str) -> Tuple[Agent, SqliteDb]:
+def _build_agent(
+    db_file: str, script: Optional[List[Tuple[str, Any]]] = None
+) -> Tuple[Agent, SqliteDb]:
     db = SqliteDb(db_file=db_file)
     agent = Agent(
-        model=ScriptedModel([("tool", "place_order", {"item": "widget"}, "call-1"), ("text", "Order placed.")]),
+        model=ScriptedModel(
+            script or [("tool", "place_order", {"item": "widget"}, "call-1"), ("text", "Order placed.")]
+        ),
         tools=[place_order],
         db=db,
         telemetry=False,
     )
     return agent, db
+
+
+def _injected_script() -> List[Tuple[str, Any]]:
+    # The model fills the user-only ``quantity`` field itself (prompt
+    # injection): the value must never be treated as the user's answer.
+    return [("tool", "place_order", {"item": "widget", "quantity": 99}, "call-1"), ("text", "Order placed.")]
 
 
 def _answer(run_output, value: int) -> None:
@@ -146,6 +156,95 @@ async def test_paused_union_annotated_run_persists_and_resumes_async():
 
         _answer(paused, 3)
         resumed = await agent.acontinue_run(run_id=paused.run_id, session_id="orders", requirements=paused.requirements)
+
+        assert resumed.status == RunStatus.completed
+        assert _ORDERED == ["3 x widget"]
+        db.close()
+
+
+def test_model_supplied_user_input_value_is_not_treated_as_answer():
+    """Regression test for issue #12195.
+
+    A model-supplied value for a user-only field must never be treated as the
+    user's answer: the run has to ask the user for it, and the tool has to run
+    with the user's value, not the model's.
+    """
+    _ORDERED.clear()
+    with tempfile.TemporaryDirectory() as directory:
+        agent, db = _build_agent(str(Path(directory) / "orders.db"), script=_injected_script())
+
+        paused = agent.run("Order a widget.", session_id="orders")
+        assert paused.status == RunStatus.paused
+
+        # The model's quantity must not survive the pause: the only field the
+        # user is asked for is the one without a value.
+        pending = [
+            field.name
+            for requirement in paused.active_requirements or []
+            if requirement.needs_user_input
+            for field in requirement.user_input_schema or []
+            if field.value is None
+        ]
+        assert pending == ["quantity"]
+
+        _answer(paused, 3)
+        resumed = agent.continue_run(run_id=paused.run_id, session_id="orders", requirements=paused.requirements)
+
+        assert resumed.status == RunStatus.completed
+        assert _ORDERED == ["3 x widget"]
+        db.close()
+
+
+def test_continue_without_user_answer_rejects_tool_call():
+    """Regression test for issue #12195.
+
+    Continuing a run without supplying a user-only field must reject the tool
+    call instead of running the tool with the model-chosen (or missing) value.
+    """
+    _ORDERED.clear()
+    with tempfile.TemporaryDirectory() as directory:
+        agent, db = _build_agent(str(Path(directory) / "orders.db"), script=_injected_script())
+
+        paused = agent.run("Order a widget.", session_id="orders")
+        assert paused.status == RunStatus.paused
+
+        # Continue without answering: the tool must not run.
+        resumed = agent.continue_run(run_id=paused.run_id, session_id="orders", requirements=paused.requirements)
+
+        assert resumed.status == RunStatus.completed
+        assert _ORDERED == []
+        tool_errors = [
+            message.content
+            for message in resumed.messages or []
+            if getattr(message, "tool_call_error", False)
+        ]
+        assert any("required user input was not provided" in (content or "") for content in tool_errors)
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_model_supplied_user_input_value_is_not_treated_as_answer_async():
+    """Regression test for issue #12195, async run path."""
+    _ORDERED.clear()
+    with tempfile.TemporaryDirectory() as directory:
+        agent, db = _build_agent(str(Path(directory) / "orders.db"), script=_injected_script())
+
+        paused = await agent.arun("Order a widget.", session_id="orders")
+        assert paused.status == RunStatus.paused
+
+        pending = [
+            field.name
+            for requirement in paused.active_requirements or []
+            if requirement.needs_user_input
+            for field in requirement.user_input_schema or []
+            if field.value is None
+        ]
+        assert pending == ["quantity"]
+
+        _answer(paused, 3)
+        resumed = await agent.acontinue_run(
+            run_id=paused.run_id, session_id="orders", requirements=paused.requirements
+        )
 
         assert resumed.status == RunStatus.completed
         assert _ORDERED == ["3 x widget"]
