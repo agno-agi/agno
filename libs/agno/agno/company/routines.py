@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from agno.company.declarations import Routine
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
+from agno.company.intake import intake_report, legacy_read_skip
 from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
 from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
@@ -88,18 +89,22 @@ def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
     )
 
 
-def _routine_failure(output: Any) -> Optional[str]:
+def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
     """Read structured execution results, never infer success from model prose."""
     if hasattr(output, "to_dict"):
         output = output.to_dict()
     if isinstance(output, list):
         for child in output:
-            error = _routine_failure(child)
+            error = _operation_failure(child, intake=intake)
             if error:
                 return error
     elif isinstance(output, dict):
         tools = output.get("tools") or []
         for index, tool in enumerate(tools):
+            if intake and legacy_read_skip(tool):
+                continue
+            if intake and tool.get("tool_call_error") and tool.get("tool_name") == "list_goal_sources":
+                return "list_goal_sources failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_call_error") and tool.get("tool_name") in {
                 "create_company_goal",
                 "create_goal_routine",
@@ -153,7 +158,7 @@ def _routine_failure(output: Any) -> Optional[str]:
         if output.get("success") is False:
             return str(output.get("error") or "Routine step failed")
         for key in ("member_responses", "step_results", "steps"):
-            error = _routine_failure(output.get(key))
+            error = _operation_failure(output.get(key), intake=intake)
             if error:
                 return error
         # Native delegation can return a failed child as a successful tool call.
@@ -164,6 +169,25 @@ def _routine_failure(output: Any) -> Optional[str]:
     return None
 
 
+def _routine_result(output):
+    if hasattr(output, "to_dict"):
+        output = output.to_dict()
+    report = intake_report(output) if isinstance(output, dict) else None
+    error = _operation_failure(output, intake=report is not None)
+    if report is not None:
+        if error:
+            report["outcome"] = "failed"
+            if error != report["content"]:
+                report["content"] = error + "\n\n" + report["content"]
+        if report["outcome"] == "failed":
+            error = report["content"]
+    return error, report
+
+
+def _routine_failure(output: Any) -> Optional[str]:
+    return _routine_result(output)[0]
+
+
 class _RoutineResultGuardrail(BaseGuardrail):
     """Use the runtime's blocking output-check path for failed Company operations."""
 
@@ -172,10 +196,12 @@ class _RoutineResultGuardrail(BaseGuardrail):
         from agno.run.authorization import current_authorization
 
         if isinstance(current_authorization(), _RoutineAuthorization):
-            error = _routine_failure(run_output)
+            error, report = _routine_result(run_output)
             if error:
                 run_output.content = error
                 raise OutputCheckError(error)
+            if report:
+                run_output.content = report["content"]
 
     async def async_check(self, run_input: Any = None, run_output: Any = None) -> None:
         self.check(run_input, run_output)

@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from agno.company.sources import SourceUnavailable
 from agno.knowledge.document import Document
 
 API_URL = "https://api.github.com"
@@ -76,7 +77,7 @@ def _token(source: Dict[str, Any]) -> Optional[str]:
         return None
     token = os.getenv(name)
     if not token:
-        raise ValueError(f"{name} is not set; this GitHub Source reads its token from it")
+        raise SourceUnavailable(f"{name} is not set; this GitHub Source reads its token from it")
     return token
 
 
@@ -87,7 +88,7 @@ def _get(url: str, token: Optional[str], params: Optional[Dict[str, Any]] = None
     try:
         response = httpx.get(url, params=params, headers=headers, timeout=20)
     except httpx.HTTPError as exc:
-        raise ValueError("GitHub could not be reached") from exc
+        raise SourceUnavailable("GitHub could not be reached") from exc
     status = response.status_code
     if status == 200:
         return response
@@ -96,18 +97,18 @@ def _get(url: str, token: Optional[str], params: Optional[Dict[str, Any]] = None
         reset = response.headers.get("x-ratelimit-reset", "")
         until = datetime.fromtimestamp(int(reset), timezone.utc).strftime(" until %H:%M UTC") if reset.isdigit() else ""
         if token:
-            raise ValueError("GitHub rate limit reached" + until)
-        raise ValueError(
+            raise SourceUnavailable("GitHub rate limit reached" + until)
+        raise SourceUnavailable(
             "GitHub rate limit reached"
             + until
             + ": without a token GitHub allows 60 requests an hour for each IP address; "
             "set the Source's credential_ref for a higher limit"
         )
     if status == 401:
-        raise ValueError("GitHub rejected the Source's token")
+        raise SourceUnavailable("GitHub rejected the Source's token")
     if status in (301, 404, 410):
-        raise ValueError("GitHub repository or item not found; a private repository needs a credential_ref")
-    raise ValueError(f"GitHub request failed with status {status}")
+        raise SourceUnavailable("GitHub repository or item not found; a private repository needs a credential_ref")
+    raise SourceUnavailable(f"GitHub request failed with status {status}")
 
 
 def _kind(item: Dict[str, Any]) -> str:
