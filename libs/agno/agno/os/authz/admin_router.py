@@ -509,9 +509,7 @@ def get_roles_router(
             mappings = get_default_scope_mappings()
         raws = {scope for required in mappings.values() for scope in required}
         raws.add("agent_os:admin")
-        if getattr(request.app.state, "scheduler_account", None) and getattr(
-            request.app.state, "scheduler_custom_routes", ()
-        ):
+        if getattr(request.app.state, "scheduler_account", None):
             raws.add("schedules:run")
         # A built-in component is reached only by its own scope, never by a type-wide one, so each
         # is listed by name for a role to be given it

@@ -66,7 +66,9 @@ async def _require_endpoint_permission(
 
             required = get_required_scopes_for_route(request.app.state.scope_mappings, method.upper(), path)
             if not scheduler_http_scopes(request.app, method.upper(), path, required):
-                raise HTTPException(status_code=422, detail="Endpoint is outside the scheduler's HTTP permissions")
+                raise HTTPException(
+                    status_code=422, detail=f"{method.upper()} {path} does not match a schedulable HTTP route"
+                )
         return
 
     resource_type, resource_id = match.group(1), match.group(2)

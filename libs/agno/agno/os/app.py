@@ -1139,6 +1139,7 @@ class AgentOS:
         if any(getattr(route, "app", None) is self._mcp_app for route in app.router.routes):
             return
         app.mount("/", self._mcp_app)
+        setattr(app.routes[-1], "_agno_framework_route", True)
 
     def _reprovision_routers(self, app: FastAPI) -> None:
         """Re-provision all routes for the AgentOS."""
@@ -2176,14 +2177,6 @@ class AgentOS:
             if self._base_app_prepared:
                 return fastapi_app
 
-            from fastapi.routing import APIRoute
-
-            fastapi_app.state.scheduler_custom_routes = tuple(
-                route
-                for route in fastapi_app.routes
-                if isinstance(route, APIRoute) or hasattr(route, "original_router")
-            )
-
             # Initialize MCP server if enabled
             if self.mcp and self._mcp_app is None:
                 try:
@@ -3088,6 +3081,12 @@ class AgentOS:
             router: The APIRouter to add
         """
 
+        def include(added_router: APIRouter) -> None:
+            start = len(fastapi_app.routes)
+            fastapi_app.include_router(added_router)
+            for route in fastapi_app.routes[start:]:
+                setattr(route, "_agno_framework_route", True)
+
         conflicts = find_conflicting_routes(fastapi_app, router)
         conflicting_routes = [conflict["route"] for conflict in conflicts]
 
@@ -3109,7 +3108,7 @@ class AgentOS:
 
                 # Use the filtered router if it has any routes left
                 if filtered_router.routes:
-                    fastapi_app.include_router(filtered_router)
+                    include(filtered_router)
 
             elif self.on_route_conflict == "preserve_agentos":
                 # Log warnings but still add all routes (AgentOS routes will override)
@@ -3127,7 +3126,7 @@ class AgentOS:
                             if route.path == conflict["path"] and list(route.methods) == list(conflict["methods"]):  # type: ignore
                                 fastapi_app.routes.pop(fastapi_app.routes.index(route))
 
-                fastapi_app.include_router(router)
+                include(router)
 
             elif self.on_route_conflict == "error":
                 conflicting_paths = [conflict["path"] for conflict in conflicts]
@@ -3135,7 +3134,7 @@ class AgentOS:
 
         else:
             # No conflicts, add router normally
-            fastapi_app.include_router(router)
+            include(router)
 
     def _get_telemetry_data(self) -> Dict[str, Any]:
         """Get the telemetry data for the OS"""

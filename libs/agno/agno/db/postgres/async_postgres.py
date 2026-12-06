@@ -7382,6 +7382,15 @@ class AsyncPostgresDb(AsyncBaseDb):
             log_debug(f"Error listing service accounts: {e}")
             return [], 0
 
+    async def _finish_scheduler_account_setup(self, account_id: str) -> None:
+        from agno.db.sql.service_accounts import finish_scheduler_setup
+
+        table = await self._get_table(table_type="service_accounts")
+        if table is None:
+            raise RuntimeError("Service account table is unavailable")
+        async with self.async_session_factory() as sess, sess.begin():
+            await sess.execute(finish_scheduler_setup(table, account_id))
+
     async def update_service_account(
         self, service_account_id: str, return_record: bool = True, **kwargs: Any
     ) -> Optional[Dict[str, Any]]:

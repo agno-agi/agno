@@ -201,7 +201,6 @@ class Authorization:
         if scheduler_service_account is not None and not isinstance(scheduler_service_account, ServiceAccount):
             raise TypeError("scheduler_service_account must be a ServiceAccount")
         self.scheduler_service_account = scheduler_service_account
-        self._default_scheduler_account = False
         self._provision_default_scheduler = False
         self._roles_defined = (
             scheduler_service_account is not None
@@ -264,35 +263,55 @@ class Authorization:
                 raise ValueError("Select an existing scheduler-worker with scheduler_service_account=")
             self.service_accounts[account.name] = account
             self.scheduler_service_account = account
-            self._default_scheduler_account = True
         return self.scheduler_service_account
 
     async def _aprovision_service_accounts(self, db: Any) -> None:
         for account in self.service_accounts.values():
-            if self._default_scheduler_account and account == self.scheduler_service_account:
-                if not self._provision_default_scheduler:
-                    continue  # An API-only replica verifies the account provisioned by its poller.
-                from agno.company.execution import _call
-
-                # An existing account owns its role lifecycle, including an empty or deleted role.
-                existing = await _call(db, "get_service_account", account._id)
-                if existing and existing["created_by"] != account._created_by:
-                    log_warning(
-                        "An existing service account owns the scheduler-worker name. "
-                        "Select the intended identity with Authorization(scheduler_service_account=...)."
-                    )
-                if existing is None:
-                    if await self.aget_role(account.role.id) is not None:
-                        log_warning(
-                            "Scheduler role 'scheduler' already exists. Select a dedicated role and account "
-                            "with Authorization(scheduler_service_account=...) to enable scheduled dispatch."
-                        )
-                    elif await account._provision(db):
-                        await self.aset_role_scopes(account.role.id, account.role.scopes)
+            if isinstance(account, _DefaultSchedulerAccount):
+                if self._provision_default_scheduler:
+                    await self._aprovision_scheduler(db, account)
                 continue
             if await self.aget_role(account.role.id) is None:
                 raise ValueError(f"Service account {account.name!r} references unknown role {account.role.id!r}")
             await account._provision(db)
+
+    async def _aprovision_scheduler(self, db: Any, account: _DefaultSchedulerAccount) -> None:
+        from agno.company.execution import _call
+        from agno.db.schemas.service_accounts import PENDING_SCHEDULER_PREFIX
+
+        # Read the role first. A replica that can see our seeded role can also see our reservation.
+        can_finish_setup = callable(getattr(db, "_finish_scheduler_account_setup", None))
+        role = await self.aget_role(account.role.id)
+        existing = await _call(db, "get_service_account", account._id)
+        if existing is None:
+            if role is not None:
+                log_warning(
+                    "Scheduler role 'scheduler' already exists. Select a dedicated role and account "
+                    "with Authorization(scheduler_service_account=...) to enable scheduled dispatch."
+                )
+                return
+            # Older third-party adapters can still provision accounts through their original contract.
+            prefix = PENDING_SCHEDULER_PREFIX if can_finish_setup else "internal"
+            if not await account._provision(db, token_prefix=prefix):
+                return
+        elif existing["created_by"] != account._created_by:
+            log_warning(
+                "An existing service account owns the scheduler-worker name. "
+                "Select the intended identity with Authorization(scheduler_service_account=...)."
+            )
+            return
+        elif existing["revoked_at"] is not None or existing["token_prefix"] != PENDING_SCHEDULER_PREFIX:
+            return
+
+        if role is None:
+            await self.aset_role_scopes(account.role.id, account.role.scopes)
+        elif role["scopes"] != [{"scope": scope, "effect": "allow"} for scope in sorted(SCHEDULER)]:
+            log_warning(
+                "Scheduler role changed during setup. Select a dedicated account name and role with scheduler_service_account=."
+            )
+            return
+        if can_finish_setup:
+            await _call(db, "_finish_scheduler_account_setup", account._id)
 
     # ------------------------------------------------------------------ authoring
     def define_role(

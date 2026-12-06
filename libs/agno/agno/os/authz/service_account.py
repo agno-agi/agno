@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, List, Optional
 from uuid import NAMESPACE_URL, uuid5
 
+from agno.db.schemas.service_accounts import PENDING_SCHEDULER_PREFIX, is_valid_service_account_name
 from agno.db.schemas.service_accounts import ServiceAccount as AccountRecord
-from agno.db.schemas.service_accounts import is_valid_service_account_name
 from agno.os.authz.role import Role
 from agno.utils.log import log_warning
 
@@ -35,7 +35,7 @@ class ServiceAccount:
     def _id(self) -> str:
         return str(uuid5(NAMESPACE_URL, f"agno:declared-service-account:{self.name}"))
 
-    async def _provision(self, db: Any) -> bool:
+    async def _provision(self, db: Any, *, token_prefix: str = "internal") -> bool:
         from agno.company.execution import _call
         from agno.db.utils import is_unique_violation
 
@@ -55,7 +55,7 @@ class ServiceAccount:
         record = AccountRecord(
             id=self._id,
             name=self.name,
-            token_prefix="internal",
+            token_prefix=token_prefix,
             token_hash=f"internal:{self._id}",
             created_by=self._created_by,
         )
@@ -83,6 +83,8 @@ class ServiceAccount:
             return "unavailable"
         if row["revoked_at"] is not None:
             return "revoked"
+        if row["token_prefix"] == PENDING_SCHEDULER_PREFIX:
+            return "unavailable"
         if AccountRecord.from_dict(row).is_expired():
             return "expired"
         return "active"

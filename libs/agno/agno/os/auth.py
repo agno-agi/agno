@@ -462,18 +462,27 @@ def internal_http_scopes(method: str, path: str) -> List[str]:
 
 def scheduler_http_scopes(app: Any, method: str, path: str, required: List[str]) -> List[str]:
     """Return the live grants needed for a dispatchable route. An empty result denies dispatch."""
-    if required:
-        return required if set(required).issubset(internal_http_scopes(method, path)) else []
-    custom = getattr(app.state, "scheduler_custom_routes", ())
-    if custom:
-        from starlette.routing import Match
+    from fastapi.routing import APIRoute
+    from starlette.routing import Match, Mount
 
-        # Use the same method, path parameters, router prefixes and precedence as the server.
-        scope = {"type": "http", "method": method, "path": path, "root_path": ""}
-        for route in app.routes:
-            if route.matches(scope)[0] == Match.FULL:
-                return ["schedules:run"] if any(route is registered for registered in custom) else []
-    return []
+    def resolve(routes: Any, scope: Dict[str, Any], framework: bool = False) -> List[str]:
+        for entry in routes:
+            framework_owned = framework or getattr(entry, "_agno_framework_route", False)
+            # FastAPI's included routers expose effective matchers with their mount prefixes applied.
+            contexts = getattr(entry, "effective_route_contexts", None)
+            for matcher in contexts() if contexts else (entry,):
+                match, child = matcher.matches(scope)
+                if match != Match.FULL:
+                    continue
+                route = getattr(matcher, "original_route", matcher)
+                if isinstance(route, Mount):
+                    return resolve(route.routes, {**scope, **child}, framework_owned)
+                if required:
+                    return required if set(required).issubset(internal_http_scopes(method, path)) else []
+                return ["schedules:run"] if isinstance(route, APIRoute) and not framework_owned else []
+        return []
+
+    return resolve(app.routes, {"type": "http", "method": method, "path": path, "root_path": "", "headers": []})
 
 
 def get_auth_token_from_request(request: Request) -> Optional[str]:

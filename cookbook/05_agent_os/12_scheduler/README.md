@@ -53,15 +53,15 @@ The REST API directs new schedules for manager specialists to Super Agent.
 The schedule owner also needs permission. A polling denial records the accepted run ID in schedule
 history so you can inspect the work already started.
 
-Deployments with an existing `scheduler` role or `scheduler-worker` identity
-can select a dedicated role and account with `scheduler_service_account=`.
-The implicit account leaves a pre-existing role's grants alone. If the schedule
+If an existing role or identity already owns the default name, scheduled
+dispatch stops until you select the intended role and account with
+`scheduler_service_account=`. If the schedule
 database cannot store service accounts (for example, MongoDB), the accounts
 use the configured SQL authorization database. Deployments using a custom
 authorization provider keep their existing scheduler transport.
 
-Administrators can schedule custom FastAPI endpoints registered on `base_app`.
-For an endpoint without a route scope mapping, the scheduler role needs
+Administrators can schedule custom FastAPI endpoints on `base_app`, in mounted
+FastAPI apps, and on the app returned by `get_app()`. For an endpoint without a route scope mapping, the scheduler role needs
 `schedules:run`, which the default role includes. Company read and write grants
 apply to the in-process checks. The automatic Task dispatch can also submit
 the Task it is processing to its run endpoint.

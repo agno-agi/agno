@@ -203,6 +203,18 @@ async def test_empty_scheduler_role_survives_role_declaration_at_startup(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_account_adapter_with_original_contract_still_provisions(tmp_path, monkeypatch):
+    db = SqliteDb(db_file=str(tmp_path / "custom-adapter.db"))
+    monkeypatch.setattr(db, "_finish_scheduler_account_setup", None)
+    auth = Authorization(db=db)
+    auth._wire(db)
+    account = auth._configure_scheduler_account(provision=True)
+    await auth._aprovision_service_accounts(db)
+    assert await account._status(db) == "active"
+    assert await auth.aget_role_scopes("scheduler") == sorted(account.role.scopes)
+
+
+@pytest.mark.asyncio
 async def test_existing_scheduler_role_requires_explicit_selection(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "roles.db"))
     auth = Authorization(db=db, verification_keys=[SECRET], roles=[Role("scheduler", scopes=["sessions:read"])])
@@ -250,7 +262,8 @@ async def test_mongo_schedule_store_uses_sql_account_store(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_custom_schedule_fires_and_checks_live_role(tmp_path):
+@pytest.mark.parametrize("registration", ["included", "mounted", "after_get_app", "included_mount"])
+async def test_custom_schedule_fires_and_checks_live_role(tmp_path, registration):
     from fastapi import APIRouter, FastAPI
 
     base = FastAPI()
@@ -262,15 +275,37 @@ async def test_custom_schedule_fires_and_checks_live_role(tmp_path):
         calls.append(name)
         return {"name": name}
 
-    base.include_router(router, prefix="/custom")
+    if registration == "included":
+        base.include_router(router, prefix="/custom")
+    elif registration in ("mounted", "included_mount"):
+        jobs = FastAPI()
+        jobs.include_router(router)
+        if registration == "mounted":
+            base.mount("/custom", jobs)
+        else:
+            mounted = APIRouter()
+            mounted.mount("/nested", jobs)
+            base.include_router(mounted, prefix="/custom")
+
     db = SqliteDb(db_file=str(tmp_path / "custom.db"))
     auth = Authorization(verification_keys=[SECRET], algorithm="HS256")
-    app = AgentOS(id=OS_ID, base_app=base, db=db, authorization=auth, scheduler=True, telemetry=False).get_app()
+    app = AgentOS(
+        id=OS_ID,
+        base_app=base if registration != "after_get_app" else None,
+        db=db,
+        authorization=auth,
+        scheduler=True,
+        telemetry=False,
+    ).get_app()
+    if registration == "after_get_app":
+        app.post("/custom/jobs/{name}")(job)
     async with (
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
     ):
         body = {"name": "nightly", "cron": "0 0 1 1 *", "endpoint": "/custom/jobs/nightly"}
+        if registration == "included_mount":
+            body["endpoint"] = "/custom/nested/jobs/nightly"
         admin = _auth("operator", ["agent_os:admin"])
         catalog = await client.get("/authz/scopes", headers=admin)
         assert catalog.status_code == 200, catalog.text
@@ -284,8 +319,15 @@ async def test_custom_schedule_fires_and_checks_live_role(tmp_path):
         await auth.aset_role_scopes("scheduler", [])
         assert (await executor.execute(row, db, release_schedule=False))["status_code"] == 403
         assert calls == ["nightly"]
-        response = await client.post("/schedules", headers=admin, json={**body, "endpoint": "/missing"})
-        assert response.status_code == 422
+        for method, endpoint in (
+            ("POST", body["endpoint"].replace("/jobs/", "/missing/")),
+            ("GET", body["endpoint"]),
+            ("GET", "/agents/research/no-such-operation"),
+        ):
+            response = await client.post(
+                "/schedules", headers=admin, json={**body, "endpoint": endpoint, "method": method}
+            )
+            assert response.status_code == 422, response.text
 
 
 def test_company_http_scopes_are_limited_to_current_automatic_task():
@@ -295,6 +337,11 @@ def test_company_http_scopes_are_limited_to_current_automatic_task():
     from agno.os.auth import scheduler_http_scopes
 
     app = FastAPI()
+
+    @app.post("/company/tasks/{task_id}/runs")
+    def run_task(task_id: str):
+        return task_id
+
     scopes = ["tasks:write", "wiki:read"]
     token = _automatic_task.set({"id": "example"})
     try:

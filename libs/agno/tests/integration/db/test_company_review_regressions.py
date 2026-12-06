@@ -272,3 +272,40 @@ async def test_scheduler_executor_denial_preserves_ready_acceptance(system, monk
     assert "Scheduler role lacks the executor grant" in str(result), result
     current = await _call(db, "get_task", task["id"])
     assert current["status"] == "ready" and current["transitions"] == before["transitions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt_at", ["role", "activation"])
+async def test_interrupted_scheduler_setup_resumes_once(system, monkeypatch, interrupt_at):
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.os.authz import SCHEDULER, Authorization
+
+    _, db, _, _, _ = system
+
+    def startup():
+        auth = Authorization(db=db)
+        auth._wire(db)
+        account = auth._configure_scheduler_account(provision=True)
+        return auth, account
+
+    first, account = startup()
+    with monkeypatch.context() as patch:
+        if interrupt_at == "role":
+            patch.setattr(first, "aset_role_scopes", AsyncMock(side_effect=RuntimeError("interrupted")))
+        else:
+            mock = AsyncMock if isinstance(db, AsyncBaseDb) else Mock
+            patch.setattr(db, "_finish_scheduler_account_setup", mock(side_effect=RuntimeError("interrupted")))
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await first._aprovision_service_accounts(db)
+    assert await account._status(db) == "unavailable"
+
+    restarted, account = startup()
+    await restarted._aprovision_service_accounts(db)
+    assert await account._status(db) == "active"
+    assert await restarted.aget_role_scopes("scheduler") == sorted(SCHEDULER)
+
+    await restarted.aremove_role("scheduler")
+    restarted, _ = startup()
+    await restarted._aprovision_service_accounts(db)
+    assert await restarted.aget_role("scheduler") is None

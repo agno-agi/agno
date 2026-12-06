@@ -40,6 +40,11 @@ def resolve_service_account_sort_column(sort_by: str) -> str:
 SERVICE_ACCOUNT_MUTABLE_COLUMNS = frozenset({"last_used_at", "revoked_at"})
 
 
+# Tokenless scheduler accounts use this prefix until their initial role has been written.
+# Only the one-way setup operation can change it. The general account update keeps credentials immutable.
+PENDING_SCHEDULER_PREFIX = "internal:pending"
+
+
 def validate_service_account_update(updates: Dict[str, Any]) -> None:
     """Reject an update payload that is empty, touches an immutable column, or un-revokes.
 
