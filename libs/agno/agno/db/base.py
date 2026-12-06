@@ -2246,6 +2246,7 @@ class BaseDb(ABC):
         session_user_id: Optional[str] = None,
         requested_from: Optional[Dict[str, Any]] = None,
         context_sent: Optional[List[Dict[str, Any]]] = None,
+        automatic_dispatch: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         """Reserve a Task attempt conditionally; user_id records the starting caller."""
         raise NotImplementedError("Company execution not supported by this database")
@@ -4477,6 +4478,7 @@ class AsyncBaseDb(ABC):
         session_user_id: Optional[str] = None,
         requested_from: Optional[Dict[str, Any]] = None,
         context_sent: Optional[List[Dict[str, Any]]] = None,
+        automatic_dispatch: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         """Reserve a Task attempt conditionally; user_id records the starting caller."""
         raise NotImplementedError("Company execution not supported by this database")

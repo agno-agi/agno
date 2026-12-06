@@ -3580,6 +3580,11 @@ async def test_automatic_acceptance_requires_wiki_read(system, tmp_path, isolati
             saved = await _call(db, "get_task", task["id"])
             assert saved["status"] == "in_review"
             assert saved["transitions"][-2]["started_by"] == "alice"
+            assert saved["transitions"][-2]["automatic_dispatch"] is True
+            for view, expected in (("team", [task["id"]]), ("me", [])):
+                listed = await client.get("/company/attention/items", params={"goal_id": goal["id"], "view": view})
+                assert listed.status_code == 200, listed.text
+                assert [row["record_id"] for row in listed.json()["data"]] == expected
             assert await _call(db, "count_company_acceptances", routine["id"], fingerprint, "") == 1
     finally:
         auth_db.close()

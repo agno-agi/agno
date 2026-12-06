@@ -401,6 +401,7 @@ def task_run_fields(
     session_user_id: Optional[str] = None,
     requested_from: Optional[Dict[str, Any]] = None,
     context_sent: Optional[List[Dict[str, Any]]] = None,
+    automatic_dispatch: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Reserve execution in the Task lifecycle, retaining the session across attempts.
 
@@ -433,6 +434,7 @@ def task_run_fields(
                 "reason": "Task execution requested",
                 "user_id": user_id,
                 "started_by": user_id,
+                **({"automatic_dispatch": automatic_dispatch} if automatic_dispatch is not None else {}),
                 "session_user_id": session_user_id if session_user_id is not None else existing.get("user_id"),
                 "created_at": now,
                 "attempt": attempt,

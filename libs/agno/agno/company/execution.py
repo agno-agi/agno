@@ -139,6 +139,7 @@ async def _reserve_task(db: Any, job: Dict[str, Any]) -> Optional[Dict[str, Any]
             user_id=payload.get("company_started_by", job.get("user_id")),
             run_db_id=payload["company_run_db_id"],
             session_user_id=job.get("user_id"),
+            automatic_dispatch=payload.get("company_automatic_dispatch"),
             **({"requested_from": payload["company_requested_from"]} if payload.get("company_requested_from") else {}),
             **({"context_sent": payload["company_context_sent"]} if payload.get("company_context_sent") else {}),
         )
@@ -456,6 +457,7 @@ async def _enqueue_ticket(worker: Any, job: Dict[str, Any]) -> Dict[str, Any]:
             "company_task_attempt": submission["attempt"],
             "company_run_db_id": submission["run_db_id"],
             "company_started_by": submission.get("started_by"),
+            "company_automatic_dispatch": submission["automatic_dispatch"],
             **({"company_requested_from": submission["requested_from"]} if submission.get("requested_from") else {}),
             **({"company_context_sent": submission["context_sent"]} if submission.get("context_sent") else {}),
         },

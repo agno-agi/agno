@@ -1,7 +1,7 @@
 """Company Attention reads. The list and its badges select the same saved decisions."""
 
 from collections import Counter
-from typing import Any, Dict, List, Literal, Optional, get_args
+from typing import Any, Dict, List, Literal, Optional, Tuple, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -47,6 +47,22 @@ async def _allowed(authority, resource, action):
         return True
     except PermissionError:
         return False
+
+
+def _outcome_recipient(row: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
+    transitions: List[Dict[str, Any]] = row.get("transitions") or []
+    history = reversed(transitions)
+    attempt = next((entry for entry in history if entry.get("attempt")), {})
+    starter = attempt.get("started_by")
+    if is_reserved_principal(starter):
+        return attempt, None
+    if attempt.get("from") == "ready" and attempt.get("automatic_dispatch") is not False:
+        # Automatic pickup records the accepting person as starter. Older attempts have no dispatch
+        # flag, so use the Routine receipt unless the history identifies a separate human start.
+        acceptance = next((entry for entry in history if entry.get("target") == "ready"), {})
+        if acceptance.get("auto_accept") and acceptance.get("user_id") == starter and not attempt.get("requested_from"):
+            return attempt, None
+    return attempt, starter
 
 
 async def _can_answer(request: Request, registry: Any, row: Dict[str, Any], attempt: Dict[str, Any]) -> bool:
@@ -114,13 +130,10 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                 continue
             if row.get("project_status") == "proposed" and decision in {"proposed", "needs_input", "failed"}:
                 continue
-            attempt: Dict[str, Any] = next(
-                (entry for entry in reversed(row.get("transitions") or []) if entry.get("attempt")), {}
-            )
-            # Proposals await team approval. For a run outcome only the person who started that attempt is known.
-            recipient = attempt.get("started_by") if decision in {"needs_input", "failed", "in_review"} else None
-            if is_reserved_principal(recipient):
-                recipient = None
+            if decision in {"needs_input", "failed", "in_review"}:
+                attempt, recipient = _outcome_recipient(row)
+            else:
+                attempt, recipient = {}, None
             if (view == "me" and recipient != user) or (view == "team" and recipient and user):
                 continue
             found.append((decision, row, attempt, task_waiting_since(row)))

@@ -10073,6 +10073,7 @@ class SqliteDb(BaseDb):
         session_user_id: Optional[str] = None,
         requested_from: Optional[Dict[str, Any]] = None,
         context_sent: Optional[List[Dict[str, Any]]] = None,
+        automatic_dispatch: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.tasks import task_run_fields
         from agno.db.sql.company import lock_child
@@ -10094,7 +10095,7 @@ class SqliteDb(BaseDb):
             if existing["transitions"] != expected_transitions:
                 return None
             fields = task_run_fields(
-                existing, attempt, user_id, run_db_id, session_user_id, requested_from, context_sent
+                existing, attempt, user_id, run_db_id, session_user_id, requested_from, context_sent, automatic_dispatch
             )
             stmt = (
                 table.update()

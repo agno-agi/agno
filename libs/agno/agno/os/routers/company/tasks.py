@@ -401,6 +401,13 @@ def get_tasks_router(
                     status_code=409,
                     detail=f"This answers attempt {body.attempt} of the Task, which {now}. Read the Task again.",
                 )
+            # Leaving review keeps the run's result. A late answer must not reopen that Task.
+            if (
+                body.target == "ready"
+                and (existing.get("result") or {}).get("needs_input")
+                and existing["status"] != "in_review"
+            ):
+                raise HTTPException(409, "This Task is no longer waiting for an answer. Read the Task again.")
             bound = {"expected_status": existing["status"], "expected_job_id": task_run_id(task_id, body.attempt)}
         elif body.target == "ready":
             # A return to Ready is written only while the Task holds the status and the run this request read.

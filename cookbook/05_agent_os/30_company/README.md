@@ -1937,9 +1937,11 @@ without `--config-only` makes a real model call and leaves its Task for review.
 
 Load `GET /company/attention/items?view=me&page=1&limit=20` with the signed-in user's token.
 Load `GET /company/attention/counts?view=me` for its badge. Both accept the same optional
-`goal_id` and `kind`. Team holds proposals and decisions with no recorded human starter.
-For a run outcome, the attempt's starter sees the decision in Me. Without authenticated identity,
-use Team for all shared decisions. Rows are ordered by oldest wait, record type, then ID.
+`goal_id` and `kind`. Team shows proposals and decisions with no recorded human starter.
+When a Routine automatically accepts and starts a Task, its outcome goes to Team.
+A person who starts an attempt or retries the Task sees its outcome in For you.
+Without authenticated identity, use Team for all shared decisions.
+Rows are ordered by oldest wait, record type, then ID.
 
 Use the row's `record_type` and `record_id` to open `/company/tasks/{id}` or `/company/projects/{id}`.
 Render the returned actions. For an `answer` action on attempt 2, send:

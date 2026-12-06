@@ -636,6 +636,7 @@ class _TaskStarter:
                 "attempt": attempt,
                 "run_db_id": run_db.id,
                 "started_by": started_by,
+                "automatic_dispatch": observed is not None,
                 "requested_from": caller.requested_from,
                 # What this input carries of the Task's context, recorded on the attempt it starts.
                 "context_sent": context_sent(message),

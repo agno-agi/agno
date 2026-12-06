@@ -140,3 +140,56 @@ def test_answer_only_once(client_db):
     assert replies[0]["reason"] == winner + " answered"
     assert replies[0]["answers"] == {"attempt": 2, "question": "Which branch?"}
     assert client.get(path, headers=writer).json()["meta"]["total_count"] == 0
+
+
+def test_answer_after_cancellation(client_db):
+    client, db = client_db
+    writer = headers("alice", "tasks:read", "tasks:write", "agents:worker:run")
+    row = client.get(ROOT + "/items?view=me", headers=writer).json()["data"][0]
+    attempt = next(action["attempt"] for action in row["actions"] if action["name"] == "answer")
+    path = f"/company/tasks/{row['record_id']}/transitions"
+    cancelled = client.post(
+        path, json={"target": "cancelled", "reason": "Work withdrawn"}, headers=headers("bob", "tasks:write")
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    before = db.get_task(row["record_id"])
+
+    late = client.post(path, json={"target": "ready", "attempt": attempt, "reason": "Use main"}, headers=writer)
+    assert late.status_code == 409, late.text
+    assert before["status"] == "cancelled"
+    assert db.get_task(row["record_id"]) == before
+
+
+@pytest.mark.parametrize("automatic", [True, None, False], ids=["automatic", "legacy", "manual"])
+def test_routine_outcome_and_manual_retry(client_db, automatic):
+    client, db = client_db
+    action = db.transition_task(
+        "routine",
+        "ready",
+        "Authorized Routine proposal",
+        accepted_by="alice",
+        executor_type="agent",
+        executor_id="worker",
+        expected_updated_at=db.get_task("routine")["updated_at"],
+        auto_accept={"routine_id": "intake"},
+    )
+
+    def check_view(user, view, expected):
+        params = {"view": view, "goal_id": "release"}
+        reader = headers(user, "tasks:read")
+        listed = client.get(ROOT + "/items", params=params, headers=reader)
+        assert listed.status_code == 200, listed.text
+        assert [row["record_id"] for row in listed.json()["data"]] == expected
+        counts = client.get(ROOT + "/counts", params=params, headers=reader).json()
+        assert counts["total_count"] == counts["by_kind"]["failed"] == len(expected)
+
+    started = db.start_task_run("routine", 1, action["transitions"], user_id="alice", automatic_dispatch=automatic)
+    failed = db.complete_task_run("routine", started["job_id"], {"status": "ERROR", "content": "Build failed"})
+    check_view("alice", "me", ["routine"] if automatic is False else [])
+    check_view("alice", "team", [] if automatic is False else ["routine"])
+
+    retry = db.start_task_run("routine", 2, failed["transitions"], user_id="bob", automatic_dispatch=False)
+    db.complete_task_run("routine", retry["job_id"], {"status": "ERROR", "content": "Retry failed"})
+    check_view("bob", "me", ["routine"])
+    check_view("alice", "me", [])
+    check_view("bob", "team", [])
