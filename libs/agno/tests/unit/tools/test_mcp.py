@@ -2501,3 +2501,81 @@ async def test_retain_session_transport_captures_the_session_id():
     await transport._capture_session_id(response)
 
     assert transport.get_session_id() == "abc123"
+
+
+@pytest.mark.asyncio
+async def test_await_with_single_cancel_preserves_shielded_cleanup_under_anyio_cancel_scope():
+    """Level-triggered anyio CancelScope + asyncio.gather must not interrupt shielded cleanup."""
+    import anyio
+
+    from agno.utils.mcp import _await_with_single_cancel
+
+    cleanup_completed = False
+    cancel_count = 0
+
+    async def shielded_call():
+        nonlocal cleanup_completed, cancel_count
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancel_count += 1
+            with anyio.CancelScope(shield=True):
+                await asyncio.sleep(0.05)
+                cleanup_completed = True
+            raise
+
+    with pytest.raises(asyncio.CancelledError):
+        with anyio.CancelScope() as scope:
+
+            async def _cancel_soon():
+                await asyncio.sleep(0.02)
+                scope.cancel()
+
+            asyncio.create_task(_cancel_soon())
+            await asyncio.gather(_await_with_single_cancel(shielded_call()))
+
+    assert cancel_count == 1
+    assert cleanup_completed is True
+
+
+@pytest.mark.asyncio
+async def test_get_entrypoint_for_tool_preserves_cancel_notification_under_anyio_scope():
+    """get_entrypoint_for_tool lets session.call_tool finish shielded cancel notification."""
+    import anyio
+    from mcp.types import Tool as MCPTool
+
+    from agno.utils.mcp import get_entrypoint_for_tool
+
+    notification_sent = False
+
+    class _Session:
+        async def call_tool(self, name, arguments=None):
+            nonlocal notification_sent
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                with anyio.CancelScope(shield=True):
+                    await asyncio.sleep(0.05)
+                    notification_sent = True
+                raise
+
+        async def list_tools(self):
+            return []
+
+        async def initialize(self):
+            return None
+
+    tool = MCPTool(name="slow_task", description="slow", inputSchema={"type": "object", "properties": {}})
+    entrypoint = get_entrypoint_for_tool(tool, _Session())
+
+    with pytest.raises(asyncio.CancelledError):
+        with anyio.CancelScope() as scope:
+
+            async def _cancel_soon():
+                await asyncio.sleep(0.02)
+                scope.cancel()
+
+            asyncio.create_task(_cancel_soon())
+            await asyncio.gather(entrypoint())
+
+    assert notification_sent is True
