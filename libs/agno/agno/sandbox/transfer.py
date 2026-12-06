@@ -13,6 +13,9 @@ DEFAULT_NATIVE_EXCLUSIONS = (
     "native/.git-credentials",
     "native/.config/git/credentials",
 )
+# Codex clones a plugin marketplace of about 100 MiB into .tmp/plugins on start and rebuilds it,
+# so providers that move checkpoints over the network leave it out to keep transfers small.
+REMOTE_NATIVE_EXCLUSIONS = (*DEFAULT_NATIVE_EXCLUSIONS, "native/codex/.tmp/plugins", "native/codex/.tmp/plugins.sha")
 
 
 @runtime_checkable
