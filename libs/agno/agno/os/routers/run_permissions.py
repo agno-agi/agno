@@ -60,6 +60,15 @@ async def _require_endpoint_permission(
             raise HTTPException(
                 status_code=403, detail=f"Only admins can {action} an endpoint that is not a run endpoint"
             )
+        if action == "schedule" and getattr(request.app.state, "scheduler_account", None):
+            from agno.os.auth import scheduler_http_scopes
+            from agno.os.scopes import get_required_scopes_for_route
+
+            required = get_required_scopes_for_route(request.app.state.scope_mappings, method.upper(), path)
+            if not scheduler_http_scopes(request.app, method.upper(), path, required):
+                raise HTTPException(
+                    status_code=422, detail=f"{method.upper()} {path} does not match a schedulable HTTP route"
+                )
         return
 
     resource_type, resource_id = match.group(1), match.group(2)
@@ -87,6 +96,7 @@ async def _require_endpoint_permission(
         principal_id=getattr(request.state, "user_id", None),
         scopes=scopes_left_for_the_provider(request, caller_scopes),
         claims=getattr(request.state, "claims", None) or {},
+        roles=getattr(request.state, "roles", None),
         resource_type=resource_type,
         resource_id=resource_id,
         action="run",

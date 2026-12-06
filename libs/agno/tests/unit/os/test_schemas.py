@@ -193,6 +193,32 @@ def test_team_run_schema_lineage_defaults_to_none_when_absent():
     assert schema.last_checkpoint_at_message_index is None
 
 
+def test_team_run_schema_returns_the_run_metadata():
+    from agno.os.schema import TeamRunSchema
+
+    # What AgentOS stores on the run it starts in a conversation when work that conversation started has ended
+    report = {"kind": "task", "id": "task-1", "status": "completed"}
+    metadata = {"agno_finished_work_report": report, "label": "keep"}
+    run_dict = {"run_id": "report", "team_id": "superagent", "status": "COMPLETED", "metadata": metadata}
+
+    schema = TeamRunSchema.from_dict(run_dict)
+
+    assert schema.metadata == {"agno_finished_work_report": report, "label": "keep"}
+    assert schema.model_dump()["metadata"]["agno_finished_work_report"] == report
+    # The response holds its own copy of the dictionary
+    schema.metadata["label"] = "changed"
+    assert run_dict["metadata"]["label"] == "keep"
+
+
+@pytest.mark.parametrize("stored", [None, "not a mapping", []])
+def test_team_run_schema_metadata_is_none_when_absent_or_malformed(stored):
+    from agno.os.schema import TeamRunSchema
+
+    run_dict = {"run_id": "solo-team", "team_id": "t1", "status": "COMPLETED"}
+    assert TeamRunSchema.from_dict(run_dict).metadata is None
+    assert TeamRunSchema.from_dict({**run_dict, "metadata": stored}).metadata is None
+
+
 def test_filesystem_agent_access_defaults_to_full():
     agent = FileSystemAgent(id="analyst")
 
@@ -225,3 +251,22 @@ def test_run_schemas_expose_the_cancellation_stage(schema_name, id_field):
     assert with_stage.cancellation_stage == "PENDING"
     without = schema_cls.from_dict({"run_id": "r2", id_field: "x", "status": "CANCELLED"})
     assert without.cancellation_stage is None
+
+
+@pytest.mark.parametrize(
+    "schema_name, id_field",
+    [("RunSchema", "agent_id"), ("TeamRunSchema", "team_id"), ("WorkflowRunSchema", "workflow_id")],
+)
+def test_run_schemas_expose_the_error_cause(schema_name, id_field):
+    """A client tells a run failed for a lost worker from one failed by itself by this field,
+    whatever its content holds; it defaults to None when no cause was recorded."""
+    import agno.os.schema as schema_module
+
+    schema_cls = getattr(schema_module, schema_name)
+    lost = schema_cls.from_dict(
+        {"run_id": "r1", id_field: "x", "status": "ERROR", "error_cause": "worker_lost", "content": "Half an answer"}
+    )
+    assert lost.error_cause == "worker_lost"
+    assert schema_cls.from_dict({"run_id": "r2", id_field: "x", "status": "ERROR"}).error_cause is None
+    described = schema_cls.model_json_schema()["properties"]["error_cause"]["description"]
+    assert "worker_lost" in described and "lease" in described

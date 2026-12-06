@@ -68,6 +68,7 @@ Conversations use the configured model and incur provider charges.
 | `check_manager_permissions.py` | Run it directly; no chat or model key needed. | Seven HTTP checks confirm discovery, session access, rejected audiences, and denied publication. |
 | `manager_background_runs.py` | Run it directly. It asks “Run the Investigator on last night's export failure in the background. Do not wait for it.”, then “What is 17 times 23?”, then “Thanks. Anything else?” after the workflow has finished. | The first reply comes in a few seconds with a receipt while the 20-second workflow runs. The second is answered at once. The third says the Investigator finished and what it found. |
 | `manager_finished_work.py` | Run it directly. It asks “Run the Investigator on last night's export failure in the background.” and then sends nothing. | The first reply comes in a few seconds. About ten seconds after the 20-second workflow ends, the conversation holds a new reply that nobody asked for: it says the Investigator finished and what it found. The script prints that reply, the input AgentOS wrote for it, and its mark. |
+| `manager_proactive.py` | Run it with `SLACK_TOKEN`, `SLACK_SIGNING_SECRET` and `AGENTOS_PROACTIVE_CHANNEL=#agentos` set and the bot invited to that channel. Start a check with `curl -X POST localhost:7777/schedules/agno-super-agent-proactive/trigger`, then start a second one. | The first check posts one message to the channel about the proposed Task the example adds, ending with the reply that starts it. The second runs no model and posts nothing. Reply in the thread as the post says, and Super Agent acts on that Task. |
 | `manager_compaction.py` | Run it directly. It tells Super Agent three facts, pastes five long notes, then asks for the facts. | Super Agent's conversation is compacted once it passes the size set with `OSManager(compaction=...)`. The script prints each compaction and the answer, which still has the three facts. |
 | `manager_with_resources.py` | “Save a note in project.md: the demo is on Friday.” Then: “Read project.md.” | The shared notebook stores and retrieves the note. |
 | `manager_with_resources.py` | “Remember that I prefer short answers.” Then ask about your preference in a new session with the same user id. | The manager can save and retrieve a user preference across sessions. |
@@ -146,6 +147,7 @@ persisted team/workflow members.
 | `root` | `None` | Directory or `WorkspaceContextProvider` that Super Agent reads with `list_files`, `read_file` and `search_content`. |
 | `access_docs` | `True` | Gives Super Agent the Agno docs tools. Connection failures are nonfatal; set `False` for offline deployments. |
 | `tools`, `knowledge`, `learning` | Empty / `None` | Extra resources for Super Agent; not automatically available for builds. |
+| `notes` | `None` | A `FileSystem` Super Agent keeps notes in, through tools named `notes_...`. Without one it has no notes and says it has nowhere to keep one. Left with `user_scoped` unset it is shared: one notebook for everyone, including when user isolation is on. Put the same FileSystem's `tools()` in the registry to give the notebook to built agents. |
 | `instructions` | `None` | Appends instructions to Super Agent's prompt. |
 | `required_env` | Empty | Names whose presence diagnostics checks; values are never returned. |
 | `tool_call_limit` | `96` | Ordinary tool executions per Super Agent run, including delegations. `None` disables the limit; `0` refuses all ordinary tools. With Company on, Mini Agent runs under the same limit. |
@@ -204,6 +206,11 @@ Super Agent holds these tools:
 
 - Run tools: `list_agents`, `run_agent`, `list_teams`, `run_team`, `list_workflows`, `run_workflow`.
 - Platform tools: `get_run_activity`, `list_schedules`, `run_diagnostics`.
+- Schedule controls include `pause_schedule`, `resume_schedule`, and `delete_schedule`. For example,
+  ask “Pause my weekly digest.” If several schedules match, choose one by ID. A deletion asks
+  you to confirm the selected schedule and tells you if a deployment declaration will recreate it.
+  With Company on, `run_routine` runs a Routine now: ask “Run the maintenance Routine now.” It
+  starts the run and doesn't wait for it to end. A paused Routine is not run.
 - Docs tools when `access_docs` is on, and `list_files`, `read_file`, `search_content` when `root` is set.
 - Company tools when `company=CompanyConfig(...)` is set: company details, Goals,
   Projects, Tasks, Sources, playbook, Routines and decisions. See `30_company`.
@@ -294,10 +301,18 @@ a replacement targeting Super Agent first. Run access, component discovery
 (`teams:read` or `agents:read`) and session access (`sessions:read` plus ownership
 restrictions) remain separate permissions.
 
-The resources example shares notebook files across users, while learning keeps
-user memory separate. It does not configure a knowledge base or `root`. AgentOS
-refuses to start when `root` is set and a tool in `OSManager(tools=...)` is named
-`read_file`, `list_files` or `search_content`, and the notebook has all three.
+The resources example shares one notebook across users through
+`OSManager(notes=...)`, while learning keeps user memory separate. It does not
+configure a knowledge base. Super Agent's notes tools are named `notes_...`, so
+they work beside `root`. A plain `FileSystem.tools()` in `OSManager(tools=...)`
+does not: AgentOS refuses to start when `root` is set and a tool there is named
+`read_file`, `list_files` or `search_content`.
+
+Asked to remember something, Super Agent puts it in one place. What is about the
+person goes to its memory of that person, never to a file. A standing rule of the
+company goes to `wiki/rules.md`, which the person confirms (with Company on).
+Anything else worth keeping goes in a note, when notes are declared. It cannot
+add a document to a knowledge base, and says so.
 
 ## Large tool results
 

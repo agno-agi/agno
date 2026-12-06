@@ -61,6 +61,7 @@ from agno.utils.log import log_debug, log_warning
 if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
     from claude_agent_sdk.types import (
+        EffortLevel,
         McpServerConfig,
         PermissionMode,
         SdkPluginConfig,
@@ -107,8 +108,17 @@ _CLAUDE_LIMITS = {
     "seven_day_sonnet": "weekly Sonnet",
     "overage": "extra usage",
 }
+# claude_agent_sdk.types.EffortLevel; Claude Code ignores any other value with only a warning on stderr.
+_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # AssistantMessage.error values that fail the same way on every attempt.
 _PERMANENT_ASSISTANT_ERRORS = {"authentication_failed", "billing_error", "invalid_request"}
+# Claude Code settings for every run. A run ends when Claude Code ends its turn, and nothing calls
+# Claude Code again when background work finishes. With the first setting Claude Code has no
+# background option on its Bash and subagent tools, and a command that reaches its time limit is
+# stopped. With the second Claude Code may give one foreground command a time limit of up to two
+# hours; its own maximum is ten minutes. A run in a sandbox is still bounded by the sandbox's
+# execution_timeout, which covers the whole turn.
+_FOREGROUND_ENV = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_MAX_TIMEOUT_MS": "7200000"}
 
 
 class ClaudeResultError(RuntimeError):
@@ -178,11 +188,16 @@ class ClaudeAgent(BaseExternalAgent):
     The Claude Agent SDK runs Claude Code as a subprocess. Tool execution is handled
     internally by the SDK. tools selects built-in tools; allowed_tools pre-approves calls.
 
+    A run ends when Claude Code ends its turn, so Claude Code runs every command and subagent in
+    the foreground and the run waits for it. Claude Code may give one command a time limit of up
+    to two hours. A run in a sandbox is still bounded by the sandbox's execution_timeout.
+
     Args:
         name: Display name for this agent.
         id: Unique identifier (auto-generated from name if not set).
         system_prompt: Optional system prompt for the agent.
         model: Model to use. Defaults to claude-sonnet-4-6 unless set in options.
+        effort: Reasoning effort: "low", "medium", "high", "xhigh" or "max". Unset uses Claude Code's default.
         tools: Built-in tool names or the Claude Code tool preset. An empty list disables built-in tools.
         allowed_tools: Tool calls to auto-approve; this does not limit the available tool set.
         disallowed_tools: List of tools to block.
@@ -239,6 +254,7 @@ class ClaudeAgent(BaseExternalAgent):
 
     # Model and instructions
     model: Optional[str] = None
+    effort: Optional["EffortLevel"] = None
     system_prompt: Optional[Union[str, "SystemPromptPreset", "SystemPromptCustom", "SystemPromptFile"]] = None
     # Workspace and settings
     cwd: Optional[Union[str, Path]] = None
@@ -286,6 +302,7 @@ class ClaudeAgent(BaseExternalAgent):
     _warn_unstable_project_key: bool = field(default=False, init=False, repr=False)
     _store_skipped_logged: bool = field(default=False, init=False, repr=False)
     _supports_output_schema: ClassVar[bool] = True
+    _reports_all_output: ClassVar[bool] = True
     _STRUCTURED_OUTPUT_TOOL = "StructuredOutput"
     # Message.provider_data key holding the SDK session id and transcript uuid behind a message.
     _MESSAGE_REF_KEY = "claude_sdk"
@@ -319,6 +336,8 @@ class ClaudeAgent(BaseExternalAgent):
                 stacklevel=2,
             )
         self._validate_runtime_options(self._option_values())
+        if self.effort is not None and self.effort not in _EFFORT_LEVELS:
+            raise ValueError(f"effort must be one of {', '.join(_EFFORT_LEVELS)}, not {self.effort!r}.")
         if self._effective_model() is None:
             # Like a native model's default id: the default is what the SDK runs and the run records.
             self.model = "claude-sonnet-4-6"
@@ -395,6 +414,21 @@ class ClaudeAgent(BaseExternalAgent):
         if self.options is not None:
             return {item.name: getattr(self.options, item.name) for item in fields(self.options) if item.init}
         return dict(self.options_kwargs)
+
+    @staticmethod
+    def _effective_access_settings(config: Dict[str, Any]) -> Dict[str, Any]:
+        """Tool and permission settings of a live or stored configuration, with the precedence a run uses."""
+        options = config.get("options")
+        legacy = config.get("options_kwargs") or {}
+        if options is not None:
+            merged = {item.name: getattr(options, item.name) for item in fields(options) if item.init}
+        else:
+            merged = dict(legacy)
+        for name in ("tools", "disallowed_tools", "permission_mode", "mcp_servers", "plugins"):
+            if config.get(name) is not None:
+                merged[name] = config[name]
+        merged.update(legacy)
+        return merged
 
     @staticmethod
     def _validate_runtime_options(opts: Dict[str, Any]) -> None:
@@ -474,6 +508,7 @@ class ClaudeAgent(BaseExternalAgent):
         for name in (
             "system_prompt",
             "model",
+            "effort",
             "tools",
             "allowed_tools",
             "disallowed_tools",
@@ -509,6 +544,16 @@ class ClaudeAgent(BaseExternalAgent):
                 **{name: "" for name in self._subscription_blocked_env},
                 **subscription,
             }
+        # A variable set in the agent's options or in this process's environment keeps its value.
+        # An empty value is one Claude Code does not use, so it counts as not set.
+        env = dict(opts.get("env") or {})
+        for name, value in _FOREGROUND_ENV.items():
+            preset = env[name] if name in env else os.environ.get(name)
+            if not preset:
+                env[name] = value
+            elif preset != value:
+                log_debug(f"ClaudeAgent keeps {name}={preset}; its own setting would be {value}")
+        opts["env"] = env
         partial = opts.get("include_partial_messages", False)
         if (partial and not streaming) or ("include_partial_messages" in self.options_kwargs and partial != streaming):
             raise ValueError("ClaudeAgent manages include_partial_messages; use run/arun(stream=...).")
@@ -646,7 +691,8 @@ class ClaudeAgent(BaseExternalAgent):
                 streaming=streaming, resume=resume, session_store=store, output_schema=kwargs.get("output_schema")
             )
             prompt = self._build_prompt(input, history, resumed=resume is not None)
-            request = self._prompt_with_media(prompt, kwargs.get("inline_media"))
+            prompt_uuid = str(uuid4())
+            request = self._prompt_message(prompt, kwargs.get("inline_media"), prompt_uuid)
             received = False
             assistant_error: Optional[str] = None
             # The last rate limit report that said a limit is reached, when Claude Code sent one.
@@ -658,7 +704,7 @@ class ClaudeAgent(BaseExternalAgent):
                 await araise_if_cancelled(run_id)
                 await client.query(request)
                 self._set_run_handle(run_id, client)
-                async for message in client.receive_response():
+                async for message in self._aprompt_response(sdk, client, prompt_uuid, run_id):
                     self._record_message_ref(sdk, message, run_state)
                     if isinstance(message, sdk.UserMessage) and not self._tool_result_ids(sdk, message):
                         # The echoed prompt is bookkeeping only; adapters never see it.
@@ -680,6 +726,8 @@ class ClaudeAgent(BaseExternalAgent):
                             raise limited from None
                     if not isinstance(message, sdk.SystemMessage):
                         received = True
+                    if run_state is not None and self._is_other_output(sdk, message):
+                        run_state["other_output"] = True
                     sdk_session_id = None
                     if isinstance(message, sdk.SystemMessage) and getattr(message, "subtype", None) == "init":
                         sdk_session_id = (getattr(message, "data", {}) or {}).get("session_id")
@@ -718,17 +766,84 @@ class ClaudeAgent(BaseExternalAgent):
     # ---------------------------------------------------------------------------
 
     @staticmethod
-    def _prompt_with_media(prompt: str, blocks: Optional[List[Dict[str, Any]]]) -> Any:
-        """The prompt as the SDK takes it: a string, or with attachments one user message whose
-        content is the text followed by the image and document blocks."""
-        if not blocks:
-            return prompt
+    def _prompt_message(prompt: str, blocks: Optional[List[Dict[str, Any]]], prompt_uuid: str) -> Any:
+        """The prompt as one user message that carries ``prompt_uuid``. Claude Code echoes the message
+        back with that id when it takes the prompt in. With attachments the content is the text
+        followed by the image and document blocks."""
 
         async def stream() -> AsyncIterator[Dict[str, Any]]:
-            content: List[Dict[str, Any]] = [{"type": "text", "text": prompt}, *blocks]
-            yield {"type": "user", "message": {"role": "user", "content": content}}
+            content: Any = [{"type": "text", "text": prompt}, *blocks] if blocks else prompt
+            yield {
+                "type": "user",
+                "message": {"role": "user", "content": content},
+                "parent_tool_use_id": None,
+                "uuid": prompt_uuid,
+            }
 
         return stream()
+
+    async def _aprompt_response(self, sdk: Any, client: Any, prompt_uuid: str, run_id: str) -> AsyncIterator[Any]:
+        """The messages of the run, ending with the result that answers the prompt sent as ``prompt_uuid``.
+
+        Claude Code also runs turns it starts itself, and each ends with a result of its own. On a
+        resumed conversation it first reports a background command that did not outlive the process
+        that started it; the result of that notice is a success with no turn and no text, sent before
+        the prompt is taken in. Such a result is not the answer: it is left out and reading goes on.
+        """
+        echoed = False
+        while True:
+            result: Any = None
+            async for message in client.receive_response():
+                if isinstance(message, sdk.UserMessage) and getattr(message, "uuid", None) == prompt_uuid:
+                    echoed = True
+                if isinstance(message, sdk.ResultMessage):
+                    result = message
+                    if self._started_by_claude_code(message, prompt_uuid, echoed):
+                        break
+                yield message
+            if result is None:
+                raise ClaudeResultError(
+                    "Claude Code stopped before it answered this prompt. Anything it did before stopping is "
+                    "recorded in this run. Run it again."
+                )
+            if not self._started_by_claude_code(result, prompt_uuid, echoed):
+                return
+            # A cancel that arrived during that turn ends the run here; the prompt is not waited for.
+            await araise_if_cancelled(run_id)
+            log_debug(f"Claude SDK: skipped the result of a turn Claude Code started before the prompt of run {run_id}")
+
+    @staticmethod
+    def _started_by_claude_code(result: Any, prompt_uuid: str, echoed: bool) -> bool:
+        """Whether a result ends a turn Claude Code started itself, before it took the prompt in.
+
+        Claude Code names what started a turn in the result's ``origin``. A turn that took the prompt
+        in echoes the prompt first, and newer versions also name it in the result.
+        """
+        origin = getattr(result, "origin", None)
+        kind = origin.get("kind") if isinstance(origin, dict) else None
+        if kind is None or kind == "human" or echoed:
+            return False
+        named = list(getattr(result, "user_message_uuids", None) or [])
+        named.append(getattr(result, "user_message_uuid", None))
+        return prompt_uuid not in named
+
+    @staticmethod
+    def _is_other_output(sdk: Any, message: Any) -> bool:
+        """Whether a message holds output that reaches the run as neither content nor a tool call:
+        an assistant block that is not text, a tool call or thinking, such as the result of a tool
+        Anthropic runs, or the compaction a ``/compact`` prompt asked for."""
+        if isinstance(message, sdk.SystemMessage):
+            compaction = (getattr(message, "data", {}) or {}).get("compact_metadata") or {}
+            # Claude Code also compacts on its own during a turn; that is not the turn's work.
+            return compaction.get("trigger") == "manual"
+        if not isinstance(message, sdk.AssistantMessage) or not isinstance(getattr(message, "content", None), list):
+            return False
+        known = tuple(
+            cls
+            for cls in (sdk.TextBlock, sdk.ToolUseBlock, getattr(sdk, "ThinkingBlock", None))
+            if isinstance(cls, type)
+        )
+        return any(not isinstance(block, known) for block in message.content)
 
     @staticmethod
     def _tool_result_ids(sdk: Any, message: Any) -> List[str]:
@@ -1413,6 +1528,8 @@ class ClaudeAgent(BaseExternalAgent):
 
         # Track whether we got any StreamEvents (token-level streaming)
         got_stream_events = False
+        # Track whether any text was emitted; a local command or a blocked prompt only has the result's text
+        got_text = False
         # Track tool call IDs already emitted via AssistantMessage to avoid duplicates
         emitted_tool_ids: set = set()
         # Carry tool identity and delegation lineage forward to ToolCallCompleted.
@@ -1435,6 +1552,7 @@ class ClaudeAgent(BaseExternalAgent):
                         # Token-level text streaming
                         text = delta.get("text", "")
                         if text:
+                            got_text = True
                             yield RunContentEvent(
                                 run_id=run_id,
                                 agent_id=self.get_id(),
@@ -1451,6 +1569,13 @@ class ClaudeAgent(BaseExternalAgent):
                     yield ExternalRunStructuredOutputEvent(
                         run_id=run_id, agent_id=self.get_id(), structured_output=structured_output
                     )
+                elif not got_text and message.result:
+                    yield RunContentEvent(
+                        run_id=run_id,
+                        agent_id=self.get_id(),
+                        agent_name=self.name or "",
+                        content=str(message.result),
+                    )
 
             elif isinstance(message, sdk.AssistantMessage):
                 # Always extract tool calls from complete AssistantMessage
@@ -1458,6 +1583,7 @@ class ClaudeAgent(BaseExternalAgent):
                 for block in message.content:
                     if isinstance(block, sdk.TextBlock):
                         if not got_stream_events and block.text:
+                            got_text = True
                             yield RunContentEvent(
                                 run_id=run_id,
                                 agent_id=self.get_id(),

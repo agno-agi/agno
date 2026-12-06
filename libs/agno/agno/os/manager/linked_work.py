@@ -19,7 +19,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING
+from agno.db.schemas.tasks import (
+    FAILED_RUN_TASK_STATUSES,
+    NEEDS_INPUT_MEANING,
+    TASK_STATUS_MEANING,
+    task_needs_input,
+)
 from agno.run.authorization import _caller_authorization
 from agno.utils.log import log_warning
 
@@ -65,6 +70,8 @@ _LISTED = 20
 # Entries kept in session state. Past it the oldest is forgotten.
 _KEPT = 100
 _TITLE_LENGTH = 80
+# Runs of one Task this conversation stopped that an entry remembers.
+_STOPPED_KEPT = 5
 
 _HEADER = "Work started from this conversation"
 
@@ -153,6 +160,9 @@ def _task_words(value: Dict[str, Any]) -> str:
             return "started, its run ended in error" + waiting
         if ended == "CANCELLED":
             return "started, its run was cancelled" + waiting
+    if task_needs_input(value) is not None:
+        # A Task whose run ended to ask a person is not finished work either.
+        return NEEDS_INPUT_MEANING
     return words
 
 
@@ -164,13 +174,16 @@ def _entries(run_context: Any) -> List[Dict[str, Any]]:
     return [entry for entry in listed if isinstance(entry, dict) and isinstance(entry.get("id"), str)]
 
 
-def link_task(run_context: Any, value: Any, add: bool = True, *, paused: bool = False) -> None:
+def link_task(
+    run_context: Any, value: Any, add: bool = True, *, paused: bool = False, stopped: Optional[str] = None
+) -> None:
     """Record a Task this conversation created or acted on, in the state its tool result reports.
 
     A Task already listed takes the new state as shown, so what this conversation did itself is not
     reported back to it as a change, and moves to the newest place: only the newest entries are read,
     and the Task just acted on must be among them. With add false, the call refreshes a listed Task
-    where it is and leaves an unlisted one out.
+    where it is and leaves an unlisted one out. stopped names a run of the Task this conversation
+    stopped: its end is the person's own doing, and no finished-work report is given here for it.
     """
     state = getattr(run_context, "session_state", None)
     if not isinstance(state, dict) or not isinstance(value, dict) or not isinstance(value.get("id"), str):
@@ -188,6 +201,8 @@ def link_task(run_context: Any, value: Any, add: bool = True, *, paused: bool = 
     entry["shown"] = _task_phase(value, paused)
     entry["changed_in"] = None
     entry["receipt_in"] = getattr(run_context, "run_id", None)
+    if stopped:
+        entry["stopped"] = [*(entry.get("stopped") or []), stopped][-_STOPPED_KEPT:]
     state[LINKED_WORK_KEY] = entries[-_KEPT:]
 
 
@@ -325,6 +340,9 @@ def _run_since(row: Dict[str, Any]) -> str:
 def _run_line(entry: Dict[str, Any], row: Dict[str, Any], status: str, changed: bool) -> str:
     name = _one_line(entry.get("name") or entry.get("component_id"))
     words = RUN_STATUS_MEANING.get(status, status.lower())
+    if status == "CANCELLED" and entry.get("stopped"):
+        # The person asked for this here. It is not a failure.
+        words = "stopped on the person's request"
     # The row of a run in an unknown state was last written by the process that may be gone.
     since = "" if status in ("UNKNOWN", "LOST") else _run_since(row)
     line = (
@@ -391,8 +409,23 @@ def _line(value: Dict[str, Any], changed: bool, paused: bool) -> str:
     executor = f", {_one_line(value['executor_id'])}" if value.get("executor_id") else ""
     # The Task's start transition predates its pause.
     state = "waiting for a person to approve or answer" if paused else _task_words(value) + _since(value)
-    line = f'- Task "{title}" (id {value["id"]}{executor}): {state}.'
+    line = f'- Task "{title}" (id {value["id"]}{executor}): {state}.{_decided(value)}'
     return line + (" Changed since your last turn." if changed else "")
+
+
+def _decided(value: Dict[str, Any]) -> str:
+    """Who cancelled the Task, or who gave it to the executor it is with now, when the record says."""
+    steps = [step for step in value.get("transitions") or [] if isinstance(step, dict)]
+    if value.get("status") == "cancelled":
+        last = next((step for step in reversed(steps) if step.get("target") == "cancelled"), None)
+        return f" Cancelled by {_one_line(last['user_id'])}." if last and last.get("user_id") else ""
+    accepted = next((step for step in reversed(steps) if step.get("target") == "ready"), None)
+    change = (accepted or {}).get("worker_changed")
+    if value.get("status") not in ("ready", "in_progress", "in_review") or not isinstance(change, dict):
+        return ""
+    before = _one_line((change.get("from") or {}).get("executor_id"))
+    by = f" by {_one_line(accepted['user_id'])}" if accepted and accepted.get("user_id") else ""
+    return f" Given to this executor{by}; it was with {before}."
 
 
 def _active_jobs(values: List[Any]) -> List[str]:

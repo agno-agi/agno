@@ -65,29 +65,34 @@ SCOPES = [
 class ScriptedModel(Model):
     """Choose calls from current-run tool results, without shared turn counters."""
 
-    def __init__(self, steps=()):
+    def __init__(self, steps=(), final_message="Review complete"):
         super().__init__(id="offline-company-review", provider="test")
-        self.steps = steps
+        self.turns = {}
+        result_count = 0
+        for step in steps:
+            calls = step if isinstance(step, list) else [step]
+            self.turns[result_count] = calls
+            result_count += len(calls)
+        self.final_message = final_message
 
     def invoke(self, messages, *args, **kwargs):
         start = max((i for i, message in enumerate(messages) if message.role == "user"), default=-1)
         results = [message for message in messages[start + 1 :] if message.role == "tool"]
-        if len(results) < len(self.steps):
-            name, arguments = self.steps[len(results)]
-            if callable(arguments):
-                arguments = arguments(results)
-            return ModelResponse(
-                role="assistant",
-                tool_calls=[
+        calls = self.turns.get(len(results))
+        if calls:
+            tool_calls = []
+            for index, (name, arguments) in enumerate(calls, start=len(results)):
+                if callable(arguments):
+                    arguments = arguments(results)
+                tool_calls.append(
                     {
-                        "id": "call-" + str(len(results)),
+                        "id": "call-" + str(index),
                         "type": "function",
                         "function": {"name": name, "arguments": json.dumps(arguments)},
                     }
-                ],
-                response_usage=MessageMetrics(),
-            )
-        return ModelResponse(role="assistant", content="Review complete", response_usage=MessageMetrics())
+                )
+            return ModelResponse(role="assistant", tool_calls=tool_calls, response_usage=MessageMetrics())
+        return ModelResponse(role="assistant", content=self.final_message, response_usage=MessageMetrics())
 
     async def ainvoke(self, *args, **kwargs):
         return self.invoke(*args, **kwargs)
@@ -398,10 +403,19 @@ def review_steps(goal, project, source, path):
             lambda results: {
                 "goal_id": goal["id"],
                 "content": "Reviewed Sources; API guide proposed for human review.",
-                "expected_version": json.loads(results[-1].content)["metadata"]["version"],
+                "expected_version": _version_read(results[-1]),
             },
         ),
     ]
+
+
+def _version_read(result):
+    """The version a read of status.md gave: 0 until a status is written, which is the version that creates it."""
+    page = json.loads(result.content)
+    if "metadata" not in page:
+        assert page == {"path": "status.md", "exists": False, "version": 0}
+        return 0
+    return page["metadata"]["version"]
 
 
 @pytest.mark.parametrize("mode", ["standalone", "member"])
@@ -438,12 +452,15 @@ async def test_scheduled_review_persists_evidence_and_caller_authority(tmp_path,
             + review_steps(goal, project, source, path)
         )
         row = await create_routine(s, goal["id"])
-        for _ in range(2):
+        # The Goal has no status page until the first run writes one. The second run replaces it.
+        assert manager.list_wiki(goal["id"]) == ([], 0)
+        for version in (1, 2):
             response = await s.client.post("/company/routines/" + row["id"] + "/trigger", headers=s.headers)
             assert response.status_code == 200, response.text
             result = response.json()
             assert result["status"] == "success", json.dumps(result)
             assert result["run_id"] and result["session_id"]
+            assert [(page.path, page.version) for page in manager.list_wiki(goal["id"])[0]] == [("status.md", version)]
         assert observed == [("alice", "alice", row["id"], goal["id"], True)] * 2
         tasks, total = s.db.get_tasks(goal_id=goal["id"])
         assert total == 1
@@ -475,13 +492,12 @@ async def test_routine_status_write_never_gains_permission(tmp_path, mode, ident
     async with system(tmp_path, mode=mode, identity=identity, isolation=isolation, scopes=scopes) as s:
         manager = CompanyManager(s.db)
         goal = manager.create(name="Docs", user_id="alice")
-        before = manager.read_wiki(goal["id"], "status.md")
         s.os._mini_agent.model = ScriptedModel(
-            [("update_goal_status", {"goal_id": goal["id"], "content": "Unauthorized", "expected_version": 1})]
+            [("update_goal_status", {"goal_id": goal["id"], "content": "Unauthorized", "expected_version": 0})]
         )
         row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
-        assert manager.read_wiki(goal["id"], "status.md") == before
+        assert manager.list_wiki(goal["id"]) == ([], 0)
         assert result["status"] == "failed", json.dumps(result)
         # The refusal comes from inside the run, not from the schedule being refused before it starts.
         assert result["run_id"], json.dumps(result)
@@ -541,20 +557,19 @@ async def test_other_goal_source_and_status_are_refused(tmp_path, owner):
         path = tmp_path / "other.md"
         path.write_text("Other Goal source")
         source = manager.create_source(goal_id=other["id"], type="markdown", reference=str(path))
-        before = manager.read_wiki(other["id"], "status.md")
         s.os._mini_agent.model = ScriptedModel(
             [
                 ("read_goal_source", {"source_id": source["id"], "path": path.name}),
                 (
                     "update_goal_status",
-                    {"goal_id": other["id"], "content": "Wrong Goal", "expected_version": 1},
+                    {"goal_id": other["id"], "content": "Wrong Goal", "expected_version": 0},
                 ),
             ]
         )
         row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
         assert result["status"] == "failed", result
-        assert manager.read_wiki(other["id"], "status.md") == before
+        assert manager.list_wiki(other["id"]) == ([], 0)
         output = await s.os._mini_agent.aget_run_output(
             result["run_id"], session_id=result["session_id"], user_id="alice"
         )
@@ -714,12 +729,11 @@ async def test_status_conflict_is_failed_without_overwriting_human_edit(tmp_path
     async with system(tmp_path) as s:
         manager = CompanyManager(s.db)
         goal = manager.create(name="Docs", user_id="alice")
-        manager.read_wiki(goal["id"], "status.md")
         manager.write_wiki(
-            goal_id=goal["id"], path="status.md", content="Human edit", expected_version=1, user_id="alice"
+            goal_id=goal["id"], path="status.md", content="Human edit", expected_version=0, user_id="alice"
         )
         s.os._mini_agent.model = ScriptedModel(
-            [("update_goal_status", {"goal_id": goal["id"], "content": "Stale review", "expected_version": 1})]
+            [("update_goal_status", {"goal_id": goal["id"], "content": "Stale review", "expected_version": 0})]
         )
         row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
@@ -732,13 +746,13 @@ async def test_recovered_status_conflict_succeeds(tmp_path, mode):
     async with system(tmp_path, mode=mode) as s:
         manager = CompanyManager(s.db)
         goal = manager.create(name="Docs", user_id="alice")
-        manager.read_wiki(goal["id"], "status.md")
         manager.write_wiki(
-            goal_id=goal["id"], path="status.md", content="Human edit", expected_version=1, user_id="alice"
+            goal_id=goal["id"], path="status.md", content="Human edit", expected_version=0, user_id="alice"
         )
         s.os._mini_agent.model = ScriptedModel(
             [
-                ("update_goal_status", {"goal_id": goal["id"], "content": "Stale", "expected_version": 1}),
+                # Written as if no status existed yet, after a person wrote one.
+                ("update_goal_status", {"goal_id": goal["id"], "content": "Stale", "expected_version": 0}),
                 ("read_company_wiki", {"goal_id": goal["id"], "path": "status.md"}),
                 (
                     "update_goal_status",
@@ -754,7 +768,7 @@ async def test_recovered_status_conflict_succeeds(tmp_path, mode):
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
         page = manager.read_wiki(goal["id"], "status.md")
         assert page.content == "Human edit\nReview complete"
-        assert page.metadata.version == 3
+        assert page.metadata.version == 2
         assert result["status"] == "success", result
         assert (await ScheduleManager(s.db).aget_runs(row["id"]))[0].status == "success"
 
@@ -807,6 +821,110 @@ def test_status_success_does_not_hide_unrecovered_failure(case):
     assert _routine_failure({"tools": tools}) is not None
 
 
+HASH_REFUSAL = "Proposal evidence changed; read the Source again before proposing work"
+
+
+def _mistyped(content_hash):
+    """The hash with its last character wrong, as a model copies 64 characters."""
+    return content_hash[:-1] + ("0" if content_hash[-1] != "0" else "1")
+
+
+@pytest.mark.parametrize("retry", ["same proposal", "mistyped again", "another proposal", "no retry"])
+async def test_a_proposal_refused_for_a_mistyped_hash_is_a_healthy_run_only_when_made_again_and_saved(tmp_path, retry):
+    async with system(tmp_path) as s:
+        manager = CompanyManager(s.db)
+        goal = manager.create(name="Docs", user_id="alice")
+        project = manager.create_project(goal_id=goal["id"], name="Guides", user_id="alice")
+        manager.transition_project(project_id=project["id"], target="active", reason="Approved")
+        path = tmp_path / "source.md"
+        path.write_text("The released API needs a guide.")
+        source = manager.create_source(goal_id=goal["id"], type="markdown", reference=str(path))
+
+        def proposal(results, wrong=False, **changes):
+            observed = json.loads(results[-1].content)["content_hash"]
+            return {
+                "source_id": source["id"],
+                "project_id": project["id"],
+                "title": "Document API",
+                "brief": "Write the missing guide",
+                "proposal_key": "api-guide",
+                "evidence_links": [path.as_uri()],
+                "evidence_hashes": {path.as_uri(): _mistyped(observed) if wrong else observed},
+                **changes,
+            }
+
+        read = ("read_goal_source", {"source_id": source["id"], "path": path.name})
+        steps = [read, ("intake_goal_source", lambda results: proposal(results, wrong=True))]
+        if retry == "same proposal":
+            # The model sends the fields it left out the first time as null.
+            steps += [read, ("intake_goal_source", lambda results: proposal(results, context=None, executor_id=None))]
+        elif retry == "mistyped again":
+            steps += [read, ("intake_goal_source", lambda results: proposal(results, wrong=True))]
+        elif retry == "another proposal":
+            other = {"title": "Document the CLI", "proposal_key": "cli-guide"}
+            steps += [read, ("intake_goal_source", lambda results: proposal(results, **other))]
+        s.os._mini_agent.model = ScriptedModel(steps)
+        row = await create_routine(s, goal["id"])
+        result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
+        tasks, total = s.db.get_tasks(goal_id=goal["id"])
+        run = (await ScheduleManager(s.db).aget_runs(row["id"]))[0]
+        if retry == "same proposal":
+            assert result["status"] == "success" and run.status == "success", result
+            assert total == 1 and tasks[0]["title"] == "Document API"
+            # The Task carries the hash the Source was read with, not the mistyped one.
+            assert (
+                tasks[0]["evidence"][0]["content_hash"] == manager.read_source(source["id"], "run")[0]["content_hash"]
+            )
+        else:
+            assert result["status"] == "failed" and run.status == "failed", result
+            assert result["error"] == "intake_goal_source failed: " + HASH_REFUSAL
+            # A wrong hash never saves a proposal; another proposal is saved and does not hide the refusal.
+            assert [task["title"] for task in tasks] == (["Document the CLI"] if retry == "another proposal" else [])
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["recovered", "failed_retry", "retry_denied", "other_proposal", "other_source", "earlier_success", "other_refusal"],
+)
+def test_a_saved_proposal_hides_only_the_hash_refusal_of_the_same_proposal(case):
+    arguments = {
+        "source_id": "source-1",
+        "title": "Document API",
+        "brief": "Write the missing guide",
+        "proposal_key": "api-guide",
+        "evidence_links": ["file:///docs/api.md"],
+    }
+    refused = {
+        "tool_name": "intake_goal_source",
+        "tool_args": {**arguments, "evidence_hashes": {"file:///docs/api.md": "0" * 64}},
+        "tool_call_error": True,
+        "result": HASH_REFUSAL,
+    }
+    saved = {
+        "tool_name": "intake_goal_source",
+        "tool_args": {**arguments, "evidence_hashes": {"file:///docs/api.md": "1" * 64}, "context": None},
+        "tool_call_error": False,
+        "result": json.dumps({"id": "task-1"}),
+    }
+    if case == "failed_retry":
+        saved.update(tool_call_error=True, result=HASH_REFUSAL)
+    elif case == "retry_denied":
+        # The first refusal stays the one that is reported.
+        saved.update(tool_call_error=True, result="Missing permission: tasks:write")
+    elif case == "other_proposal":
+        saved["tool_args"]["title"] = "Document the CLI"
+    elif case == "other_source":
+        saved["tool_args"]["source_id"] = "source-2"
+    elif case == "other_refusal":
+        refused["result"] = "Missing permission: tasks:write"
+    tools = [saved, refused] if case == "earlier_success" else [refused, saved]
+    failure = _routine_failure({"tools": tools})
+    if case == "recovered":
+        assert failure is None
+    else:
+        assert failure == "intake_goal_source failed: " + refused["result"]
+
+
 async def test_no_auth_declared_review_can_run_locally(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
     os = make_os(db)
@@ -843,7 +961,10 @@ async def test_human_chat_configures_superagent_routine(tmp_path, tool, enabled)
         kwargs = {"name": "Docs", "routines": [declaration(enabled=enabled).model_dump()]}
         if tool == "create_goal_routine":
             goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
-            kwargs = {"goal_id": goal["id"], **declaration(enabled=enabled).model_dump(exclude={"auto_accept"})}
+            kwargs = {
+                "goal_id": goal["id"],
+                **declaration(enabled=enabled).model_dump(exclude={"auto_accept", "service_account"}),
+            }
         s.os.manager.model = ScriptedModel([(tool, kwargs)])
         response = await s.client.post(
             "/teams/" + MANAGER_TEAM_ID + "/runs", headers=s.headers, data={"message": "Set up a weekly review"}
@@ -867,7 +988,7 @@ async def test_human_chat_routine_needs_runner_permission(tmp_path, tool):
         kwargs = {"name": "Docs", "routines": [declaration().model_dump()]}
         if tool == "create_goal_routine":
             goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
-            kwargs = {"goal_id": goal["id"], **declaration().model_dump(exclude={"auto_accept"})}
+            kwargs = {"goal_id": goal["id"], **declaration().model_dump(exclude={"auto_accept", "service_account"})}
         s.os.manager.model = ScriptedModel([(tool, kwargs)])
         response = await s.client.post(
             "/teams/" + MANAGER_TEAM_ID + "/runs", headers=s.headers, data={"message": "Set up a weekly review"}

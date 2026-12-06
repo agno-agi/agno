@@ -41,7 +41,7 @@ from agno.metrics import RunMetrics, merge_background_metrics
 from agno.models.base import Model
 from agno.models.fallback import acall_model_with_fallback, call_model_with_fallback
 from agno.models.message import Message
-from agno.models.response import ModelResponse, ToolExecution
+from agno.models.response import ModelResponse, ToolExecution, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
 from agno.run.agent import (
     RunCancelledEvent as AgentRunCancelledEvent,
@@ -96,7 +96,7 @@ from agno.run.team import (
     TeamRunOutputEvent,
 )
 from agno.session import TeamSession
-from agno.session._utils import continue_history_session, resolve_run_index
+from agno.session._utils import resolve_run_index
 from agno.team import _compaction
 from agno.team._members import member_storage
 from agno.tools.function import Function
@@ -1980,6 +1980,7 @@ def run_dispatch(
 
     kwargs: Dict[str, Any] = dict(extra_kwargs or {})
     background_tasks = kwargs.pop("background_tasks", None)
+    parent_run_id = kwargs.pop("_parent_run_id", None)
     if background_tasks is not None:
         from fastapi import BackgroundTasks
 
@@ -2091,6 +2092,7 @@ def run_dispatch(
         # Create a new run_response for this attempt
         run_response = TeamRunOutput(
             run_id=run_id,
+            parent_run_id=parent_run_id,
             session_id=session_id,
             user_id=user_id,
             team_id=team.id,
@@ -4245,6 +4247,7 @@ def arun_dispatch(  # type: ignore
 
     kwargs: Dict[str, Any] = dict(extra_kwargs or {})
     background_tasks = kwargs.pop("background_tasks", None)
+    parent_run_id = kwargs.pop("_parent_run_id", None)
     if background_tasks is not None:
         from fastapi import BackgroundTasks
 
@@ -4312,6 +4315,7 @@ def arun_dispatch(  # type: ignore
     # Create a new run_response for this attempt
     run_response = TeamRunOutput(
         run_id=run_id,
+        parent_run_id=parent_run_id,
         user_id=user_id,
         session_id=session_id,
         team_id=team.id,
@@ -5069,26 +5073,12 @@ def _sync_team_run_response_with_model_response(
 ) -> None:
     """Mirror the in-flight model_response state onto run_response for a team.
 
-    Same shape as the agent helper, with one team-specific concern: ``child_run_id``
-    (the delegation -> member-run link) is patched onto the existing
-    ``run_response.tools`` entries during tool execution, NOT onto
-    ``model_response.tool_executions``. A naive ``run_response.tools = list(...)``
-    would therefore drop the linkage on every mid-run checkpoint taken after a
-    delegation. Carry it over by ``tool_call_id``, mirroring the streaming merge
-    in :mod:`agno.team._response`.
+    Same shape as the agent helper. The merge keeps ``child_run_id`` (the delegation ->
+    member-run link), which is patched onto ``run_response.tools`` during tool execution
+    and is not on ``model_response.tool_executions``.
     """
     if model_response.tool_executions is not None:
-        existing_child_run_ids = {
-            tool.tool_call_id: tool.child_run_id
-            for tool in (run_response.tools or [])
-            if tool.tool_call_id is not None and tool.child_run_id is not None
-        }
-        new_tools = list(model_response.tool_executions)
-        if existing_child_run_ids:
-            for tool in new_tools:
-                if tool.child_run_id is None and tool.tool_call_id in existing_child_run_ids:
-                    tool.child_run_id = existing_child_run_ids[tool.tool_call_id]
-        run_response.tools = new_tools
+        run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
     run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
 
 
@@ -5129,6 +5119,47 @@ async def acheckpoint_team_run(
     run_response.last_checkpoint_at_message_index = len(run_response.messages or [])
     _mark_team_checkpoint_message(run_response)
     await _apersist_team_run_in_session(team, run_response, session, run_context)
+
+
+def _resolved_team_tools_to_checkpoint(
+    team: "Team", run_response: TeamRunOutput, run_messages: RunMessages, before: int
+) -> bool:
+    """Whether a continue just ran or rejected the team's own tools it was waiting on, with none left pending.
+
+    ``before`` is the message count before the tool updates were handled.
+    """
+    if team.checkpoint != "tool-batch" or len(run_messages.messages) == before:
+        return False
+    if any(tool.is_paused for tool in run_response.tools or []):
+        return False
+    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+    return True
+
+
+def checkpoint_resolved_team_tools(
+    team: "Team",
+    run_response: TeamRunOutput,
+    session: TeamSession,
+    run_messages: RunMessages,
+    before: int,
+    run_context: Optional[RunContext] = None,
+) -> None:
+    """Checkpoint the tools a continue resolved, so a run cut short after them does not ask for them again."""
+    if _resolved_team_tools_to_checkpoint(team, run_response, run_messages, before):
+        checkpoint_team_run(team, run_response, session, run_context)
+
+
+async def acheckpoint_resolved_team_tools(
+    team: "Team",
+    run_response: TeamRunOutput,
+    session: TeamSession,
+    run_messages: RunMessages,
+    before: int,
+    run_context: Optional[RunContext] = None,
+) -> None:
+    """Async variant of :func:`checkpoint_resolved_team_tools`."""
+    if _resolved_team_tools_to_checkpoint(team, run_response, run_messages, before):
+        await acheckpoint_team_run(team, run_response, session, run_context)
 
 
 def build_team_after_tool_results_callback(
@@ -5407,9 +5438,7 @@ def _build_continue_run_messages(
     if add_history_to_context and session is not None and not input_has_history:
         from agno.utils.message import copy_history_message, filter_tool_calls
 
-        history, stored_record, replay_ids = _compaction.history_for_run(
-            team, continue_history_session(session, run_response), run_response
-        )
+        history, stored_record, replay_ids = _compaction.history_for_run(team, session, run_response)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]
@@ -7164,7 +7193,11 @@ def _apply_continue_modifiers_team(
     """
     if fork:
         idx = message_index if message_index is not None else len(run_response.messages or [])
-        return _fork_team_run(run_response, idx)
+        forked = _fork_team_run(run_response, idx)
+        forked.error_cause = None
+        return forked
+    # A run that is continued no longer ended the way its stored cause says.
+    run_response.error_cause = None
     if message_index is not None:
         _truncate_team_run_to_checkpoint(run_response, message_index)
     # A run copied into a forked session is counted in the session it was made in, so only the work continued
@@ -8003,7 +8036,9 @@ def continue_run_dispatch(
         )
 
         # Handle tool call updates (execute confirmed tools, etc.)
+        messages_before = len(run_messages.messages)
         _handle_team_tool_call_updates(team, run_response=run_response, run_messages=run_messages, tools=_tools)
+        checkpoint_resolved_team_tools(team, run_response, team_session, run_messages, messages_before, run_context)
 
         # Reset run state for continuation
         run_response.status = RunStatus.running
@@ -8234,7 +8269,9 @@ def _continue_run_dispatch_stream_with_member_events(
             run_response=run_response,
         )
 
+        messages_before = len(run_messages.messages)
         _handle_team_tool_call_updates(team, run_response=run_response, run_messages=run_messages, tools=_tools)
+        checkpoint_resolved_team_tools(team, run_response, team_session, run_messages, messages_before, run_context)
 
         run_response.status = RunStatus.running
         run_response.content = None
@@ -8566,6 +8603,7 @@ def _continue_run_stream(
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
                 # Handle the updated tools (execute confirmed tools, etc.) with streaming
+                messages_before = len(run_messages.messages)
                 yield from _handle_team_tool_call_updates_stream(
                     team,
                     run_response=run_response,
@@ -8573,6 +8611,7 @@ def _continue_run_stream(
                     tools=tools,
                     stream_events=stream_events,
                 )
+                checkpoint_resolved_team_tools(team, run_response, session, run_messages, messages_before, run_context)
 
                 # Stream model response
                 if team.output_model is None:
@@ -9784,8 +9823,12 @@ async def _acontinue_run(
                         run_response=run_response,
                     )
 
+                    messages_before = len(run_messages.messages)
                     await _ahandle_team_tool_call_updates(
                         team, run_response=run_response, run_messages=run_messages, tools=_tools
+                    )
+                    await acheckpoint_resolved_team_tools(
+                        team, run_response, team_session, run_messages, messages_before, run_context
                     )
 
                     run_response.status = RunStatus.running
@@ -10289,6 +10332,7 @@ async def _acontinue_run_stream(
                         )
 
                     # Handle the updated tools (execute confirmed tools, etc.) with streaming
+                    messages_before = len(run_messages.messages)
                     async for event in _ahandle_team_tool_call_updates_stream(
                         team,
                         run_response=run_response,
@@ -10298,6 +10342,9 @@ async def _acontinue_run_stream(
                     ):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
                         yield event
+                    await acheckpoint_resolved_team_tools(
+                        team, run_response, team_session, run_messages, messages_before, run_context
+                    )
 
                     # Stream model response
                     if team.output_model is None:

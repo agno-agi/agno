@@ -148,3 +148,15 @@ async def test_retriever_gets_declared_extras_but_not_overrides_of_its_inputs(mo
     assert seen["tenant"] == "acme"
     assert seen["query"] == "hi"
     assert seen["num_documents"] != 999
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_parent_run_id_sets_the_parent_and_is_not_an_extra(mode):
+    contexts: List[RunContext] = []
+    team = _team(pre_hooks=[lambda run_context: contexts.append(run_context)])
+
+    result = await _run(team, mode, _parent_run_id="parent-1")
+
+    assert result.parent_run_id == "parent-1"
+    assert not contexts[-1].extra_kwargs

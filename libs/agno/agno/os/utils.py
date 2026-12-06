@@ -135,6 +135,7 @@ INTERNAL_RUN_OPTIONS = frozenset(
         "yield_run_output",
         "background_tasks",
         "websocket",
+        "_parent_run_id",
         "input",
         "agent",
         "team",
@@ -1624,6 +1625,11 @@ def find_factory_by_id(
         if isinstance(component, BaseFactory) and component.id == component_id:
             return component
     return None
+
+
+def is_served_from_code(component_id: str, components: Optional[Sequence[Any]]) -> bool:
+    """Whether the id names an agent, team or workflow this OS was given, not one it loads from the db."""
+    return any(getattr(component, "id", None) == component_id for component in components or [])
 
 
 def factory_row_handle(factory: Union[AgentFactory, TeamFactory, WorkflowFactory]) -> Union[Agent, Team, Workflow]:

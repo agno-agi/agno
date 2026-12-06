@@ -751,7 +751,7 @@ async def test_summary_retention_preserves_delivery_state(heartbeat, monkeypatch
     report = delivery.await_args.args[-1]
     assert "Added Task B" in report and "Added Task A" not in report
     wiki = await call("get_wiki", goal["id"])
-    assert {page.path for page in await wiki.backend.filesystem.alist()} == {"brief.md", "status.md", "summary.md"}
+    assert {page.path for page in await wiki.backend.filesystem.alist()} == {"summary.md"}
 
 
 @pytest.mark.asyncio
@@ -963,3 +963,93 @@ async def test_goal_metadata_edits_keep_linked_routines(heartbeat):
     assert cleared["metadata"]["routine_ids"] == ["routine-1"]
     renamed = await call("update", goal["id"], name="Docs site")
     assert renamed["metadata"]["routine_ids"] == ["routine-1"]
+
+
+@pytest.mark.asyncio
+async def test_edit_saved_source_with_evidence(heartbeat, tmp_path):
+    """Upgrade a reader and proposal saved before Sources had an edit revision."""
+    from agno.company.routines import _has_source_evidence
+    from agno.utils.string import hash_string_sha256
+
+    db, manager, call = heartbeat
+    path = tmp_path / "guide.md"
+    path.write_text("# Install\nUse the supported package.")
+    goal = await call("create", name="Docs")
+    source = await call("create_source", goal_id=goal["id"], type="markdown", reference=str(path))
+    source_id = source["id"]
+    before = (await call("read_source", source_id, "observe"))[0]
+    assert before["content_hash"] == hash_string_sha256(before["content"])
+    proposal = dict(
+        title="Fix guide",
+        brief="Correct the example",
+        proposal_key="guide",
+        evidence_links=[before["link"]],
+        evidence_hashes={before["link"]: before["content_hash"]},
+    )
+    original = await call("intake", source_id=source_id, proposal=proposal, run_id="observe")
+
+    # The replacement root covers exactly the same link and identical bytes.
+    edited = await call("edit_source", source_id, reference=str(tmp_path), config={"paths": [path.name]})
+    assert (edited["id"], edited["goal_id"]) == (source_id, goal["id"])
+    assert (await call("get_task", original["id"]))["evidence"] == original["evidence"]
+    replacement = dict(proposal, proposal_key="another-proposal")
+    with pytest.raises(ValueError, match="Proposal evidence changed"):
+        await call("intake", source_id=source_id, proposal=replacement, run_id="observe")
+    # An already-read proposal racing an edit is checked again inside the Task insert transaction.
+    stale = dict(original, id="stale-proposal", dedupe_key="stale")
+    if isinstance(db, AsyncBaseDb):
+        with pytest.raises(ValueError, match="Proposal evidence changed"):
+            await db.create_task(stale, proposal_source=source)
+    else:
+        with pytest.raises(ValueError, match="Proposal evidence changed"):
+            db.create_task(stale, proposal_source=source)
+    after = await call("browse_source", source_id, "observe", path=path.name)
+    assert after["content_hash"] != before["content_hash"]
+    replacement["evidence_hashes"] = {after["link"]: after["content_hash"]}
+    saved = await call("intake", source_id=source_id, proposal=replacement, run_id="observe")
+    assert saved["id"] != original["id"]
+
+    # This proposal already had a revision when it was created. A later filter edit
+    # can confirm its original document without replacing the stored evidence.
+
+    await call("edit_source", source_id, config={})
+    assert not await _has_source_evidence(saved, manager)
+    reread = await call("browse_source", source_id, "recheck", path=path.name)
+    replacement["evidence_hashes"] = {reread["link"]: reread["content_hash"]}
+    repeat = await call("intake", source_id=source_id, proposal=replacement, run_id="recheck")
+    assert repeat["id"] == saved["id"] and repeat["evidence"] == saved["evidence"]
+    assert await _has_source_evidence(repeat, manager)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archive_peer", [False, True], ids=["active-peer", "archived-peer"])
+async def test_edit_github_source_options_on_a_shared_repository(heartbeat, archive_peer):
+    _, _, call = heartbeat
+    goal = await call("create", name="SDK")
+    source = {"goal_id": goal["id"], "type": "github", "reference": "acme/sdk"}
+    issues = await call("create_source", **source, config={"kinds": ["issues"]})
+    pulls = await call("create_source", **source, config={"kinds": ["pull_requests"]})
+    if archive_peer:
+        assert await call("delete_source", pulls["id"])
+
+    edited = await call("edit_source", issues["id"], config={"kinds": ["issues"], "days": 14})
+    assert (edited["id"], edited["reference"]) == (issues["id"], "acme/sdk")
+    assert edited["config"]["kinds"] == ["issues"] and edited["config"]["days"] == 14
+    peer = await call("get_source", pulls["id"], include_deleted=True)
+    assert peer["config"] == {"kinds": ["pull_requests"]}
+    assert (peer["deleted_at"] is not None) == archive_peer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archive_peer", [False, True], ids=["active-peer", "archived-peer"])
+async def test_edit_github_source_to_a_shared_repository(heartbeat, archive_peer):
+    _, _, call = heartbeat
+    goal = await call("create", name="SDK")
+    source = {"goal_id": goal["id"], "type": "github"}
+    issues = await call("create_source", **source, reference="acme/old")
+    peer = await call("create_source", **source, reference="acme/sdk")
+
+    if archive_peer:
+        assert await call("delete_source", peer["id"])
+    edited = await call("edit_source", issues["id"], reference="acme/sdk")
+    assert (edited["id"], edited["reference"]) == (issues["id"], "acme/sdk")

@@ -117,6 +117,43 @@ class ToolExecution:
         )
 
 
+def merge_tool_executions(current: Optional[List[ToolExecution]], incoming: List[ToolExecution]) -> List[ToolExecution]:
+    """Merge tool executions into a run's list.
+
+    An incoming entry replaces the stored one in place and a new one is appended. Entries the
+    incoming list does not carry stay: a streamed run and a continued run hold executions the
+    model response never saw. A stored child_run_id is kept when the incoming entry has none.
+
+    Matched on the call, not on tool_call_id alone: ids can repeat across turns (some providers
+    send none and a fallback like call_{i} is used), and each stored entry is matched at most once.
+    """
+    if current is None:
+        return list(incoming)
+    unmatched = list(range(len(current)))
+    for tool in incoming:
+        index = next((i for i in unmatched if _is_same_call(current[i], tool)), None)
+        if index is None:
+            current.append(tool)
+            continue
+        unmatched.remove(index)
+        if tool.child_run_id is None:
+            tool.child_run_id = current[index].child_run_id
+        current[index] = tool
+    return current
+
+
+def _is_same_call(stored: ToolExecution, incoming: ToolExecution) -> bool:
+    """Whether two tool executions are the same call."""
+    if stored is incoming:
+        return True
+    return (
+        bool(incoming.tool_call_id)
+        and stored.tool_call_id == incoming.tool_call_id
+        and stored.tool_name == incoming.tool_name
+        and stored.tool_args == incoming.tool_args
+    )
+
+
 @dataclass
 class ModelResponse:
     """Response from the model provider"""

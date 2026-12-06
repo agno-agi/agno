@@ -199,3 +199,15 @@ def test_direct_retriever_call_kwargs_still_reach_the_retriever():
     agent.get_relevant_docs_from_knowledge("q", tenant="acme")
 
     assert seen["tenant"] == "acme"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_parent_run_id_sets_the_parent_and_is_not_an_extra(mode):
+    contexts: List[RunContext] = []
+    agent = Agent(model=RecordingModel(), pre_hooks=[lambda run_context: contexts.append(run_context)], telemetry=False)
+
+    result = await _run(agent, mode, _parent_run_id="parent-1")
+
+    assert result.parent_run_id == "parent-1"
+    assert not contexts[-1].extra_kwargs

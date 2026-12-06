@@ -154,9 +154,9 @@ class Agent:
 
     # --- Checkpointing ---
     # When to persist run state to the database.
-    #   "runs"  — default, write only at terminal states (today's behavior)
-    #   "tool-batch" — write after each model turn (post-gather barrier)
-    #   "tools" — reserved for 3.0; raises NotImplementedError in 2.x
+    #   "runs" - default, write only at terminal states
+    #   "tool-batch" - also write the run and session state after each tool batch. A run that dies is not resumed.
+    #   "tools" - reserved for 3.0; raises NotImplementedError in 2.x
     # None during construction means "fall back to OS-level setting, else 'runs'".
     checkpoint: Optional[Literal["runs", "tool-batch", "tools"]] = None
 
@@ -225,6 +225,8 @@ class Agent:
     # --- Default tools ---
     # Add a tool that allows the Model to read the chat history.
     read_chat_history: bool = False
+    # Add a tool that allows the Model to search the chat history for literal text.
+    search_chat_history: bool = False
     # Add a tool that allows the Model to search the knowledge base (aka Agentic RAG)
     # Added only if knowledge is provided.
     search_knowledge: bool = True
@@ -470,6 +472,7 @@ class Agent:
         reasoning_model: Optional[Union[Model, str]] = None,
         reasoning_agent: Optional[Agent] = None,
         read_chat_history: bool = False,
+        search_chat_history: bool = False,
         search_knowledge: bool = True,
         add_search_knowledge_instructions: bool = True,
         update_knowledge: bool = False,
@@ -621,7 +624,8 @@ class Agent:
 
         self.metadata = metadata
 
-        # Component metadata (set by get_agents during DB loading)
+        # Component metadata: the stored version and stage, set when loaded from the db.
+        # None on an agent defined in code.
         self._version: Optional[int] = None
         self._stage: Optional[str] = None
 
@@ -651,6 +655,7 @@ class Agent:
         self.reasoning_agent = reasoning_agent
 
         self.read_chat_history = read_chat_history
+        self.search_chat_history = search_chat_history
         self.search_knowledge = search_knowledge
         self.add_search_knowledge_instructions = add_search_knowledge_instructions
         self.update_knowledge = update_knowledge
@@ -1927,10 +1932,15 @@ def get_agent_by_id(
         from agno.agents._storage import external_agent_from_config, is_external_agent_config
 
         if is_external_agent_config(cfg):
-            return external_agent_from_config(cfg, id=id, db=db, registry=registry, strict=strict)
+            external_agent = external_agent_from_config(cfg, id=id, db=db, registry=registry, strict=strict)
+            external_agent._version = row.get("version")
+            external_agent._stage = row.get("stage")
+            return external_agent
 
         agent = Agent.from_dict(cfg, registry=registry, strict=strict)
         agent.id = id
+        agent._version = row.get("version")
+        agent._stage = row.get("stage")
         # Only fall back to the caller-provided db if the config didn't
         # reconstruct one, matching Agent.load.
         if agent.db is None:

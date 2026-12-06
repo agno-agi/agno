@@ -45,7 +45,12 @@ def test_routine_scheduler_wrappers(system):
     row = response.json()
     assert row["managed_by"] == "company"
     assert row["target_id"] == "reader"
-    assert row["payload"]["metadata"] == {"goal_id": goal["id"], "template": "intake", "auto_accept": False}
+    assert row["payload"]["metadata"] == {
+        "goal_id": goal["id"],
+        "template": "intake",
+        "auto_accept": False,
+        "routine_origin": "caller",
+    }
     assert row["payload"]["message"].endswith(load_routine_skills().get_skill("intake").instructions)
     assert db.get_goal(goal["id"])["metadata"]["routine_ids"] == [row["id"]]
     path = "/company/routines/" + row["id"]
@@ -364,6 +369,51 @@ async def test_summary_uses_telegram_interface_transport(monkeypatch):
     factory.assert_called_once_with("configured-token")
     assert bot.send_message.await_args.args[:2] == (123, "Goal report")
     bot.close_session.assert_awaited_once()
+
+
+@pytest.mark.parametrize("archive_peer", [False, True], ids=["active-peer", "archived-peer"])
+@pytest.mark.parametrize(
+    "kind,reference,initial,peer_config,edited_config",
+    [
+        ("github", "acme/sdk", {"kinds": ["issues"]}, {"kinds": ["pull_requests"]}, {"kinds": ["issues"], "days": 14}),
+        ("markdown", None, {"paths": ["guide.md"]}, {"paths": ["news.md"]}, {"paths": ["install.md"]}),
+        ("git", "https://github.com/acme/sdk", {"branch": "main"}, {"branch": "release"}, {"branch": "next"}),
+    ],
+)
+def test_patch_source_options_on_a_shared_reference(
+    system, tmp_path, archive_peer, kind, reference, initial, peer_config, edited_config
+):
+    client, _, _ = system
+    goal = client.post("/company/goals", json={"name": "SDK"}).json()
+    reference = reference or str(tmp_path)
+    source = {"goal_id": goal["id"], "type": kind, "reference": reference}
+    first = client.post("/company/sources", json={**source, "config": initial})
+    peer = client.post("/company/sources", json={**source, "config": peer_config})
+    assert first.status_code == peer.status_code == 201
+    if archive_peer:
+        assert client.delete("/company/sources/" + peer.json()["id"]).status_code == 204
+
+    edited = client.patch("/company/sources/" + first.json()["id"], json={"config": edited_config})
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["reference"] == reference and edited.json()["config"] == edited_config
+
+
+def test_patch_both_github_sources_to_another_repository(system):
+    client, _, _ = system
+    goal = client.post("/company/goals", json={"name": "SDK"}).json()
+    source = {"goal_id": goal["id"], "type": "github", "reference": "acme/old"}
+    issues = client.post("/company/sources", json={**source, "config": {"kinds": ["issues"]}})
+    pulls = client.post("/company/sources", json={**source, "config": {"kinds": ["pull_requests"]}})
+    assert issues.status_code == pulls.status_code == 201
+
+    for row in (issues.json(), pulls.json()):
+        edited = client.patch("/company/sources/" + row["id"], json={"reference": "acme/sdk"})
+        assert edited.status_code == 200, edited.text
+        assert (edited.json()["id"], edited.json()["reference"], edited.json()["config"]) == (
+            row["id"],
+            "acme/sdk",
+            row["config"],
+        )
 
 
 def test_sources_setup_restart_and_diagnostics(system, tmp_path, monkeypatch):
@@ -1246,6 +1296,11 @@ def test_routine_create_recovers_disabled_pending_schedule(system, monkeypatch, 
     assert pending["payload"]["_agno_pending_creation"] is True
     assert db.get_schedules(enabled=True)[1] == 0
     monkeypatch.setattr(db, method, original)
+    if failure == "link":
+        # An interrupted create from 3.3.0 can be retried after upgrading.
+        metadata = dict(pending["payload"]["metadata"])
+        metadata.pop("routine_origin")
+        db.update_schedule(pending["id"], payload={**pending["payload"], "metadata": metadata})
     # A changed request must not repurpose an interrupted creation.
     assert client.post("/company/routines", json={**body, "cron_expr": "30 * * * *"}).status_code == 409
     assert client.post("/company/routines", json={**body, "enabled": not enabled}).status_code == 409
@@ -1512,7 +1567,12 @@ async def test_source_tool_requires_write_scope_and_hides_injected_identity(tmp_
     function = (toolkit.get_async_functions() if async_tools else toolkit.functions)["add_goal_source"]
     function.process_entrypoint()
     assert not any(key.startswith("_agno") for key in function.parameters["properties"])
-    assert "type" not in function.parameters["properties"]
+    # The type an agent names is checked: local Sources still need a human.
+    with pytest.raises(PermissionError, match="require a human"):
+        if async_tools:
+            await fn(**{**arguments, "reference": str(tmp_path), "type": "markdown"})
+        else:
+            fn(**{**arguments, "reference": str(tmp_path), "type": "markdown"})
     db.close()
 
 
