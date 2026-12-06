@@ -16,6 +16,7 @@ import json
 import os
 import re
 import time
+from copy import copy
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, Dict, List, Optional, Tuple
@@ -32,6 +33,8 @@ PROACTIVE_LABEL = "Proactive check from AgentOS"
 
 # Where OSManager(proactive=True) reads its Slack channel.
 CHANNEL_ENV = "AGENTOS_PROACTIVE_CHANNEL"
+# How a run's context names the proactive thread its reply is in.
+PROACTIVE_THREAD_DEPENDENCY = "Slack proactive thread"
 
 # The Slack message metadata that marks a proactive post. These names are on posts already in Slack.
 POST_EVENT = "agno_proactive_offer"
@@ -68,6 +71,8 @@ _LISTED = 500
 # Pages of channel history, and seconds, one search for a sent post may take before it is left unsettled.
 _HISTORY_PAGES = 20
 _SEARCH_SECONDS = 120
+# What a receipt keeps of a search that is not finished: its place, when its pass began, where the next begins.
+_SEARCH_KEPT = ("search_cursor", "search_began", "search_from")
 # Characters of an item's brief or result a check is shown, and Tasks under way it is told of per status.
 _DETAIL_SHOWN = 700
 _UNDERWAY_SHOWN = 15
@@ -83,7 +88,7 @@ _UNSETTLED_ERRORS = frozenset({"internal_error", "fatal_error"})
 # What Slack turns into a notification: <!channel>, <@U123>, and @channel written plainly.
 _PING_TOKEN = re.compile(r"<[!@][^>]*>")
 _PING_WORD = re.compile(r"@(?=(?:channel|here|everyone)\b)", re.IGNORECASE)
-# The kinds whose requested action starts an attempt of the Task.
+# The kinds whose requested action starts an attempt of the Task. The other kinds only change its status.
 _STARTS_WORK = frozenset({"proposed", "failed", "needs_input"})
 
 # What a reply does, per kind of waiting item.
@@ -326,7 +331,7 @@ async def _ensure_proactive_schedule(agent_os: Any) -> Optional[Dict[str, Any]]:
             id=PROACTIVE_SCHEDULE_ID,
             name="Super Agent proactive check",
             description="Posts the company's waiting decisions in Slack: one post per decision that needs a person.",
-            cron_expr=config.cron,
+            cron=config.cron,
             timezone=config.timezone,
             endpoint=f"/teams/{manager.config.id}/runs",
             method="POST",
@@ -457,8 +462,6 @@ async def _adecisions(agent_os: Any) -> List[Dict[str, Any]]:
 
     Work under no Goal, or under an archived one, is left out: nothing reaches Slack unless a Goal holds it.
     """
-    from agno.company.execution import _project_run_block
-
     db = agent_os._company_db
     goals = {goal["id"]: goal for goal in await _apages(db, "get_goals") if goal.get("deleted_at") is None}
     tasks: Dict[str, Dict[str, Any]] = {}
@@ -466,15 +469,17 @@ async def _adecisions(agent_os: Any) -> List[Dict[str, Any]]:
         for row in await _apages(db, "get_tasks", has_goal=True, **filters):
             tasks.setdefault(row["id"], row)
     projects = await _apages(db, "get_projects", status="proposed")
-    # A Project that is proposed or cancelled refuses Task work, so no start, retry or answer is asked for under it.
-    closed: Dict[Any, bool] = {row["id"]: True for row in projects}
+    # No action is asked for that the Task's Project refuses: work under a proposed or cancelled Project,
+    # and any other change under a cancelled one. The answer is kept per Project and sort of action.
+    closed: Dict[Any, bool] = {(row["id"], True): True for row in projects}
     found = []
     for row in tasks.values():
         kind, project_id = _kind(row), row.get("project_id")
-        if kind in _STARTS_WORK and project_id is not None:
-            if project_id not in closed:
-                closed[project_id] = await _project_run_block(db, row) is not None
-            if closed[project_id]:
+        if kind is not None and project_id is not None:
+            asked = (project_id, kind in _STARTS_WORK)
+            if asked not in closed:
+                closed[asked] = await _aproject_stops(db, row, kind) is not None
+            if closed[asked]:
                 continue
         found.append((kind, row))
     found += [(_kind(row, project=True), row) for row in projects]
@@ -486,17 +491,31 @@ async def _adecisions(agent_os: Any) -> List[Dict[str, Any]]:
     return sorted(decisions, key=lambda decision: decision["waiting_since"] or 0)
 
 
+async def _aproject_stops(db: Any, task: Dict[str, Any], kind: str) -> Optional[str]:
+    """Why the Task's Project refuses the requested action of this kind, or None when it does not."""
+    from agno.company.execution import _call, _project_run_block
+
+    if kind in _STARTS_WORK:
+        # A proposed or a cancelled Project starts no Task work.
+        return await _project_run_block(db, task)
+    if task.get("project_id") is None:
+        return None
+    project = await _call(db, "get_project", task["project_id"])
+    # A cancelled Project refuses every other change to its Tasks, so a Task in review cannot be completed.
+    return "Cannot change Task status in a cancelled Project" if project and project["status"] == "cancelled" else None
+
+
 async def _anow(db: Any, receipt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The decision the receipt's item holds right now, or None when it waits on nobody."""
-    from agno.company.execution import _call, _project_run_block
+    from agno.company.execution import _call
 
     project = receipt["item_type"] == "project"
     row = await _call(db, "get_project" if project else "get_task", receipt["item_id"])
     if row is None or row.get("deleted_at") is not None:
         return None
     kind = _kind(row, project=project)
-    # A Project that is proposed or cancelled refuses the attempt the requested action would start.
-    refused = await _project_run_block(db, row) if kind in _STARTS_WORK else None
+    # The Task's Project may refuse the requested action: starting work, or any change once it is cancelled.
+    refused = await _aproject_stops(db, row, kind) if kind is not None and not project else None
     if kind is None or refused is not None:
         return {"status": row.get("status"), "refused": refused}
     return {
@@ -508,6 +527,10 @@ async def _anow(db: Any, receipt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # Receipts: one per decision, kept beside the Company file system
 # ---------------------------------------------------------------------------
+
+
+class _LeaseLost(Exception):
+    """This check no longer holds the lease: another check works now, and this one changes and posts nothing more."""
 
 
 class _ProactiveReceipts:
@@ -522,6 +545,9 @@ class _ProactiveReceipts:
         from agno.fs import FileSystem
 
         self.files = FileSystem(company_db, namespace=_NAMESPACE, user_scoped=False, max_file_bytes=_RECEIPT_BYTES)
+        # The lease this check holds, as the version of the lock file, and when it runs out.
+        self.lease: Optional[int] = None
+        self.lease_until: float = 0
 
     async def aload(self) -> Tuple[List[Dict[str, Any]], int]:
         existing = await self.files.aread_with_meta(_RECEIPTS_PATH)
@@ -534,6 +560,9 @@ class _ProactiveReceipts:
         return [receipt for receipt in receipts if isinstance(receipt, dict)], existing.metadata.version or 0
 
     async def asave(self, receipts: List[Dict[str, Any]], version: int) -> int:
+        # A check that lost its lease writes nothing: the receipts are the next check's.
+        if self.lease is not None and not await self.aholds():
+            raise _LeaseLost()
         content = json.dumps({_RECEIPTS_KEY: receipts}, ensure_ascii=False)
         saved = await self.files.awrite(_RECEIPTS_PATH, content, expected_version=version)
         return saved.version or 0
@@ -550,18 +579,36 @@ class _ProactiveReceipts:
                 held = False
             if held:
                 return None
-        content = json.dumps({"expires_at": time.time() + _LEASE_SECONDS})
+        until = time.time() + _LEASE_SECONDS
         try:
             saved = await self.files.awrite(
-                _LOCK_PATH, content, expected_version=(existing.metadata.version or 0) if existing else 0
+                _LOCK_PATH,
+                json.dumps({"expires_at": until}),
+                expected_version=(existing.metadata.version or 0) if existing else 0,
             )
         except VersionConflictError:
             return None
-        return saved.version or 0
+        self.lease, self.lease_until = saved.version or 0, until
+        return self.lease
+
+    async def aholds(self, seconds: float = 0) -> bool:
+        """Whether this check still holds the lease, with this many seconds of it left.
+
+        A check that stood still past its lease finds that another check took over, and posts nothing.
+        """
+        if self.lease is None or time.time() + seconds >= self.lease_until:
+            return False
+        existing = await self.files.aread_with_meta(_LOCK_PATH)
+        return existing is not None and (existing.metadata.version or 0) == self.lease
 
     async def arelease(self, version: int) -> None:
+        from agno.fs.errors import VersionConflictError
+
         try:
             await self.files.awrite(_LOCK_PATH, '{"expires_at": 0}', expected_version=version)
+        except VersionConflictError:
+            # Another check holds the lease now, and it is that check's to release.
+            pass
         except Exception as exc:
             log_warning(f"The proactive check's lease was not released and expires by itself: {exc}")
 
@@ -575,6 +622,30 @@ def _when(at: Any, timezone: str) -> str:
         return datetime.fromtimestamp(float(at or 0), pytz.timezone(timezone)).strftime("%Y-%m-%d %H:%M")
     except Exception:
         return "earlier"
+
+
+def _unsettled_thread(receipts: List[Dict[str, Any]], channel_id: str, thread_ts: str) -> Optional[Dict[str, Any]]:
+    """What a reply is told while a post that may be this thread's is not confirmed yet, or None."""
+    try:
+        started = float(thread_ts)
+    except (TypeError, ValueError):
+        return None
+    for receipt in receipts:
+        claimed = receipt.get("claimed_at") or 0
+        if receipt.get("state") == "sending" and receipt.get("channel_id") == channel_id and started >= claimed - 60:
+            return {
+                "state now": (
+                    "AgentOS has not confirmed yet that a post of yours reached this channel, and this thread may be "
+                    "under it. Which Task and attempt that post was about is not known here"
+                ),
+                "to act": (
+                    "When the reply reads as an answer to a post you cannot see here, such as 'start it', 'retry "
+                    "it' or a bare answer, do not guess the Task and change nothing. Say the post is still being "
+                    "confirmed and ask the person to reply again in a few minutes. A request that names its Task "
+                    "itself is an ordinary request."
+                ),
+            }
+    return None
 
 
 async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> Optional[Dict[str, Any]]:
@@ -595,15 +666,19 @@ async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> 
         None,
     )
     if receipt is None:
-        return None
+        return _unsettled_thread(receipts, channel_id, thread_ts)
     kind = "Project" if receipt["item_type"] == "project" else "Task"
     action = receipt["action"]
     told: Dict[str, Any] = {
         "original post": receipt.get("text"),
         "posted": _when(receipt.get("at"), config.timezone),
         "item": f'{kind} "{receipt.get("title")}" (ID {receipt["item_id"]}) under Goal "{receipt.get("goal_name")}"',
+        "item id": receipt["item_id"],
         "requested action": f"{action['label']}: a reply that asks for it {action['effect']}",
     }
+    if receipt.get("kind") == "failed":
+        # The retry tool is given the attempt that failed, so a reply never starts an attempt after the next one.
+        told["failed attempt"] = (receipt.get("version") or {}).get("attempt")
     now = await _anow(db, receipt)
     if now is None or now.get("key") != receipt.get("key"):
         if now is None:
@@ -611,7 +686,7 @@ async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> 
         elif now.get("kind") == "needs_input" and receipt.get("kind") == "needs_input":
             state = "its question was answered, and the Task now asks: " + json.dumps(now.get("question"))
         elif now.get("refused"):
-            state = f"its Project stops the work: {now['refused']}"
+            state = f"its Project stops it: {now['refused']}"
         else:
             state = f"its status is now {now.get('status')}"
         told["state now"] = f"changed since the original post: {state}"
@@ -645,8 +720,9 @@ async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> 
         told["state now"] = "still waiting, as in the original post"
         told["act on version"] = receipt.get("version")
         told["to act"] = (
-            "When the reply asks for the requested action, do it with the tool for it. Where that tool takes a "
-            "version (the Task's updated_at, or the attempt), pass this one: an item that changed in the "
+            "When the reply asks for the requested action, do it with the tool for it and pass this version: "
+            "as updated_at to accept a proposal or approve a Project, as attempt with an answer, as "
+            "failed_attempt with a retry. A review names the run it reviewed. An item that changed in the "
             "meantime is then refused."
         )
     return told
@@ -851,19 +927,24 @@ def _message(interface: Any, channel: str, text: str, receipt_id: str) -> Dict[s
 async def _afind_posted(destination: _Destination, receipt: Dict[str, Any]) -> Optional[str]:
     """The timestamp of the channel message that carries this receipt's mark.
 
-    None only when the history around the send was read to its end and the mark is not there. Raises
-    while the channel cannot be read or the search is unfinished: the receipt keeps where it stopped.
+    None only when the history from the send to now was read to its end and the mark is not there. Raises
+    while the channel cannot be read, the search is unfinished or Slack holds messages back: the receipt
+    keeps where it stopped.
     """
     from agno.os.interfaces.slack.helpers import slack_error_code
 
     client = destination.interface.ctx.web()
-    cursor: Optional[str] = receipt.get("search_cursor")
+    claimed = int(receipt.get("claimed_at") or 0)
+    # Whether the pass under way began in this call, so that it ends with the channel read up to now.
+    whole = False
     for _ in range(_HISTORY_PAGES):
+        cursor: Optional[str] = receipt.get("search_cursor")
+        if not cursor:
+            whole, receipt["search_began"] = True, int(time.time())
         kwargs: Dict[str, Any] = {
             "channel": receipt.get("channel_id") or destination.channel_id,
-            # The post left within one Slack call of the claim, so a short window finds it in a busy channel.
-            "oldest": str(int(receipt.get("claimed_at") or 0) - 60),
-            "latest": str(int(receipt.get("claimed_at") or 0) + 4 * _SLACK_SECONDS),
+            # From the claim to now: a post that left late is in the channel as well.
+            "oldest": str(receipt.get("search_from") or claimed - 60),
             "limit": 200,
             "include_all_metadata": True,
         }
@@ -882,14 +963,25 @@ async def _afind_posted(destination: _Destination, receipt: Dict[str, Any]) -> O
                 metadata.get("event_type") == POST_EVENT
                 and (metadata.get("event_payload") or {}).get(_POST_EVENT_ID) == receipt["id"]
             ):
-                receipt.pop("search_cursor", None)
+                for name in _SEARCH_KEPT:
+                    receipt.pop(name, None)
                 return str(message.get("ts"))
         cursor = (response.get("response_metadata") or {}).get("next_cursor")
-        if not cursor:
+        if response.get("is_limited") or (response.get("has_more") and not cursor):
+            # Slack holds messages back, by the workspace's plan or with no next page: the post may be among them.
             receipt.pop("search_cursor", None)
+            raise RuntimeError("Slack did not return the channel's whole history, so the post may be in it")
+        if cursor:
+            # The pages read so far hold no mark, so a later check goes on from here.
+            receipt["search_cursor"] = cursor
+            continue
+        receipt.pop("search_cursor", None)
+        if whole:
+            for name in _SEARCH_KEPT:
+                receipt.pop(name, None)
             return None
-        # The pages read so far hold no mark, so a later check goes on from here.
-        receipt["search_cursor"] = cursor
+        # The pass began at an earlier check. What reached the channel since then is read before the search ends.
+        receipt["search_from"] = (receipt.get("search_began") or claimed) - 60
     raise RuntimeError(f"the search of the channel's history is unfinished after {_HISTORY_PAGES} pages")
 
 
@@ -920,21 +1012,55 @@ async def _areconcile(destination: _Destination, receipts: List[Dict[str, Any]])
     return changed
 
 
+# Settings of a model that send a provider's own tools, searches or stores with every request.
+_HOSTED_FIELDS = (
+    "mcp_servers",
+    "skills",
+    "search",
+    "grounding",
+    "url_context",
+    "code_execution",
+    "vertexai_search",
+    "parallel_search",
+    "file_search_store_names",
+    "search_parameters",
+)
+# The same, as keys of the extra parameters a model adds to every request.
+_HOSTED_KEYS = frozenset(
+    {"tools", "tool_choice", "tool_resources", "mcp_servers", "container", "web_search_options", "search_parameters"}
+)
+
+
+def _bare(model: Any) -> Any:
+    """A copy of the model whose requests carry no tool, search or store of the provider. The model is not changed."""
+    bare = copy(model)
+    for name in _HOSTED_FIELDS:
+        value = getattr(bare, name, None)
+        if value:
+            setattr(bare, name, False if isinstance(value, bool) else None)
+    for name in ("request_params", "extra_body"):
+        extra = getattr(bare, name, None)
+        if isinstance(extra, dict):
+            setattr(bare, name, {key: value for key, value in extra.items() if key not in _HOSTED_KEYS} or None)
+    return bare
+
+
 def _judge(agent_os: Any) -> Any:
     """The agent a check asks: Super Agent's model with no tools, no members, no memory and no database."""
     from agno.agent import Agent
 
     model = agent_os.manager.model
-    known = getattr(agent_os, "_proactive_judge", None)
-    if known is None or known.model is not model:
+    source, known = getattr(agent_os, "_proactive_judge", None) or (None, None)
+    if known is None or source is not model:
         known = Agent(
             name="Super Agent proactive check",
-            model=model,
+            # The check reads no file store and searches nothing, also where the provider would do it by itself.
+            model=_bare(model),
             instructions=_JUDGMENT,
             output_schema=_Choice,
             telemetry=False,
         )
-        agent_os._proactive_judge = known
+        agent_os._proactive_judge = (model, known)
     return known
 
 
@@ -968,7 +1094,7 @@ def _result(status: str, **fields: Any) -> Dict[str, Any]:
     return result
 
 
-async def _asend(destination: _Destination, receipt: Dict[str, Any]) -> Optional[str]:
+async def _asend(destination: _Destination, receipt: Dict[str, Any], store: _ProactiveReceipts) -> Optional[str]:
     """Send one post. Its receipt becomes posted, or unsent when Slack refused it. Returns the error."""
     from agno.os.interfaces.slack.helpers import slack_error_code
 
@@ -976,6 +1102,9 @@ async def _asend(destination: _Destination, receipt: Dict[str, Any]) -> Optional
     client = destination.interface.ctx.web()
     # The Slack client sends a post again after a dropped connection. Here the next check settles it instead.
     client.retry_handlers = []
+    # The call ends inside the lease. A check that lost its lease leaves the post to the check that took over.
+    if not await store.aholds(_SLACK_SECONDS):
+        raise _LeaseLost()
     try:
         response = await asyncio.wait_for(client.chat_postMessage(**message), timeout=_SLACK_SECONDS)
     except Exception as exc:
@@ -1002,8 +1131,13 @@ async def _run_proactive_check(agent_os: Any, schedule: Any) -> Dict[str, Any]:
     lease = await store.aclaim()
     if lease is None:
         return _result("success", status_code=200, output={"skipped": "another check is running"})
+    from agno.fs.errors import VersionConflictError
+
     try:
         return await _acheck(agent_os, schedule, config, destination, store)
+    except (_LeaseLost, VersionConflictError):
+        # What this check had begun, a post included, is the next check's to settle against the channel.
+        return _result("failed", error="This check ran past its lease and stopped. The next check goes on from it.")
     finally:
         await store.arelease(lease)
 
@@ -1013,7 +1147,8 @@ def _considered(decision: Dict[str, Any], receipt: Optional[Dict[str, Any]]) -> 
     if receipt is None:
         return False
     if receipt.get("state") == "passed":
-        return receipt.get("mark") == decision.get("mark")
+        # A question is never passed over, so such a receipt from an earlier version does not count.
+        return decision["kind"] != "needs_input" and receipt.get("mark") == decision.get("mark")
     return True
 
 
@@ -1074,10 +1209,12 @@ async def _acheck(
             counts["dropped"] += 1
             version = await store.asave(receipts, version)
             return
+        if not await store.aholds(_SLACK_SECONDS):
+            raise _LeaseLost()
         # The receipt is saved before Slack is called, so a stop in between is found by a later check.
         receipt.update(state="sending", claimed_at=int(time.time()), channel_id=destination.channel_id)
         version = await store.asave(receipts, version)
-        error = await _asend(destination, receipt)
+        error = await _asend(destination, receipt, store)
         version = await store.asave(receipts, version)
         if error is not None:
             errors.append(error)

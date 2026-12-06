@@ -239,18 +239,11 @@ async def resolve_proactive_thread(event_context: EventContext, ctx: SlackContex
     company = ctx.company
     if company is None or event_context.thread_ts == event_context.message_ts:
         return
-    key = f"proactive_thread:{event_context.channel}:{event_context.thread_ts}"
-    # A thread that did not start with a proactive post never becomes one.
-    if ctx.lookup_cache.get(key) == "":
-        return
+    # Read at every reply: a post whose delivery was unsure becomes this thread's once a check confirms it.
     try:
-        told = await company.proactive_thread(event_context.channel, event_context.thread_ts)
+        event_context.proactive_thread = await company.proactive_thread(event_context.channel, event_context.thread_ts)
     except Exception as exc:
         log_warning(f"Could not read the proactive thread for thread {event_context.thread_ts}: {exc}")
-        return
-    if told is None:
-        ctx.lookup_cache.set(key, "")
-    event_context.proactive_thread = told
 
 
 async def event_context_from_run(

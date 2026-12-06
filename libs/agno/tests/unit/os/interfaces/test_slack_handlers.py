@@ -315,15 +315,18 @@ async def test_a_reply_under_a_proactive_post_is_given_its_proactive_thread_from
 
 
 @pytest.mark.asyncio
-async def test_a_thread_that_did_not_start_with_a_proactive_post_is_looked_up_once():
+async def test_a_thread_with_no_proactive_post_yet_is_looked_up_again_at_the_next_reply():
     from agno.os.interfaces.slack.executor import PROACTIVE_THREAD_DEPENDENCY, _slack_dependencies
 
     ctx = _proactive_ctx(None)
+    # The post is in Slack, and its receipt does not say so yet. A check confirms it between the two replies.
+    ctx.company.proactive_thread = AsyncMock(side_effect=[None, PROACTIVE_THREAD])
     first, _ = await _reply(ctx)
     second, _ = await _reply(ctx, ts="1796492900.000200", event_id="Ev2")
-    assert first.proactive_thread is None and second.proactive_thread is None
-    assert PROACTIVE_THREAD_DEPENDENCY not in _slack_dependencies(first)
-    assert ctx.company.proactive_thread.await_count == 1
+    assert first.proactive_thread is None and PROACTIVE_THREAD_DEPENDENCY not in _slack_dependencies(first)
+    # No answer of "none" is kept: the second reply is given the post without waiting for anything to expire.
+    assert _slack_dependencies(second)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
+    assert ctx.company.proactive_thread.await_count == 2
 
 
 @pytest.mark.asyncio

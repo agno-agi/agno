@@ -61,6 +61,7 @@ from agno.os.job_queue import (
     araise_if_ticket_owns_continue,
     get_active_queue_worker,
 )
+from agno.os.manager.proactive import PROACTIVE_THREAD_DEPENDENCY
 from agno.os.services.runs import cancel_component_run
 from agno.os.utils import (
     acomplete_continue_stream,
@@ -96,8 +97,6 @@ _STOP_ELSEWHERE_MESSAGE = (
 )
 _STOPPED_NOTE = "Stopped by user"
 _WAITS_FOR_STOP_MESSAGE = "The stopped reply ends at its next step. Yours runs after it."
-# How a run's context names the proactive thread its reply is in.
-PROACTIVE_THREAD_DEPENDENCY = "Slack proactive thread"
 APPROVAL_NOT_RECORDED_MESSAGE = "Could not record the decision. Please try again."
 NO_LONGER_ACTIVE_MESSAGE = "This approval is no longer active."
 

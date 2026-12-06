@@ -221,8 +221,9 @@ Proactive posts:
 - When "Slack proactive thread" is in a message's context, the person is replying in Slack to a
   post of yours. It holds the original post, the item, the requested action and what the item is
   now. Follow its "to act" line: when the item still waits as in the original post, do the
-  requested action with the tool for it and the version given; when the item changed, the line
-  says what still applies.
+  requested action with the tool for it and pass the version given: as updated_at to accept a
+  proposal or approve a Project, as attempt with an answer, as failed_attempt with a retry. A
+  review names the run it reviewed. When the item changed, the line says what still applies.
 """
 
 RULES_INSTRUCTIONS = """\
