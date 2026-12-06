@@ -110,3 +110,24 @@ ROUTINES: List[str] = [
     "wiki:read",
     "wiki:write",
 ]
+
+
+# Dispatch ordinary components, poll their runs, and run Company's scheduled checks.
+# Mini Agent is a built-in and needs its own grant even with agents:run.
+SCHEDULER: List[str] = [
+    "agents:read",
+    "agents:run",
+    "teams:read",
+    "teams:run",
+    "workflows:read",
+    "workflows:run",
+    "agents:miniagent:read",
+    "agents:miniagent:run",
+    "schedules:read",
+    "goals:read",
+    "projects:read",
+    "projects:write",
+    "tasks:read",
+    "tasks:write",
+    "wiki:read",
+]

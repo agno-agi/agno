@@ -1001,6 +1001,12 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
 
         from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
 
+        account = getattr(self.agent_os, "_scheduler_account", None)
+        if account and schedule.id in (PROACTIVE_SCHEDULE_ID, _AUTOMATION_SCHEDULE_ID):
+            scopes = ["goals:read", "tasks:read", "projects:read"]
+            if schedule.id == _AUTOMATION_SCHEDULE_ID:
+                scopes.extend(["tasks:write", "projects:write"])
+            await account._require_dispatch(self.agent_os.db, self.agent_os._authz_role_store.provider, scopes)
         if schedule.id == PROACTIVE_SCHEDULE_ID:
             # Super Agent's proactive check runs in this process.
             from agno.os.manager.proactive import _run_proactive_check
@@ -1471,6 +1477,12 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
         if task.get("executor_type") == "engineering":
             raise _AutomationSkip("Engineering executors cannot be started yet")
         _executor(os.registry, task.get("executor_type"), task.get("executor_id"))
+        scheduler = getattr(os, "_scheduler_account", None)
+        if scheduler:
+            family = task["executor_type"] + "s"
+            await scheduler._require_dispatch(
+                os.db, os._authz_role_store.provider, [f"{family}:run"], family, task["executor_id"]
+            )
         if authority is not None:
             await authority.arequire(task["executor_type"] + "s", "run", task["executor_id"])
             await authority.arequire("tasks", "write")

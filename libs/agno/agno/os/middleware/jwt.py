@@ -1553,6 +1553,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if method == "OPTIONS":
             return await call_next(request)
 
+        # A scheduler request must satisfy its workspace account even on a route excluded
+        # from JWT sign-in. The internal credential used by other platform callers is separate.
+        scheduler_token = getattr(request.app.state, "scheduler_token", None)
+        if scheduler_token:
+            scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+            if scheme.lower() == "bearer" and hmac.compare_digest(bearer.encode(), scheduler_token.encode()):
+                if len(request.headers.getlist("authorization")) != 1:
+                    return self._create_error_response(401, "Ambiguous Authorization header")
+                return await self._dispatch_scheduler(request, method, path, call_next)
+
         # Skip excluded routes
         if self._is_route_excluded(path) and not (
             mixed_public
@@ -1856,6 +1866,69 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     return error_response
 
         return await call_next(request)
+
+    async def _dispatch_scheduler(self, request, method, path, call_next):
+        account = request.app.state.scheduler_account
+        required = self._get_required_scopes(method, path)
+        resource_type, resource_id = get_resource_context_from_path(path)
+        try:
+            await account._require_dispatch(
+                request.app.state.scheduler_account_db,
+                request.app.state.role_store.provider,
+                required,
+                resource_type,
+                resource_id,
+            )
+        except Exception as exc:
+            unavailable = not isinstance(exc, PermissionError)
+            if unavailable:
+                log_warning(f"Scheduler authorization unavailable: {exc}")
+            await self._arecord_decision(
+                request,
+                allowed=False,
+                method=method,
+                path=path,
+                principal=f"sa:{account.name}",
+                required_scopes=required,
+                scopes=[],
+                reason="provider_error" if unavailable else "scheduler_account_denied",
+            )
+            return (
+                self._create_error_response(503, "Scheduler authorization unavailable")
+                if unavailable
+                else self._create_error_response(403, str(exc))
+            )
+
+        await self._arecord_decision(
+            request,
+            allowed=True,
+            method=method,
+            path=path,
+            principal=f"sa:{account.name}",
+            required_scopes=required,
+            scopes=[],
+            reason="scheduler_account_allowed",
+        )
+
+        # Run routes use this sentinel to attribute the work to the forwarded owner.
+        # Per-resource checks use the scheduler's live role. Its grants never flow into tools.
+        request.state._agno_scheduler_account = account
+        request.state.authenticated = True
+        setattr(request.state, _AUTH_COMPLETE_ATTR, True)
+        request.state.user_id = INTERNAL_SCHEDULER_USER_ID
+        request.state.scopes = []
+        request.state.is_internal_service = True
+        request.state.authorization_enabled = True
+        request.state.admin_scope = self.admin_scope
+        request.state.user_isolation_enabled = self.user_isolation
+        denied = await self._deny_for_schedule_owner(
+            request,
+            method,
+            path,
+            request.headers.get("origin"),
+            getattr(request.app.state, "cors_allowed_origins", None),
+        )
+        return denied if denied is not None else await call_next(request)
 
     async def _deny_for_schedule_owner(
         self,

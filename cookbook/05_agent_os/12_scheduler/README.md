@@ -5,6 +5,40 @@ and store each execution attempt. This lesson covers the four ways operators
 usually meet that surface: natural execution, REST, direct Python management,
 and an agentic `SchedulerTools` path.
 
+## Scheduler permissions
+
+With managed authorization, `AgentOS(scheduler=True, ...)` provisions the
+`scheduler-worker` service account with the `scheduler` role. Inspect its role
+in the service-account listing and manage its live scopes in the roles API.
+`from agno.os.authz import SCHEDULER` gives you the default scope list.
+
+The default role can dispatch ordinary agents, teams, workflows and Mini Agent,
+poll runs and perform Company's scheduled checks. A deployment that schedules
+Super Agent or Platform Builder must explicitly grant that component's read and
+run scopes. Session browsing is outside the default role.
+
+To limit scheduled dispatch to one component, configure the account alongside
+your other roles. The entrypoint still uses `scheduler=True`.
+
+```python
+from agno.os.authz import Authorization, Role, ServiceAccount
+
+scheduler = Role("scheduler", scopes=["agents:miniagent:read", "agents:miniagent:run"])
+scheduler_worker = ServiceAccount(name="scheduler-worker", role=scheduler)
+authorization = Authorization(roles=[scheduler], scheduler_service_account=scheduler_worker)
+```
+
+Submitting and polling a run each check the scheduler's current role. The
+person or Routine that owns the work must also have the required permission.
+Run history attributes work to that owner. Revoking the scheduler account stops
+subsequent dispatch and polling. Work already submitted can finish.
+
+Company's proactive check needs Goal, Task and Project read scopes. Its
+automation tick also needs Task and Project writes. Automatic Task dispatch
+checks the scheduler's permission for the actual executor and the saved Task
+acceptance. The Mini Agent-only example therefore runs the Routine but cannot
+run those Company-wide checks.
+
 ## Files
 
 | File | What it teaches |

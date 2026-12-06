@@ -1,12 +1,15 @@
 """Tokenless workspace identities for deployment-managed work."""
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, List, Optional
 from uuid import NAMESPACE_URL, uuid5
 
 from agno.db.schemas.service_accounts import ServiceAccount as AccountRecord
 from agno.db.schemas.service_accounts import is_valid_service_account_name
 from agno.os.authz.role import Role
+
+if TYPE_CHECKING:
+    from agno.os.authz.provider import AuthorizationProvider
 
 
 @dataclass(frozen=True)
@@ -65,4 +68,28 @@ class ServiceAccount:
             or row["revoked_at"] is not None
             or AccountRecord.from_dict(row).is_expired()
         ):
-            raise PermissionError(f"Routine service account {self.name!r} is unavailable or revoked")
+            raise PermissionError(f"Service account {self.name!r} is unavailable or revoked")
+
+    async def _require_dispatch(
+        self,
+        db: Any,
+        provider: "AuthorizationProvider",
+        scopes: List[str],
+        resource_type: Optional[str] = None,
+        resource_id: Optional[str] = None,
+    ) -> None:
+        from agno.os.authz.provider import AuthorizationContext
+        from agno.os.service_accounts import get_principal
+
+        await self._require_active(db)
+        context = AuthorizationContext(
+            principal_id=get_principal(self.name),
+            roles=[self.role.id],
+            resource_type=resource_type,
+            resource_id=resource_id,
+        )
+        if not scopes or not await provider.aauthorize_route(context, scopes):
+            target = f"{resource_type}/{resource_id}" if resource_id else ", ".join(scopes)
+            raise PermissionError(
+                f"Scheduler service account {self.name!r} lacks permission for {target or 'unmapped route'}"
+            )

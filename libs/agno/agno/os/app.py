@@ -292,7 +292,7 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
             "If your server is running on a different port, set scheduler_base_url to match."
         )
     base_url = agent_os._scheduler_base_url or "http://127.0.0.1:7777"
-    internal_token = agent_os._internal_service_token
+    internal_token = agent_os._scheduler_token or agent_os._internal_service_token
     if internal_token is None:
         raise ValueError("internal_service_token must be set when scheduler is enabled")
 
@@ -796,11 +796,23 @@ class AgentOS:
         self._scheduler_poll_interval = scheduler_poll_interval
         self._scheduler_base_url = scheduler_base_url
         # Super Agent starts background runs through the run routes, as the scheduler and Company do.
+        shared_internal_token = internal_service_token is not None
         if (self._scheduler_enabled or company is not None or manager) and not internal_service_token:
             import secrets
 
             internal_service_token = secrets.token_urlsafe(32)
         self._internal_service_token = internal_service_token
+        self._scheduler_token: Optional[str] = None
+        self._scheduler_account = None
+        if (scheduler or shared_internal_token) and self._authz_role_store is not None and internal_service_token:
+            import hmac
+
+            self._scheduler_account = self._authz_role_store._configure_scheduler_account(provision=scheduler)
+            # Shared across replicas configured with the same internal secret. A scheduler
+            # credential authenticates only the scheduler, never the other internal callers.
+            self._scheduler_token = hmac.digest(
+                internal_service_token.encode(), f"agno:scheduler:v1:{self._scheduler_account.name}".encode(), "sha256"
+            ).hex()
 
         # Shared verifier for service account tokens (agno_pat_...), created lazily
         # when a db is available. One instance per AgentOS so the failed-lookup
@@ -2490,6 +2502,10 @@ class AgentOS:
         # Store internal service token for scheduler auth bypass
         if self._internal_service_token:
             fastapi_app.state.internal_service_token = self._internal_service_token
+        if self._scheduler_token:
+            fastapi_app.state.scheduler_token = self._scheduler_token
+            fastapi_app.state.scheduler_account = self._scheduler_account
+            fastapi_app.state.scheduler_account_db = self.db
 
         # Install the single auth layer whenever any credential is configured. It
         # covers the REST routes and the mounted /mcp app together (one middleware on

@@ -45,7 +45,7 @@ role definitions and the admin seed are buffered and applied once the db binds (
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union
 
 from agno.os.authz._db import is_async_authz_db, resolve_authz_db, supports_authz
-from agno.os.authz.role import Role, ScopeInput
+from agno.os.authz.role import SCHEDULER, Role, ScopeInput
 from agno.os.authz.service_account import ServiceAccount
 from agno.utils.log import log_debug, log_warning
 
@@ -106,6 +106,7 @@ class Authorization:
         db_url: Optional[str] = None,
         roles: Optional[List[Role]] = None,
         service_accounts: Optional[List[ServiceAccount]] = None,
+        scheduler_service_account: Optional[ServiceAccount] = None,
         # --- token verification (carried into the AuthorizationConfig AgentOS builds) ---
         verification_keys: Optional[List[str]] = None,
         jwks_file: Optional[str] = None,
@@ -131,6 +132,8 @@ class Authorization:
                 bootstrap rule as :meth:`define_role`: a role that already has scopes in the
                 database is left as it is.
             service_accounts: tokenless workspace accounts with a managed role for Routine execution.
+            scheduler_service_account: register and select the account for scheduler dispatch. With managed
+                authorization, scheduler=True defaults to scheduler-worker with the scheduler role.
             verification_keys, jwks_file, algorithm, verify_audience, audience, issuer,
                 admin_scope, excluded_route_paths: JWT verification settings. Used with or
                 without roles (verify-only / scope-based / isolation deployments set just these).
@@ -195,7 +198,17 @@ class Authorization:
 
         # Roles are in play if any were defined, a store/engine was supplied, or (decided at
         # bind) the database can hold them.
-        self._roles_defined = bool(service_accounts) or engine is not None or roles_claim is not None
+        if scheduler_service_account is not None and not isinstance(scheduler_service_account, ServiceAccount):
+            raise TypeError("scheduler_service_account must be a ServiceAccount")
+        self.scheduler_service_account = scheduler_service_account
+        self._default_scheduler_account = False
+        self._provision_default_scheduler = False
+        self._roles_defined = (
+            scheduler_service_account is not None
+            or bool(service_accounts)
+            or engine is not None
+            or roles_claim is not None
+        )
         # The role define_role(..., default=True) last flagged, to compare with UserDirectory(default_role=)
         self._default_declared: Optional[str] = None
         # UserDirectory(default_role=) waiting for app startup, on an async database
@@ -228,6 +241,10 @@ class Authorization:
         self.service_accounts = {account.name: account for account in service_accounts or []}
         if len(self.service_accounts) != len(service_accounts or []):
             raise ValueError("Duplicate service account name in Authorization")
+        if scheduler_service_account:
+            previous = self.service_accounts.setdefault(scheduler_service_account.name, scheduler_service_account)
+            if previous != scheduler_service_account:
+                raise ValueError(f"Conflicting service accounts named {scheduler_service_account.name!r}")
         if self.service_accounts and authorization_provider is not None:
             raise ValueError("Declared service accounts require managed roles; use roles= or engine=")
         seen: Set[str] = set()
@@ -239,9 +256,31 @@ class Authorization:
             seen.add(role.id)
             self.define_role(role.id, role.scopes, name=role.name, description=role.description)
 
+    def _configure_scheduler_account(self, *, provision: bool) -> ServiceAccount:
+        self._provision_default_scheduler |= provision
+        if self.scheduler_service_account is None:
+            account = ServiceAccount("scheduler-worker", Role("scheduler", scopes=[*SCHEDULER]))
+            if account.name in self.service_accounts:
+                raise ValueError("Select an existing scheduler-worker with scheduler_service_account=")
+            self.service_accounts[account.name] = account
+            self.scheduler_service_account = account
+            self._default_scheduler_account = True
+        return self.scheduler_service_account
+
     async def _aprovision_service_accounts(self, db: Any) -> None:
         for account in self.service_accounts.values():
-            if await self.aget_role(account.role.id) is None:
+            if self._default_scheduler_account and account == self.scheduler_service_account:
+                if not self._provision_default_scheduler:
+                    continue  # An API-only replica verifies the account provisioned by its poller.
+                # Preserve an edited or removed role on restart.
+                from agno.company.execution import _call
+
+                if (
+                    not await _call(db, "get_service_account", account._id)
+                    and await self.aget_role(account.role.id) is None
+                ):
+                    await self.aset_role_scopes(account.role.id, account.role.scopes)
+            elif await self.aget_role(account.role.id) is None:
                 raise ValueError(f"Service account {account.name!r} references unknown role {account.role.id!r}")
             await account._provision(db)
 
@@ -463,7 +502,8 @@ class Authorization:
         Omitting ``default`` never clears an existing default: that is left to the admin API."""
         self._require_sync_setup()
         store = self._ensure_role_store()
-        if store.get_role_scopes(slug):  # already has scopes -> a definition/edit to preserve
+        keep_empty = self.scheduler_service_account is not None and self.scheduler_service_account.role.id == slug
+        if store.get_role_scopes(slug) or (keep_empty and store.get_role(slug) is not None):
             if default and store.default_role() != slug:  # no write, and no audit event, when unchanged
                 store.set_role_meta(slug, is_default=True)
             return
@@ -949,7 +989,8 @@ class Authorization:
         while self._role_defs:
             slug, scopes, default, name, description = self._role_defs.pop(0)
             # Same bootstrap rule as the sync path: a role that has scopes keeps them
-            if await store.aget_role_scopes(slug):
+            keep_empty = self.scheduler_service_account is not None and self.scheduler_service_account.role.id == slug
+            if await store.aget_role_scopes(slug) or (keep_empty and await store.aget_role(slug) is not None):
                 if default and await store.adefault_role() != slug:
                     await store.aset_role_meta(slug, is_default=True)
                 continue

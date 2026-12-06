@@ -29,6 +29,8 @@ def verify_internal_service_request(request: Request) -> bool:
     if len(headers) != 1 or not headers[0].lower().startswith("bearer "):
         return False
     token = headers[0][7:]
+    if getattr(request.state, "_agno_scheduler_account", None) is not None:
+        return hmac.compare_digest(token.encode(), request.app.state.scheduler_token.encode())
     internal = getattr(request.app.state, "internal_service_token", None)
     if not internal or not hmac.compare_digest(token, internal):
         return False
@@ -403,6 +405,17 @@ def _authorization_context(
     """
     admin_scope_raw = getattr(request.state, "admin_scope", None)
     admin_scope = admin_scope_raw if isinstance(admin_scope_raw, str) else None
+    scheduler = getattr(request.state, "_agno_scheduler_account", None)
+    if scheduler is not None:
+        from agno.os.service_accounts import get_principal
+
+        return AuthorizationContext(
+            principal_id=get_principal(scheduler.name),
+            roles=[scheduler.role.id],
+            resource_type=resource_type,
+            resource_id=resource_id,
+            action=action,
+        )
     return AuthorizationContext(
         principal_id=getattr(request.state, "user_id", None),
         scopes=list(getattr(request.state, "scopes", None) or []),
@@ -921,7 +934,9 @@ def check_resource_access(request: Request, resource_id: str, resource_type: str
     # security-key dependency) AFTER a constant-time token match; it lives on
     # request.state, which is server-populated per request and cannot be set by a client
     # (no header/body maps onto it), so it is unforgeable.
-    if getattr(request.state, "is_internal_service", False):
+    if getattr(request.state, "is_internal_service", False) and not getattr(
+        request.state, "_agno_scheduler_account", None
+    ):
         return True
 
     ctx = _authorization_context(
@@ -935,7 +950,9 @@ def check_resource_access(request: Request, resource_id: str, resource_type: str
 
 async def acheck_resource_access(request: Request, resource_id: str, resource_type: str, action: str = "read") -> bool:
     """Async twin of :func:`check_resource_access` (awaits the provider off the loop)."""
-    if getattr(request.state, "is_internal_service", False):
+    if getattr(request.state, "is_internal_service", False) and not getattr(
+        request.state, "_agno_scheduler_account", None
+    ):
         return True
     ctx = _authorization_context(
         request,
