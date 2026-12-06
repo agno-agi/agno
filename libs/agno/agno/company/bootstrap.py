@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from typing import Any, Optional
+from typing import Any, Dict, Optional, Tuple
 from uuid import NAMESPACE_URL, uuid5
 
 from agno.company.declarations import Goal
@@ -73,6 +73,7 @@ async def arehydrate_goal(
     *,
     agent_os: Any = None,
     trusted: bool = False,
+    declared_runs: Optional[Dict[str, Tuple[str, str, Dict[str, Any]]]] = None,
 ):
     """Insert declared records once, repair interrupted linking, and retain later edits.
 
@@ -199,6 +200,10 @@ async def arehydrate_goal(
         # An archived Routine stays out of the Goal's routine_ids until it is restored.
         if (schedule.payload or {}).get("metadata", {}).get("deleted_at") is None:
             row = await _call(db, "add_goal_routine", goal_id, schedule.id)
+            if trusted and declared_runs is not None and routine_owner is None:
+                # Remember the deployment's run request, independently of the database payload.
+                # Rehydrating an existing Routine binds its original ID without updating its row.
+                declared_runs[schedule.id] = (fields["name"], fields["endpoint"], fields["payload"])
     return row
 
 
@@ -268,6 +273,7 @@ async def _start_company(agent_os: Any) -> bool:
     from agno.exceptions import MigrationRequiredError
     from agno.utils.log import log_debug, log_error
 
+    declared_runs: Dict[str, Tuple[str, str, Dict[str, Any]]] = {}
     try:
         if agent_os._company_db is not None:
             await _seed_company(agent_os)
@@ -275,13 +281,20 @@ async def _start_company(agent_os: Any) -> bool:
         for declaration in agent_os.company.goals:
             goal = declaration if isinstance(declaration, Goal) else Goal.model_validate(declaration)
             await arehydrate_goal(
-                agent_os._company_db, goal, agent_os.registry, schedule_db=agent_os.db, agent_os=agent_os, trusted=True
+                agent_os._company_db,
+                goal,
+                agent_os.registry,
+                schedule_db=agent_os.db,
+                agent_os=agent_os,
+                trusted=True,
+                declared_runs=declared_runs,
             )
     except MigrationRequiredError as exc:
         # Reported once, not again each time the migrate endpoint tries.
         (log_debug if agent_os._company_start_pending else log_error)(f"Company is not started: {exc}")
         agent_os._company_start_pending = True
         return False
+    agent_os._declared_routine_runs = declared_runs
     agent_os._company_start_pending = False
     return True
 

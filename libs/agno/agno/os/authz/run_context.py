@@ -53,6 +53,7 @@ def restore_authorization(
             routine_id=snapshot.get("company_routine_id"),
             goal_id=_snapshot_goal_id(snapshot),
         )
+        routine_authority.deployment_declared = snapshot.get("deployment_declared") is True
         routine_authority.context = authority.context
         return routine_authority
     if snapshot.get("company_executor"):

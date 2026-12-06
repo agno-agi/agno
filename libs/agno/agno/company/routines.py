@@ -403,12 +403,14 @@ class _RoutineAuthorization(_ExecutorAuthorization):
     def __init__(self, original: Any, routine_id: Optional[str] = None, goal_id: Optional[str] = None):
         super().__init__(original)
         self.routine_id = routine_id
+        self.deployment_declared = False
         self.goal_id = goal_id
 
     def snapshot(self) -> Dict[str, Any]:
         return {
             **super().snapshot(),
             "company_routine": True,
+            **({"deployment_declared": True} if self.deployment_declared else {}),
             "company_routine_unscoped": self.original is None,
             "company_routine_id": self.routine_id,
             "company_goal_id": self.goal_id,
@@ -938,6 +940,43 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                 except Exception as exc:
                     log_error(f"Failed to release schedule {schedule_id}: {exc}")
 
+    def _declared_run(self, schedule):
+        """Give a matching deployment declaration permission for this firing only."""
+        from dataclasses import replace
+
+        from agno.run.authorization import AUTHORIZATION_KEY
+
+        declared = getattr(self.agent_os, "_declared_routine_runs", {}).get(schedule.id)
+        if (
+            declared is None
+            or not self.agent_os._auth_configured()
+            or schedule.user_id is not None
+            or schedule.managed_by != "company"
+            or schedule.method != "POST"
+        ):
+            return schedule
+        payload = dict(schedule.payload or {})
+        # Task acceptance is authorized separately. It never supplies permission to run a Routine.
+        payload.pop("_agno_company_acceptance", None)
+        if declared != (schedule.name, schedule.endpoint, payload):
+            return schedule
+        resource, component_id, _ = schedule.endpoint.strip("/").split("/")
+        # The existing Routine boundary limits Company tools to proposals and the Routine's Goal.
+        scopes = [
+            f"{resource}:{component_id}:run",
+            f"{resource}:{component_id}:read",
+            "goals:read",
+            "sources:read",
+            "projects:read",
+            "projects:write",
+            "tasks:read",
+            "tasks:write",
+            "wiki:read",
+            "wiki:write",
+        ]
+        authority = {"context": {"scopes": scopes}, "service_account": True, "deployment_declared": True}
+        return replace(schedule, payload={**payload, AUTHORIZATION_KEY: authority})
+
     async def _call_endpoint(self, schedule):
         import time
 
@@ -949,7 +988,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
 
             return await _run_proactive_check(self.agent_os, schedule)
         if schedule.id != _AUTOMATION_SCHEDULE_ID:
-            return await super()._call_endpoint(schedule)
+            return await super()._call_endpoint(self._declared_run(schedule))
         if schedule.managed_by != "company" or schedule.endpoint != "/company/attention" or schedule.method != "GET":
             raise ValueError("Company automation schedule was repointed")
         # Stop admitting work before the scheduler's 300-second stale-claim
