@@ -7164,6 +7164,18 @@ class AsyncSqliteDb(AsyncBaseDb):
             result = (await sess.execute(stmt)).fetchone()
             return dict(result._mapping) if result else None
 
+    async def get_attention_candidates(
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Read pending Company records and their parent status without initializing Company tables."""
+        from agno.db.sql.company import attention_candidates
+
+        project_table = await self._get_table(table_type="projects")
+        task_table = await self._get_table(table_type="tasks") if tasks else None
+        goals = await self._get_table(table_type="goals")
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(attention_candidates, project_table, task_table, goals, projects, goal_id)
+
     async def get_projects(
         self,
         user_id: Optional[str] = None,

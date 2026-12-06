@@ -1932,3 +1932,28 @@ Deployment requirements:
 Set `SANDBOX_IMAGE`, `SANDBOX_CHECKPOINTS`, `DATABASE_URL`, and `REDIS_URL` for your
 deployment, plus the selected harness's model API key. Running the example
 without `--config-only` makes a real model call and leaves its Task for review.
+
+### Attention page
+
+Load `GET /company/attention/items?view=me&page=1&limit=20` with the signed-in user's token.
+Load `GET /company/attention/counts?view=me` for its badge. Both accept the same optional
+`goal_id` and `kind`. Team holds proposals and decisions with no recorded human starter.
+For a run outcome, the attempt's starter sees the decision in Me. Without authenticated identity,
+use Team for all shared decisions. Rows are ordered by oldest wait, record type, then ID.
+
+Use the row's `record_type` and `record_id` to open `/company/tasks/{id}` or `/company/projects/{id}`.
+Render the returned actions. For an `answer` action on attempt 2, send:
+
+```http
+POST /company/tasks/{id}/transitions
+Content-Type: application/json
+
+{"target":"ready","reason":"Use the main branch.","attempt":2}
+```
+
+The response contains the saved Task in Ready. Its last transition holds the answer and the
+question it answered. Starting the next attempt is separate. On 409, refresh the list and Task.
+Other decisions open the record for review.
+
+A Goal's Tasks come from `GET /company/tasks?goal_id=release`, including Tasks in the Default
+Project. Load its board with `GET /company/tasks?project_id=default`.

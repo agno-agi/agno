@@ -1,0 +1,142 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import jwt
+import pytest
+from fastapi.testclient import TestClient
+
+from agno.agent import Agent
+from agno.db.schemas.tasks import task_run_id
+from agno.db.sqlite import AsyncSqliteDb, SqliteDb
+from agno.os import AgentOS, CompanyConfig
+from agno.os.config import AuthorizationConfig
+
+SECRET = "company-attention-test-key-long-enough"
+ROOT = "/company/attention"
+
+
+def headers(user, *scopes):
+    claims = {"sub": user, "aud": "attention-test", "scopes": list(scopes)}
+    return {"Authorization": "Bearer " + jwt.encode(claims, SECRET, algorithm="HS256")}
+
+
+def seed(db):
+    db.create_goal({"id": "release", "name": "Release", "created_at": 1})
+    for project_id, status in (("default", "active"), ("launch", "proposed")):
+        if not db.get_project(project_id):
+            db.create_project(
+                dict(id=project_id, name=project_id, status=status, goal_id=None, created_at=1, transitions=[])
+            )
+    base = dict(goal_id=None, project_id="default", transitions=[], created_at=1, user_id="creator")
+    for name, fields in {
+        "routine": dict(status="backlog", origin="routine", routine_id="intake", goal_id="release"),
+        "blocked": dict(status="backlog", project_id="launch"),
+        "failed": dict(status="in_progress", result={"status": "ERROR", "content": "Build failed"}),
+        "review": dict(status="in_review", result={"status": "COMPLETED"}),
+        "cancelled": dict(status="in_review", result={"status": "CANCELLED"}),
+    }.items():
+        db.create_task({**base, **fields, "id": name, "title": name})
+    for name, initiator in (("personal", {"started_by": "alice"}), ("legacy", {})):
+        job = task_run_id(name, 2)
+        db.create_task(
+            {
+                **base,
+                "id": name,
+                "title": name,
+                "status": "in_review",
+                "job_id": job,
+                "executor_type": "agent",
+                "executor_id": "worker",
+                "transitions": [{"attempt": 1, "started_by": "bob"}, {"attempt": 2, **initiator}],
+                "result": {"status": "COMPLETED", "run_id": job, "needs_input": "Which branch?"},
+            }
+        )
+
+
+@pytest.fixture(params=[SqliteDb, AsyncSqliteDb])
+def client_db(tmp_path, request):
+    path = str(tmp_path / "attention.db")
+    writer = SqliteDb(db_file=path)
+    seed(writer)
+    db = request.param(db_file=path)
+    os = AgentOS(
+        id="attention-test",
+        db=db,
+        agents=[Agent(id="worker", name="Worker", db=db)],
+        company=CompanyConfig(),
+        authorization=True,
+        authorization_config=AuthorizationConfig(verification_keys=[SECRET], algorithm="HS256", user_isolation=True),
+        telemetry=False,
+    )
+    with TestClient(os.get_app()) as client:
+        yield client, writer
+    writer.close()
+
+
+def test_queue_and_board(client_db):
+    client, _ = client_db
+    reader = headers("alice", "tasks:read", "projects:read")
+
+    def queue(auth, **params):
+        found = client.get(ROOT + "/items", params=params, headers=auth)
+        assert found.status_code == 200, found.text
+        body = found.json()
+        counts = client.get(ROOT + "/counts", params=params, headers=auth).json()
+        assert counts["total_count"] == sum(counts["by_kind"].values()) == body["meta"]["total_count"]
+        return body
+
+    team = queue(reader, view="team")
+    assert [r["record_id"] for r in team["data"]] == ["failed", "legacy", "review", "routine", "launch"]
+    assert queue(reader, limit=2, page=2)["data"] == team["data"][2:4]
+    assert [r["record_id"] for r in queue(reader, goal_id="release")["data"]] == ["routine"]
+    assert [r["record_id"] for r in queue(reader, kind="needs_input")["data"]] == ["legacy"]
+    personal = queue(reader, view="me")["data"]
+    assert [(r["record_id"], r["question"]) for r in personal] == [("personal", "Which branch?")]
+    assert personal[0]["actions"] == [{"name": "open", "label": "Open Task", "attempt": None}]
+    assert not queue(headers("bob", "tasks:read"), view="me", user_id="alice")["data"]
+    assert queue(headers("bob", "projects:read"))["meta"]["total_count"] == 1
+    assert queue(headers("bob", "tasks:read"))["meta"]["total_count"] == 4
+    for path in ("items", "counts"):
+        assert client.get(f"{ROOT}/{path}", headers=headers("bob", "sources:read")).status_code == 403
+        assert client.get(f"{ROOT}/{path}").status_code == 401
+    assert client.get("/company/projects?goal_id=release", headers=reader).json()["data"] == []
+    assert [r["id"] for r in client.get("/company/tasks?goal_id=release", headers=reader).json()["data"]] == ["routine"]
+    assert "routine" in {
+        r["id"] for r in client.get("/company/tasks?project_id=default", headers=reader).json()["data"]
+    }
+
+
+def test_answer_only_once(client_db):
+    client, db = client_db
+    writer = headers("alice", "tasks:read", "tasks:write", "agents:worker:run")
+    path = ROOT + "/items?view=me"
+    denied = headers("alice", "tasks:read", "tasks:write", "agents:other:run")
+    assert len(client.get(path, headers=denied).json()["data"][0]["actions"]) == 1
+    row = client.get(path, headers=writer).json()["data"][0]
+    action = row["actions"][1]
+    assert action == {"name": "answer", "label": "Answer and return to Ready", "attempt": 2}
+    transition = f"/company/tasks/{row['record_id']}/transitions"
+    payload = {"target": "ready", "attempt": action["attempt"], "reason": "Use main"}
+    assert client.post(transition, json=payload, headers=denied).status_code == 403
+    gate = Barrier(2)
+
+    def answer(user):
+        gate.wait(timeout=10)
+        return client.post(
+            transition,
+            json={**payload, "reason": user + " answered"},
+            headers=headers(user, "tasks:read", "tasks:write", "agents:worker:run"),
+        )
+
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(answer, ["alice", "bob"]))
+    assert sorted(r.status_code for r in answers) == [200, 409], [r.text for r in answers]
+    saved = db.get_task(row["record_id"])
+    assert saved["status"] == "ready"
+    assert saved["job_id"] == task_run_id(row["record_id"], 2)
+    replies = [t for t in saved["transitions"] if t.get("answers")]
+    assert len(replies) == 1
+    winner = ["alice", "bob"][next(i for i, r in enumerate(answers) if r.status_code == 200)]
+    assert replies[0]["reason"] == winner + " answered"
+    assert replies[0]["answers"] == {"attempt": 2, "question": "Which branch?"}
+    assert client.get(path, headers=writer).json()["meta"]["total_count"] == 0

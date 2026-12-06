@@ -10719,6 +10719,18 @@ class PostgresDb(BaseDb):
             result = sess.execute(stmt).fetchone()
             return dict(result._mapping) if result else None
 
+    def get_attention_candidates(
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Read pending Company records and their parent status without initializing Company tables."""
+        from agno.db.sql.company import attention_candidates
+
+        project_table = self._get_table(table_type="projects")
+        task_table = self._get_table(table_type="tasks") if tasks else None
+        goals = self._get_table(table_type="goals")
+        with self.Session() as sess:
+            return attention_candidates(sess, project_table, task_table, goals, projects, goal_id)
+
     def get_projects(
         self,
         user_id: Optional[str] = None,

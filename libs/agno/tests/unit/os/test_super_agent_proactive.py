@@ -1673,6 +1673,8 @@ def test_a_post_slack_shows_between_two_pages_of_the_search_is_not_sent_again(sy
 def test_a_reply_under_a_post_whose_delivery_is_unsure_is_given_that_post_and_other_threads_are_ordinary(
     system, monkeypatch
 ):
+    # The fake Slack thread timestamps start at this instant. Keep the receipt on the same clock.
+    monkeypatch.setattr(time, "time", lambda: 1796492745.0)
     task = system.propose()
     stop_after_the_post(system, monkeypatch)
     # The receipt was written before Slack showed the post, as it always is.
