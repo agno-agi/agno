@@ -176,16 +176,16 @@ class Routine(BaseModel):
         def __init__(
             self,
             *,
-            name: str,
-            template: Optional[Literal["refresh", "intake", "summary"]] = None,
-            executor_type: Literal["agent", "team", "workflow"] = "agent",
-            executor_id: str = MINI_AGENT_ID,
-            cron: Optional[str] = None,
-            timezone: str = "UTC",
-            enabled: bool = True,
-            instructions: Optional[str] = None,
-            auto_accept: Union[bool, AutoAccept] = False,
-            cron_expr: Optional[str] = None,
+            name: Any,
+            template: Any = None,
+            executor_type: Any = "agent",
+            executor_id: Any = MINI_AGENT_ID,
+            cron: Any = None,
+            timezone: Any = "UTC",
+            enabled: Any = True,
+            instructions: Any = None,
+            auto_accept: Any = False,
+            cron_expr: Any = None,
         ) -> None: ...
 
     @model_validator(mode="before")
