@@ -105,19 +105,24 @@ def _call(method: Any, **kwargs: Any) -> Any:
         error = exc.response.get("error") or "unknown_error"
         if error == "missing_scope":
             needed = exc.response.get("needed") or "a channel history or channel list"
-            raise SourceUnavailable(
+            raise ValueError(
                 f"The Slack app lacks the {needed} permission. Add it to the app, then reinstall the app to the workspace"
             ) from exc
         if error == "not_in_channel":
-            raise SourceUnavailable(
-                "The Slack bot is not in this channel. Invite it to the channel, then read again"
-            ) from exc
+            raise ValueError("The Slack bot is not in this channel. Invite it to the channel, then read again") from exc
         if error == "thread_not_found":
-            raise SourceUnavailable("Slack thread not found in this Source's channel") from exc
-        raise SourceUnavailable(f"Slack read failed: {error}") from exc
+            raise ValueError("Slack thread not found in this Source's channel") from exc
+        status = getattr(exc.response, "status_code", 0)
+        if (
+            status == 429
+            or 500 <= status < 600
+            or error in {"ratelimited", "service_unavailable", "internal_error", "request_timeout"}
+        ):
+            raise SourceUnavailable(f"Slack read failed: {error}") from exc
+        raise ValueError(f"Slack read failed: {error}") from exc
 
 
-class _NotJoined(SourceUnavailable):
+class _NotJoined(ValueError):
     """The bot is not a member of the channel a Source names."""
 
     def __init__(self, channel: str):

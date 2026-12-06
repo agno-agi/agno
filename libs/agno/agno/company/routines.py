@@ -103,8 +103,12 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
         for index, tool in enumerate(tools):
             if intake and legacy_read_skip(tool):
                 continue
-            if intake and tool.get("tool_call_error") and tool.get("tool_name") == "list_goal_sources":
-                return "list_goal_sources failed: " + str(tool.get("result") or "Company operation failed")
+            if (
+                intake
+                and tool.get("tool_call_error")
+                and tool.get("tool_name") in {"list_goal_sources", "propose_company_project"}
+            ):
+                return tool["tool_name"] + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_call_error") and tool.get("tool_name") in {
                 "create_company_goal",
                 "create_goal_routine",
@@ -157,7 +161,7 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
             )
         if output.get("success") is False:
             return str(output.get("error") or "Routine step failed")
-        for key in ("member_responses", "step_results", "steps"):
+        for key in ("member_responses", "step_results", "steps", "step_executor_runs"):
             error = _operation_failure(output.get(key), intake=intake)
             if error:
                 return error

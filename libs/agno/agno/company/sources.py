@@ -142,6 +142,7 @@ def browse_source(
     if path is None:
         notes: Dict[str, Any] = {}
         if source["type"] == "website":
+            notes["source_type"] = "website"  # This index only echoes the configured URL.
             entries = [{"path": source["reference"], "link": source["reference"]}]
         elif source["type"] == "slack":
             from agno.company.slack_source import slack_index, slack_index_note
@@ -237,9 +238,21 @@ def _documents(
     )
     reference = source["reference"]
     if source["type"] == "website":
+        import socket
+
+        import httpx
+
         from agno.knowledge.reader.website_reader import WebsiteReader
 
-        return WebsiteReader(chunk=False, max_depth=0, max_links=1, public_only=True).read(reference)
+        try:
+            return WebsiteReader(chunk=False, max_depth=0, max_links=1, public_only=True).read(reference)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status in (408, 429) or 500 <= status < 600:
+                raise SourceUnavailable(f"Website request failed with status {status}") from exc
+            raise
+        except (httpx.TransportError, socket.gaierror, TimeoutError) as exc:
+            raise SourceUnavailable("Website could not be reached") from exc
     if source["type"] == "slack":
         from agno.company.slack_source import slack_documents
 

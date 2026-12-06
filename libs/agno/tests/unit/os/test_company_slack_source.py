@@ -571,7 +571,12 @@ def test_an_empty_scan_says_the_channel_was_read_and_a_refused_read_fails(slack)
         browse_source(source(), "run-1", slack=ACCESS)
     # A Routine run whose read was refused ends as failed, with what Slack said.
     tool = {"tool_name": "read_goal_source", "tool_call_error": True, "result": str(refused.value)}
-    assert _routine_failure({"tools": [tool]}).startswith("read_goal_source failed: The Slack app lacks")
+    from agno.company.sources import SourceUnavailable
+
+    assert not isinstance(refused.value, SourceUnavailable)
+    progress = {"tool_name": "read_goal_source", "tool_args": {"source_id": "repo"}, "result": {"data": []}}
+    run = {"metadata": {"template": "intake", "goal_id": "triage"}, "tools": [progress, tool]}
+    assert _routine_failure(run).startswith("read_goal_source failed: The Slack app lacks")
     FakeSlack.refuse = {"conversations.history": {"error": "not_in_channel"}}
     with pytest.raises(ValueError, match="The Slack bot is not in this channel"):
         browse_source(source(), "run-1", slack=ACCESS)

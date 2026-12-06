@@ -53,8 +53,10 @@ def propose(results):
     )
 
 
-async def scan(system, steps, outcome):
-    system.os._mini_agent.model = ScriptedModel([("list_goal_sources", {"goal_id": "triage"}), *steps])
+async def scan(system, steps, outcome, *, list_first=True):
+    if list_first:
+        steps = [("list_goal_sources", {"goal_id": "triage"}), *steps]
+    system.os._mini_agent.model = ScriptedModel(steps)
     schedule = system.db.get_schedule_by_name("triage.intake")
     result = await fire(system, schedule)
     assert result["user_id"] == "sa:routine-worker"
@@ -100,11 +102,13 @@ async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, i
     ]
     if not indexed:
         steps.append(read("repo", "issues/7"))
-    steps.append(("intake_goal_source", propose))
+    steps.append(
+        ("intake_goal_source", (lambda results: {**propose(results), "source_id": "mistyped"}) if indexed else propose)
+    )
     run = await scan(intake, steps, "complete" if indexed else "partial")
     (task,) = intake.db.get_tasks(goal_id="triage")[0]
     assert task["evidence"][0]["link"].endswith("/issues/12039" if indexed else "/issues/7")
-    assert f"/company/tasks/{task['id']}" in run.content
+    assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
     assert "1 Task proposed from GitHub." in run.content
     assert ("Source not found" in run.content and "issues/12039" in run.content) == (not indexed)
     assert len(github.requests) == 1
@@ -128,7 +132,10 @@ async def test_github_proposals_and_disconnected_slack(intake, github):  # noqa:
     )
     tasks, total = intake.db.get_tasks(goal_id="triage", limit=30)
     assert total == 22
-    assert all(task["status"] == "backlog" and f"/company/tasks/{task['id']}" in run.content for task in tasks)
+    assert all(
+        task["status"] == "backlog" and f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
+        for task in tasks
+    )
     repeated = await scan(intake, steps[:5], "partial")
     assert "0 new Tasks proposed. 1 proposal matched an existing Task from GitHub." in repeated.content
     assert intake.db.get_tasks(goal_id="triage")[1] == 22
@@ -221,7 +228,7 @@ async def test_partial_scan_keeps_saved_task_when_next_proposal_fails(intake, gi
     )
     assert "Proposal evidence changed" in run.content and "1 Task proposed from GitHub." in run.content
     (task,) = intake.db.get_tasks(goal_id="triage")[0]
-    assert f"/company/tasks/{task['id']}" in run.content
+    assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
@@ -260,6 +267,17 @@ async def test_retry_uses_the_current_goal_index_on_both_database_types(tmp_path
         ctx.messages = [Message(role="tool", tool_name="read_goal_source", tool_args=args, content=index)]
         corrected = json.loads(await browse(source_id="typo", path=path.name))
         assert corrected["source_id"] == source["id"] and corrected["content"] == path.read_text()
+        ctx.messages.append(
+            Message(
+                role="tool",
+                tool_name="read_goal_source",
+                tool_args={"source_id": "typo", "path": path.name},
+                content=json.dumps(corrected),
+            )
+        )
+        proposal = {**propose(ctx.messages), "source_id": "typo", "_agno_run_context": ctx}
+        task = await tools.aintake_goal_source(**proposal) if asynchronous else tools.intake_goal_source(**proposal)
+        assert json.loads(task)["evidence"][0]["source_id"] == source["id"]
         ctx.messages[0].from_history = True
         skipped = json.loads(await browse(source_id="typo", path=path.name))
         assert skipped == {"skipped": "Source not found", "source_id": "typo"}
@@ -267,3 +285,137 @@ async def test_retry_uses_the_current_goal_index_on_both_database_types(tmp_path
         await db.close()
     else:
         db.close()
+
+
+async def test_read_without_listing_goal_sources_is_partial(intake, github):  # noqa: F811
+    run = await scan(intake, [read("repo")], "partial", list_first=False)
+    assert "Goal’s Source list was not checked" in run.content
+
+
+@pytest.mark.parametrize(("limit", "relist"), [(20, True), (20, False), (10, True)])
+async def test_unknown_index_after_full_index_coverage(intake, github, monkeypatch, limit, relist):  # noqa: F811
+    monkeypatch.setattr("agno.company.slack_source.slack_binding", lambda *args: None)
+    monkeypatch.setattr("agno.company.slack_source.slack_index", lambda *args: [])
+    run = await scan(
+        intake,
+        [
+            read("typo"),
+            *([("list_goal_sources", {"goal_id": "triage"})] if relist else []),
+            read("repo", limit=limit),
+            read("bugs"),
+            read("feedback"),
+        ],
+        "complete" if limit == 20 else "partial",
+    )
+    assert ("Source not found" in run.content) == (limit != 20)
+
+
+async def test_configured_github_token_refused_after_saving_a_task(intake, github, monkeypatch):  # noqa: F811
+    import httpx
+
+    monkeypatch.setenv("INTAKE_TEST_TOKEN", "fixture-token")
+    CompanyManager(intake.db).create_source(
+        goal_id="triage",
+        type="github",
+        reference="acme/private",
+        source_id="private",
+        credential_ref="INTAKE_TEST_TOKEN",
+    )
+    handler = github.handler
+    github.handler = lambda request: (
+        httpx.Response(401) if request.url.path.startswith("/repos/acme/private/") else handler(request)
+    )
+    run = await scan(
+        intake, [read("repo"), read("repo", "issues/1"), ("intake_goal_source", propose), read("private")], "failed"
+    )
+    assert "GitHub rejected the Source's token" in run.content
+    assert "1 Task proposed from GitHub" in run.content
+
+
+@pytest.mark.parametrize("other_read", [False, True])
+async def test_website_outage(intake, github, monkeypatch, other_read):  # noqa: F811
+    import httpx
+
+    url = "https://example.com/releases"
+    CompanyManager(intake.db).create_source(goal_id="triage", type="website", reference=url, source_id="web")
+
+    def outage(url):
+        httpx.Response(503, request=httpx.Request("GET", url)).raise_for_status()
+
+    monkeypatch.setattr("agno.knowledge.reader.utils.public_fetch.fetch_public_page", outage)
+    steps = [read("repo"), read("repo", "issues/1"), ("intake_goal_source", propose)] if other_read else []
+    run = await scan(intake, [*steps, read("web"), read("web", url)], "partial" if other_read else "failed")
+    assert "Website request failed with status 503" in run.content
+    assert ("1 Task proposed from GitHub" in run.content) == other_read
+
+
+async def test_saved_project_reported_with_approval_state(intake, github):  # noqa: F811
+    run = await scan(
+        intake,
+        [read("repo"), ("propose_company_project", {"goal_id": "triage", "name": "Release readiness"})],
+        "partial",
+    )
+    assert "Project Release readiness needs human approval." in run.content
+
+
+async def test_overlapping_markdown_and_git_indexes(intake, tmp_path):
+    manager = CompanyManager(intake.db)
+    for kind in ("git", "markdown"):
+        root = tmp_path / kind
+        root.mkdir()
+        (root / "README.md").write_text(kind)
+        manager.create_source(goal_id="triage", type=kind, reference=str(root), source_id=kind)
+    run = await scan(intake, [read("git"), read("typo", "README.md")], "partial")
+    assert "typo (README.md) because Source not found" in run.content
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_workflow_executor_run_preserves_reads_proposals_and_failures(refused):
+    from agno.company.routines import _routine_result
+    from agno.models.response import ToolExecution
+    from agno.run.agent import RunOutput
+    from agno.run.team import TeamRunOutput
+    from agno.run.workflow import WorkflowRunOutput
+    from agno.scheduler.executor import terminal_run_result
+
+    def tool(name, args, result):
+        return ToolExecution(tool_name=name, tool_args=args, result=json.dumps(result))
+
+    calls = [
+        tool(
+            "list_goal_sources",
+            {"goal_id": "triage"},
+            {"data": [{"id": "repo", "type": "github", "readable": True}], "meta": {"total_count": 1}},
+        ),
+        tool("read_goal_source", {"source_id": "repo"}, {"data": []}),
+        tool(
+            "intake_goal_source",
+            {"source_id": "repo"},
+            {"id": "saved", "project_id": "default", "evidence": [{"run_id": "child"}]},
+        ),
+    ]
+    if refused:
+        calls.append(ToolExecution(tool_name="read_goal_source", tool_call_error=True, result="rejected token"))
+    member = RunOutput(run_id="child", tools=calls, status=RunStatus.completed)
+    workflow = WorkflowRunOutput(
+        run_id="workflow",
+        status=RunStatus.completed,
+        metadata={"template": "intake", "goal_id": "triage"},
+        step_executor_runs=[TeamRunOutput(run_id="team", member_responses=[member]), member],
+    )
+    error, report = _routine_result(workflow)
+    stored = terminal_run_result(workflow.to_dict(), company_routine=True)
+    assert report == stored["output"]
+    assert report["outcome"] == ("failed" if refused else "complete")
+    assert bool(error) == refused and ("rejected token" in report["content"]) == refused
+    assert report["content"].endswith("1 Task proposed from GitHub.\n\n[saved](/company/projects/default?task=saved)")
+
+
+async def test_proposal_typo_requires_evidence_from_the_corrected_read(intake, github):  # noqa: F811
+    def different_hash(results):
+        proposal = propose(results)
+        return {**proposal, "source_id": "typo", "evidence_hashes": dict.fromkeys(proposal["evidence_links"], "wrong")}
+
+    run = await scan(intake, [read("repo"), read("typo", "issues/1"), ("intake_goal_source", different_hash)], "failed")
+    assert "intake_goal_source failed: Source not found" in run.content
+    assert intake.db.get_tasks(goal_id="triage")[1] == 0

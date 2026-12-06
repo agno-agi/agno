@@ -1,6 +1,7 @@
 """Coverage of an Intake scan, as recorded by the Source and proposal tools."""
 
 import json
+import re
 from collections import Counter, defaultdict
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote
@@ -30,9 +31,8 @@ def _object(value):
     return value if isinstance(value, dict) else {}
 
 
-def retry_source(context, path, sources):
-    """Only an exact document path returned by one Source in this run identifies a retry."""
-    indexes = (
+def _current_reads(context):
+    return (
         (message.tool_args or {}, _object(message.content))
         for message in getattr(context, "messages", None) or []
         if message.role == "tool"
@@ -40,7 +40,27 @@ def retry_source(context, path, sources):
         and not message.tool_call_error
         and message.tool_name == "read_goal_source"
     )
-    return _document_source(path, sources, indexes)
+
+
+def retry_source(context, path, sources):
+    """Only an exact document path returned by one Source in this run identifies a retry."""
+    return _document_source(path, sources, _current_reads(context))
+
+
+def corrected_proposal_source(context, requested_id, links, hashes):
+    """A corrected read identifies a proposal only for evidence actually read in this run."""
+    observed = defaultdict(set)
+    for args, doc in _current_reads(context):
+        source_id = doc.get("source_id")
+        if args.get("source_id") != requested_id or not source_id or source_id == requested_id:
+            continue
+        if doc.get("run_id") == context.run_id and doc.get("path") == args.get("path") and doc.get("content_hash"):
+            observed[source_id].add((doc["link"], doc["content_hash"]))
+    if len(observed) == 1 and links and set(links) == set(hashes):
+        source_id, evidence = next(iter(observed.items()))
+        if set(hashes.items()) <= evidence:
+            return source_id
+    return None
 
 
 def _document_source(path, sources, indexes):
@@ -63,11 +83,22 @@ def _document_source(path, sources, indexes):
     # Issue numbers are repository-local, thread timestamps are channel-local, and file
     # names are workspace-local. An unscanned peer could have returned the same path.
     if any(
-        source["id"] != match["id"] and source["id"] not in indexed and source["type"] == match["type"]
+        source["id"] != match["id"] and source["id"] not in indexed and _could_contain(source, path)
         for source in sources
     ):
         return None
     return match["id"]
+
+
+def _could_contain(source, path):
+    kind = source["type"]
+    if kind == "website":
+        return path == source["reference"]
+    if kind == "github":
+        return re.fullmatch(r"(issues|pull)/[1-9][0-9]*", path) is not None
+    if kind == "slack":
+        return re.fullmatch(r"\d{10}\.\d{6}", path) is not None
+    return not (kind == "git" and source["reference"].startswith("https://")) and "://" not in path
 
 
 def _provider(source):
@@ -81,16 +112,22 @@ def _read_selection(args):
     return (None, args.get("pattern") or None, args.get("offset") or 0, args.get("limit") or 20)
 
 
-def _tool_results(output):
+def _tool_results(output, seen_runs):
     """Include native team members and workflow steps with the run ID of the actual tool call."""
     if isinstance(output, list):
         for child in output:
-            yield from _tool_results(child)
+            yield from _tool_results(child, seen_runs)
     elif isinstance(output, dict):
+        run_id = output.get("run_id")
+        # A Workflow stores Team member runs both inside the Team and beside it.
+        if run_id and output.get("tools"):
+            if run_id in seen_runs:
+                return
+            seen_runs.add(run_id)
         for tool in output.get("tools") or []:
-            yield output.get("run_id"), tool
-        for key in ("member_responses", "step_results", "steps"):
-            yield from _tool_results(output.get(key))
+            yield run_id, tool
+        for key in ("member_responses", "step_results", "steps", "step_executor_runs"):
+            yield from _tool_results(output.get(key), seen_runs)
 
 
 def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
@@ -101,32 +138,45 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
 
     sources: Dict[str, dict] = {}
     read = set()
+    refused = set()
     indexes = []
-    listed_at = {}
+    listed_at: Dict[str, int] = {}
     missing_ids = {}
     skipped: Dict[Tuple[str, tuple], str] = {}
     task_links: Dict[str, str] = {}
     counts: Counter = Counter()
-    total_sources = 0
-    for position, (run_id, tool) in enumerate(_tool_results(output)):
+    projects = {}
+    index_read_at = {}
+    website_indexes = set()
+    total_sources = None
+    for position, (run_id, tool) in enumerate(_tool_results(output, set())):
         name = tool.get("tool_name")
-        if name not in {"list_goal_sources", "read_goal_source", "intake_goal_source"}:
+        if name not in {"list_goal_sources", "read_goal_source", "intake_goal_source", "propose_company_project"}:
             continue
         args = tool.get("tool_args") or {}
         if tool.get("tool_call_error"):
             reason = legacy_read_skip(tool)
             if not reason:
+                if name == "read_goal_source":
+                    refused.add(args.get("source_id"))
                 continue
             result = {"skipped": reason}
         else:
             result = _object(tool.get("result"))
         if name == "list_goal_sources":
-            if args.get("goal_id") == metadata.get("goal_id"):
-                for row in result.get("data", []):
+            if args.get("goal_id") == metadata.get("goal_id") and isinstance(result.get("data"), list):
+                if (args.get("page") or 1) == 1:
+                    sources.clear()
+                    listed_at.clear()
+                for row in result["data"]:
                     sources[row["id"]] = row
                     listed_at[row["id"]] = position
                 page = result.get("meta") or {}
-                total_sources = page.get("total_count", 0)
+                total_sources = page.get("total_count")
+            continue
+        if name == "propose_company_project":
+            if result.get("id") and result.get("goal_id") == metadata.get("goal_id"):
+                projects[result["id"]] = result
             continue
         requested_id = args.get("source_id")
         if not isinstance(requested_id, str):
@@ -138,13 +188,17 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
             key = (source_id, selection)
             if result.get("skipped"):
                 skipped[key] = result["skipped"]
-                if result["skipped"] == "Source not found" and args.get("path"):
+                if result["skipped"] == "Source not found":
                     missing_ids[key] = position
             elif isinstance(result.get("data"), list) or (
                 result.get("path") and ("content_hash" in result or "note" in result)
             ):
                 if isinstance(result.get("data"), list):
                     indexes.append((args, result))
+                    index_read_at[key] = position
+                    if (result.get("source_type") or sources.get(source_id, {}).get("type")) == "website":
+                        website_indexes.add(source_id)
+                        continue
                 elif missing_ids:
                     # Mini Agent can also refresh the list and issue the corrected call itself.
                     for missing, failed_at in list(missing_ids.items()):
@@ -171,14 +225,34 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
                 and any(item.get("run_id") == run_id for item in result["evidence"])
             )
             counts[(source_id, created)] += 1
-            task_links[task_id] = f"[{task_id}](/company/tasks/{quote(task_id, safe='')})"
+            project_id = result.get("project_id")
+            link = (
+                f"/company/projects/{quote(project_id, safe='')}?task={quote(task_id, safe='')}"
+                if project_id
+                else f"/company/tasks/{quote(task_id, safe='')}"
+            )
+            task_links[task_id] = f"[{task_id}]({link})"
 
-    attempted = read | {key[0] for key in skipped}
+    # An unknown index has no document to identify its Source. A full catalog and
+    # the same successful index selection on every readable Source cover every possibility.
+    readable = [source_id for source_id, row in sources.items() if row.get("readable")]
+    for key, failed_at in missing_ids.items():
+        selection = key[1]
+        if (
+            selection[0] is None
+            and readable
+            and len(sources) == total_sources
+            and all(index_read_at.get((source_id, selection), -1) > failed_at for source_id in readable)
+        ):
+            skipped.pop(key, None)
+
+    attempted = read | refused | {key[0] for key in skipped}
     for source_id, source in sources.items():
         if source.get("readable") and source_id not in attempted:
-            skipped[(source_id, (None,))] = "no read was attempted"
+            reason = "the configured page was not fetched" if source_id in website_indexes else "no read was attempted"
+            skipped[(source_id, (None,))] = reason
 
-    missing_pages = total_sources > len(sources)
+    missing_pages = total_sources is None or total_sources != len(sources)
     sentences = []
     for (source_id, created), count in counts.items():
         provider = _provider(sources.get(source_id, {})) or source_id
@@ -192,7 +266,13 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
         sentences.insert(0, "0 new Tasks proposed.")
     if not read:
         sentences.insert(0, "No Source could be read.")
-    if missing_pages:
+    for project in projects.values():
+        status = "deleted" if project.get("deleted_at") else project["status"]
+        state = "needs human approval" if status == "proposed" else f"is {status}"
+        sentences.append(f"Project {project['name']} {state}.")
+    if total_sources is None:
+        sentences.append("The Goal’s Source list was not checked.")
+    elif missing_pages:
         sentences.append("The Goal’s Source list had more pages to check.")
 
     groups = defaultdict(list)

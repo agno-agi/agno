@@ -77,7 +77,7 @@ def _token(source: Dict[str, Any]) -> Optional[str]:
         return None
     token = os.getenv(name)
     if not token:
-        raise SourceUnavailable(f"{name} is not set; this GitHub Source reads its token from it")
+        raise ValueError(f"{name} is not set; this GitHub Source reads its token from it")
     return token
 
 
@@ -87,13 +87,13 @@ def _get(url: str, token: Optional[str], params: Optional[Dict[str, Any]] = None
         headers["Authorization"] = "Bearer " + token
     try:
         response = httpx.get(url, params=params, headers=headers, timeout=20)
-    except httpx.HTTPError as exc:
+    except httpx.TransportError as exc:
         raise SourceUnavailable("GitHub could not be reached") from exc
     status = response.status_code
     if status == 200:
         return response
     limited = response.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in response.headers
-    if status in (403, 429) and limited:
+    if status == 429 or (status == 403 and limited):
         reset = response.headers.get("x-ratelimit-reset", "")
         until = datetime.fromtimestamp(int(reset), timezone.utc).strftime(" until %H:%M UTC") if reset.isdigit() else ""
         if token:
@@ -105,10 +105,12 @@ def _get(url: str, token: Optional[str], params: Optional[Dict[str, Any]] = None
             "set the Source's credential_ref for a higher limit"
         )
     if status == 401:
-        raise SourceUnavailable("GitHub rejected the Source's token")
+        raise ValueError("GitHub rejected the Source's token")
     if status in (301, 404, 410):
-        raise SourceUnavailable("GitHub repository or item not found; a private repository needs a credential_ref")
-    raise SourceUnavailable(f"GitHub request failed with status {status}")
+        raise ValueError("GitHub repository or item not found; a private repository needs a credential_ref")
+    if status == 408 or 500 <= status < 600:
+        raise SourceUnavailable(f"GitHub request failed with status {status}")
+    raise ValueError(f"GitHub request failed with status {status}")
 
 
 def _kind(item: Dict[str, Any]) -> str:
