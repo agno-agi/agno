@@ -963,3 +963,47 @@ async def test_goal_metadata_edits_keep_linked_routines(heartbeat):
     assert cleared["metadata"]["routine_ids"] == ["routine-1"]
     renamed = await call("update", goal["id"], name="Docs site")
     assert renamed["metadata"]["routine_ids"] == ["routine-1"]
+
+
+@pytest.mark.asyncio
+async def test_edit_saved_source_with_evidence(heartbeat, tmp_path):
+    """Upgrade a reader and proposal saved before Sources had an edit revision."""
+    from agno.utils.string import hash_string_sha256
+
+    db, manager, call = heartbeat
+    path = tmp_path / "guide.md"
+    path.write_text("# Install\nUse the supported package.")
+    goal = await call("create", name="Docs")
+    source = await call("create_source", goal_id=goal["id"], type="markdown", reference=str(path))
+    source_id = source["id"]
+    before = (await call("read_source", source_id, "observe"))[0]
+    assert before["content_hash"] == hash_string_sha256(before["content"])
+    proposal = dict(
+        title="Fix guide",
+        brief="Correct the example",
+        proposal_key="guide",
+        evidence_links=[before["link"]],
+        evidence_hashes={before["link"]: before["content_hash"]},
+    )
+    original = await call("intake", source_id=source_id, proposal=proposal, run_id="observe")
+
+    # The replacement root covers exactly the same link and identical bytes.
+    edited = await call("edit_source", source_id, reference=str(tmp_path), config={"paths": [path.name]})
+    assert (edited["id"], edited["goal_id"]) == (source_id, goal["id"])
+    assert (await call("get_task", original["id"]))["evidence"] == original["evidence"]
+    replacement = dict(proposal, proposal_key="another-proposal")
+    with pytest.raises(ValueError, match="Proposal evidence changed"):
+        await call("intake", source_id=source_id, proposal=replacement, run_id="observe")
+    # An already-read proposal racing an edit is checked again inside the Task insert transaction.
+    stale = dict(original, id="stale-proposal", dedupe_key="stale")
+    if isinstance(db, AsyncBaseDb):
+        with pytest.raises(ValueError, match="Proposal evidence changed"):
+            await db.create_task(stale, proposal_source=source)
+    else:
+        with pytest.raises(ValueError, match="Proposal evidence changed"):
+            db.create_task(stale, proposal_source=source)
+    after = await call("browse_source", source_id, "observe", path=path.name)
+    assert after["content_hash"] != before["content_hash"]
+    replacement["evidence_hashes"] = {after["link"]: after["content_hash"]}
+    saved = await call("intake", source_id=source_id, proposal=replacement, run_id="observe")
+    assert saved["id"] != original["id"]

@@ -948,6 +948,41 @@ def test_the_source_api_binds_a_channel_the_bot_is_in_and_refuses_one_it_is_not(
     assert (by_id.json()["reference"], by_id.json()["config"]["channel_id"]) == ("#random", "C0RANDOM")
 
 
+def test_edit_channel_reference_config_and_permissions(policy):
+    goal = policy.manager.create(name="Support")
+    row = policy.manager.create_source(goal_id=goal["id"], type="slack", reference="#bugs")
+    url = "/company/sources/" + row["id"]
+    auth = headers(SOURCE_SCOPES)
+
+    def patch(body):
+        return policy.client.patch(url, headers=auth, json=body)
+
+    assert policy.client.patch(url, headers=headers(["sources:read"]), json={"reference": "#random"}).status_code == 403
+    response = patch({"reference": "C0RANDOM", "config": {"lookback_hours": 12}})
+    assert response.status_code == 200, response.text
+    edited = response.json()
+    assert (edited["reference"], edited["id"], edited["goal_id"]) == ("#random", row["id"], goal["id"])
+    assert edited["config"]["channel_id"] == "C0RANDOM" and edited["config"]["lookback_hours"] == 12
+    assert patch({}).json() == edited
+    for invalid in (
+        {"config": {"lookback_hours": 0}},
+        {"reference": None},
+        {"config": {"channel_id": "C0BUGS"}},
+        {"goal_id": "other"},
+        {"type": "git"},
+        {"credential_ref": "another"},
+    ):
+        assert patch(invalid).status_code == 422
+    assert patch({}).json() == edited
+    policy.manager.create_source(goal_id=goal["id"], type="slack", reference="#bugs")
+    assert patch({"reference": "#bugs"}).status_code == 409
+    reset = patch({"config": None}).json()
+    assert reset["reference"] == "#random" and reset["config"]["channel_id"] == "C0RANDOM"
+    assert "lookback_hours" not in reset["config"]
+    listed = policy.client.get("/company/sources", params={"goal_id": goal["id"]}, headers=headers(["sources:read"]))
+    assert next(s for s in listed.json()["data"] if s["id"] == row["id"]) == reset
+
+
 # ----------------------------------------------------------------- the three ways to set a channel up
 
 
