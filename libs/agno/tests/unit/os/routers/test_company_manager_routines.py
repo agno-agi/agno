@@ -65,9 +65,10 @@ SCOPES = [
 class ScriptedModel(Model):
     """Choose calls from current-run tool results, without shared turn counters."""
 
-    def __init__(self, steps=()):
+    def __init__(self, steps=(), final_message="Review complete"):
         super().__init__(id="offline-company-review", provider="test")
         self.steps = steps
+        self.final_message = final_message
 
     def invoke(self, messages, *args, **kwargs):
         start = max((i for i, message in enumerate(messages) if message.role == "user"), default=-1)
@@ -87,7 +88,7 @@ class ScriptedModel(Model):
                 ],
                 response_usage=MessageMetrics(),
             )
-        return ModelResponse(role="assistant", content="Review complete", response_usage=MessageMetrics())
+        return ModelResponse(role="assistant", content=self.final_message, response_usage=MessageMetrics())
 
     async def ainvoke(self, *args, **kwargs):
         return self.invoke(*args, **kwargs)

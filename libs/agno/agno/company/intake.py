@@ -6,6 +6,8 @@ from collections import Counter, defaultdict
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote
 
+from agno.registry._reserved import MINI_AGENT_ID
+
 _SLACK_DISCONNECTED = {"Slack interface token is not configured", "A Slack Source needs a Slack interface on AgentOS"}
 
 
@@ -148,8 +150,24 @@ def _tool_results(output, seen_runs, workflow_run_id=None):
         yield from _tool_results(output.get("step_executor_runs"), seen_runs, run_id)
 
 
+def _ignored_instructions(message):
+    """Preserve Mini Agent's final disclosure separately from its account of scan progress."""
+    if not isinstance(message, str):
+        return ""
+    heading = "## Ignored instructions"
+    lines = message.splitlines()
+    if heading in lines:
+        notice = "\n".join(lines[lines.index(heading) + 1 :]).strip()
+    else:
+        # Earlier prompts asked for the disclosure at the end without specifying a heading.
+        notice = message.strip().rsplit("\n\n", 1)[-1].strip()
+        if not notice.casefold().startswith("i ignored "):
+            return ""
+    return f"\n\n{heading}\n\n{notice}" if notice else ""
+
+
 def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
-    """Describe saved Tasks and outstanding reads without using the agent's final message."""
+    """Compute Intake coverage and Task counts from tool results."""
     metadata = output.get("metadata") or {}
     if metadata.get("template") != "intake":
         return None
@@ -307,6 +325,8 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
     content = " ".join(sentences)
     if task_links:
         content += "\n\n" + ", ".join(task_links.values())
+    if output.get("agent_id") == MINI_AGENT_ID:
+        content += _ignored_instructions(output.get("content"))
     return {
         "outcome": "failed" if not read else "partial" if skipped or missing_pages else "complete",
         "content": content,

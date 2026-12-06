@@ -173,12 +173,12 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
     return None
 
 
-def _routine_result(output, *, workflow_step=False):
+def _routine_result(output, *, child_run=False):
     if hasattr(output, "to_dict"):
         output = output.to_dict()
-    # A Workflow step can list Sources for another step to read. Its guardrail still
-    # blocks refused operations; only the assembled Workflow can report coverage.
-    if workflow_step and isinstance(output, dict) and (output.get("metadata") or {}).get("template") == "intake":
+    # A Team member or Workflow step can list Sources for another component to read.
+    # Its guardrail checks refusals. The enclosing run checks coverage.
+    if child_run and isinstance(output, dict) and (output.get("metadata") or {}).get("template") == "intake":
         return _operation_failure(output, intake=True), None
     report = intake_report(output) if isinstance(output, dict) else None
     error = _operation_failure(output, intake=report is not None)
@@ -205,7 +205,8 @@ class _RoutineResultGuardrail(BaseGuardrail):
 
         if isinstance(current_authorization(), _RoutineAuthorization):
             error, report = _routine_result(
-                run_output, workflow_step=getattr(run_context, "workflow_id", None) is not None
+                run_output,
+                child_run=bool(getattr(run_context, "workflow_id", None) or getattr(run_output, "parent_run_id", None)),
             )
             if error:
                 run_output.content = error
