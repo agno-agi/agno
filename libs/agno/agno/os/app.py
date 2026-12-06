@@ -512,8 +512,9 @@ class AgentOS:
                 different values is an error.
             mcp_auth: An ``AuthProvider`` object that owns authentication for the MCP
                 endpoint (OAuth for connector clients like claude.ai and ChatGPT). Use
-                ``AgentOSBuiltinAuth.from_env()`` (from ``agno.os``) for the built-in
-                authorization server — it binds to this AgentOS's Postgres db — or an
+                ``AgentOSAuth.from_env()`` (from ``agno.os``) for people to sign in with
+                their Agno account, ``AgentOSBuiltinAuth.from_env()`` for a connect secret
+                and a typed email -- both bind to this AgentOS's Postgres db -- or an
                 external provider such as WorkOS ``AuthKitProvider`` for bring-your-own.
                 When set, fastmcp serves the provider's discovery/OAuth routes and the 401
                 challenge on the MCP surface, agno bridges the verified identity into the
