@@ -1,7 +1,7 @@
 import asyncio
 import base64
 import json
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Coroutine, Dict, List, Optional, Protocol, TypeVar, runtime_checkable
 from uuid import uuid4
 
 from agno.utils.log import log_debug, log_error, log_exception
@@ -191,6 +191,36 @@ def _is_fastmcp_client(session: Any) -> bool:
     return isinstance(session, Client)
 
 
+_T = TypeVar("_T")
+
+
+async def _await_with_single_cancel(coro: Coroutine[Any, Any, _T]) -> _T:
+    """Await ``coro``, forwarding at most one cancellation while shielding cleanup.
+
+    Level-triggered ``anyio.CancelScope`` cancellations combined with ``asyncio.gather``
+    repeatedly call ``Task.cancel()`` on child tasks. Native ``Task.cancel()`` pierces
+    ``anyio.CancelScope(shield=True)`` inside ``mcp``/``fastmcp`` and aborts the
+    ``notifications/cancelled`` write. Shielding the task after the first cancel lets
+    the courtesy cancellation notification finish before propagating ``CancelledError``.
+    """
+    task = asyncio.ensure_future(coro)
+    cancelled = False
+    try:
+        while True:
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                if not cancelled:
+                    cancelled = True
+                    task.cancel()
+                if task.done():
+                    return task.result()
+    except BaseException:
+        if not task.done():
+            task.cancel()
+        raise
+
+
 def _audio_format_from_mime_type(mime_type: Optional[str]) -> Optional[str]:
     if not mime_type:
         return None
@@ -262,9 +292,11 @@ def get_entrypoint_for_tool(
             # through the generic handler drops the result's meta/structured_content and
             # logs a stack trace for it. Only fastmcp's Client takes the kwarg.
             if _is_fastmcp_client(active_session):
-                result: CallToolResult = await active_session.call_tool(tool_name, kwargs, raise_on_error=False)
+                result: CallToolResult = await _await_with_single_cancel(
+                    active_session.call_tool(tool_name, kwargs, raise_on_error=False)
+                )
             else:
-                result = await active_session.call_tool(tool_name, kwargs)
+                result = await _await_with_single_cancel(active_session.call_tool(tool_name, kwargs))
 
             # Return an error if the tool call failed
             if result.is_error:
