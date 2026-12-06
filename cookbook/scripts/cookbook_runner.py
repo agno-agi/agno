@@ -25,6 +25,7 @@ from typing import List, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
@@ -180,10 +181,13 @@ def render_summary(results: List[Result], root: Path) -> None:
             name = result.script
         retry_note = "" if result.attempts == 1 else f" (x{result.attempts})"
         table.add_row(
-            name,
+            escape(name),
             f"[{style}]{result.status}[/{style}]{retry_note}",
             f"{result.duration_seconds}s",
-            result.error or "",
+            # Script paths and child output are data, not Rich markup: a literal
+            # "[/INST]" in a traceback must not abort the summary -- and the
+            # report written after it -- with a MarkupError.
+            escape(result.error or ""),
         )
     console.print(table)
 
@@ -196,9 +200,9 @@ def render_summary(results: List[Result], root: Path) -> None:
     )
     # The tail is the point: a failure should be diagnosable without re-running.
     for result in failed:
-        console.print(f"\n[red]{'-' * 70}[/red]\n[red]{result.script}[/red]")
+        console.print(f"\n[red]{'-' * 70}[/red]\n[red]{escape(result.script)}[/red]")
         for line in result.output_tail:
-            console.print(f"  {line}", highlight=False)
+            console.print(f"  {escape(line)}", highlight=False)
 
 
 @app.command()
@@ -297,7 +301,7 @@ def main(
             "results": [asdict(item) for item in results],
         }
         json_report.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        console.print(f"\nReport: {json_report}")
+        console.print(f"\nReport: {escape(str(json_report))}")
 
     raise typer.Exit(0 if all(item.ok for item in results) else 1)
 
