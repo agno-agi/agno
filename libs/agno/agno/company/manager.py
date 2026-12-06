@@ -872,6 +872,7 @@ class CompanyManager:
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -899,6 +900,7 @@ class CompanyManager:
             expected_status=expected_status,
             expected_job_id=expected_job_id,
             start_on_request=start_on_request,
+            **({"expected_transitions": expected_transitions} if expected_transitions is not None else {}),
         )
 
     def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -2063,6 +2065,7 @@ class AsyncCompanyManager:
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -2090,6 +2093,7 @@ class AsyncCompanyManager:
             expected_status=expected_status,
             expected_job_id=expected_job_id,
             start_on_request=start_on_request,
+            **({"expected_transitions": expected_transitions} if expected_transitions is not None else {}),
         )
 
     async def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:

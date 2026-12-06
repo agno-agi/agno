@@ -7,7 +7,7 @@ DecisionKind = Literal["project_proposed", "proposed", "needs_input", "in_review
 
 def decision_kind(row: Dict[str, Any], project: bool = False) -> Optional[DecisionKind]:
     """What the item waits on a person for, or None when it waits on nobody."""
-    from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
+    from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, task_attempt_answered
 
     status = row.get("status")
     if project:
@@ -19,5 +19,5 @@ def decision_kind(row: Dict[str, Any], project: bool = False) -> Optional[Decisi
     if status in FAILED_RUN_TASK_STATUSES and result.get("status") == "ERROR":
         return "failed"
     if status == "in_review":
-        return "needs_input" if result.get("needs_input") else "in_review"
+        return "needs_input" if result.get("needs_input") and not task_attempt_answered(row) else "in_review"
     return "proposed" if status == "backlog" else None

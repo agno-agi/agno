@@ -202,13 +202,32 @@ def require_move(
 
 
 def needs_input_filter(tasks: Any, wanted: bool) -> Any:
-    """Tasks in review whose result holds a question for a person, or with False every other Task."""
+    """Select the same pending questions as task_needs_input before counting or paging."""
+    from sqlalchemy import cast
+    from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
+
     from agno.db.schemas.tasks import NEEDS_INPUT_KEY
 
+    # An answer closes the question until another attempt starts. Ordinary board moves
+    # leave both the result and the answer in place.
+    if isinstance(tasks.c.transitions.type, JSONB):
+        attempts_and_answers = cast("$[*] ? (exists(@.attempt) || exists(@.answers))", JSONPATH)
+        events = func.jsonb_path_query_array(tasks.c.transitions, attempts_and_answers, type_=JSONB)
+        last_answer = events[-1]["answers"]["attempt"].as_integer()
+    else:
+        steps = func.json_each(tasks.c.transitions).table_valued("key", "value")
+        answer = func.json_extract(steps.c.value, "$.answers.attempt")
+        last_answer = (
+            select(answer)
+            .where(or_(answer.is_not(None), func.json_extract(steps.c.value, "$.attempt").is_not(None)))
+            .order_by(steps.c.key.desc())
+            .limit(1)
+            .correlate(tasks)
+            .scalar_subquery()
+        )
     question = tasks.c.result[NEEDS_INPUT_KEY].as_string()
-    if wanted:
-        return and_(tasks.c.status == "in_review", question.is_not(None))
-    return or_(tasks.c.status != "in_review", question.is_(None))
+    pending = and_(tasks.c.status == "in_review", question.is_not(None), last_answer.is_(None))
+    return pending if wanted else ~pending
 
 
 def existing_task_proposal(sess: Any, tasks: Any, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:

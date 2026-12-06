@@ -1936,8 +1936,11 @@ without `--config-only` makes a real model call and leaves its Task for review.
 ### Attention page
 
 Load `GET /company/attention/items?view=me&page=1&limit=20` with the signed-in user's token.
-Load `GET /company/attention/counts?view=me` for its badge. Both accept the same optional
-`goal_id` and `kind`. Team shows proposals and decisions with no recorded human starter.
+For category badges, load `GET /company/attention/counts` with the list's `view` and optional
+`goal_id`. Omit `kind` so `by_kind` includes every category. Apply the selected `kind` to
+the items request and use its `meta.total_count` for pagination.
+
+Team shows proposals and decisions with no recorded human starter.
 When a Routine automatically accepts and starts a Task, its outcome goes to Team.
 A person who starts an attempt or retries the Task sees its outcome in For you.
 Without authenticated identity, use Team for all shared decisions.

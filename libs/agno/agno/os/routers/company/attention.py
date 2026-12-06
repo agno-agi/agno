@@ -53,6 +53,12 @@ def _outcome_recipient(row: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[st
     transitions: List[Dict[str, Any]] = row.get("transitions") or []
     history = reversed(transitions)
     attempt = next((entry for entry in history if entry.get("attempt")), {})
+    result = row.get("result") or {}
+    job_id = row.get("job_id")
+    if not attempt or not result or job_id != task_run_id(row["id"], attempt["attempt"]):
+        return {}, None
+    if result.get("run_id") is not None and result["run_id"] != job_id:
+        return {}, None
     starter = attempt.get("started_by")
     if is_reserved_principal(starter):
         return attempt, None
@@ -67,12 +73,7 @@ def _outcome_recipient(row: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[st
 
 async def _can_answer(request: Request, registry: Any, row: Dict[str, Any], attempt: Dict[str, Any]) -> bool:
     worker_type, worker_id = row.get("executor_type"), row.get("executor_id")
-    if (
-        not worker_type
-        or not worker_id
-        or not attempt
-        or row.get("job_id") != task_run_id(row["id"], attempt["attempt"])
-    ):
+    if not worker_type or not worker_id or not attempt:
         return False
     try:
         await _require_endpoint_permission(request, f"/{worker_type}s/{worker_id}/runs", "POST", action="accept")

@@ -2281,6 +2281,7 @@ class BaseDb(ABC):
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -2288,7 +2289,7 @@ class BaseDb(ABC):
         SQL NULL; omission leaves manual transitions without a timestamp guard.
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
-        the transition applies only while the Task still holds them.
+        the transition applies only while the Task still holds them. expected_transitions also guards its history.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -4513,6 +4514,7 @@ class AsyncBaseDb(ABC):
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -4520,7 +4522,7 @@ class AsyncBaseDb(ABC):
         SQL NULL; omission leaves manual transitions without a timestamp guard.
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
-        the transition applies only while the Task still holds them.
+        the transition applies only while the Task still holds them. expected_transitions also guards its history.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")

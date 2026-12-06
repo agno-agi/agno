@@ -62,7 +62,7 @@ def client_db(tmp_path, request):
     os = AgentOS(
         id="attention-test",
         db=db,
-        agents=[Agent(id="worker", name="Worker", db=db)],
+        agents=[Agent(id="worker", name="Worker", db=db), Agent(id="editor", name="Editor", db=db)],
         company=CompanyConfig(),
         authorization=True,
         authorization_config=AuthorizationConfig(verification_keys=[SECRET], algorithm="HS256", user_isolation=True),
@@ -193,3 +193,24 @@ def test_routine_outcome_and_manual_retry(client_db, automatic):
     check_view("bob", "me", ["routine"])
     check_view("alice", "me", [])
     check_view("bob", "team", [])
+
+
+def test_reassigned_task_review_belongs_to_team(client_db):
+    client, _ = client_db
+    writer = headers("alice", "tasks:read", "tasks:write", "agents:editor:run")
+    path = "/company/tasks/personal/transitions"
+    moved = client.post(
+        path,
+        headers=writer,
+        json={"target": "ready", "executor_type": "agent", "executor_id": "editor", "reason": "Hand over to editor"},
+    )
+    assert moved.status_code == 200, moved.text
+    review = client.post(path, headers=writer, json={"target": "in_review", "reason": "Review the handover"})
+    assert review.status_code == 200, review.text
+    assert review.json()["job_id"] is None
+    for view, expected in (("me", set()), ("team", {"personal", "review"})):
+        params = {"view": view, "kind": "in_review"}
+        rows = client.get(ROOT + "/items", headers=writer, params=params).json()
+        assert {row["record_id"] for row in rows["data"]} == expected
+        counts = client.get(ROOT + "/counts", headers=writer, params=params).json()
+        assert rows["meta"]["total_count"] == counts["by_kind"]["in_review"] == len(expected)

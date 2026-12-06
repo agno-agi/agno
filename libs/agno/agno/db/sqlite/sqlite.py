@@ -10195,6 +10195,7 @@ class SqliteDb(BaseDb):
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
@@ -10240,6 +10241,8 @@ class SqliteDb(BaseDb):
             if expected_status is not None and existing["status"] != expected_status:
                 return None
             if expected_job_id is not None and existing["job_id"] != expected_job_id:
+                return None
+            if expected_transitions is not None and existing["transitions"] != expected_transitions:
                 return None
             fields = task_transition_fields(
                 existing, target, reason, accepted_by, executor_type, executor_id, start_on_request=start_on_request
