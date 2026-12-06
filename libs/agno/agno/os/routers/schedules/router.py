@@ -154,6 +154,7 @@ def get_schedule_router(
             name,
             source,
             declared_account=declared_account,
+            previously_declared="declared_account" in previous,
             needs_adoption=bool(previous.get("account") and not previous.get("work") and not selected),
         )
 

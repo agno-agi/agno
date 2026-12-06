@@ -65,19 +65,33 @@ async def _declared_slack_source(db: Any, goal_id: str, reference: str) -> bool:
         page += 1
 
 
-async def _deployment_routines(schedule_db: Any) -> dict[str, dict[str, list[Schedule]]]:
+async def _deployment_routines(schedule_db: Any) -> dict[str, dict[str, list[str]]]:
     """Index the stored declaration markers, including Routines unlinked by archive."""
     from agno.company.routine_binding import stored_binding
 
-    by_goal: dict[str, dict[str, list[Schedule]]] = {}
+    by_goal: dict[str, dict[str, list[str]]] = {}
     if not await _call(schedule_db, "table_exists", schedule_db.schedules_table_name):
         return by_goal
     for schedule in await ScheduleManager(schedule_db).alist_all():
-        if schedule.managed_by == "company" and stored_binding(schedule).get("declared_account"):
+        if schedule.managed_by == "company" and "declared_account" in stored_binding(schedule):
             goal_id = ((schedule.payload or {}).get("metadata") or {}).get("goal_id")
             if goal_id:
-                by_goal.setdefault(goal_id, {}).setdefault(schedule.name, []).append(schedule)
+                by_goal.setdefault(goal_id, {}).setdefault(schedule.name, []).append(schedule.id)
     return by_goal
+
+
+def _matches_previous_owner(row: dict[str, Any], goal_id: str, fields: dict[str, Any]) -> bool:
+    from agno.company.routine_binding import matches_declared_work
+    from agno.run.authorization import AUTHORIZATION_KEY
+
+    payload = row.get("payload") or {}
+    metadata = payload.get("metadata") or {}
+    if row.get("managed_by") != "company" or metadata.get("goal_id") != goal_id:
+        return False
+    if metadata.get("deleted_at") is not None and AUTHORIZATION_KEY in payload:
+        # An archived personal grant for different work does not reserve the new owner's name.
+        return matches_declared_work(Schedule.from_dict(row), fields)
+    return True
 
 
 async def arehydrate_goal(
@@ -89,7 +103,7 @@ async def arehydrate_goal(
     *,
     agent_os: Any = None,
     trusted: bool = False,
-    _marked: Optional[dict[str, list[Schedule]]] = None,
+    _marked: Optional[dict[str, list[str]]] = None,
 ):
     """Insert declared records once, repair interrupted linking, and retain later edits.
 
@@ -192,13 +206,17 @@ async def arehydrate_goal(
         candidates = linked.get(name, [])
         if trusted:
             # A marked Routine keeps its declaration across archive, independent of its owner.
-            matches = [item.to_dict() for item in marked.get(name, [])]
+            matches = []
+            for schedule_id in marked.get(name, []):
+                current = await _call(schedule_db, "get_schedule", schedule_id)
+                if current is not None and current["name"] == name:
+                    matches.append(current)
             if not matches:
                 exact = await _call(schedule_db, "get_schedule_by_name", name, user_id=row["user_id"])
                 if (
                     exact is not None
                     and exact.get("user_id") != routine_owner
-                    and ((exact.get("payload") or {}).get("metadata") or {}).get("deleted_at") is not None
+                    and not _matches_previous_owner(exact, goal_id, fields)
                 ):
                     exact = None
                 matches = [exact] if exact is not None else candidates
@@ -249,16 +267,27 @@ async def arehydrate_goal(
         if schedule.managed_by != "company" or (schedule.payload or {}).get("metadata", {}).get("goal_id") != goal_id:
             raise ValueError("Routine name is already used by another schedule")
         # An archived Routine stays out of the Goal's routine_ids until it is restored.
-        if not archived and (schedule.payload or {}).get("metadata", {}).get("deleted_at") is None:
+        if (
+            not archived
+            and schedule.id not in ((row.get("metadata") or {}).get("routine_ids") or [])
+            and (schedule.payload or {}).get("metadata", {}).get("deleted_at") is None
+        ):
             row = await _call(db, "add_goal_routine", goal_id, schedule.id)
         if reconcile_accounts:
             await reconcile_binding(schedule_db, schedule, routine.service_account, routine_owner, fields)
-    if reconcile_accounts:
-        declared_names = {fields["name"] for fields in routine_fields}
-        for name in marked.keys() - declared_names:
-            for schedule in marked[name]:
-                await reconcile_binding(schedule_db, schedule, account=None, owner=None, fields=None)
+    if reconcile_accounts and _marked is None:
+        await _retire_omitted_routines(schedule_db, marked, {fields["name"] for fields in routine_fields})
     return row
+
+
+async def _retire_omitted_routines(db: Any, marked: dict[str, list[str]], declared: set[str]) -> None:
+    from agno.company.routine_binding import reconcile_binding
+
+    for name in marked.keys() - declared:
+        for schedule_id in marked[name]:
+            current = await _call(db, "get_schedule", schedule_id)
+            if current is not None and current["name"] == name:
+                await reconcile_binding(db, Schedule.from_dict(current), account=None, owner=None, fields=None)
 
 
 def rehydrate_goal(
@@ -333,8 +362,11 @@ async def _start_company(agent_os: Any) -> bool:
             await _seed_default_project(agent_os._company_db)
         schedule_db = agent_os.db if agent_os.db is not None else agent_os._company_db
         marked = await _deployment_routines(schedule_db) if agent_os.company.goals else {}
+        declared: dict[str, set[str]] = {}
         for declaration in agent_os.company.goals:
             goal = declaration if isinstance(declaration, Goal) else Goal.model_validate(declaration)
+            goal_id = _declared_goal_id(goal)
+            declared.setdefault(goal_id, set()).update(f"{goal_id}.{routine.name}" for routine in goal.routines)
             for routine in goal.routines:
                 if routine.service_account and agent_os.authorization:
                     registered = getattr(agent_os._authz_role_store, "service_accounts", {})
@@ -349,8 +381,11 @@ async def _start_company(agent_os: Any) -> bool:
                 schedule_db=agent_os.db,
                 agent_os=agent_os,
                 trusted=True,
-                _marked=marked.get(_declared_goal_id(goal), {}),
+                _marked=marked.get(goal_id, {}),
             )
+        if agent_os.authorization:
+            for goal_id, names in declared.items():
+                await _retire_omitted_routines(schedule_db, marked.get(goal_id, {}), names)
     except MigrationRequiredError as exc:
         # Reported once, not again each time the migrate endpoint tries.
         (log_debug if agent_os._company_start_pending else log_error)(f"Company is not started: {exc}")

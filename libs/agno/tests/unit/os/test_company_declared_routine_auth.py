@@ -789,7 +789,7 @@ async def test_retired_declaration_releases_name_and_preserves_saved_account(tmp
             assert system.client.post(url + "/resume", headers=admin).status_code == 200
         renamed = system.client.patch(url, headers=admin, json={"name": "retired"})
         assert renamed.status_code == 200, renamed.text
-        assert renamed.json()["service_account_source"] == "api"
+        assert renamed.json()["service_account_source"] == "deployment"
         assert (await fire(system, system.db.get_schedule(row["id"])))["user_id"] == "sa:routine-worker"
         assert system.db.get_schedule_run(before["id"])["schedule_id"] == row["id"]
         for name in (None, "routine-worker"):
@@ -836,3 +836,111 @@ async def test_new_routine_on_existing_goal_uses_declaring_owner(tmp_path):
     async with system.app.router.lifespan_context(system.app):
         assert system.db.get_schedule_by_name("docs.new", user_id="platform@example.com") is not None
         assert system.db.get_schedule_by_name("docs.review")["id"] == original["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old_owner", [None, "admin@example.com"])
+async def test_owner_change_keeps_unmarked_archived_declaration(tmp_path, old_owner):
+    system = system_at(tmp_path, account=None)
+    goal = system.os.company.goals[0]
+    goal.user_id = old_owner
+    async with system.app.router.lifespan_context(system.app):
+        old = system.db.get_schedule_by_name("docs.review", user_id=old_owner)
+        url = "/company/routines/" + old["id"]
+        admin = system.caller("admin", "role")
+        assert system.client.post(url + "/archive", headers=admin).status_code == 200
+        goal.user_id = "platform@example.com"
+        goal.routines[0].service_account = "routine-worker"
+        assert await _start_company(system.os)
+        assert system.db.get_schedule_by_name("docs.review", user_id=goal.user_id) is None
+        saved = system.db.get_schedule(old["id"])
+        assert not saved["enabled"] and saved["payload"]["metadata"]["deleted_at"]
+        assert old["id"] not in system.db.get_goal("docs")["metadata"]["routine_ids"]
+        assert system.client.post(url + "/restore", headers=admin).json()["service_account_needs_adoption"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection", ["deployment", "routine-worker", None])
+async def test_returning_declaration_respects_who_selected_account(tmp_path, selection):
+    system = system_at(tmp_path)
+    goal = system.os.company.goals[0]
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+        declaration = goal.routines.pop()
+        assert await _start_company(system.os)
+        if selection != "deployment":
+            assert system.client.patch(url, headers=admin, json={"service_account": selection}).status_code == 200
+        declaration.service_account = "research-worker"
+        goal.routines.append(declaration)
+        assert await _start_company(system.os)
+        current = system.client.get(url, headers=admin).json()
+        if selection == "deployment":
+            assert (current["service_account_source"], current["service_account"]) == ("deployment", "research-worker")
+            assert (await fire(system, system.db.get_schedule(row["id"])))["user_id"] == "sa:research-worker"
+        else:
+            assert (current["service_account_source"], current["service_account"]) == ("api", selection)
+
+
+@pytest.mark.asyncio
+async def test_split_goal_declarations_rotate_both_routines(tmp_path):
+    system = system_at(tmp_path)
+    second = Goal(
+        id="docs",
+        name="Docs",
+        routines=[Routine(name="summary", instructions="Summarize.", service_account="routine-worker")],
+    )
+    system.os.company.goals.append(second)
+    async with system.app.router.lifespan_context(system.app):
+        assert await _start_company(system.os)
+        for goal in system.os.company.goals:
+            goal.routines[0].service_account = "research-worker"
+        assert await _start_company(system.os)
+        for name in ("docs.review", "docs.summary"):
+            row = system.db.get_schedule_by_name(name)
+            binding = row["payload"][AUTHORIZATION_KEY]["routine_binding"]
+            assert (binding["source"], binding["account"], binding["declared_account"]) == (
+                "deployment",
+                "research-worker",
+                "research-worker",
+            )
+
+
+@pytest.mark.asyncio
+async def test_unrelated_schedule_under_original_owner_allows_new_routine(tmp_path):
+    from agno.scheduler import ScheduleManager
+
+    system = system_at(tmp_path)
+    goal = system.os.company.goals[0]
+    declaration = goal.routines.pop()
+    async with system.app.router.lifespan_context(system.app):
+        old = await ScheduleManager(system.db).acreate(
+            name="docs.review", endpoint="/agents/research/runs", cron="0 * * * *"
+        )
+        original = system.db.get_schedule(old.id)
+        goal.user_id = "platform@example.com"
+        goal.routines.append(declaration)
+        assert await _start_company(system.os)
+        new = system.db.get_schedule_by_name("docs.review", user_id=goal.user_id)
+        assert new["managed_by"] == "company" and new["enabled"]
+        assert system.db.get_goal("docs")["metadata"]["routine_ids"] == [new["id"]]
+        assert system.db.get_schedule(old.id) == original
+
+
+@pytest.mark.asyncio
+async def test_archive_after_startup_indexes_bindings_keeps_routine_unlinked(tmp_path, monkeypatch):
+    from agno.company import bootstrap
+
+    system = system_at(tmp_path)
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+        index = bootstrap._deployment_routines
+
+        async def archive_after_index(db):
+            marked = await index(db)
+            assert system.client.post(url + "/archive", headers=admin).status_code == 200
+            return marked
+
+        monkeypatch.setattr(bootstrap, "_deployment_routines", archive_after_index)
+        assert await _start_company(system.os)
+        assert row["id"] not in system.db.get_goal("docs")["metadata"]["routine_ids"]
+        assert not system.db.get_schedule(row["id"])["enabled"]

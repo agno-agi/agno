@@ -23,6 +23,14 @@ def _work(payload: Dict[str, Any]) -> Dict[str, Any]:
     return work
 
 
+def matches_declared_work(schedule: Schedule, fields: Dict[str, Any]) -> bool:
+    return (
+        schedule.method == "POST"
+        and schedule.endpoint == fields["endpoint"]
+        and _work(schedule.payload or {}) == _work(fields["payload"])
+    )
+
+
 def _work_digest(schedule: Schedule) -> str:
     work = [schedule.id, schedule.user_id, schedule.method, schedule.endpoint, _work(schedule.payload or {})]
     return hashlib.sha256(json.dumps(work, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -52,6 +60,7 @@ def binding_payload(
     source: Literal["deployment", "api"],
     *,
     declared_account: Optional[str],
+    previously_declared: bool = False,
     needs_adoption: bool = False,
 ) -> Dict[str, Any]:
     payload = dict(schedule.payload or {})
@@ -64,7 +73,7 @@ def binding_payload(
     # This envelope is overwritten at each caller-controlled persistence boundary.
     snapshot = dict(payload.get(AUTHORIZATION_KEY) or {"context": {"principal_id": schedule.user_id}})
     binding: Dict[str, Any] = {"source": source, "account": account}
-    if declared_account is not None:
+    if declared_account is not None or previously_declared:
         binding["declared_account"] = declared_account
     if account and not needs_adoption:
         binding["work"] = _work_digest(schedule)
@@ -88,13 +97,8 @@ async def reconcile_binding(
         if fields is None or binding.get("source") == "api":
             if binding.get("declared_account") == account:
                 return
-            # Keep the approved work and override intact when deployment configuration changes.
-            # Retiring the declaration releases its name and preserves its saved execution authority.
-            remembered = {**binding, "source": "api"}
-            if account is None:
-                remembered.pop("declared_account", None)
-            else:
-                remembered["declared_account"] = account
+            # Omitting a declaration releases its name. Keep who selected the account for a later redeclaration.
+            remembered = {**binding, "declared_account": account}
             updated = {**payload, AUTHORIZATION_KEY: {**payload[AUTHORIZATION_KEY], "routine_binding": remembered}}
         elif not account:
             # Restore ordinary scheduling when the deployment removes its assignment.
@@ -115,9 +119,7 @@ async def reconcile_binding(
                     AUTHORIZATION_KEY in payload
                     or schedule.user_id != owner
                     or schedule.name != fields["name"]
-                    or schedule.method != "POST"
-                    or schedule.endpoint != fields["endpoint"]
-                    or _work(payload) != _work(fields["payload"])
+                    or not matches_declared_work(schedule, fields)
                 )
             updated = binding_payload(
                 schedule, account, "deployment", declared_account=account, needs_adoption=needs_adoption
