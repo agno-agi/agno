@@ -2501,3 +2501,37 @@ async def test_retain_session_transport_captures_the_session_id():
     await transport._capture_session_id(response)
 
     assert transport.get_session_id() == "abc123"
+
+
+@pytest.mark.asyncio
+async def test_mcp_tools_close_and_aexit_clear_session_on_cancellation():
+    """Ensure CancelledError during close() or __aexit__() still clears stale session state."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    tools = MCPTools(url="http://localhost:8080/mcp", transport="streamable-http")
+    tools._initialized = True
+    tools.session = MagicMock()
+    tools._session_context = MagicMock()
+    tools._session_context.__aexit__ = AsyncMock(side_effect=asyncio.CancelledError())
+    tools._context = MagicMock()
+    tools._context.__aexit__ = AsyncMock(side_effect=asyncio.CancelledError())
+
+    await tools.close()
+    assert tools.session is None
+    assert tools._session_context is None
+    assert tools._context is None
+    assert tools._initialized is False
+
+    tools2 = MCPTools(url="http://localhost:8080/mcp", transport="streamable-http")
+    tools2._initialized = True
+    tools2.session = MagicMock()
+    tools2._session_context = MagicMock()
+    tools2._session_context.__aexit__ = AsyncMock(side_effect=asyncio.CancelledError())
+
+    with pytest.raises(asyncio.CancelledError):
+        await tools2.__aexit__(asyncio.CancelledError, asyncio.CancelledError(), None)
+
+    assert tools2.session is None
+    assert tools2._session_context is None
+    assert tools2._initialized is False
