@@ -5,7 +5,7 @@ import json
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from agno.company import Goal, Routine
+from agno.company import Goal, Routine, Source
 from agno.company.bootstrap import _start_company
 from agno.company.manager import CompanyManager
 from agno.company.routines import _CompanyScheduleExecutor, _require_routine_goal
@@ -16,6 +16,7 @@ from agno.run import RunContext
 from agno.run.authorization import AUTHORIZATION_KEY, authorization_scope, current_authorization
 from agno.tools.company import CompanyTools
 
+from .routers.test_company_manager_routines import ScriptedModel
 from .test_built_in_wildcards import _FixtureModel, _System
 
 routines = Role("routines", scopes=[*ROUTINES])
@@ -31,11 +32,24 @@ def authorized_system(tmp_path, **options):
 
 
 @pytest.fixture
-def goals():
+def goals(tmp_path, monkeypatch):
+    path = tmp_path / "issues.md"
+    path.write_text("No open issues.")
+    source = Source(id="issue-feed", type="markdown", reference=str(path))
+    scan = ScriptedModel([("read_goal_source", {"source_id": source.id})])
+    original = _FixtureModel.invoke
+
+    def invoke(model, messages, **kwargs):
+        if getattr(current_authorization(), "goal_id", None) == "agno-issue-triage":
+            return scan.invoke(messages, **kwargs)
+        return original(model, messages, **kwargs)
+
+    monkeypatch.setattr(_FixtureModel, "invoke", invoke)
     return [
         Goal(
             id="agno-issue-triage",
             name="Issue triage",
+            sources=[source],
             routines=[
                 Routine(
                     name="agno-issue-intake",

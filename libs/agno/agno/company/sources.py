@@ -11,6 +11,14 @@ from agno.knowledge.document import Document
 from agno.utils.string import hash_string_sha256
 
 
+class SourceNotFound(LookupError):
+    """The selected Source is no longer available on an active Goal."""
+
+
+class SourceUnavailable(ValueError):
+    """The configured reader is temporarily unavailable."""
+
+
 def is_remote_git(source: Dict[str, Any]) -> bool:
     """Git URL Sources support sandbox checkout only; the reader rejects them."""
     return source["type"] == "git" and source["reference"].startswith("https://")
@@ -26,10 +34,10 @@ def _local_files(source: Dict[str, Any], paths: Optional[List[str]] = None, patt
         raise ValueError("Git URL Sources are for sandbox checkout and publication; HTTP reading is not supported")
     root = Path(source["reference"]).expanduser().resolve()
     if not root.exists():
-        raise ValueError("Source root is unavailable")
+        raise SourceUnavailable("Source root is unavailable")
     provider = WorkspaceContextProvider(root=root if root.is_dir() else root.parent, mode=ContextMode.tools)
     if not provider.status().ok:
-        raise ValueError("Source root is unavailable")
+        raise SourceUnavailable("Source root is unavailable")
     workspace = provider.get_tools()[0]
     configured = (source.get("config") or {}).get("paths")
 
@@ -95,7 +103,7 @@ def _paths_for_links(source: Dict[str, Any], links: List[str]) -> Optional[List[
         raise ValueError("Git URL Sources are for sandbox checkout and publication; HTTP reading is not supported")
     root = Path(source["reference"]).expanduser().resolve()
     if not root.exists():
-        raise ValueError("Source root is unavailable")
+        raise SourceUnavailable("Source root is unavailable")
     base = root if root.is_dir() else root.parent
     paths = []
     for link in links:
@@ -134,6 +142,7 @@ def browse_source(
     if path is None:
         notes: Dict[str, Any] = {}
         if source["type"] == "website":
+            notes["source_type"] = "website"  # This index only echoes the configured URL.
             entries = [{"path": source["reference"], "link": source["reference"]}]
         elif source["type"] == "slack":
             from agno.company.slack_source import slack_index, slack_index_note
@@ -229,9 +238,21 @@ def _documents(
     )
     reference = source["reference"]
     if source["type"] == "website":
+        import socket
+
+        import httpx
+
         from agno.knowledge.reader.website_reader import WebsiteReader
 
-        return WebsiteReader(chunk=False, max_depth=0, max_links=1, public_only=True).read(reference)
+        try:
+            return WebsiteReader(chunk=False, max_depth=0, max_links=1, public_only=True).read(reference)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status in (408, 429) or 500 <= status < 600:
+                raise SourceUnavailable(f"Website request failed with status {status}") from exc
+            raise
+        except (httpx.TransportError, socket.gaierror, TimeoutError) as exc:
+            raise SourceUnavailable("Website could not be reached") from exc
     if source["type"] == "slack":
         from agno.company.slack_source import slack_documents
 
