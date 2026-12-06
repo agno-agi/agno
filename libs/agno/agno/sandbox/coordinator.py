@@ -16,6 +16,7 @@ from typing import Any, AsyncGenerator, Dict, Iterator, List, Mapping, Optional,
 from uuid import uuid4
 
 from agno.db.postgres import AsyncPostgresDb, PostgresDb
+from agno.exceptions import SandboxDeletionRefused
 from agno.media import File, Image
 from agno.models.message import Message
 from agno.run.agent import (
@@ -27,11 +28,12 @@ from agno.run.agent import (
     run_output_event_from_dict,
 )
 from agno.run.base import RunStatus
-from agno.sandbox.base import Sandbox, SandboxError, SandboxHandle, _retention, _sync
+from agno.sandbox.base import Sandbox, SandboxCreateNotSent, SandboxError, SandboxHandle, _retention, _sync
 from agno.sandbox.checkpoint import CheckpointContentError, CheckpointObjectNotFound, CheckpointRef
 from agno.sandbox.client import RuntimeExecution, SandboxRuntimeClient
 from agno.sandbox.media import decode_media, encode_media
 from agno.sandbox.postgres import (
+    SandboxCreateBusy,
     SandboxLease,
     SandboxLeaseLost,
     SandboxRunFinished,
@@ -91,7 +93,8 @@ class SandboxCoordinator:
             raise ValueError("Use a 30-3600 second lease and a poll wait of up to 30 seconds")
         if not math.isfinite(warm_computer_seconds) or not 0 <= warm_computer_seconds <= 3600:
             raise ValueError("Keep computers warm for between 0 and 3600 seconds")
-        self.store, self.provider, self.transfer = _SandboxStore(db), provider, transfer
+        self.store = _SandboxStore(db, track_unconfirmed_create=provider.track_unconfirmed_create)
+        self.provider, self.transfer = provider, transfer
         self.client = SandboxRuntimeClient(provider)
         self.lease_seconds, self.poll_wait, self.warm_computer_seconds = lease_seconds, poll_wait, warm_computer_seconds
         self.retain_checkpoints = _retention(retain_checkpoints)
@@ -101,6 +104,133 @@ class SandboxCoordinator:
         # and saves the refreshed copy before the computer is checkpointed or removed (acollect).
         # A login is never part of a request, a checkpoint or a stored record.
         self.logins: Dict[str, Any] = {}
+
+    @staticmethod
+    def _block_create(record: Dict[str, Any]) -> None:
+        record.update(
+            phase="stopping",
+            stop_status="ERROR",
+            stop_reason="Sandbox creation is blocked; verify provider scope and reconcile any unresolved allocation",
+            computer_stopped=True,
+            stop_retryable=False,
+        )
+
+    async def _averified_scope(self) -> Optional[Dict[str, str]]:
+        """The provider's verified account and region identity, or None when it is missing or unavailable."""
+        try:
+            scope = await self.provider.ascope()
+        except Exception:
+            # An identity-service failure must stop the turn without a queue retry.
+            return None
+        if (
+            isinstance(scope, dict)
+            and set(scope) == {"namespace", "endpoint", "organization", "target"}
+            and all(isinstance(value, str) and value and "\x00" not in value for value in scope.values())
+        ):
+            return scope
+        return None
+
+    async def _aconfirm_removed(self, session_id: str, attempt: Dict[str, Any]) -> bool:
+        """Whether the provider confirms the allocation's recorded reference is gone, destroying it if still owned."""
+        try:
+            owned = await self.provider.afind_owned(
+                session_id,
+                agent_id=attempt["agent_id"],
+                generation=attempt["generation"],
+                attempt_token=attempt["token"],
+            )
+            if owned is not None:
+                if owned.provider_ref != attempt["found"] or not self._owns(owned, session_id, attempt):
+                    return False
+                await self.provider.adestroy(owned)
+            return await self.provider.aget(attempt["found"]) is None
+        except Exception as error:
+            # Not evidence of absence: the record stays and the turn stops without a retry.
+            log_warning(f"Could not confirm removal of a tracked sandbox ({type(error).__name__})")
+            return False
+
+    @staticmethod
+    def _owns(handle: SandboxHandle, session_id: str, attempt: Dict[str, Any]) -> bool:
+        return (handle.session_id, handle.agent_id, handle.generation) == (
+            session_id,
+            attempt["agent_id"],
+            attempt["generation"],
+        )
+
+    async def _atracked_create(
+        self,
+        lease: SandboxLease,
+        record: Dict[str, Any],
+        allocation: Dict[str, Any],
+        dispatch: Dict[str, Any],
+    ) -> Optional[SandboxHandle]:
+        """Prepare an intent, discharge a removed allocation, or dispatch once after the intent committed.
+
+        An inherited intent remains blocked even when no resource is visible.
+        The in-memory token is permission for this invocation only, not recovery
+        evidence that another invocation may replay a request. Returning None
+        means the pass has written its record: the caller commits it and runs
+        another pass while the turn is still executing.
+        """
+        scope = await self._averified_scope()
+        verified = scope is not None
+        attempt = record["create_attempt"]
+        if verified and attempt is None and not dispatch:
+            token = uuid4().hex
+            record["create_attempt"] = dict(
+                agent_id=lease.agent_id,
+                generation=record["generation"],
+                epoch=lease.epoch,
+                token=token,
+                scope=scope,
+                found=None,
+            )
+            dispatch["token"] = token
+            return None
+        if (
+            verified
+            and attempt is not None
+            and attempt["found"] is not None
+            and attempt["scope"] == scope
+            and attempt["token"] != dispatch.get("token")
+            and await self._aconfirm_removed(lease.session_id, attempt)
+        ):
+            record["create_resolution"] = dict(kind="tied_removal", token=attempt["token"], found=attempt["found"])
+            return None
+        eligible = (
+            verified
+            and attempt is not None
+            and attempt["token"] == dispatch.get("token")
+            and not dispatch.get("dispatched")
+            and attempt["generation"] == allocation["generation"]
+            and attempt["agent_id"] == allocation["agent_id"] == lease.agent_id
+            and attempt["epoch"] == lease.epoch
+            and attempt["scope"] == scope
+            and attempt["found"] is None
+        )
+        if eligible:
+            existing = await self.provider.afind_owned(
+                lease.session_id,
+                agent_id=attempt["agent_id"],
+                generation=attempt["generation"],
+                attempt_token=attempt["token"],
+            )
+            if existing is None:
+                dispatch["dispatched"] = True
+                try:
+                    handle = await self.provider.acreate(lease.session_id, **allocation, attempt_token=attempt["token"])
+                except (SandboxCreateNotSent, ValueError):
+                    # Rejected before a request left this process, so the intent can be discharged as unsent.
+                    dispatch["dispatched"] = False
+                    raise
+                if self._owns(handle, lease.session_id, attempt):
+                    return handle
+                # Keep the returned reference for recovery, but never bind or act on it.
+                attempt["found"] = handle.provider_ref
+            else:
+                attempt["found"] = existing.provider_ref
+        self._block_create(record)
+        return None
 
     async def arun(
         self,
@@ -195,8 +325,12 @@ class SandboxCoordinator:
             await self.provider.adestroy(handle)
             if await self.provider.aget(handle.provider_ref) is not None:
                 raise SandboxError("Provider has not confirmed compute removal")
-            await self.store.aconfirm_stopped(lease, handle.provider_ref)
+            await self._aconfirm_stopped(lease, handle)
         return await self.store.afinish_stop(lease)
+
+    async def _aconfirm_stopped(self, lease: SandboxLease, handle: SandboxHandle) -> None:
+        scope = await self._averified_scope() if self.provider.track_unconfirmed_create else None
+        await self.store.aconfirm_stopped(lease, handle.provider_ref, scope=scope)
 
     async def _aterminate(
         self,
@@ -233,7 +367,11 @@ class SandboxCoordinator:
         allocation: Dict[str, Any] = dict(agent_id=agent_id, generation=state.record["generation"], env=env)
 
         async def find_orphan(record: Dict[str, Any]) -> Dict[str, Any]:
-            if record.get("computer") is None and not record.get("stopped_ref"):
+            if (
+                not self.provider.track_unconfirmed_create
+                and record.get("computer") is None
+                and not record.get("stopped_ref")
+            ):
                 orphan = await self.provider.afind(session_id, **allocation)
                 if orphan is not None:
                     record.update(computer=asdict(orphan), computer_stopped=False)
@@ -295,6 +433,90 @@ class SandboxCoordinator:
 
     def sweep_warm(self) -> int:
         return self.store._sync(self.asweep_warm)
+
+    async def alist_unresolved_creates(self) -> List[Dict[str, Any]]:
+        """Unresolved sandbox create attempts, including those of deleted conversations."""
+        return await self.store.alist_creates()
+
+    def list_unresolved_creates(self) -> List[Dict[str, Any]]:
+        return self.store._sync(self.alist_unresolved_creates)
+
+    async def areconcile_create(self, session_id: str) -> Dict[str, Any]:
+        """Resolve one create attempt only on provider evidence about the allocation it tracks.
+
+        An empty lookup, elapsed time, a requested lifetime or a stopped status never discharges an
+        attempt. The record is removed after the provider confirms its recorded reference is gone.
+        A session that still has a live binding for the attempt is left to its own run.
+        """
+
+        def outcome(kind: str, reason: Optional[str] = None) -> Dict[str, Any]:
+            return {"session_id": session_id, "outcome": kind, "reason": reason}
+
+        attempt = await self.store.aget_create(session_id)
+        if attempt is None:
+            return outcome("none")
+        if attempt["active"]:
+            return outcome("unresolved", "session_active")
+        scope = await self._averified_scope()
+        if scope is None:
+            return outcome("unresolved", "scope_unavailable")
+        if scope != attempt["scope"]:
+            return outcome("unresolved", "scope_mismatch")
+        try:
+            return await self._areconcile_verified(session_id, attempt, outcome)
+        except SandboxCreateBusy as error:
+            return outcome("unresolved", error.reason)
+
+    async def _areconcile_verified(self, session_id: str, attempt: Dict[str, Any], outcome: Any) -> Dict[str, Any]:
+        try:
+            owned = await self.provider.afind_owned(
+                session_id,
+                agent_id=attempt["agent_id"],
+                generation=attempt["generation"],
+                attempt_token=attempt["token"],
+            )
+        except Exception as error:
+            log_warning(f"Could not look up a tracked sandbox ({type(error).__name__})")
+            return outcome("unresolved", "lookup_failed")
+        recorded = False
+        if owned is not None:
+            if not self._owns(owned, session_id, attempt):
+                return outcome("unresolved", "identity_mismatch")
+            if attempt["found"] not in (None, owned.provider_ref):
+                return outcome("unresolved", "reference_conflict")
+            if attempt["found"] is None:
+                await self.store.arecord_create_found(session_id, attempt["token"], owned.provider_ref)
+                attempt["found"], recorded = owned.provider_ref, True
+            try:
+                await self.provider.adestroy(owned)
+            except Exception as error:
+                log_warning(f"Could not remove a tracked sandbox ({type(error).__name__})")
+                return outcome("observed", "destroy_failed")
+        if attempt["found"] is None:
+            return outcome("unresolved", "no_evidence")
+        try:
+            gone = await self.provider.aget(attempt["found"]) is None
+        except Exception as error:
+            log_warning(f"Could not confirm removal of a tracked sandbox ({type(error).__name__})")
+            return outcome("observed" if recorded else "unresolved", "lookup_failed")
+        if not gone:
+            return outcome(
+                "observed" if recorded else "unresolved", "removal_not_confirmed" if owned else "reference_visible"
+            )
+        await self.store.aclear_create(session_id, attempt["token"], attempt["found"])
+        return outcome("resolved")
+
+    def reconcile_create(self, session_id: str) -> Dict[str, Any]:
+        return self.store._sync(self.areconcile_create, session_id)
+
+    def preserve_deleted_sessions(
+        self, connection: Any, session_ids: List[str], *, user_id: Optional[str] = None
+    ) -> None:
+        """Inside a session delete, keep the reference of an unconfirmed create or refuse the whole delete."""
+        refused = self.store.preserve_creates(connection, session_ids, sorted(self.agent_ids), user_id)
+        if refused:
+            ids = sorted(refused)
+            raise SandboxDeletionRefused(ids, refused[ids[0]])
 
     def collect_deleted_sessions(self, connection: Any, session_ids: List[str]) -> List[Dict[str, Any]]:
         """Read, inside a session delete, what its cascade would otherwise orphan."""
@@ -544,8 +766,9 @@ class SandboxCoordinator:
             fingerprint = hashlib.sha256(
                 json.dumps({"request": request, "env": dict(env or {})}, sort_keys=True, allow_nan=False).encode()
             ).hexdigest()
+            dispatch: Dict[str, Any] = {}
 
-            async def provision(record: Dict[str, Any]) -> Dict[str, Any]:
+            async def provision_pass(record: Dict[str, Any]) -> Dict[str, Any]:
                 from agno.run.cancel import ais_cancelled
 
                 allocation = allocation_for(record)
@@ -553,7 +776,11 @@ class SandboxCoordinator:
                     if record["phase"] == "stopping":
                         # A stop is already recorded; cleanup finishes it with its own status and reason.
                         return record
-                    if record.get("computer") is None and record["phase"] == "executing":
+                    if (
+                        not self.provider.track_unconfirmed_create
+                        and record.get("computer") is None
+                        and record["phase"] == "executing"
+                    ):
                         orphan = await self.provider.afind(session_id, **allocation)
                         if orphan is not None:
                             record["computer"] = asdict(orphan)
@@ -623,10 +850,16 @@ class SandboxCoordinator:
                 # No SDK execution can start before this binding commits. An
                 # unbound allocation is a crashed provisioning attempt: replace
                 # it before retrying restore, never restore over uncertain files.
-                orphan = await self.provider.afind(session_id, for_create=True, **allocation)
-                if orphan is not None:
-                    await self.provider.adestroy(orphan)
-                handle = await self.provider.acreate(session_id, **allocation)
+                if self.provider.track_unconfirmed_create:
+                    tracked_handle = await self._atracked_create(lease, record, allocation, dispatch)
+                    if tracked_handle is None:
+                        return record
+                    handle = tracked_handle
+                else:
+                    orphan = await self.provider.afind(session_id, for_create=True, **allocation)
+                    if orphan is not None:
+                        await self.provider.adestroy(orphan)
+                    handle = await self.provider.acreate(session_id, **allocation)
                 # The restore runs once this binding commits, outside the row locks, since moving a
                 # checkpoint can take minutes; nothing executes on the computer until it is confirmed.
                 record.update(
@@ -635,10 +868,48 @@ class SandboxCoordinator:
                     resumed=False,
                     restoring=record.get("checkpoint"),
                 )
+                if self.provider.track_unconfirmed_create:
+                    record["create_resolution"] = dict(kind="bound", token=dispatch["token"], found=handle.provider_ref)
                 return record
+
+            async def provision(record: Dict[str, Any]) -> Dict[str, Any]:
+                attempt = record.get("create_attempt")
+                own = attempt is not None and attempt["token"] == dispatch.get("token") and attempt["found"] is None
+                if not self.provider.track_unconfirmed_create or not own:
+                    return await provision_pass(record)
+                before = deepcopy(record)
+                try:
+                    result = await provision_pass(record)
+                except Exception as error:
+                    if dispatch.get("dispatched"):
+                        raise
+                    # Defer the error until the resolution below has committed.
+                    dispatch["error"], result = error, before
+                observed = (result.get("create_attempt") or {}).get("found") is not None
+                if not dispatch.get("dispatched") and result.get("computer") is None and not observed:
+                    # Only this invocation holds the token it wrote, and it never entered the create call.
+                    result["create_resolution"] = dict(kind="unsent", token=dispatch["token"])
+                return result
 
             try:
                 state = await self.store._aoperation(lease, provision)
+                # Each pass is one committed durable step (discharge of a removed allocation, new
+                # intent, dispatch), with one spare. Never enter the next pass after an ambiguous
+                # or failed commit.
+                for _ in range(4):
+                    if (
+                        not self.provider.track_unconfirmed_create
+                        or state.record["phase"] != "executing"
+                        or state.record.get("computer") is not None
+                    ):
+                        break
+                    state = await self.store._aoperation(lease, provision)
+                    if "error" in dispatch:
+                        raise dispatch["error"]
+                else:
+                    raise SandboxError("Sandbox creation did not reach dispatch or a block")
+                if "error" in dispatch:
+                    raise dispatch["error"]
             except ValueError as error:
                 committed = await self._retire_invalid(lease, error)
                 yield self._terminal(committed)
@@ -905,7 +1176,8 @@ class SandboxCoordinator:
         if usable:
             try:
                 found = await self.provider.afind(kept.session_id, **allocation)
-            except SandboxError:
+            except (SandboxError, NotImplementedError):
+                # A provider that cannot look a computer up cannot vouch for the one it parked idle.
                 found = None
         if found is not None and found.name == kept.name:
             try:
@@ -998,7 +1270,7 @@ class SandboxCoordinator:
             await self.provider.adestroy(handle)
             if await self.provider.aget(handle.provider_ref) is not None:
                 raise SandboxError("Provider has not confirmed compute removal")
-            await self.store.aconfirm_stopped(lease, handle.provider_ref)
+            await self._aconfirm_stopped(lease, handle)
         try:
             return await self.store.acommit(
                 lease, keep_computer_until=keep_until, retain_checkpoints=self.retain_checkpoints

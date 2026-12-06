@@ -16,6 +16,10 @@ class SandboxError(RuntimeError):
     """A sandbox operation failed; callers must reconcile uncertain execution outcomes."""
 
 
+class SandboxCreateNotSent(SandboxError):
+    """A create failed before any request left this process, so nothing can have been allocated."""
+
+
 def _identity(
     session_id: str, agent_id: Optional[str], generation: int, env: Optional[Mapping[str, str]]
 ) -> Dict[str, str]:
@@ -107,6 +111,8 @@ class Sandbox(ABC):
     execution_timeout: float = 900
     # Checkpoints each session keeps, newest first; older ones are deleted from the store. None keeps all.
     retain_checkpoints: Optional[int] = 3
+    # The coordinator persists creation intent for providers that cannot safely repeat a create.
+    track_unconfirmed_create: bool = False
 
     def checkpoint_transfer(self, store: "CheckpointStore") -> "CheckpointTransfer":
         """Return the transport that moves this sandbox's checkpoints to and from store."""
@@ -120,6 +126,7 @@ class Sandbox(ABC):
         agent_id: Optional[str] = None,
         generation: int = 1,
         env: Optional[Mapping[str, str]] = None,
+        attempt_token: Optional[str] = None,
     ) -> SandboxHandle: ...
 
     def create(
@@ -129,8 +136,37 @@ class Sandbox(ABC):
         agent_id: Optional[str] = None,
         generation: int = 1,
         env: Optional[Mapping[str, str]] = None,
+        attempt_token: Optional[str] = None,
     ) -> SandboxHandle:
+        if attempt_token is not None:
+            return _sync(
+                self.acreate(session_id, agent_id=agent_id, generation=generation, env=env, attempt_token=attempt_token)
+            )
         return _sync(self.acreate(session_id, agent_id=agent_id, generation=generation, env=env))
+
+    async def ascope(self) -> Dict[str, str]:
+        """Return verified account and region identity for tracked creation recovery."""
+        raise NotImplementedError("This provider does not support creation scope verification")
+
+    def scope(self) -> Dict[str, str]:
+        return _sync(self.ascope())
+
+    async def afind_owned(
+        self, session_id: str, *, agent_id: str, generation: int, attempt_token: str
+    ) -> Optional[SandboxHandle]:
+        """Find a uniquely owned creation attempt without creating or changing resources.
+
+        Implementations verify the stored attempt token and session ownership. An
+        ambiguous match raises SandboxError; absence does not prove a create failed.
+        """
+        raise NotImplementedError("This provider does not support ownership-only lookup")
+
+    def find_owned(
+        self, session_id: str, *, agent_id: str, generation: int, attempt_token: str
+    ) -> Optional[SandboxHandle]:
+        return _sync(
+            self.afind_owned(session_id, agent_id=agent_id, generation=generation, attempt_token=attempt_token)
+        )
 
     async def afind(
         self,
