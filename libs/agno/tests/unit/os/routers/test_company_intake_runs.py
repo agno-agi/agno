@@ -142,6 +142,29 @@ async def test_github_proposals_and_disconnected_slack(intake, github):  # noqa:
     assert intake.db.get_tasks(goal_id="triage")[1] == 22
 
 
+async def test_mini_agent_settles_a_batched_read_in_completion_order(intake, github, monkeypatch):  # noqa: F811
+    import asyncio
+
+    typo_finished = asyncio.Event()
+    run_call = ScriptedModel.arun_function_call
+
+    async def finish_typo_first(model, function_call):
+        source = (function_call.arguments or {}).get("source_id")
+        if source == "repo":
+            await asyncio.wait_for(typo_finished.wait(), timeout=5)
+        result = await run_call(model, function_call)
+        if source == "typo":
+            typo_finished.set()
+        return result
+
+    monkeypatch.setattr(ScriptedModel, "arun_function_call", finish_typo_first)
+    monkeypatch.setattr("agno.company.slack_source.slack_binding", lambda *args: None)
+    monkeypatch.setattr("agno.company.slack_source.slack_index", lambda *args: [])
+    github.pages = [[]]
+    run = await scan(intake, [[read("repo"), read("typo")], read("bugs"), read("feedback")], "complete")
+    assert run.content == "0 new Tasks proposed."
+
+
 @pytest.mark.parametrize("available", [True, False], ids=["empty-github", "all-unavailable"])
 async def test_unavailable_sources_with_no_proposals(intake, github, available):  # noqa: F811
     import httpx
@@ -604,8 +627,9 @@ async def test_team_member_can_list_sources_for_the_leader(tmp_path, refused):
     assert f"/company/projects/{task['project_id']}?task={task['id']}" in summary
 
 
-@pytest.mark.parametrize("member_first", [True, False])
-async def test_team_intake_processes_delegated_work_in_order(tmp_path, member_first):
+@pytest.mark.parametrize("batched", [False, True], ids=["sequential", "batched"])
+@pytest.mark.parametrize("skip_first", [True, False], ids=["resolved", "unresolved"])
+async def test_team_intake_processes_delegated_work_in_order(tmp_path, skip_first, batched):
     from agno.agent import Agent
     from agno.team import Team
     from agno.tools.company import CompanyTools
@@ -615,10 +639,15 @@ async def test_team_intake_processes_delegated_work_in_order(tmp_path, member_fi
     path.write_text("Fix the broken installation command.")
     tools = CompanyTools(system.db)
     proposal = [read("inbox", "inbox.md"), ("intake_goal_source", propose)]
-    member = Agent(id="reader", name="Reader", tools=[tools], model=ScriptedModel([read("typo"), *proposal]))
+    # In a batch the leader's ordinary read finishes before the delegation generator runs.
+    leader_source, member_source = ("typo", "inbox") if batched and skip_first else ("inbox", "typo")
+    member = Agent(id="reader", name="Reader", tools=[tools], model=ScriptedModel([read(member_source), *proposal]))
     delegate = ("delegate_task_to_member", {"member_id": "reader", "task": "Read the inbox and propose work."})
-    leader_steps = [read("inbox"), *proposal]
-    leader_steps.insert(0 if member_first else len(leader_steps), delegate)
+    if batched:
+        leader_steps = [[delegate, read(leader_source)], *proposal]
+    else:
+        leader_steps = [read(leader_source), *proposal]
+        leader_steps.insert(0 if skip_first else len(leader_steps), delegate)
     leader_steps.insert(0, ("list_goal_sources", {"goal_id": "triage"}))
     team = Team(
         id="triagers", name="Triagers", members=[member], db=system.db, tools=[tools], model=ScriptedModel(leader_steps)
@@ -626,13 +655,13 @@ async def test_team_intake_processes_delegated_work_in_order(tmp_path, member_fi
     schedule = await start_intake_executor(system, path, "team", team)
     result = await run_and_check_history(system, schedule)
     assert result["status"] == "success"
-    assert result["output"]["outcome"] == ("complete" if member_first else "partial")
+    assert result["output"]["outcome"] == ("complete" if skip_first else "partial")
     (task,), total = system.db.get_tasks(goal_id="triage")
     assert total == 1
     summary = result["output"]["content"]
     component = await team.aget_run_output(result["run_id"], result["session_id"])
     assert component.content == summary
-    assert ("Source not found" in summary) == (not member_first)
+    assert ("Source not found" in summary) == (not skip_first)
     assert "1 Task proposed" in summary and "1 proposal matched an existing Task" in summary
     assert summary.count(f"/company/projects/{task['project_id']}?task={task['id']}") == 1
 

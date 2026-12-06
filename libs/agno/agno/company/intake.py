@@ -144,13 +144,10 @@ def _tool_results(output, seen_runs, workflow_run_id=None):
             seen_runs.add(run_id)
         evidence_run_ids = {run_id, workflow_run_id} - {None}
         own_tools = ((evidence_run_ids, tool) for tool in output.get("tools") or [])
-        if output.get("member_responses"):
-            # The Team stores leader and member tools separately. A successful read can
-            # settle an earlier skip, so replay their results in completion order.
-            member_tools = _tool_results(output["member_responses"], seen_runs, workflow_run_id)
-            yield from sorted(chain(own_tools, member_tools), key=_tool_completion_time)
-        else:
-            yield from own_tools
+        # Batched calls are stored in request order and delegated calls under each
+        # member. Replay by completion time so only a later read settles a skip.
+        member_tools = _tool_results(output.get("member_responses"), seen_runs, workflow_run_id)
+        yield from sorted(chain(own_tools, member_tools), key=_tool_completion_time)
         for key in ("step_results", "steps"):
             yield from _tool_results(output.get(key), seen_runs, workflow_run_id)
         # Step tools can receive the enclosing Workflow’s RunContext when they save evidence.

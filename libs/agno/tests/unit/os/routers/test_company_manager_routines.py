@@ -67,27 +67,31 @@ class ScriptedModel(Model):
 
     def __init__(self, steps=(), final_message="Review complete"):
         super().__init__(id="offline-company-review", provider="test")
-        self.steps = steps
+        self.turns = {}
+        result_count = 0
+        for step in steps:
+            calls = step if isinstance(step, list) else [step]
+            self.turns[result_count] = calls
+            result_count += len(calls)
         self.final_message = final_message
 
     def invoke(self, messages, *args, **kwargs):
         start = max((i for i, message in enumerate(messages) if message.role == "user"), default=-1)
         results = [message for message in messages[start + 1 :] if message.role == "tool"]
-        if len(results) < len(self.steps):
-            name, arguments = self.steps[len(results)]
-            if callable(arguments):
-                arguments = arguments(results)
-            return ModelResponse(
-                role="assistant",
-                tool_calls=[
+        calls = self.turns.get(len(results))
+        if calls:
+            tool_calls = []
+            for index, (name, arguments) in enumerate(calls, start=len(results)):
+                if callable(arguments):
+                    arguments = arguments(results)
+                tool_calls.append(
                     {
-                        "id": "call-" + str(len(results)),
+                        "id": "call-" + str(index),
                         "type": "function",
                         "function": {"name": name, "arguments": json.dumps(arguments)},
                     }
-                ],
-                response_usage=MessageMetrics(),
-            )
+                )
+            return ModelResponse(role="assistant", tool_calls=tool_calls, response_usage=MessageMetrics())
         return ModelResponse(role="assistant", content=self.final_message, response_usage=MessageMetrics())
 
     async def ainvoke(self, *args, **kwargs):
