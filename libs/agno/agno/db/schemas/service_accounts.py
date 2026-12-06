@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -8,6 +9,17 @@ from agno.utils.dttm import now_epoch_s, to_epoch_s
 # account principals in a reserved namespace guarantees they can never collide
 # with a human JWT sub.
 SERVICE_ACCOUNT_PRINCIPAL_PREFIX = "sa:"
+
+# Lowercase slug: no colons (cannot spoof the sa: principal namespace), no leading
+# underscore (cannot collide with internal identities like __scheduler__), no @ or dots
+# (cannot mimic email-shaped human subs). \Z (not $) so a trailing newline is rejected.
+SERVICE_ACCOUNT_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}\Z")
+
+
+def is_valid_service_account_name(name: str) -> bool:
+    """Check a service account name against the allowed slug format."""
+    return bool(SERVICE_ACCOUNT_NAME_PATTERN.match(name))
+
 
 # Columns a service-account listing may be sorted by. Shared by every DB backend's
 # get_service_accounts so the whitelist cannot drift between them, and so an arbitrary

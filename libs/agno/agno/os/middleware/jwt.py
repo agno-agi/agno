@@ -1891,6 +1891,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         from agno.os.authz.run_context import request_authorization
         from agno.run.authorization import AUTHORIZATION_HEADER
 
+        authority = None
         # A persisted caller snapshot limits the target as well as its nested
         # tools. The executor's transport credential is not the caller's grant.
         if request.headers.get(AUTHORIZATION_HEADER):
@@ -1971,6 +1972,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # This exact in-process handoff cannot be supplied by a network header.
         if company_transport:
             return None
+        if request.headers.get(AUTHORIZATION_HEADER):
+            # The registered account role already authorized this exact route above. It is a
+            # workspace machine identity, not a person with a second directory role assignment.
+            if (
+                authority is not None
+                and getattr(authority, "service_account_name", None)
+                and authority.context.principal_id == owner
+            ):
+                return None
 
         if not self.authorization:
             return None
