@@ -618,6 +618,7 @@ def test_every_optional_argument_of_the_chat_tools_is_nullable_in_the_schema(sys
         "add_company_task": {"project_id", "goal_id", "executor_type", "executor_id", "context"},
         "move_company_task": {"project_id", "goal_id"},
         "message_company_task": {"context", "attempt"},
+        "start_company_task": {"failed_attempt"},
         "reassign_company_task": {"reason"},
         "confirm_reassign_company_task": {"stops_run_id", "updated_at", "reason"},
         "cancel_company_task": {"reason"},

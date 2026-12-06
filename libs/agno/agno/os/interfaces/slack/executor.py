@@ -61,6 +61,7 @@ from agno.os.job_queue import (
     araise_if_ticket_owns_continue,
     get_active_queue_worker,
 )
+from agno.os.manager.proactive import PROACTIVE_THREAD_DEPENDENCY
 from agno.os.services.runs import cancel_component_run
 from agno.os.utils import (
     acomplete_continue_stream,
@@ -137,6 +138,9 @@ def _slack_dependencies(event_context: "EventContext") -> Dict[str, Any]:
     # Only a human sender can be mentioned; a bot sender's id is left out
     if event_context.event.get("user"):
         dependencies["Slack user_id"] = event_context.owner
+    # A reply under a proactive post is given the post, its requested action and what its item is now.
+    if event_context.proactive_thread:
+        dependencies[PROACTIVE_THREAD_DEPENDENCY] = event_context.proactive_thread
     return dependencies
 
 

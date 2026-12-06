@@ -150,12 +150,24 @@ async def manager_lifespan(app: FastAPI, agent_os: "AgentOS"):
     from agno.run.background import _requester_listeners
 
     agent_os._manager_app = app
+    proactive_lookup: Optional[asyncio.Task] = None
+    if agent_os._manager is not None and agent_os._manager.config.proactive is not None:
+        from agno.os.manager.proactive import _acheck_destination, _missing
+
+        missing = _missing(agent_os)
+        if missing is not None:
+            log_info(f"Super Agent's proactive checks are off: {missing}")
+        else:
+            # The channel is looked up in the background, so startup does not wait on Slack.
+            proactive_lookup = asyncio.create_task(_acheck_destination(agent_os))
     # Told when work a conversation started ends, by the durable queue and by runs in this process.
     report_finished_work = FinishedWorkReports(agent_os, app)
     _requester_listeners.append(report_finished_work)
     try:
         yield
     finally:
+        if proactive_lookup is not None:
+            proactive_lookup.cancel()
         _requester_listeners.remove(report_finished_work)
         agent_os._manager_app = None
 
@@ -291,6 +303,9 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
         enabled=agent_os.company is not None,
         cron_expr=agent_os.company.cron if agent_os.company is not None else _AUTOMATION_CRON,
     )
+    from agno.os.manager.proactive import _ensure_proactive_schedule
+
+    await _ensure_proactive_schedule(agent_os)
     executor: ScheduleExecutor
     if agent_os.company is not None:
         from agno.company.routines import _CompanyScheduleExecutor

@@ -22,12 +22,20 @@ INTERNAL_SCHEDULER_USER_ID: str = "__scheduler__"
 # Scheduler API. Nothing else changes it.
 COMPANY_AUTOMATION_SCHEDULE_ID = "agno-company-automation"
 
+# The built-in schedule of Super Agent's proactive check, kept in step with OSManager(proactive=...).
+PROACTIVE_SCHEDULE_ID = "agno-super-agent-proactive"
+
 
 def _require_mutable_schedule(schedule_id: str) -> None:
     if schedule_id == COMPANY_AUTOMATION_SCHEDULE_ID:
         raise ValueError(
             "Company automation is the built-in hourly schedule of Company. It cannot be changed here. "
             "An administrator can pause and resume it."
+        )
+    if schedule_id == PROACTIVE_SCHEDULE_ID:
+        raise ValueError(
+            "This is the built-in schedule of Super Agent's proactive check. It cannot be changed here. "
+            "An administrator can pause and resume it, and OSManager(proactive=...) sets when it runs."
         )
 
 

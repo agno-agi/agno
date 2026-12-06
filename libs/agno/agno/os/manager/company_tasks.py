@@ -134,6 +134,17 @@ def _refusal(authority: Any) -> Optional[str]:
     return None
 
 
+def _posted_failed_attempt(run_context: Any, task_id: str) -> Optional[int]:
+    """The failed attempt a proactive post was about, when the run answers a reply under that post about this Task."""
+    from agno.os.manager.proactive import PROACTIVE_THREAD_DEPENDENCY
+
+    thread = (getattr(run_context, "dependencies", None) or {}).get(PROACTIVE_THREAD_DEPENDENCY)
+    if not isinstance(thread, dict) or thread.get("item id") != task_id:
+        return None
+    attempt = thread.get("failed attempt")
+    return attempt if isinstance(attempt, int) else None
+
+
 def _requested_from(run_context: Any) -> Dict[str, Any]:
     from agno.run.background import turn_from_run_route
 
@@ -505,34 +516,54 @@ class CompanyTaskTools(Toolkit):
 
         return await self._decide(call)
 
-    def start_company_task(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
+    def start_company_task(
+        self, task_id: str, failed_attempt: _OptionalInt = None, _agno_run_context: Optional[Any] = None
+    ) -> str:
         """Start a Ready Company Task in the background, including a requested revision after send-back.
 
         Args:
             task_id: The accepted (Ready) Task to start.
+            failed_attempt: The attempt whose failure the person saw, when this is a retry; null otherwise.
         """
         return "Starting a Task needs an asynchronous run. Start it from AgentOS instead."
 
-    async def astart_company_task(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
+    async def astart_company_task(
+        self, task_id: str, failed_attempt: _OptionalInt = None, _agno_run_context: Optional[Any] = None
+    ) -> str:
         """Start a Ready Company Task in the background, including a requested revision after send-back.
 
         The Task runs in its own session; this conversation continues, and the turn does not end:
         start each Task the person asked for, then answer. The result is a receipt, not the work.
         A Task whose last run failed or was cancelled is started again the same way.
 
+        A retry names the attempt whose failure the person saw, read from the Task where they read it.
+        Only the attempt after that one is started. When the Task has run again since, nothing starts
+        and the result says where the Task is now: tell the person that.
+
         Args:
             task_id: The accepted (Ready) Task to start, or the Task to retry after a failed run.
+            failed_attempt: The attempt whose failure the person saw, when this is a retry; null otherwise.
         """
         agent_os, app, authority, user_id, refusal = self._caller_context(_agno_run_context)
         if refusal is not None:
             return refusal
-        return await self._start(agent_os, app, authority, user_id, _agno_run_context, task_id)
+        if failed_attempt is None:
+            # A reply under a post about a failed run retries that run, whatever the model passed on.
+            failed_attempt = _posted_failed_attempt(_agno_run_context, task_id)
+        return await self._start(agent_os, app, authority, user_id, _agno_run_context, task_id, failed_attempt)
 
     async def _start(
-        self, agent_os: Any, app: Any, authority: Any, user_id: Any, run_context: Any, task_id: str
+        self,
+        agent_os: Any,
+        app: Any,
+        authority: Any,
+        user_id: Any,
+        run_context: Any,
+        task_id: str,
+        retry_of: Optional[int] = None,
     ) -> str:
         """Queue an accepted Task's run through the start route's own path, as a caller already checked."""
-        return (await self._queue(agent_os, app, authority, user_id, run_context, task_id))[1]
+        return (await self._queue(agent_os, app, authority, user_id, run_context, task_id, retry_of=retry_of))[1]
 
     async def _queue(
         self,
@@ -543,20 +574,34 @@ class CompanyTaskTools(Toolkit):
         run_context: Any,
         task_id: str,
         attempt: Optional[int] = None,
+        retry_of: Optional[int] = None,
     ) -> Tuple[bool, str]:
         """Queue a Task's run and say whether the queue holds it, with the receipt or the refusal.
 
         With an attempt, only that attempt is queued or joined: a Task that moved on is refused.
+        With retry_of, the failed attempt a person saw, only the attempt after it is queued or joined.
         """
         from fastapi import HTTPException
 
         from agno.company.execution import _pending_task_attempt, _TaskRunConflict, _TaskRunUnavailable
+        from agno.db.schemas.tasks import task_attempt
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
 
         starter = _TaskStarter(agent_os)
         try:
             value = await starter.task(task_id)
             title = value.get("title") or task_id
+            if retry_of is not None:
+                latest = task_attempt(value)
+                if latest != retry_of:
+                    # The retry is for the failure the person saw. A later attempt is not theirs to restart unseen.
+                    meaning = TASK_STATUS_MEANING.get(value["status"], value["status"])
+                    return False, (
+                        f"Not started: the retry is for attempt {retry_of} of '{title}', which is on attempt "
+                        f"{latest}, now {meaning}. Tell the person that; retry attempt {latest} only when they ask."
+                    )
+                # Named, the next attempt is queued once: a second retry of the same failure joins it.
+                attempt = retry_of + 1
             if value["status"] == "backlog":
                 return (
                     False,

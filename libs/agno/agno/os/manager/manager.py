@@ -156,6 +156,8 @@ class _ManagerInstructions:
         # Whether this model is sent the linked-work block. When it is not, the sentences that
         # describe the block are left out too.
         self.linked_work: Any = None
+        # Returns what to say about proactive posts, or None when they are not turned on.
+        self.proactive: Any = None
 
     def _said(self, parts: List[str], run_context: Any = None) -> List[str]:
         from agno.run.background import turn_from_run_route
@@ -235,6 +237,9 @@ class _ManagerInstructions:
         rules = self.rules.read(run_context) if self.rules is not None else None
         if rules:
             base = [*base, rules]
+        proactive = self.proactive() if self.proactive is not None else None
+        if proactive:
+            base = [*base, proactive]
         authority = _caller_authorization(run_context)
         # One entry past the limit shows that more exist. Nothing after it is listed or checked.
         rows: List[Dict[str, Any]] = []
@@ -262,6 +267,9 @@ class _ManagerInstructions:
         rules = await self.rules.aread(run_context) if self.rules is not None else None
         if rules:
             base = [*base, rules]
+        proactive = self.proactive() if self.proactive is not None else None
+        if proactive:
+            base = [*base, proactive]
         authority = _caller_authorization(run_context)
         rows: List[Dict[str, Any]] = []
         more = False
@@ -799,6 +807,11 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     if not block_is_sent():
         team.add_datetime_to_context = True
     team.instructions.linked_work = block_is_sent  # type: ignore[union-attr]
+    if config.proactive is not None:
+        from agno.os.manager.proactive import _instructions
+
+        # Said at each run: Slack is attached, and the channel is looked up, after Super Agent is built.
+        team.instructions.proactive = lambda: _instructions(agent_os)  # type: ignore[union-attr]
     registry.reserve_component_ids(RESERVED_MEMBER_IDS | {config.id})
     registry.exclude_components([team, builder])
     return _Manager(config=config, team=team, builder=builder)
