@@ -1041,17 +1041,15 @@ async def test_edit_github_source_options_on_a_shared_repository(heartbeat, arch
 
 
 @pytest.mark.asyncio
-async def test_edit_github_source_to_an_archived_repository(heartbeat):
-    from agno.db.schemas.sources import SourceChanged
-
+@pytest.mark.parametrize("archive_peer", [False, True], ids=["active-peer", "archived-peer"])
+async def test_edit_github_source_to_a_shared_repository(heartbeat, archive_peer):
     _, _, call = heartbeat
     goal = await call("create", name="SDK")
     source = {"goal_id": goal["id"], "type": "github"}
     issues = await call("create_source", **source, reference="acme/old")
     peer = await call("create_source", **source, reference="acme/sdk")
 
-    with pytest.raises(SourceChanged):
-        await call("edit_source", issues["id"], reference="acme/sdk")
-    assert await call("delete_source", peer["id"])
+    if archive_peer:
+        assert await call("delete_source", peer["id"])
     edited = await call("edit_source", issues["id"], reference="acme/sdk")
     assert (edited["id"], edited["reference"]) == (issues["id"], "acme/sdk")

@@ -51,8 +51,9 @@ Omit either field to preserve it. An object replaces the editable configuration,
 For Slack, edit the channel through `reference` and the read window through
 `config.lookback_hours`. AgentOS supplies the channel and workspace IDs. Other
 server-owned fields, including credentials and provenance, are outside the edit body.
-On 409, reload if another edit changed the Source. If the response names a conflicting
-Source, review that Source before retrying. Tasks keep their historical evidence.
+Multiple Sources can read the same repository or directory with different options.
+On 409, reload if another edit changed the Source. If another Slack Source already
+uses the requested channel, review that Source before retrying. Tasks keep their historical evidence.
 Intake must read the edited Source again before proposing work from it.
 
 If a Routine has auto-accept enabled for a GitHub repository or Slack channel and
