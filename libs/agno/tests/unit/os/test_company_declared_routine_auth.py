@@ -632,11 +632,22 @@ async def test_upgrade_reuses_personal_routine_for_ownerless_declaration(tmp_pat
         assert system.client.patch(url, headers=admin, json={"service_account": "routine-worker"}).status_code == 200
         assert (await fire(system, system.db.get_schedule(ident)))["user_id"] == "sa:routine-worker"
         assert system.client.post(url + "/archive", headers=admin).status_code == 200
+        personal = system.client.post(
+            "/company/routines",
+            headers=system.caller("platform", "role"),
+            json={"name": "review", "goal_id": "docs", "instructions": "Personal review."},
+        )
+        assert personal.status_code == 201, personal.text
+        other_id = personal.json()["id"]
+        other_payload = system.db.get_schedule(other_id)["payload"]
     system = system_at(tmp_path, "research-worker")
     async with system.app.router.lifespan_context(system.app):
         assert system.db.get_schedule_by_name("docs.review") is None
         assert not system.db.get_schedule(ident)["enabled"]
         assert system.client.post(url + "/restore", headers=admin).json()["service_account"] == "research-worker"
+        assert system.client.post(url + "/resume", headers=admin).status_code == 200
+        assert (await fire(system, system.db.get_schedule(ident)))["user_id"] == "sa:research-worker"
+        assert system.db.get_schedule(other_id)["payload"] == other_payload
 
 
 @pytest.mark.asyncio
@@ -730,3 +741,98 @@ async def test_rotation_updates_declaration_behind_clear(tmp_path):
         assert old.json()["service_account_source"] == "api"
         current = system.client.patch(url, headers=admin, json={"service_account": "research-worker"})
         assert current.json()["service_account_source"] == "deployment"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account", [None, "routine-worker"])
+@pytest.mark.parametrize(
+    ("original_owner", "declaring_owner"), [(None, None), ("admin@example.com", "platform@example.com")]
+)
+async def test_archived_personal_routine_does_not_consume_new_declaration(
+    tmp_path, account, original_owner, declaring_owner
+):
+    system = system_at(tmp_path)
+    system.os.company.goals[0].user_id = original_owner
+    system.os.company.goals[0].routines = []
+    async with system.app.router.lifespan_context(system.app):
+        admin = system.caller("admin", "role")
+        personal = system.client.post(
+            "/company/routines", headers=admin, json={"name": "review", "goal_id": "docs", "instructions": "Personal."}
+        )
+        assert personal.status_code == 201, personal.text
+        ident = personal.json()["id"]
+        assert system.client.post(f"/company/routines/{ident}/archive", headers=admin).status_code == 200
+        stored = system.db.get_schedule(ident)
+    system = system_at(tmp_path, account)
+    system.os.company.goals[0].user_id = declaring_owner
+    async with system.app.router.lifespan_context(system.app):
+        row = system.db.get_schedule_by_name("docs.review", user_id=declaring_owner)
+        assert row["id"] != ident and row["enabled"]
+        assert system.db.get_goal("docs")["metadata"]["routine_ids"] == [row["id"]]
+        assert system.db.get_schedule(ident) == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archived", [False, True])
+async def test_retired_declaration_releases_name_and_preserves_saved_account(tmp_path, archived):
+    system = system_at(tmp_path)
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+        before = await fire(system, row)
+        if archived:
+            assert system.client.post(url + "/archive", headers=admin).status_code == 200
+    system = system_at(tmp_path)
+    system.os.company.goals[0].routines = []
+    async with system.app.router.lifespan_context(system.app):
+        if archived:
+            assert system.client.post(url + "/restore", headers=admin).status_code == 200
+            assert system.client.post(url + "/resume", headers=admin).status_code == 200
+        renamed = system.client.patch(url, headers=admin, json={"name": "retired"})
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["service_account_source"] == "api"
+        assert (await fire(system, system.db.get_schedule(row["id"])))["user_id"] == "sa:routine-worker"
+        assert system.db.get_schedule_run(before["id"])["schedule_id"] == row["id"]
+        for name in (None, "routine-worker"):
+            chosen = system.client.patch(url, headers=admin, json={"service_account": name})
+            assert chosen.json()["service_account_source"] == "api"
+
+
+@pytest.mark.asyncio
+async def test_restore_detects_cadence_edit_before_enable(tmp_path, monkeypatch):
+    system = system_at(tmp_path)
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+        assert system.client.patch(url, headers=admin, json={"cron": None}).status_code == 200
+        assert system.client.post(url + "/archive", headers=admin).status_code == 200
+        update = system.db.update_schedule
+
+        def edit_cadence(schedule_id, **kwargs):
+            if kwargs.get("enabled") is True:
+                changed = system.client.patch(
+                    url, headers=admin, json={"cron": "0 * * * *", "timezone": "Europe/London"}
+                )
+                assert changed.status_code == 200, changed.text
+            return update(schedule_id, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(system.db, "update_schedule", edit_cadence)
+            result = system.client.post(url + "/restore", headers=admin)
+        assert result.status_code == 409, result.text
+        assert not system.db.get_schedule(row["id"])["enabled"]
+        resumed = system.client.post(url + "/resume", headers=admin)
+        assert resumed.status_code == 200, resumed.text
+        assert system.db.get_schedule(row["id"])["next_run_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_new_routine_on_existing_goal_uses_declaring_owner(tmp_path):
+    system = system_at(tmp_path)
+    async with system.app.router.lifespan_context(system.app):
+        original, _, _ = routine(system)
+    system = system_at(tmp_path)
+    declaration = system.os.company.goals[0]
+    declaration.user_id = "platform@example.com"
+    declaration.routines.append(Routine(name="new", instructions="New work."))
+    async with system.app.router.lifespan_context(system.app):
+        assert system.db.get_schedule_by_name("docs.new", user_id="platform@example.com") is not None
+        assert system.db.get_schedule_by_name("docs.review")["id"] == original["id"]

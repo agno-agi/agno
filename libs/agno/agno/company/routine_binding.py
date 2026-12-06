@@ -74,8 +74,9 @@ def binding_payload(
 
 
 async def reconcile_binding(
-    db: Any, schedule: Schedule, account: Optional[str], owner: Optional[str], fields: Dict[str, Any]
+    db: Any, schedule: Schedule, account: Optional[str], owner: Optional[str], fields: Optional[Dict[str, Any]]
 ) -> None:
+    """Apply the Goal's declaration, or retire its marker when the Goal omits this Routine."""
     from agno.company.execution import _call
     from agno.db.schemas.scheduler import routine_write_condition
 
@@ -84,23 +85,12 @@ async def reconcile_binding(
         binding = stored_binding(schedule)
         if not binding and not account:
             return
-        if binding:
-            # An out-of-band work edit or a legacy mismatch still needs explicit adoption.
-            needs_adoption = bool(binding.get("account") and not bound_account(schedule))
-        else:
-            needs_adoption = (
-                AUTHORIZATION_KEY in payload
-                or schedule.user_id != owner
-                or schedule.name != fields["name"]
-                or schedule.method != "POST"
-                or schedule.endpoint != fields["endpoint"]
-                or _work(payload) != _work(fields["payload"])
-            )
-        if binding.get("source") == "api":
+        if fields is None or binding.get("source") == "api":
             if binding.get("declared_account") == account:
                 return
             # Keep the approved work and override intact when deployment configuration changes.
-            remembered = dict(binding)
+            # Retiring the declaration releases its name and preserves its saved execution authority.
+            remembered = {**binding, "source": "api"}
             if account is None:
                 remembered.pop("declared_account", None)
             else:
@@ -117,6 +107,18 @@ async def reconcile_binding(
             metadata.pop("service_account", None)
             updated["metadata"] = metadata
         else:
+            if binding:
+                # An out-of-band work edit or a legacy mismatch still needs explicit adoption.
+                needs_adoption = bool(binding.get("account") and not bound_account(schedule))
+            else:
+                needs_adoption = (
+                    AUTHORIZATION_KEY in payload
+                    or schedule.user_id != owner
+                    or schedule.name != fields["name"]
+                    or schedule.method != "POST"
+                    or schedule.endpoint != fields["endpoint"]
+                    or _work(payload) != _work(fields["payload"])
+                )
             updated = binding_payload(
                 schedule, account, "deployment", declared_account=account, needs_adoption=needs_adoption
             )

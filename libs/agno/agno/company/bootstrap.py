@@ -8,6 +8,7 @@ from uuid import NAMESPACE_URL, uuid5
 from agno.company.declarations import Goal
 from agno.company.execution import _call
 from agno.company.routines import _declared_schedule_fields, _require_migrated_routine
+from agno.db.schemas.scheduler import Schedule
 from agno.db.utils import is_unique_violation
 from agno.scheduler import ScheduleManager
 
@@ -64,6 +65,21 @@ async def _declared_slack_source(db: Any, goal_id: str, reference: str) -> bool:
         page += 1
 
 
+async def _deployment_routines(schedule_db: Any) -> dict[str, dict[str, list[Schedule]]]:
+    """Index the stored declaration markers, including Routines unlinked by archive."""
+    from agno.company.routine_binding import stored_binding
+
+    by_goal: dict[str, dict[str, list[Schedule]]] = {}
+    if not await _call(schedule_db, "table_exists", schedule_db.schedules_table_name):
+        return by_goal
+    for schedule in await ScheduleManager(schedule_db).alist_all():
+        if schedule.managed_by == "company" and stored_binding(schedule).get("declared_account"):
+            goal_id = ((schedule.payload or {}).get("metadata") or {}).get("goal_id")
+            if goal_id:
+                by_goal.setdefault(goal_id, {}).setdefault(schedule.name, []).append(schedule)
+    return by_goal
+
+
 async def arehydrate_goal(
     db: Any,
     goal: Goal,
@@ -73,6 +89,7 @@ async def arehydrate_goal(
     *,
     agent_os: Any = None,
     trusted: bool = False,
+    _marked: Optional[dict[str, list[Schedule]]] = None,
 ):
     """Insert declared records once, repair interrupted linking, and retain later edits.
 
@@ -94,7 +111,6 @@ async def arehydrate_goal(
                 f"executor {routine.executor_type} {routine.executor_id!r}: {exc}"
             ) from exc
     row = await _call(db, "get_goal", goal_id, include_deleted=True)
-    existing_goal = row is not None
     if row is None:
         try:
             row = await _call(
@@ -158,49 +174,40 @@ async def arehydrate_goal(
     schedule_db = schedule_db if schedule_db is not None else db
     schedules = ScheduleManager(schedule_db)
     from agno.company.manager import _routine_provenance
-    from agno.company.routine_binding import stored_binding
-    from agno.db.schemas.scheduler import Schedule
+    from agno.company.routine_binding import reconcile_binding
     from agno.utils.log import log_warning
 
-    # Startup retains the stored Goal owner. API setup gives a new Routine to its declarer.
-    routine_owner = row["user_id"] if trusted or goal.user_id is None else goal.user_id
+    routine_owner = goal.user_id if goal.user_id is not None else row["user_id"]
     linked: dict[str, list[dict[str, Any]]] = {}
     for schedule_id in (row.get("metadata") or {}).get("routine_ids") or []:
         found = await _call(schedule_db, "get_schedule", schedule_id)
         if found is not None:
             linked.setdefault(found["name"], []).append(found)
-    archived_by_name: Optional[dict[str, list[dict[str, Any]]]] = None
+    marked = _marked
+    if marked is None:
+        marked = (await _deployment_routines(schedule_db)).get(goal_id, {}) if trusted else {}
     for routine, fields in zip(goal.routines, routine_fields):
         fields["cron"] = fields.pop("cron_expr")
         name = fields["name"]
         candidates = linked.get(name, [])
         if trusted:
-            # A caller-owned Routine can already represent this declaration on a 3.3.0 Goal.
-            declared = [item for item in candidates if stored_binding(Schedule.from_dict(item)).get("declared_account")]
-            existing = (
-                declared[0]
-                if len(declared) == 1
-                else await _call(schedule_db, "get_schedule_by_name", name, user_id=routine_owner)
-            )
-            if existing is None and existing_goal:
-                if archived_by_name is None:
-                    # Archived Routines are unlinked and can belong to a former declarer.
-                    archived_by_name = {}
-                    for paused in await schedules.alist_all(enabled=False, raise_on_error=False):
-                        metadata = (paused.payload or {}).get("metadata") or {}
-                        if (
-                            paused.managed_by == "company"
-                            and metadata.get("goal_id") == goal_id
-                            and metadata.get("deleted_at") is not None
-                        ):
-                            archived_by_name.setdefault(paused.name, []).append(paused.to_dict())
-                matches = candidates + archived_by_name.get(name, [])
-                if len(matches) > 1:
-                    log_warning(
-                        f"Multiple Routines match {name!r} on Goal {goal_id!r}. Resolve their names to apply the deployment declaration."
-                    )
-                    continue
-                existing = matches[0] if matches else None
+            # A marked Routine keeps its declaration across archive, independent of its owner.
+            matches = [item.to_dict() for item in marked.get(name, [])]
+            if not matches:
+                exact = await _call(schedule_db, "get_schedule_by_name", name, user_id=row["user_id"])
+                if (
+                    exact is not None
+                    and exact.get("user_id") != routine_owner
+                    and ((exact.get("payload") or {}).get("metadata") or {}).get("deleted_at") is not None
+                ):
+                    exact = None
+                matches = [exact] if exact is not None else candidates
+            if len(matches) > 1:
+                log_warning(
+                    f"Multiple Routines match {name!r} on Goal {goal_id!r}. Resolve their names to apply the deployment declaration."
+                )
+                continue
+            existing = matches[0] if matches else None
         else:
             existing = (
                 candidates[-1]
@@ -245,9 +252,12 @@ async def arehydrate_goal(
         if not archived and (schedule.payload or {}).get("metadata", {}).get("deleted_at") is None:
             row = await _call(db, "add_goal_routine", goal_id, schedule.id)
         if reconcile_accounts:
-            from agno.company.routine_binding import reconcile_binding
-
             await reconcile_binding(schedule_db, schedule, routine.service_account, routine_owner, fields)
+    if reconcile_accounts:
+        declared_names = {fields["name"] for fields in routine_fields}
+        for name in marked.keys() - declared_names:
+            for schedule in marked[name]:
+                await reconcile_binding(schedule_db, schedule, account=None, owner=None, fields=None)
     return row
 
 
@@ -321,6 +331,8 @@ async def _start_company(agent_os: Any) -> bool:
         if agent_os._company_db is not None:
             await _seed_company(agent_os)
             await _seed_default_project(agent_os._company_db)
+        schedule_db = agent_os.db if agent_os.db is not None else agent_os._company_db
+        marked = await _deployment_routines(schedule_db) if agent_os.company.goals else {}
         for declaration in agent_os.company.goals:
             goal = declaration if isinstance(declaration, Goal) else Goal.model_validate(declaration)
             for routine in goal.routines:
@@ -337,6 +349,7 @@ async def _start_company(agent_os: Any) -> bool:
                 schedule_db=agent_os.db,
                 agent_os=agent_os,
                 trusted=True,
+                _marked=marked.get(_declared_goal_id(goal), {}),
             )
     except MigrationRequiredError as exc:
         # Reported once, not again each time the migrate endpoint tries.
