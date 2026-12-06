@@ -54,13 +54,39 @@ intake = Routine(
 ```
 
 Pass `authorization` to AgentOS and include `intake` on your Goal. The `ROUTINES` scopes
-cover Mini Agent and its Company work. For a custom executor, explicitly grant that
-component's run permission in the role. Task acceptance has its own policy.
+grant Mini Agent read and run access, Goal and Source reads, and Project, Task and Wiki reads and writes. For a custom executor, grant both run and read on that component.
+For example, `agents:research:run` starts the run and `agents:research:read` lets the scheduler
+poll for completion. The packaged refresh Routine also needs `projects:delete` and `tasks:delete`
+to archive old work. Add those scopes to the refresh account's role. Task acceptance has its own policy.
 
 With authorization enabled, AgentOS provisions the account at startup. Scheduled and
 manually triggered runs record `sa:routine-worker` in their history. Changing the role
 or revoking the account takes effect on the next run. YAML and the Routine API use the
-account name as a string. Binding a service account through the API requires an administrator.
+account name as a string. An administrator can set `service_account` by name with `PATCH /company/routines/{id}`, or clear it with
+`{"service_account": null}`. Approving the account selected by the deployment keeps future rotations in code. Selecting a different account or clearing it creates an API override that survives restart. Updating the instructions or executor of a
+bound Routine requires an administrator. Pausing, archiving, restoring and changing acceptance preserve its account.
+
+| Operation | What the operator sees |
+| --- | --- |
+| Read a Routine | `service_account` gives the effective account, or null when the Routine has no approved account. `service_account_source` identifies deployment or API management. |
+| Upgrade an existing deployment | Matching work keeps its ID and history. If the stored work or owner differs from the declaration, or the Routine has a saved personal grant, `service_account_needs_adoption` is true. Review the work and explicitly bind the account through the API. |
+| Clear an account | When an administrator clears another owner's binding, the Routine needs a new grant for scheduled runs. To resume automatic runs, assign an account or have the owner save an authorized change to the work. An ownerless Routine needs an execution grant as well. |
+| Check account availability | `service_account_status` reports `active`, `revoked`, `expired` or `unavailable` for the assigned account. Only an administrator can revoke a declared account, regardless of user isolation. Revocation is permanent for that identity. Declare a fresh account name, then rotate the declaration or update the API override. An existing token account with the same name also requires a fresh name. |
+| Rotate a deployment-managed account | Set the new account on the declaration and restart. An API override keeps its selection until an administrator selects the account currently named in the declaration. That hands future rotations back to the deployment. |
+| Rename a Routine | A service-account declaration identifies its Routine by name. The API returns 409 for a rename, including while an API override is active. To keep the saved Routine under a new name, remove it from the Goal’s `routines` and restart with that Goal declared. Its ID, history, and saved account are preserved, and it can be renamed after restore if archived. If you plan to remove the whole Goal from code, restart with the Routine omitted first. |
+| Inspect a run | `user_id` identifies the account that executed the Routine, including manual runs. |
+
+Deployments already on 3.3.0 can use Routine service accounts with their existing database schema.
+Changing the Goal owner in code preserves existing records and their history. New Routines use the owner specified by the declaration, falling back to the stored Goal owner. When several entries declare the same Goal, startup considers the Routines from all its entries together. A caller-owned Routine already linked under the declaration's name also keeps its ID. When several linked Routines share that name and startup cannot identify the intended one, it logs the ambiguity and skips the declaration. Resolve the names before restarting.
+
+Removing a Routine from its declaration keeps the last account selection. Adding it back under the same name applies the current declared account. An explicit API override, including a clear, survives that round trip.
+
+An archived Routine previously adopted by a declaration still follows account rotations. An archived 3.3.0 Routine stays archived when the Goal owner changes, including when someone edited its instructions before archiving it. A personal Routine with a known origin can share the name under another owner. When 3.3.0 left no creation origin and the archived row has the same name, Goal and stored Goal owner, startup keeps that row and its history. To schedule separate work in this case, give the new declaration a different name.
+
+A saved Routine can need approval even if nobody edited it. For example, the packaged intake
+instructions have changed since 3.3.0. A Routine already authorized by a person's saved grant
+also needs explicit approval to switch identities, even if its work matches. If `service_account_needs_adoption` is true, review
+the stored instructions before assigning the account.
 
 ### Upgrading from agno 3.2.0
 
@@ -182,9 +208,9 @@ Omitting the opt-in flag creates no new Routine; it does not remove a previously
 saved schedule. Pause an existing Routine through its Company API/UI control.
 
 The example uses SQLite and no authentication for local development. For an
-authorized deployment, use PostgreSQL and configure the Routine through the
-existing authenticated Routine API, setup API or human Company chat so the
-caller's grant is saved.
+authorized deployment, use PostgreSQL. Declare a service account as shown above, or
+configure a caller-owned Routine through the authenticated Routine API, setup API
+or human Company chat to save the caller's grant.
 A code/YAML declaration's `user_id` is attribution, not a grant. An authorized
 execution-changing PATCH (for example, updating `instructions`) can authorize an
 existing declared Routine. A timing-only edit does not replace its authority.
@@ -200,9 +226,10 @@ retains those grants and Routine restrictions. Company-wide collaborative reads
 keep their existing visibility; Source contents and mutations retain Goal
 checks, and private sessions retain the deployment's ownership isolation.
 
-Any caller with `routines:write`, `schedules:write` and the executor's run
-permission can manually trigger, edit, pause or resume a Routine, including one
-created by another user or seeded without an owner. Manual runs use the caller's
+A caller with `routines:write`, `schedules:write` and the executor's run
+permission can trigger, pause or resume a Routine, including one created by another
+user or seeded without an owner. Changing the work of a service-account Routine
+also requires an administrator. For a Routine without a service account, manual runs use the caller's
 authority and record that caller in the run's `user_id`. The scheduler follows
 the run with that authority, so the caller also needs the executor's read
 permission for the run to be recorded as successful. The saved Routine creator
@@ -1787,7 +1814,7 @@ execution history.
 Create, read, update, pause, and resume responses include `schedule_type`
 (`scheduled` or `on_demand`) and `last_run`. The latter is null before the first
 run, then contains `status`, `triggered_at`, `completed_at`, `run_id`,
-`session_id`, and `error`. List pages fetch the latest runs together in one
+`session_id`, `error` and the execution principal (`user_id`). List pages fetch the latest runs together in one
 query. Run history remains at `GET /company/routines/{id}/runs`.
 
 Omit `cron` (or use null) to create an on-demand Routine in code, YAML,

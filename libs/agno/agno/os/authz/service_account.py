@@ -7,6 +7,7 @@ from uuid import NAMESPACE_URL, uuid5
 from agno.db.schemas.service_accounts import ServiceAccount as AccountRecord
 from agno.db.schemas.service_accounts import is_valid_service_account_name
 from agno.os.authz.role import Role
+from agno.utils.log import log_warning
 
 if TYPE_CHECKING:
     from agno.os.authz.provider import AuthorizationProvider
@@ -41,10 +42,15 @@ class ServiceAccount:
         if await _call(db, "get_service_account", self._id):
             return
         existing = await _call(db, "get_service_account_by_name", self.name, include_revoked=True)
+        if existing and existing["id"] == self._id:
+            return
+        conflict = (
+            f"Declared service account {self.name!r} is unavailable because another identity owns the name. "
+            "Choose a new deployment account name."
+        )
         if existing:
-            if existing["id"] == self._id:
-                return
-            raise ValueError(f"Service account {self.name!r} already exists under another identity")
+            log_warning(conflict)
+            return
         record = AccountRecord(
             id=self._id,
             name=self.name,
@@ -55,20 +61,29 @@ class ServiceAccount:
         try:
             await _call(db, "create_service_account", record.to_dict())
         except Exception as exc:
-            if not is_unique_violation(exc) or not await _call(db, "get_service_account", self._id):
+            if not is_unique_violation(exc):
                 raise
+            if not await _call(db, "get_service_account", self._id):
+                if not await _call(db, "get_service_account_by_name", self.name, include_revoked=True):
+                    raise
+                log_warning(conflict)
 
-    async def _require_active(self, db: Any) -> None:
+    async def _status(self, db: Any) -> str:
         from agno.company.execution import _call
 
         row = await _call(db, "get_service_account", self._id)
-        if (
-            not row
-            or row["name"] != self.name
-            or row["revoked_at"] is not None
-            or AccountRecord.from_dict(row).is_expired()
-        ):
-            raise PermissionError(f"Service account {self.name!r} is unavailable or revoked")
+        if not row or row["name"] != self.name:
+            return "unavailable"
+        if row["revoked_at"] is not None:
+            return "revoked"
+        if AccountRecord.from_dict(row).is_expired():
+            return "expired"
+        return "active"
+
+    async def _require_active(self, db: Any) -> None:
+        status = await self._status(db)
+        if status != "active":
+            raise PermissionError(f"Service account {self.name!r} is {status}")
 
     async def _require_dispatch(
         self,

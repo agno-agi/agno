@@ -193,6 +193,24 @@ SCHEDULE_MUTABLE_COLUMNS = frozenset(
 )
 
 
+def routine_write_condition(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The work, authority and scheduling state a Routine update was based on."""
+    return {
+        key: row.get(key)
+        for key in (
+            "managed_by",
+            "user_id",
+            "name",
+            "method",
+            "endpoint",
+            "payload",
+            "cron_expr",
+            "timezone",
+            "enabled",
+        )
+    }
+
+
 def validate_schedule_update(kwargs: dict) -> None:
     """Refuse update_schedule writes outside the mutable column set."""
     allowed = set(SCHEDULE_MUTABLE_COLUMNS)
