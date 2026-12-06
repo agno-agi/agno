@@ -814,7 +814,9 @@ class OpenAIChat(Model):
             return True
 
         if not response.choices:
-            return False
+            # Usage-only frame (OpenAI `stream_options.include_usage`, vLLM, ...): it has no
+            # choices but carries the final totals, so it is the completion frame.
+            return True
 
         return response.choices[0].finish_reason is not None
 
