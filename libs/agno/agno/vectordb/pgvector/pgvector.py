@@ -1,4 +1,5 @@
 import asyncio
+import operator
 import re
 from hashlib import md5
 from math import sqrt
@@ -7,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union, cast
 from agno.utils.string import generate_id
 
 try:
-    from sqlalchemy import and_, not_, null, or_, update
+    from sqlalchemy import and_, case, not_, null, or_, update
     from sqlalchemy.dialects import postgresql
     from sqlalchemy.engine import Engine, create_engine
     from sqlalchemy.exc import NoSuchTableError
@@ -16,7 +17,7 @@ try:
     from sqlalchemy.schema import Column, Index, MetaData, Table
     from sqlalchemy.sql.elements import ColumnElement
     from sqlalchemy.sql.expression import bindparam, desc, func, literal_column, select, text
-    from sqlalchemy.types import DateTime, Integer, String
+    from sqlalchemy.types import DateTime, Numeric, String
 
 except ImportError:
     raise ImportError("`sqlalchemy` not installed. Please install using `pip install sqlalchemy psycopg`")
@@ -26,7 +27,8 @@ try:
 except ImportError:
     raise ImportError("`pgvector` not installed. Please install using `pip install pgvector`")
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 
 from agno.exceptions import EmbeddingError
 from agno.filters import FilterExpr
@@ -60,6 +62,10 @@ _RANK_NORMALIZATION_K = 0.1
 def _normalized_rank(rank: Any) -> Any:
     """Map a ts_rank_cd expression onto 0-1."""
     return rank / (rank + _RANK_NORMALIZATION_K)
+
+
+_RANGE_OPS = {"GT": operator.gt, "GTE": operator.ge, "LT": operator.lt, "LTE": operator.le}
+_NUMERIC_TEXT = r"^\s*[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?\s*$"
 
 
 class PgVector(VectorDb):
@@ -1020,10 +1026,8 @@ class PgVector(VectorDb):
         elif op == "IN":
             # Postgres JSONB array containment
             return table.c.meta_data[filter_expr["key"]].astext.in_([str(v) for v in filter_expr["values"]])
-        elif op == "GT":
-            return table.c.meta_data[filter_expr["key"]].astext.cast(Integer) > filter_expr["value"]
-        elif op == "LT":
-            return table.c.meta_data[filter_expr["key"]].astext.cast(Integer) < filter_expr["value"]
+        elif op in _RANGE_OPS:
+            return self._range_condition(filter_expr, table)
         elif op == "NOT":
             return not_(self._dsl_to_sqlalchemy(filter_expr["condition"], table))
         elif op == "AND":
@@ -1032,6 +1036,29 @@ class PgVector(VectorDb):
             return or_(*[self._dsl_to_sqlalchemy(cond, table) for cond in filter_expr["conditions"]])
         else:
             raise ValueError(f"Unknown filter operator: {op}")
+
+    def _range_condition(self, filter_expr, table) -> ColumnElement[bool]:
+        """GT/GTE/LT/LTE: numbers compare as numbers, strings (e.g. ISO dates) as strings.
+
+        The cast sits inside CASE, not behind an AND, because Postgres does not promise to
+        evaluate AND left to right. Rows whose value has another JSON type just don't match.
+        """
+        field = table.c.meta_data[filter_expr["key"]]
+        value = filter_expr["value"]
+        if isinstance(value, (date, datetime)):
+            value = value.isoformat()
+        if isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)):
+            raise ValueError(f"{filter_expr['op']} needs a number or a string, got {type(value).__name__}")
+        if isinstance(value, str):
+            lhs = case((func.jsonb_typeof(field) == "string", field.astext), else_=null())
+        else:
+            lhs = case(
+                (func.jsonb_typeof(field) == "number", field.astext.cast(Numeric)),
+                # numeric strings such as "100" matched before via CAST(... AS INTEGER); keep that
+                (field.astext.regexp_match(_NUMERIC_TEXT), field.astext.cast(Numeric)),
+                else_=null(),
+            )
+        return _RANGE_OPS[filter_expr["op"]](lhs, value)
 
     def _apply_user_scope(self, stmt, user_id: Optional[str]):
         """AND ``user_id = X OR user_id IS NULL`` into ``stmt``. No-op when ``user_id`` is ``None``."""
