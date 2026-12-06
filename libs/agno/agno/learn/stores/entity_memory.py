@@ -53,6 +53,7 @@ from agno.utils.log import (
     set_log_level_to_debug,
     set_log_level_to_info,
 )
+from agno.utils.message import escape_stored_content
 
 try:
     from agno.db.base import AsyncBaseDb, BaseDb
@@ -775,6 +776,9 @@ class EntityMemoryStore(LearningStore):
             sections.append("**Known information about relevant entities:**\n\n" + "\n\n---\n\n".join(formatted_parts))
 
         body = "\n\n".join(sections)
+        # Entity names, types, facts and rendered entity text are stored data:
+        # escape region syntax so they stay inside the block.
+        body = escape_stored_content(body)
         context = dedent("""\
             <entity_memory>
             {body}

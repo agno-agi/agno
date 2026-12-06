@@ -37,6 +37,7 @@ from agno.utils.log import (
     set_log_level_to_debug,
     set_log_level_to_info,
 )
+from agno.utils.message import escape_stored_content
 
 try:
     from agno.db.base import AsyncBaseDb, BaseDb
@@ -172,18 +173,18 @@ class DecisionLogStore(LearningStore):
 
         for decision in decisions[:5]:  # Limit to 5 most recent
             if isinstance(decision, DecisionLog):
-                context += f"- **{decision.decision}**\n"
+                context += f"- **{escape_stored_content(str(decision.decision))}**\n"
                 if decision.reasoning:
-                    context += f"  Reasoning: {decision.reasoning}\n"
+                    context += f"  Reasoning: {escape_stored_content(str(decision.reasoning))}\n"
                 if decision.outcome:
-                    context += f"  Outcome: {decision.outcome}\n"
+                    context += f"  Outcome: {escape_stored_content(str(decision.outcome))}\n"
                 context += "\n"
             elif isinstance(decision, dict):
-                context += f"- **{decision.get('decision', 'Unknown')}**\n"
+                context += f"- **{escape_stored_content(str(decision.get('decision', 'Unknown')))}**\n"
                 if decision.get("reasoning"):
-                    context += f"  Reasoning: {decision['reasoning']}\n"
+                    context += f"  Reasoning: {escape_stored_content(str(decision['reasoning']))}\n"
                 if decision.get("outcome"):
-                    context += f"  Outcome: {decision['outcome']}\n"
+                    context += f"  Outcome: {escape_stored_content(str(decision['outcome']))}\n"
                 context += "\n"
 
         context += "</decision_log>"

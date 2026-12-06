@@ -40,7 +40,7 @@ from agno.utils.log import (
     set_log_level_to_debug,
     set_log_level_to_info,
 )
-from agno.utils.message import get_conversation_text
+from agno.utils.message import escape_stored_content, get_conversation_text
 
 if TYPE_CHECKING:
     from agno.metrics import RunMetrics
@@ -201,6 +201,10 @@ class UserMemoryStore(LearningStore):
 
         if not memories_text:
             return empty_block if self._should_expose_tools else ""
+
+        # Stored memories are data: escape region syntax so a memory written
+        # from untrusted input cannot close <user_memory> and forge structure.
+        memories_text = escape_stored_content(memories_text)
 
         context = "<user_memory>\n"
         context += memories_text + "\n"
