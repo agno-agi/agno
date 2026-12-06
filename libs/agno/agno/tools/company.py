@@ -16,10 +16,11 @@ from pydantic import BeforeValidator
 
 from agno.company.context import ContextRef, read_permissions
 from agno.company.declarations import Goal, Routine, Source
+from agno.company.intake import retry_source
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.playbook import PageNotFound
 from agno.company.routines import _require_routine_goal, _RoutineAuthorization, _run_kind
-from agno.company.sources import is_remote_git
+from agno.company.sources import SourceNotFound, SourceUnavailable, is_remote_git
 from agno.db.base import AsyncBaseDb
 from agno.db.schemas.goals import ObjectiveChanged
 from agno.db.schemas.projects import refuse_default_project
@@ -30,6 +31,16 @@ from agno.tools import Toolkit
 def _empty_to_none(value: Any) -> Any:
     """Treat a model's empty optional argument as omitted, preserving other values."""
     return None if value == "" else value
+
+
+def _intake_goal(context):
+    authority = _authority(context)
+    if (
+        isinstance(authority, _RoutineAuthorization)
+        and (getattr(context, "metadata", None) or {}).get("template") == "intake"
+    ):
+        return authority.goal_id
+    return None
 
 
 def _source_reads(source: Dict[str, Any]) -> Dict[str, Any]:
@@ -1980,9 +1991,37 @@ class CompanyTools(Toolkit):
         max_chars = 8000 if max_chars is None else max_chars
         _permission("sources", "read", _agno_run_context)
         run_id = self._source_context(source_id, _agno_run_context)
-        return _public_json(
-            self._sync().browse_source(source_id, run_id, path, pattern, offset, limit, content_offset, max_chars)
-        )
+        manager = self._sync()
+        selection = (run_id, path, pattern, offset, limit, content_offset, max_chars)
+        goal_id = _intake_goal(_agno_run_context)
+        for attempt in range(2):
+            try:
+                result = manager.browse_source(source_id, *selection)
+                if attempt:
+                    result["source_id"] = source_id
+                return _public_json(result)
+            except SourceUnavailable as exc:
+                if not goal_id:
+                    raise
+                return _public_json({"skipped": str(exc), "source_id": source_id})
+            except SourceNotFound:
+                if not goal_id:
+                    raise
+                if attempt or not path:
+                    break
+                sources = []
+                page = 1
+                while True:
+                    rows, total = manager.list_sources(goal_id=goal_id, limit=100, page=page)
+                    sources.extend(rows)
+                    if not rows or page * 100 >= total:
+                        break
+                    page += 1
+                candidate = retry_source(_agno_run_context, path, sources)
+                if not candidate:
+                    break
+                source_id = candidate
+        return _public_json({"skipped": "Source not found", "source_id": source_id})
 
     @requires_permission()
     def intake_goal_source(
@@ -2218,11 +2257,37 @@ class CompanyTools(Toolkit):
         max_chars = 8000 if max_chars is None else max_chars
         await _apermission("sources", "read", _agno_run_context)
         run_id = self._source_context(source_id, _agno_run_context)
-        return _public_json(
-            await self._async().browse_source(
-                source_id, run_id, path, pattern, offset, limit, content_offset, max_chars
-            )
-        )
+        manager = self._async()
+        selection = (run_id, path, pattern, offset, limit, content_offset, max_chars)
+        goal_id = _intake_goal(_agno_run_context)
+        for attempt in range(2):
+            try:
+                result = await manager.browse_source(source_id, *selection)
+                if attempt:
+                    result["source_id"] = source_id
+                return _public_json(result)
+            except SourceUnavailable as exc:
+                if not goal_id:
+                    raise
+                return _public_json({"skipped": str(exc), "source_id": source_id})
+            except SourceNotFound:
+                if not goal_id:
+                    raise
+                if attempt or not path:
+                    break
+                sources = []
+                page = 1
+                while True:
+                    rows, total = await manager.list_sources(goal_id=goal_id, limit=100, page=page)
+                    sources.extend(rows)
+                    if not rows or page * 100 >= total:
+                        break
+                    page += 1
+                candidate = retry_source(_agno_run_context, path, sources)
+                if not candidate:
+                    break
+                source_id = candidate
+        return _public_json({"skipped": "Source not found", "source_id": source_id})
 
     @requires_permission()
     async def aintake_goal_source(

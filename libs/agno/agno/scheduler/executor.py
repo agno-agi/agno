@@ -51,22 +51,32 @@ def run_deadline(triggered_at: int, timeout_seconds: int) -> int:
 
 def terminal_run_status(data: Dict[str, Any], company_routine: bool) -> Optional[Tuple[str, Optional[str]]]:
     """Map a finished component run to its schedule run status and error; None while it has not finished."""
+    result = terminal_run_result(data, company_routine)
+    return (result["status"], result["error"]) if result else None
+
+
+def terminal_run_result(data: Dict[str, Any], company_routine: bool) -> Optional[Dict[str, Any]]:
+    """Fields persisted when polling or settling a finished run during cancellation."""
     run_status = data.get("status")
     if run_status not in _TERMINAL_STATUSES:
         return None
-    company_error = None
-    if company_routine:
-        from agno.company.routines import _routine_failure
-
-        company_error = _routine_failure(data)
-    if run_status == "COMPLETED":
-        return ("failed" if company_error else "success"), company_error
+    output = ScheduleExecutor._extract_output(data)
+    error = None
     if run_status == "PAUSED":
-        return "paused", None
-    if run_status == "CANCELLED":
-        # A cancelled run was stopped on purpose, so it is neither a failure nor retried.
-        return "cancelled", data.get("error") or "Run was cancelled"
-    return "failed", company_error or data.get("error") or f"Run failed with status {run_status}"
+        status = "paused"
+    elif run_status == "CANCELLED":
+        status, error = "cancelled", data.get("error") or "Run was cancelled"
+    else:
+        if company_routine:
+            from agno.company.routines import _routine_result
+
+            error, report = _routine_result(data)
+            if report:
+                output = {**(output or {}), **report}
+        if run_status == "ERROR" and not error:
+            error = data.get("error") or f"Run failed with status {run_status}"
+        status = "failed" if error else "success"
+    return {"status": status, "error": error, "output": output}
 
 
 _active_schedule_run: ContextVar[Optional[tuple]] = ContextVar("active_schedule_run", default=None)
@@ -661,23 +671,17 @@ class ScheduleExecutor:
                 continue
 
             run_status = data.get("status")
-            settled = terminal_run_status(data, company_routine)
+            settled = terminal_run_result(data, company_routine)
             if settled is not None:
-                status, error = settled
-
-                # Extract input, output, and requirements from RunOutput
                 run_input = data.get("input") if isinstance(data.get("input"), dict) else None
-                run_output = self._extract_output(data)
                 run_requirements = self._extract_requirements(data) if run_status == "PAUSED" else None
 
                 return {
-                    "status": status,
+                    **settled,
                     "status_code": resp.status_code,
-                    "error": error,
                     "run_id": run_id,
                     "session_id": session_id,
                     "input": run_input,
-                    "output": run_output,
                     "requirements": run_requirements,
                 }
 

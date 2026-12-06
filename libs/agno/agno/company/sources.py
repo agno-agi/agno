@@ -11,6 +11,14 @@ from agno.knowledge.document import Document
 from agno.utils.string import hash_string_sha256
 
 
+class SourceNotFound(LookupError):
+    """The selected Source is no longer available on an active Goal."""
+
+
+class SourceUnavailable(ValueError):
+    """The configured reader is temporarily unavailable."""
+
+
 def is_remote_git(source: Dict[str, Any]) -> bool:
     """Git URL Sources support sandbox checkout only; the reader rejects them."""
     return source["type"] == "git" and source["reference"].startswith("https://")
@@ -26,10 +34,10 @@ def _local_files(source: Dict[str, Any], paths: Optional[List[str]] = None, patt
         raise ValueError("Git URL Sources are for sandbox checkout and publication; HTTP reading is not supported")
     root = Path(source["reference"]).expanduser().resolve()
     if not root.exists():
-        raise ValueError("Source root is unavailable")
+        raise SourceUnavailable("Source root is unavailable")
     provider = WorkspaceContextProvider(root=root if root.is_dir() else root.parent, mode=ContextMode.tools)
     if not provider.status().ok:
-        raise ValueError("Source root is unavailable")
+        raise SourceUnavailable("Source root is unavailable")
     workspace = provider.get_tools()[0]
     configured = (source.get("config") or {}).get("paths")
 
@@ -95,7 +103,7 @@ def _paths_for_links(source: Dict[str, Any], links: List[str]) -> Optional[List[
         raise ValueError("Git URL Sources are for sandbox checkout and publication; HTTP reading is not supported")
     root = Path(source["reference"]).expanduser().resolve()
     if not root.exists():
-        raise ValueError("Source root is unavailable")
+        raise SourceUnavailable("Source root is unavailable")
     base = root if root.is_dir() else root.parent
     paths = []
     for link in links:

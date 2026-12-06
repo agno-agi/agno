@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from agno.company.sources import SourceUnavailable
 from agno.knowledge.document import Document
 
 DEFAULT_LOOKBACK_HOURS = 24
@@ -98,21 +99,25 @@ def _call(method: Any, **kwargs: Any) -> Any:
 
     try:
         return method(**kwargs)
+    except OSError as exc:
+        raise SourceUnavailable("Slack could not be reached") from exc
     except SlackApiError as exc:
         error = exc.response.get("error") or "unknown_error"
         if error == "missing_scope":
             needed = exc.response.get("needed") or "a channel history or channel list"
-            raise ValueError(
+            raise SourceUnavailable(
                 f"The Slack app lacks the {needed} permission. Add it to the app, then reinstall the app to the workspace"
             ) from exc
         if error == "not_in_channel":
-            raise ValueError("The Slack bot is not in this channel. Invite it to the channel, then read again") from exc
+            raise SourceUnavailable(
+                "The Slack bot is not in this channel. Invite it to the channel, then read again"
+            ) from exc
         if error == "thread_not_found":
-            raise ValueError("Slack thread not found in this Source's channel") from exc
-        raise ValueError(f"Slack read failed: {error}") from exc
+            raise SourceUnavailable("Slack thread not found in this Source's channel") from exc
+        raise SourceUnavailable(f"Slack read failed: {error}") from exc
 
 
-class _NotJoined(ValueError):
+class _NotJoined(SourceUnavailable):
     """The bot is not a member of the channel a Source names."""
 
     def __init__(self, channel: str):
@@ -229,7 +234,7 @@ def _bot(interface: Any) -> _Workspace:
     """The workspace one Slack interface's bot token reads in; the token stays in the interface."""
     token = _token(interface)
     if not token:
-        raise ValueError("Slack interface token is not configured")
+        raise SourceUnavailable("Slack interface token is not configured")
     if token not in _workspaces:
         from slack_sdk import WebClient
         from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
@@ -245,7 +250,7 @@ def _workspace(access: Optional[SlackAccess], reference: str, team_id: Optional[
     interfaces = access.interfaces if access is not None else None
     slack = [item for item in interfaces or [] if getattr(item, "type", None) == "slack"]
     if not slack:
-        raise ValueError("A Slack Source needs a Slack interface on AgentOS")
+        raise SourceUnavailable("A Slack Source needs a Slack interface on AgentOS")
     # Interfaces that share a bot token are one bot.
     bots = list({_token(interface): interface for interface in slack}.values())
     if len(bots) == 1:
