@@ -69,6 +69,25 @@ def _recovered_status_conflict(tool: Dict[str, Any], later_tools: List[Dict[str,
     return False
 
 
+def _proposal(tool: Any) -> Any:
+    """What an intake call proposed: its arguments without the evidence hashes and the ones left empty."""
+    arguments = tool.get("tool_args") or {}
+    return {key: value for key, value in arguments.items() if key != "evidence_hashes" and value is not None}
+
+
+def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
+    """Whether a proposal refused for its evidence hash was made again, unchanged but for the hashes, and saved."""
+    # Only the hash refusal is recovered; any other refusal of a proposal stays a failed run.
+    if tool.get("result") != "Proposal evidence changed; read the Source again before proposing work":
+        return False
+    return any(
+        later.get("tool_name") == "intake_goal_source"
+        and not later.get("tool_call_error")
+        and _proposal(later) == _proposal(tool)
+        for later in later_tools
+    )
+
+
 def _routine_failure(output: Any) -> Optional[str]:
     """Read structured execution results, never infer success from model prose."""
     if hasattr(output, "to_dict"):
@@ -94,6 +113,8 @@ def _routine_failure(output: Any) -> Optional[str]:
                 "refresh_company_goal",
             }:
                 if tool["tool_name"] == "update_goal_status" and _recovered_status_conflict(tool, tools[index + 1 :]):
+                    continue
+                if tool["tool_name"] == "intake_goal_source" and _recovered_proposal(tool, tools[index + 1 :]):
                     continue
                 return str(tool["tool_name"]) + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_name") in {"run_agent", "run_team", "run_workflow"}:
@@ -670,8 +691,8 @@ async def _has_source_evidence(task, manager):
     return True
 
 
-# Sources that people outside the company can write to, as a refusal names them.
-_OPEN_SOURCES = {"github": "a GitHub repository"}
+# Sources that hold what anyone can write, an issue or a message in a channel, as a refusal names them.
+_OPEN_SOURCES = {"github": "a GitHub repository", "slack": "a Slack channel"}
 
 
 async def _open_source_hold(task, manager, named):
@@ -1187,14 +1208,16 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                 (executor[0] + "s", "run", executor[1]),
             ):
                 await authority.arequire(resource, action, resource_id)
+        from agno.company.slack_source import slack_access
+
         manager = (
-            AsyncCompanyManager(os._company_db, os.registry)
+            AsyncCompanyManager(os._company_db, os.registry, slack=slack_access(os))
             if isinstance(os._company_db, AsyncBaseDb)
-            else CompanyManager(os._company_db, os.registry)
+            else CompanyManager(os._company_db, os.registry, slack=slack_access(os))
         )
         held = None if completing else await _open_source_hold(task, manager, policy.source_ids)
         if held is not None:
-            # Anyone can write an issue, so a person accepts unless the policy names the Goal's open Sources.
+            # Anyone can write an issue or a message, so a person accepts unless the policy names such Sources.
             raise _AutomationSkip(held)
         approving = None
         if not completing:

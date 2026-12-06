@@ -83,6 +83,10 @@ def _paths_for_links(source: Dict[str, Any], links: List[str]) -> Optional[List[
         if set(links) != {source["reference"]}:
             raise ValueError("Proposal evidence must link to the configured page")
         return None
+    if source["type"] == "slack":
+        from agno.company.slack_source import slack_paths_for_links
+
+        return slack_paths_for_links(links)
     if source["type"] == "github":
         from agno.company.github_source import paths_for_links
 
@@ -114,6 +118,7 @@ def browse_source(
     limit: int = 20,
     content_offset: int = 0,
     max_chars: int = 8000,
+    slack: Any = None,
 ) -> Dict[str, Any]:
     """Page a confined index, or read a bounded fragment of one selected document."""
     validate_source_fields(
@@ -130,6 +135,11 @@ def browse_source(
         notes: Dict[str, Any] = {}
         if source["type"] == "website":
             entries = [{"path": source["reference"], "link": source["reference"]}]
+        elif source["type"] == "slack":
+            from agno.company.slack_source import slack_index, slack_index_note
+
+            entries = slack_index(source, slack)
+            notes = slack_index_note(source, entries)
         elif source["type"] == "github":
             from agno.company.github_source import list_items
 
@@ -152,8 +162,16 @@ def browse_source(
         if path != source["reference"]:
             raise ValueError("Source selection must match the configured page")
         documents = read_source(source, run_id)
+    elif source["type"] == "slack":
+        from agno.company.slack_source import NothingToRead
+
+        try:
+            documents = read_source(source, run_id, paths=[path], slack=slack)
+        except NothingToRead:
+            # A listed thread with nothing a person wrote is skipped, not an error; it still is no evidence.
+            return {"path": path, "note": "This thread has nothing a person wrote. Propose nothing from it."}
     else:
-        documents = read_source(source, run_id, paths=[path])
+        documents = read_source(source, run_id, paths=[path], slack=slack)
     if len(documents) != 1:
         raise ValueError("Select exactly one Source document")
     item = {key: value for key, value in documents[0].items() if key != "skipped_paths"}
@@ -192,15 +210,16 @@ async def abrowse_source(
     limit: int = 20,
     content_offset: int = 0,
     max_chars: int = 8000,
+    slack: Any = None,
 ) -> Dict[str, Any]:
     """Offload confined discovery and selected reads without blocking the event loop."""
     return await asyncio.to_thread(
-        browse_source, source, run_id, path, pattern, offset, limit, content_offset, max_chars
+        browse_source, source, run_id, path, pattern, offset, limit, content_offset, max_chars, slack
     )
 
 
 def _documents(
-    source: Dict[str, Any], paths: Optional[List[str]] = None, run_id: Optional[str] = None
+    source: Dict[str, Any], paths: Optional[List[str]] = None, run_id: Optional[str] = None, slack: Any = None
 ) -> List[Document]:
     validate_source_fields(
         {
@@ -213,6 +232,10 @@ def _documents(
         from agno.knowledge.reader.website_reader import WebsiteReader
 
         return WebsiteReader(chunk=False, max_depth=0, max_links=1, public_only=True).read(reference)
+    if source["type"] == "slack":
+        from agno.company.slack_source import slack_documents
+
+        return slack_documents(source, slack, paths)
     if source["type"] == "github":
         from agno.company.github_source import read_items
 
@@ -253,6 +276,7 @@ def read_source(
     paths: Optional[List[str]] = None,
     links: Optional[List[str]] = None,
     fresh: bool = False,
+    slack: Any = None,
 ) -> List[Dict[str, Any]]:
     """Return evidence only after every selected document was read successfully.
 
@@ -262,7 +286,7 @@ def read_source(
         raise ValueError("Source evidence requires a run id")
     if links is not None:
         paths = _paths_for_links(source, links)
-    documents = _documents(source, paths=paths, run_id=None if fresh else run_id)
+    documents = _documents(source, paths=paths, run_id=None if fresh else run_id, slack=slack)
     if not documents:
         raise ValueError("Source reader returned no documents")
     return [
@@ -284,9 +308,10 @@ async def aread_source(
     paths: Optional[List[str]] = None,
     links: Optional[List[str]] = None,
     fresh: bool = False,
+    slack: Any = None,
 ) -> List[Dict[str, Any]]:
     """Offload file/provider reads; native database calls remain async in the manager."""
-    return await asyncio.to_thread(read_source, source, run_id, paths, links, fresh)
+    return await asyncio.to_thread(read_source, source, run_id, paths, links, fresh, slack)
 
 
 def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -309,6 +334,9 @@ def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[
 
         # GitHub numbers its items, so the identity does not depend on the key a model chose.
         identity = proposal_identity(source, [item["link"] for item in selected])
+    if source["type"] == "slack":
+        # The key names the workspace, channel and thread, so two Sources on one channel give one Task.
+        identity = ["slack", proposal.proposal_key]
     return {
         "title": proposal.title,
         "brief": proposal.brief,

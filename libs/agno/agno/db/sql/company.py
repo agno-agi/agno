@@ -524,7 +524,21 @@ def create_company_source(
 ) -> Dict[str, Any]:
     """Serialize Source additions with Goal archives and identical discoveries."""
     lock_goal(sess, goals, source_data["goal_id"])
-    if reuse:
+    identity = None
+    if reuse and source_data["type"] == "slack":
+        from agno.company.slack_source import same_slack_source, slack_channel_identity
+
+        identity = slack_channel_identity(source_data.get("config"))
+    if identity is not None:
+        # A Slack channel is its workspace and channel ID: a name can change, and can pass to another channel.
+        rows = sess.execute(
+            select(table).where(table.c.goal_id == source_data["goal_id"], table.c.type == "slack")
+        ).all()
+        for row in rows:
+            existing = dict(row._mapping)
+            if slack_channel_identity(existing.get("config")) == identity:
+                return same_slack_source(existing, source_data["reference"], source_data.get("config") or {})
+    elif reuse:
         same_reference = table.c.reference == source_data["reference"]
         if source_data["type"] == "github":
             # GitHub reads a repository's name in any case.
