@@ -36,7 +36,7 @@ async def _create_declared_routine(schedule_db: Any, fields: Any, owner: Optiona
         name=fields["name"],
         endpoint=fields["endpoint"],
         payload={**fields["payload"], "_agno_company_acceptance": dict(_DECLARED)},
-        cron_expr=fields["cron"],
+        cron=fields["cron"],
         timezone=fields["timezone"],
         enabled=enabled,
         next_run_at=next_run_for(fields["cron"], fields["timezone"]),

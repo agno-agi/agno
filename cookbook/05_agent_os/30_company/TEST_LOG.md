@@ -1,3 +1,38 @@
+# `cron` is the name of a cron expression — December 5, 2026
+
+Branch: `feat/cron-name`. `Routine(...)`, `CompanyConfig(...)` and the Routine routes take `cron`.
+`cron_expr`, the earlier name, is still accepted. The examples below moved to `cron`.
+
+### 06_execute_tasks.py, 07_heartbeat.py, 08_custom_routines.py, 11_disabled_routine.py
+
+**Status:** PASS
+
+**Description:** Each run once with `.venvs/demo/bin/python` and this branch's `agno` on the path.
+No model call. `06_execute_tasks.py` ran against live pgvector Postgres and sends `cron` in the
+body of `POST /company/routines`. `07_heartbeat.py` and `11_disabled_routine.py` declare
+`Routine(cron=...)`. `08_custom_routines.py` sends `{"cron": "0 9 * * *"}` and `{"cron": null}`
+to `PATCH /company/routines/{id}`.
+
+**Result:** Exit 0 and all assertions passed in the four scripts. In `08_custom_routines.py` the
+Routine became scheduled on the first PATCH and on demand on the second.
+
+---
+
+### 10_weekly_goal_review.py and 10_customer_feedback/company_os.py
+
+**Status:** PASS
+
+**Description:** `10_weekly_goal_review.py --check` builds the app and stores the weekly Routine
+declared with `cron="0 9 * * 1"`. No model call. `10_customer_feedback/company_os.py` was
+imported, not served: it builds `CompanyConfig(cron="* * * * *")` and a Routine with
+`cron="0 9 * * *"`.
+
+**Result:** The check printed "Weekly Mini Agent review configured; no model calls made." The
+imported app read back `* * * * *` for the Company and `0 9 * * *` for the Routine. The customer
+feedback example was not run end to end.
+
+---
+
 # Notes leave the Company file tree; a new company starts with its rules page — December 3, 2026
 
 Branch: `feat/super-agent-memory`. The tree is `wiki/`, `goals/` and `tasks/`. A new company
