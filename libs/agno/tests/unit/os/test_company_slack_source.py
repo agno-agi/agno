@@ -6,6 +6,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 from slack_sdk.errors import SlackApiError
 
 from agno.agent import Agent
@@ -17,13 +18,16 @@ from agno.company.routines import _routine_failure, _RoutineAuthorization
 from agno.company.slack_source import SlackAccess, bind_slack_channel, slack_access
 from agno.company.sources import browse_source, read_source
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
+from agno.os import AgentOS, OSManager
 from agno.os.interfaces.slack.context import EventContext
 from agno.os.interfaces.slack.executor import _run_kwargs
+from agno.os.manager import proactive
+from agno.os.manager.config import Proactive
 from agno.run import RunContext
 from agno.run.authorization import authorization_scope
 from tests.unit.os.test_company_policy_path import SCOPES, PolicySystem, company_tools, receipts
 from tests.unit.os.test_company_policy_path import chat as signed_in_chat
-from tests.unit.os.test_mini_agent_tasks import headers
+from tests.unit.os.test_mini_agent_tasks import ScriptedModel, headers
 
 BOT_USER, BOT_ID = "U0BOT", "B0BOT"
 VAGUE = "export is broken for me again"
@@ -1103,11 +1107,7 @@ def test_monitor_this_channel_in_the_reports_channel_is_refused(policy, slack, m
 
 def reports_on(agent_os, monkeypatch, channel="#agentos"):
     """Turn Super Agent's reports on as a template does: the setting with its defaults, the channel in the environment."""
-    from agno.os.manager import config as manager_config
-
-    setting = getattr(manager_config, "Proactive", None)
-    # Until the reports setting is on this branch, a stand-in with the same field: no channel of its own.
-    agent_os._manager.config.proactive = setting() if setting is not None else SimpleNamespace(channel=None)
+    agent_os._manager.config.proactive = Proactive()
     monkeypatch.setenv("AGENTOS_PROACTIVE_CHANNEL", channel)
 
 
@@ -1160,6 +1160,94 @@ def test_the_reports_channel_named_only_in_the_environment_gives_no_task_and_no_
     assert (
         CompanyManager(policy.db, slack=slack_access(policy.os)).browse_source("declared", "run-1")["total_count"] == 1
     )
+
+
+class ReportsSlack:
+    """The Slack interface Super Agent reports through: the same bot and workspace the reader's stand-in answers for."""
+
+    type, token, ssl, prefix = "slack", "xoxb-test", None, "/slack"
+
+    def __init__(self, team):
+        self.team, self.asked = team, []
+        self.ctx = SimpleNamespace(web=lambda: self)
+
+    async def auth_test(self):
+        self.asked.append("auth.test")
+        return {"ok": True, "user_id": BOT_USER}
+
+    async def conversations_list(self, **arguments):
+        self.asked.append("conversations.list")
+        return {"ok": True, "channels": [{**channel, "is_member": True} for channel in FakeSlack.channels]}
+
+
+def test_the_channel_the_reports_resolved_is_never_a_source_also_after_a_rename(tmp_path, slack, monkeypatch):
+    # A template's setup: proactive=True, and the channel only in the environment.
+    monkeypatch.setenv(proactive.CHANNEL_ENV, "#agentos")
+    db = SqliteDb(db_file=str(tmp_path / "os.db"))
+    agent_os = AgentOS(
+        id="template",
+        db=db,
+        manager=OSManager(model=ScriptedModel(), access_docs=False, proactive=True),
+        # No setting names a channel. The bot is a member of the reports channel, as it must be to post there.
+        company=CompanyConfig(model=ScriptedModel()),
+        scheduler=True,
+        telemetry=False,
+    )
+    app = agent_os.get_app()
+    reporter = ReportsSlack(agent_os.manager)
+    agent_os.interfaces.append(reporter)
+    assert agent_os._manager.config.proactive.channel is None
+    # The reports' own lookup, as AgentOS runs it at startup, finds the channel.
+    asyncio.run(proactive._acheck_destination(agent_os))
+    found = agent_os._proactive_destination
+    assert (found.channel, found.channel_id, found.interface, found.problem) == ("#agentos", "C0AGENT", reporter, None)
+    assert reporter.asked == ["auth.test", "conversations.list"]
+    # The channel is renamed. The environment still holds the old name, which no channel has now.
+    FakeSlack.channels[2] = {"id": "C0AGENT", "name": "agent-reports", "name_normalized": "agent-reports"}
+    assert asyncio.run(proactive._aresolve_destination(agent_os)) is found
+    access = slack_access(agent_os)
+    assert (list(access.excluded), access.reporter) == (["#agentos", "C0AGENT"], reporter)
+    # A person posted a report in it as a top-level message. No Source reads it, under either name.
+    manager = CompanyManager(db, slack=lambda: slack_access(agent_os))
+    goal = manager.create(name="Product quality", user_id="alice")
+    thread = link(slack.chatter, "C0AGENT")
+    proposal = {
+        "title": "Fix the login page",
+        "brief": "Alice reports the login page is down.",
+        "proposal_key": "login",
+        "evidence_links": [thread],
+        "evidence_hashes": {thread: "0" * 64},
+    }
+    # No lifespan: the scheduler and the interfaces are not started.
+    client = TestClient(app)
+    for name, config in (("#agent-reports", {}), ("#agentos", {"channel_id": "C0AGENT", "team_id": "T0ACME"})):
+        refusal = f"{name} is the channel Super Agent posts its own reports to"
+        body = {"goal_id": goal["id"], "type": "slack", "reference": name}
+        refused = client.post("/company/sources", json=body)
+        if name == "#agent-reports":
+            assert refused.status_code == 422 and refusal in refused.text, refused.text
+        else:
+            # The old name stands for no channel now.
+            assert refused.status_code == 422 and "Invite me to #agentos, then ask me again." in refused.text, (
+                refused.text
+            )
+        # A Source row that is there all the same, as from a declaration or from before the reports were turned on.
+        row = {**source(name, **config), "id": "declared-" + name[1:], "goal_id": goal["id"], "user_id": None}
+        db.create_source({**row, "created_at": int(time.time()), "updated_at": None, "deleted_at": None})
+        with pytest.raises(ValueError, match=refusal):
+            manager.browse_source(row["id"], "run-1")
+        with pytest.raises(ValueError, match=refusal):
+            manager.browse_source(row["id"], "run-1", path=slack.chatter)
+        with pytest.raises(ValueError, match=refusal):
+            manager.intake(source_id=row["id"], run_id="run-1", proposal=proposal)
+    # Asked for by its channel ID, as "monitor this channel" said in the reports channel gives it.
+    by_id = client.post("/company/sources", json={"goal_id": goal["id"], "type": "slack", "reference": "C0AGENT"})
+    assert (
+        by_id.status_code == 422 and "#agent-reports is the channel Super Agent posts its own reports to" in by_id.text
+    )
+    assert db.get_sources(goal_id=goal["id"])[1] == 2 and db.get_tasks(goal_id=goal["id"])[1] == 0
+    assert not [method for method, _ in FakeSlack.calls if method.startswith("conversations.")]
+    db.close()
 
 
 # ----------------------------------------------------------------- auto-accept at acceptance
