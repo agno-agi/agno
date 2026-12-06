@@ -127,6 +127,8 @@ class FakeSlack:
 
     async def chat_postMessage(self, **message):
         self._call("chat.postMessage")
+        # Whether the client would send the post again on its own after a dropped connection.
+        self.resends = getattr(self, "retry_handlers", ["the client's default"]) != []
         ts = f"1796492745.{len(self.messages) + 1:06d}"
         self.messages.append({"ts": ts, "sent": message})
         if self.fails_after_taking is not None:
@@ -896,12 +898,14 @@ def test_an_open_question_is_asked_once_whatever_attempt_asks_it_and_in_whatever
     assert tally(system.check(item=1, message="x"), waiting=1)
 
 
-def test_a_question_passed_over_is_not_shown_again_on_a_new_attempt(system):
+def test_a_question_nobody_raised_is_raised_once_whatever_attempt_asks_it(system):
     task = system.in_review("Write the deploy checklist", needs_input="Which staging guide?")
-    system.check(item=None)
+    assert system.check(item=None)["output"]["model_runs"] == 1 and system.receipts() == []
+    # A later attempt asks it in other words. It is still the one open question, and it is still not passed over.
     system.finish(task["id"], 2, needs_input="Can you link the staging guide?")
-    assert tally(system.check(item=1, message="x"), waiting=1)
-    assert system.slack.posts == []
+    assert tally(system.check(item=1, message="x"), waiting=1, new=1, posted=1, model_runs=1)
+    system.finish(task["id"], 3, needs_input="Where is the staging guide?")
+    assert tally(system.check(item=1, message="x"), waiting=1) and len(system.slack.posts) == 1
 
 
 # ----------------------------------------------------------------- the item is read again before the post
@@ -1158,7 +1162,7 @@ def test_a_reply_is_given_its_offer_and_the_version_to_act_on(system):
     assert told["item"] == f'Task "{UPGRADE}" (ID {task["id"]}) under Goal "AgentOS maintenance"'
     assert told["offered action"] == "Start it: a reply that asks for it accepts the proposed Task and starts the work"
     assert told["state now"] == "still waiting, as offered" and told["act on version"] == {"updated_at": None}
-    assert "pass this version" in told["to act"]
+    assert "Where that tool takes a version" in told["to act"]
     # Another thread, another channel and a thread from before the offers are no offer.
     assert system.thread("1796400000.000001") is None and system.thread("1796492745.000001", channel="C0OTHER") is None
 
@@ -1269,12 +1273,12 @@ def test_nothing_the_model_wrote_notifies_the_channel_or_a_person(system):
     system.propose()
     loud = "<!channel> <!here> @channel @everyone <@U0SOMEONE> <!subteam^S012|team> The upgrade waits."
     # Tokens written inside each other, so that removing one leaves another.
-    loud = "<<!x>!channel> <<@U1>@U0SOMEONE> @@here @@@channel <<<!a>!b>!everyone> " + loud
+    loud = "<<!x>!channel> <<@U1>@U0SOMEONE> @@here @@@channel <<<!a>!b>!everyone> @Channel @HERE @Everyone " + loud
     system.check(item=1, message=loud)
     posted = system.slack.posts[0]["markdown_text"]
     assert posted.endswith(f"The upgrade waits.\n\n{REPLY_LINE}")
     assert "<!" not in posted and "U0SOMEONE" not in posted
-    assert not any(word in posted for word in ("@channel", "@here", "@everyone"))
+    assert not any(word in posted.lower() for word in ("@channel", "@here", "@everyone"))
     # The reply line still mentions the bot, which is how a reply reaches Super Agent.
     assert posted.count("<@") == 1
 
@@ -1380,3 +1384,68 @@ def test_an_administrator_by_stored_role_starts_a_check_where_users_are_isolated
     refused = client.post(path, headers=headers(["schedules:read", "schedules:write"], user="sam"))
     assert refused.status_code == 403 and "Only an administrator" in refused.json()["detail"]
     system.close()
+
+
+# ----------------------------------------------------------------- questions are not passed over
+
+
+def test_two_questions_in_one_check_are_both_raised_one_check_after_the_other(system):
+    first = system.in_review("Publish the pricing page", needs_input="Which price list is approved?")
+    second = system.in_review("Roll out the new region", needs_input="Who approves the roll-out?")
+    listed = numbers(system)
+    # The model raises one and does not list the other under later.
+    one = system.check(item=listed["Publish the pricing page"], message="The pricing page waits on one answer.")
+    assert tally(one, waiting=2, new=2, posted=1, model_runs=1)
+    assert [receipt["item_id"] for receipt in system.receipts()] == [first["id"]]
+    # The other question was not passed over: the next check shows it again, alone.
+    two = system.check(item=1, message="The region roll-out waits on one answer.")
+    assert tally(two, waiting=2, new=1, posted=1, model_runs=1)
+    assert "Who approves the roll-out?" in system.model.runs[-1]["sent"]
+    assert "Which price list is approved?" not in system.model.runs[-1]["sent"]
+    assert {receipt["item_id"] for receipt in system.receipts()} == {first["id"], second["id"]}
+    assert tally(system.check(item=1, message="x"), waiting=2) and len(system.slack.posts) == 2
+
+
+def test_a_question_the_model_did_not_raise_is_shown_again_and_a_chore_is_not(system):
+    system.in_review("Publish the pricing page", needs_input="Which price list is approved?")
+    system.propose("Tidy the README headings")
+    for answer in (json.dumps({"item": None, "message": None, "later": []}), "{}"):
+        quiet = system.check(answer=answer)
+        assert quiet["output"]["posted"] == 0 and quiet["output"]["model_runs"] == 1
+    # The chore was passed over once. The question is the only item the model is still shown.
+    assert [receipt["title"] for receipt in system.receipts()] == ["Tidy the README headings"]
+    raised = system.check(item=1, message="The pricing page waits on one answer.")
+    assert tally(raised, waiting=2, new=1, posted=1, model_runs=1)
+    assert tally(system.check(item=1, message="x"), waiting=2)
+
+
+def test_no_retry_and_no_answer_is_offered_under_a_cancelled_project(system):
+    project = system.company.create_project(name="Docs refresh", goal_id=GOAL)
+    set_project(system, project["id"], "active")
+    failed = system.propose("Sync the docs", project_id=project["id"])
+    system.put(
+        failed["id"],
+        status="in_review",
+        result={"status": "ERROR", "content": "The sync timed out."},
+        transitions=[{"target": "in_progress", "attempt": 1, "created_at": 1}],
+    )
+    asked = system.propose("Rewrite the quickstart", project_id=project["id"])
+    system.finish(asked["id"], 1, needs_input="Which quickstart is current?")
+    assert {item["kind"] for item in decisions(system)} == {"failed", "needs_input"}
+    system.check(item=numbers(system)["Sync the docs"], message="The docs sync failed.")
+    # The Project is cancelled: it refuses another attempt, so neither a retry nor an answer is offered.
+    set_project(system, project["id"], "cancelled")
+    assert decisions(system) == []
+    assert tally(system.check(item=1, message="x")) and len(system.slack.posts) == 1
+    # A reply under the offer made before is told why its action no longer applies.
+    told = system.thread("1796492745.000001")
+    assert told["state now"] == (
+        "no longer as offered: its Project stops the work: Cannot start Task work in a cancelled Project"
+    )
+
+
+def test_the_post_is_sent_once_by_the_client_whatever_happens_to_the_connection(system):
+    system.propose()
+    system.check(item=1, message=FOUND)
+    # A post Slack took and whose answer was lost is settled by the next check, not sent again by the client.
+    assert system.slack.resends is False and len(system.slack.posts) == 1
