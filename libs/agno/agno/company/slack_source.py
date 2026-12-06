@@ -614,6 +614,7 @@ def slack_documents(
         document = _thread(workspace, channel, channel_id, ts)
         if document is None:
             raise NothingToRead("This Slack thread cannot be read as evidence: the bot started it or it has no text")
+        document.meta_data["matches_filters"] = float(ts) >= time.time() - 3600 * _lookback_hours(source)
         documents.append(document)
     return documents
 

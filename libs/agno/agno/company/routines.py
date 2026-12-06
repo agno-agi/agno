@@ -688,8 +688,21 @@ async def _project_active(task, manager):
     return bool(project and project["goal_id"] == task["goal_id"] and project["status"] == "active")
 
 
-async def _has_source_evidence(task, manager):
+def _evidence_for_check(task):
     evidence = task.get("evidence") or []
+    verified = (task.get("metadata") or {}).get("revalidated_hashes") or {}
+    if not verified:
+        return evidence
+    return [
+        {**item, "content_hash": verified[item["content_hash"]]}
+        if isinstance(item, dict) and isinstance(item.get("content_hash"), str) and item["content_hash"] in verified
+        else item
+        for item in evidence
+    ]
+
+
+async def _has_source_evidence(task, manager):
+    evidence = _evidence_for_check(task)
     if not evidence:
         return False
     for item in evidence:
@@ -1208,7 +1221,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             **project,
             "project_id": project["id"],
             "routine_id": routine_id,
-            "evidence": [item for task in tasks for item in (task.get("evidence") or [])],
+            "evidence": [item for task in tasks for item in _evidence_for_check(task)],
         }
 
     async def _accept(self, task, *, completing=False):

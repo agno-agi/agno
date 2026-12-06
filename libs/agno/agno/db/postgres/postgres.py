@@ -10947,7 +10947,7 @@ class PostgresDb(BaseDb):
             require_project(sess, projects, task_data.get("project_id"), task_data["goal_id"])
             if proposal_source is not None:
                 require_proposal_source(sess, sources, task_data["goal_id"], proposal_source)
-            proposal = existing_task_proposal(sess, table, task_data)
+            proposal = existing_task_proposal(sess, table, task_data, proposal_source)
             if proposal is not None:
                 return proposal
             require_project(

@@ -430,6 +430,52 @@ async def test_one_issue_is_one_task_whatever_key_or_title_the_proposal_carries(
 
 
 @pytest.mark.asyncio
+async def test_fresh_intake_revalidates_the_original_backlog_task_after_a_filter_edit(chat, github):
+    from datetime import datetime, timezone
+
+    from agno.company.routines import _has_source_evidence
+
+    github.pages[0][0]["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    manager = CompanyManager(chat.db)
+    source_id = (await chat.add())["id"]
+    first = await chat.propose(source_id)
+    original = first["evidence"]
+    assert first["status"] == "backlog" and await _has_source_evidence(first, manager)
+
+    manager.edit_source(source_id, config={"labels": ["bug"]})
+    assert not await _has_source_evidence(first, manager)
+    link = original[0]["link"]
+    with pytest.raises(ValueError, match="Proposal evidence changed"):
+        await chat.call(
+            "intake_goal_source",
+            source_id=source_id,
+            title=first["title"],
+            brief=first["brief"],
+            proposal_key="issues/1",
+            evidence_links=[link],
+            evidence_hashes={link: original[0]["content_hash"]},
+        )
+    github.items[1] = {**github.pages[0][0], "body": "Different instructions."}
+    await chat.propose(source_id)
+    assert not await _has_source_evidence(manager.get_task(first["id"]), manager)
+
+    del github.items[1]
+    manager.edit_source(source_id, config={"labels": ["documentation"]})
+    await chat.propose(source_id)
+    assert not await _has_source_evidence(manager.get_task(first["id"]), manager)
+    for config in ({"labels": ["bug"]}, {"kinds": ["issues"], "labels": ["bug"]}):
+        manager.edit_source(source_id, config=config)
+        again = await chat.propose(source_id)
+        (saved,) = chat.tasks()
+        assert saved["id"] == again["id"] == first["id"]
+        assert saved["evidence"] == original and saved["status"] == "backlog"
+        assert await _has_source_evidence(saved, manager)
+
+    github.items[1] = {**github.pages[0][0], "body": "Changed after intake."}
+    assert not await _has_source_evidence(saved, manager)
+
+
+@pytest.mark.asyncio
 async def test_an_issue_cited_twice_in_one_proposal_is_still_one_task(chat, github):
     added = await chat.add()
     first = await chat.propose(added["id"])

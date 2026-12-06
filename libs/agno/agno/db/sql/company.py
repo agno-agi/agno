@@ -211,14 +211,55 @@ def needs_input_filter(tasks: Any, wanted: bool) -> Any:
     return or_(tasks.c.status != "in_review", question.is_(None))
 
 
-def existing_task_proposal(sess: Any, tasks: Any, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def existing_task_proposal(
+    sess: Any, tasks: Any, data: Dict[str, Any], proposal_source: Optional[Dict[str, Any]] = None
+) -> Optional[Dict[str, Any]]:
     """A completed proposal remains idempotent even after its Project is completed."""
     if data.get("dedupe_key") is None:
         return None
     row = sess.execute(
-        select(tasks).where(tasks.c.goal_id == data["goal_id"], tasks.c.dedupe_key == data["dedupe_key"])
+        select(tasks)
+        .where(tasks.c.goal_id == data["goal_id"], tasks.c.dedupe_key == data["dedupe_key"])
+        .with_for_update()
     ).first()
-    return dict(row._mapping) if row is not None else None
+    if row is None:
+        return None
+    task = dict(row._mapping)
+    if proposal_source is None or task["status"] != "backlog" or task.get("deleted_at") is not None:
+        return task
+
+    # A new reader revision changes the observation hash even when every cited document is unchanged.
+    # Keep the proposal's evidence intact and record which current hashes verify those same documents.
+    current_hashes = (data.get("metadata") or {}).get("document_hashes") or {}
+    if not current_hashes:
+        return task
+    metadata = task.get("metadata") or {}
+    original_hashes = metadata.get("document_hashes") or {}
+    original = task.get("evidence") or []
+    observed = {(item["source_id"], item["link"]): item for item in data.get("evidence") or []}
+    if not original or len(original) != len(observed):
+        return task
+    verified = {}
+    for item in original:
+        if not isinstance(item, dict):
+            return task
+        current = observed.get((item.get("source_id"), item.get("link")))
+        original_hash = item.get("content_hash")
+        if not current or not isinstance(original_hash, str):
+            return task
+        # Before the first edit, the observation hash was already the hash of the document alone.
+        if current_hashes.get(current["content_hash"]) != original_hashes.get(original_hash, original_hash):
+            return task
+        if current["content_hash"] != original_hash:
+            verified[original_hash] = current["content_hash"]
+    if not verified or verified == metadata.get("revalidated_hashes"):
+        return task
+    updated = (
+        tasks.update()
+        .where(tasks.c.id == task["id"])
+        .values(metadata={**metadata, "revalidated_hashes": verified}, updated_at=int(time.time()))
+    )
+    return dict(sess.execute(updated.returning(tasks)).mappings().one())
 
 
 def lock_child(

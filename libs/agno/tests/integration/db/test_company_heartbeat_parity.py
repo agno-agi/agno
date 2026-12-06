@@ -968,6 +968,7 @@ async def test_goal_metadata_edits_keep_linked_routines(heartbeat):
 @pytest.mark.asyncio
 async def test_edit_saved_source_with_evidence(heartbeat, tmp_path):
     """Upgrade a reader and proposal saved before Sources had an edit revision."""
+    from agno.company.routines import _has_source_evidence
     from agno.utils.string import hash_string_sha256
 
     db, manager, call = heartbeat
@@ -1007,3 +1008,14 @@ async def test_edit_saved_source_with_evidence(heartbeat, tmp_path):
     replacement["evidence_hashes"] = {after["link"]: after["content_hash"]}
     saved = await call("intake", source_id=source_id, proposal=replacement, run_id="observe")
     assert saved["id"] != original["id"]
+
+    # This proposal already had a revision when it was created. A later filter edit
+    # can confirm its original document without replacing the stored evidence.
+
+    await call("edit_source", source_id, config={})
+    assert not await _has_source_evidence(saved, manager)
+    reread = await call("browse_source", source_id, "recheck", path=path.name)
+    replacement["evidence_hashes"] = {reread["link"]: reread["content_hash"]}
+    repeat = await call("intake", source_id=source_id, proposal=replacement, run_id="recheck")
+    assert repeat["id"] == saved["id"] and repeat["evidence"] == saved["evidence"]
+    assert await _has_source_evidence(repeat, manager)

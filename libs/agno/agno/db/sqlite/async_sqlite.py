@@ -7396,7 +7396,7 @@ class AsyncSqliteDb(AsyncBaseDb):
             await sess.run_sync(require_project, projects, task_data.get("project_id"), task_data["goal_id"])
             if proposal_source is not None:
                 await sess.run_sync(require_proposal_source, sources, task_data["goal_id"], proposal_source)
-            proposal = await sess.run_sync(existing_task_proposal, table, task_data)
+            proposal = await sess.run_sync(existing_task_proposal, table, task_data, proposal_source)
             if proposal is not None:
                 return proposal
             await sess.run_sync(

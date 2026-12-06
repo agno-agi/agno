@@ -297,6 +297,11 @@ def read_source(
     revision = source_revision(source)
     return [
         {
+            **(
+                {"document_hash": hash_string_sha256(document.content)}
+                if revision and links is not None and not fresh and document.meta_data.get("matches_filters", True)
+                else {}
+            ),
             "source_id": source["id"],
             "run_id": run_id,
             "content_hash": hash_string_sha256(f"{revision}:{document.content}" if revision else document.content),
@@ -343,12 +348,15 @@ def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[
     if source["type"] == "slack":
         # The key names the workspace, channel and thread, so two Sources on one channel give one Task.
         identity = ["slack", proposal.proposal_key]
-    return {
+    fields = {
         "title": proposal.title,
         "brief": proposal.brief,
         "dedupe_key": hash_string_sha256(json.dumps(identity)),
-        "evidence": [{k: v for k, v in item.items() if k != "content"} for item in selected],
+        "evidence": [{k: v for k, v in item.items() if k not in {"content", "document_hash"}} for item in selected],
     }
+    if all("document_hash" in item for item in selected):
+        fields["metadata"] = {"document_hashes": {item["content_hash"]: item["document_hash"] for item in selected}}
+    return fields
 
 
 def edited_reader(source: Dict[str, Any], changes: Dict[str, Any], slack: Any):
