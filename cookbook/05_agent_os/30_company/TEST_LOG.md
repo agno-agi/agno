@@ -1,3 +1,38 @@
+# `cron` is the name of a cron expression — December 5, 2026
+
+Branch: `feat/cron-name`. `Routine(...)`, `CompanyConfig(...)` and the Routine routes take `cron`.
+`cron_expr`, the earlier name, is still accepted. The examples below moved to `cron`.
+
+### 06_execute_tasks.py, 07_heartbeat.py, 08_custom_routines.py, 11_disabled_routine.py
+
+**Status:** PASS
+
+**Description:** Each run once with `.venvs/demo/bin/python` and this branch's `agno` on the path.
+No model call. `06_execute_tasks.py` ran against live pgvector Postgres and sends `cron` in the
+body of `POST /company/routines`. `07_heartbeat.py` and `11_disabled_routine.py` declare
+`Routine(cron=...)`. `08_custom_routines.py` sends `{"cron": "0 9 * * *"}` and `{"cron": null}`
+to `PATCH /company/routines/{id}`.
+
+**Result:** Exit 0 and all assertions passed in the four scripts. In `08_custom_routines.py` the
+Routine became scheduled on the first PATCH and on demand on the second.
+
+---
+
+### 10_weekly_goal_review.py and 10_customer_feedback/company_os.py
+
+**Status:** PASS
+
+**Description:** `10_weekly_goal_review.py --check` builds the app and stores the weekly Routine
+declared with `cron="0 9 * * 1"`. No model call. `10_customer_feedback/company_os.py` was
+imported, not served: it builds `CompanyConfig(cron="* * * * *")` and a Routine with
+`cron="0 9 * * *"`.
+
+**Result:** The check printed "Weekly Mini Agent review configured; no model calls made." The
+imported app read back `* * * * *` for the Company and `0 9 * * *` for the Routine. The customer
+feedback example was not run end to end.
+
+---
+
 # Notes leave the Company file tree; a new company starts with its rules page — December 3, 2026
 
 Branch: `feat/super-agent-memory`. The tree is `wiki/`, `goals/` and `tasks/`. A new company
@@ -1477,6 +1512,16 @@ The first wording let a Task be added without a look at the Projects, so the bra
 **Description:** Ran `09_sandboxed_engineers.py --executor claude` and `--executor codex` on November 30, 2026 with a real Docker sandbox (`agno-sandbox:pr12024`, built from this branch with `build_image.py`), PostgreSQL and Redis, a fresh schema, no GitHub token, against the public `octocat/Hello-World`. With the earlier `sandbox_mode="workspace-write"`, the Codex run timed out after an hour: Codex's own command sandbox needs Linux namespaces, which cannot be created inside the sandbox container, so its first shell command failed and Codex waited for an approval to run it outside that sandbox, which the script never gives. The example now uses `sandbox_mode="full-access"`, so the sandbox container is the boundary.
 
 **Result:** Both Tasks reached review. Claude read `/workspace/Hello-World/README` and reported "Hello World!". Codex looked for `AGENTS.md` and `CLAUDE.md`, read the README, reported "Hello World!" and that the clone was on `master` with no changes. The start-up report logged that the sandbox has no GitHub token, so public repositories can be cloned and nothing can be pushed, and that `octocat/Hello-World` can be cloned.
+
+---
+
+### 22_slack_channel_source.py (Slack's answers faked)
+
+**Status:** PASS
+
+**Description:** Ran the example on December 5, 2026 with a real model (`gpt-5.6-luna`), PostgreSQL, the real AgentOS, scheduler and Routine runs, and a stand-in for `slack_sdk.WebClient`. The channel is named on the Goal's Source. The stand-in bot is a member of `#bugs`, which held: a thread alice started ("export is broken for me again") with bob's reply "the export button returns a 500 on large files", a joke from bob, a deploy bot's post with no text, and a post by the bot itself with a person's reply under it. No working Slack token was on the machine (`auth.test` answered `account_inactive`), so no real workspace was read.
+
+**Result:** The first scan ended `success`. Mini Agent listed the threads (the bot's own post and the post with no text were not listed), read the one that reports something broken, and proposed one Task, "Fix export failures on large files", in Backlog. Its brief quotes alice and bob, and its evidence link is `https://acme.slack.com/archives/C0BUGS/p<timestamp>`, the thread alice started. The second scan ended `success` too and got the same Task: one Task before, one after. With the same stand-in, Super Agent set the same thing up from chat: "Monitor this channel for anything you can fix." said in `#bugs` (it asked how often, then stored the Source for `#bugs` with the conversation's channel ID and workspace), and "Monitor #random for anything you can fix. Check every hour." said in the web chat. Each Routine's run ended `success` with one Task in Backlog. "Monitor #secret for bugs, every hour.", a channel the bot is not in, saved nothing and answered "Invite me to #secret, then ask me again." The example was run again on December 6, 2026, after `main` with the GitHub Source was merged in: both scans ended `success`, with one Task before and after. It was run a third time that day with an alert card added to the stand-in channel: a post by an integration with no text, a description in blocks ("SQLite memory search returns nothing for \"Zürich\" and other non-ASCII text.") and an "Open in GitHub" button. Both scans ended `success`, with two Tasks before and after: the export Task, and "Fix SQLite memory search for non-ASCII text", whose evidence link is the alert's permalink in Slack.
 
 ---
 

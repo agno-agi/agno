@@ -11,7 +11,7 @@ and an agentic `SchedulerTools` path.
 |---|---|
 | `01_run_in_agentos.py` | Seed a Postgres schedule before serving, let the poller claim it naturally, and observe persisted history. |
 | `02_rest_api.py` | Use raw HTTP for CRUD, enable/disable, manual trigger, and `{data, meta}` pagination. |
-| `03_manage_with_python.py` | Use sync and async `ScheduleManager` APIs, including `page`, `cron_expr`, validation, retry, and timeout settings. |
+| `03_manage_with_python.py` | Use sync and async `ScheduleManager` APIs, including `page`, `cron`, validation, retry, and timeout settings. |
 | `04_scheduler_tools_agent.py` | Let an agent create a schedule while preserving a configured default endpoint and payload. |
 
 ## Prerequisites
@@ -64,9 +64,9 @@ Run the standalone manager walkthrough:
 .venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/03_manage_with_python.py
 ```
 
-`ScheduleManager.create()` accepts `cron`, but direct updates pass database
-field names, so a cron update is `cron_expr="..."`. The example disables the
-row, updates `cron_expr`, and enables it again so `next_run_at` is recomputed.
+`ScheduleManager.create()` and `ScheduleManager.update()` both take `cron`,
+and the returned `Schedule` holds the value as `cron`. The example disables the
+row, updates `cron`, and enables it again so `next_run_at` is recomputed.
 Both synchronous `PostgresDb` and genuine `AsyncPostgresDb` paths run.
 
 ## SchedulerTools

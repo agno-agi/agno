@@ -36,7 +36,7 @@ async def _create_declared_routine(schedule_db: Any, fields: Any, owner: Optiona
         name=fields["name"],
         endpoint=fields["endpoint"],
         payload={**fields["payload"], "_agno_company_acceptance": dict(_DECLARED)},
-        cron_expr=fields["cron"],
+        cron=fields["cron"],
         timezone=fields["timezone"],
         enabled=enabled,
         next_run_at=next_run_for(fields["cron"], fields["timezone"]),
@@ -48,6 +48,20 @@ async def _create_declared_routine(schedule_db: Any, fields: Any, owner: Optiona
 
 def _declared_goal_id(goal: Goal) -> str:
     return goal.id or str(uuid5(NAMESPACE_URL, "agno:company:product:" + goal.name))
+
+
+async def _declared_slack_source(db: Any, goal_id: str, reference: str) -> bool:
+    """Whether the Goal already has an active Slack Source for the channel a declaration names."""
+    from agno.company.slack_source import declares_slack_source
+
+    page = 1
+    while True:
+        rows, total = await _call(db, "get_sources", goal_id=goal_id, limit=100, page=page)
+        if any(declares_slack_source(row, reference) for row in rows):
+            return True
+        if not rows or page * 100 >= total:
+            return False
+        page += 1
 
 
 async def arehydrate_goal(
@@ -113,6 +127,10 @@ async def arehydrate_goal(
         existing_source = await _call(db, "get_source", source_id, include_deleted=True)
         if existing_source is not None and existing_source["goal_id"] != goal_id:
             raise ValueError("Source id belongs to another Goal")
+        if existing_source is None and source.type == "slack" and source.id is None:
+            # A channel a person already added to the Goal in chat is the declared Source, under the ID it has.
+            if await _declared_slack_source(db, goal_id, source.reference):
+                continue
         if existing_source is None:
             try:
                 await _call(

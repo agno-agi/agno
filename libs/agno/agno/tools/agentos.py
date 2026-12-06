@@ -972,7 +972,7 @@ def _format_schedules(
                 "id": schedule.get("id"),
                 "name": schedule.get("name"),
                 "description": schedule.get("description"),
-                "cron_expr": schedule.get("cron_expr"),
+                "cron": schedule.get("cron_expr"),
                 "timezone": schedule.get("timezone"),
                 "enabled": schedule.get("enabled"),
                 "disabled_reason": schedule.get("disabled_reason"),

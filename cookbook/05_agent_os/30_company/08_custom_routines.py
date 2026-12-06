@@ -51,11 +51,11 @@ if __name__ == "__main__":
             # An on-demand Routine has no schedule to pause, and it is already enabled.
             assert client.post(path + "/pause").status_code == 409
             assert client.post(path + "/resume").status_code == 409
-            scheduled = client.patch(path, json={"cron_expr": "0 9 * * *"}).json()
+            scheduled = client.patch(path, json={"cron": "0 9 * * *"}).json()
             assert (
                 scheduled["schedule_type"] == "scheduled" and scheduled["next_run_at"]
             )
-            manual = client.patch(path, json={"cron_expr": None}).json()
+            manual = client.patch(path, json={"cron": None}).json()
             assert (
                 manual["schedule_type"] == "on_demand" and manual["next_run_at"] is None
             )

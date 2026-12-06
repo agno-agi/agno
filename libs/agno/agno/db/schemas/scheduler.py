@@ -5,6 +5,7 @@ The constants live here rather than in ``agno.os`` because ``agno[scheduler]`` d
 
 import re
 from dataclasses import dataclass
+from functools import wraps
 from typing import Any, Dict, List, Optional
 
 from agno.utils.dttm import now_epoch_s, to_epoch_s
@@ -216,7 +217,7 @@ class Schedule:
 
     id: str
     name: str
-    cron_expr: str
+    cron: str
     endpoint: str
     description: Optional[str] = None
     method: str = "POST"
@@ -258,6 +259,15 @@ class Schedule:
         if self.locked_at is not None:
             self.locked_at = int(self.locked_at)
 
+    @property
+    def cron_expr(self) -> str:
+        """The earlier name of cron."""
+        return self.cron
+
+    @cron_expr.setter
+    def cron_expr(self, value: str) -> None:
+        self.cron = value
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to dict. Preserves None values (important for DB updates)."""
         return {
@@ -267,7 +277,8 @@ class Schedule:
             "method": self.method,
             "endpoint": self.endpoint,
             "payload": self.payload,
-            "cron_expr": self.cron_expr,
+            # The stored column keeps the earlier name.
+            "cron_expr": self.cron,
             "timezone": self.timezone,
             "timeout_seconds": self.timeout_seconds,
             "max_retries": self.max_retries,
@@ -321,7 +332,25 @@ class Schedule:
             "updated_at",
         }
         filtered = {k: v for k, v in data.items() if k in valid_keys}
+        if "cron" in data:
+            filtered["cron"] = data["cron"]
         return cls(**filtered)
+
+
+_schedule_init = Schedule.__init__
+
+
+@wraps(_schedule_init)
+def _schedule_init_with_cron_expr(self: Schedule, *args: Any, **kwargs: Any) -> None:
+    """Take cron under its earlier name, cron_expr, as well."""
+    if "cron_expr" in kwargs:
+        from agno.scheduler.cron import one_cron
+
+        kwargs["cron"] = one_cron(kwargs.get("cron"), kwargs.pop("cron_expr"))
+    _schedule_init(self, *args, **kwargs)
+
+
+Schedule.__init__ = _schedule_init_with_cron_expr  # type: ignore[method-assign]
 
 
 @dataclass
