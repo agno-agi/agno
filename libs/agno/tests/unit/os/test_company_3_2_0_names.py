@@ -947,6 +947,8 @@ def test_company_config_init_follows_its_fields():
     import dataclasses
     import inspect
 
+    from agno.company.config import _NOT_GIVEN
+
     fields = dataclasses.fields(CompanyConfig)
     parameters = inspect.signature(CompanyConfig.__init__).parameters
     # Every field, in the order of the fields. The one 3.2.0 name comes after the fields that take a
@@ -957,13 +959,17 @@ def test_company_config_init_follows_its_fields():
     assert [name for name in parameters if name != "self"] == by_position + by_name + ["cron_expr"]
     assert all(parameters[name].kind is inspect.Parameter.KEYWORD_ONLY for name in by_name + ["cron_expr"])
     assert parameters["products"].default is None
-    assert parameters["cron_expr"].default is None
+    # A cron name left out is told apart from one given as None, so both default to a marker.
+    assert parameters["cron_expr"].default is _NOT_GIVEN
+    assert parameters["cron"].default is _NOT_GIVEN
     docs = [Goal(name="Docs")]
     assert CompanyConfig(None, None, None, None, 30, "0 * * * *", "Company", None, docs).goals == docs
     built = CompanyConfig()
     for field in fields:
         default = parameters[field.name].default
-        if field.default is not dataclasses.MISSING:
+        if field.name == "cron":
+            assert getattr(built, field.name) == field.default, field.name
+        elif field.default is not dataclasses.MISSING:
             assert default == field.default, field.name
             assert getattr(built, field.name) == field.default, field.name
         else:

@@ -8,6 +8,9 @@ from agno.company.filesystem import COMPANY_FILESYSTEM_BYTES
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.models.base import Model
 
+# The default of cron and cron_expr: the name was left out, which is not the same as given as None.
+_NOT_GIVEN: Any = object()
+
 
 @dataclass(init=False)
 class CompanyConfig:
@@ -31,15 +34,15 @@ class CompanyConfig:
         goals: Optional[List["Goal"]] = None,
         acceptance_checks: Optional[Dict[str, Callable[[Dict[str, Any], Any], Any]]] = None,
         automation_history_retention_days: int = 30,
-        cron: str = "0 * * * *",
+        cron: str = _NOT_GIVEN,
         name: str = "Company",
         description: Optional[str] = None,
         products: Optional[List["Goal"]] = None,
         *,
         max_filesystem_bytes: int = COMPANY_FILESYSTEM_BYTES,
-        cron_expr: Optional[str] = None,
+        cron_expr: str = _NOT_GIVEN,
     ) -> None:
-        from agno.scheduler.cron import one_cron
+        from agno.scheduler.cron import CRON_NAMES_DIFFER
 
         # products is the 3.2.0 name of goals. dataclasses.replace(config, products=...) passes the goals
         # of the config it copies along with the new products, so products is used when both are given.
@@ -48,10 +51,10 @@ class CompanyConfig:
         self.goals = products if products is not None else (goals if goals is not None else [])
         self.acceptance_checks = acceptance_checks if acceptance_checks is not None else {}
         self.automation_history_retention_days = automation_history_retention_days
-        # cron_expr is the earlier name of cron. The hourly default of cron counts as not given.
-        hourly = "0 * * * *"
-        given = one_cron(None if cron == hourly else cron, cron_expr)
-        self.cron = hourly if given is None else given
+        # cron_expr is the earlier name of cron. A name left out is not a name given as None or as the default.
+        if cron is not _NOT_GIVEN and cron_expr is not _NOT_GIVEN and cron != cron_expr:
+            raise ValueError(CRON_NAMES_DIFFER)
+        self.cron = cron if cron is not _NOT_GIVEN else cron_expr if cron_expr is not _NOT_GIVEN else "0 * * * *"
         self.name = name
         self.description = description
         self.max_filesystem_bytes = max_filesystem_bytes

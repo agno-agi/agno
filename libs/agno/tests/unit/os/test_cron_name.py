@@ -99,8 +99,52 @@ def test_company_config_copy_keeps_the_cron():
     config = CompanyConfig(cron=DAILY)
     assert replace(config, name="Acme").cron == DAILY
     assert replace(config, cron=NIGHTLY).cron == NIGHTLY
-    # The hourly default counts as not given, so a copy of a default config takes the earlier name.
-    assert replace(CompanyConfig(), cron_expr=DAILY).cron == DAILY
+    assert replace(config, cron_expr=DAILY).cron == DAILY
+    # A copy passes the cron it copies, so a different value under the earlier name is refused.
+    for copied in (config, CompanyConfig()):
+        with pytest.raises(ValueError, match=DIFFER):
+            replace(copied, cron_expr=NIGHTLY)
+
+
+HOURLY = "0 * * * *"
+EVERY_MINUTE = "* * * * *"
+
+
+@pytest.mark.parametrize("names", [{"cron": None}, {"cron_expr": None}, {"cron": None, "cron_expr": None}])
+def test_company_config_refuses_a_cron_given_as_none(names):
+    # CompanyConfig(cron_expr=os.getenv("COMPANY_CRON")) with the variable unset must not start hourly automation.
+    with pytest.raises(ValueError, match="cron must be a cron expression"):
+        CompanyConfig(**names)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        {"cron": HOURLY, "cron_expr": EVERY_MINUTE},
+        {"cron": EVERY_MINUTE, "cron_expr": HOURLY},
+        {"cron": None, "cron_expr": DAILY},
+        {"cron": DAILY, "cron_expr": None},
+    ],
+)
+def test_company_config_refuses_two_different_values_when_one_is_the_default_or_none(names):
+    with pytest.raises(ValueError, match=DIFFER):
+        CompanyConfig(**names)
+
+
+@pytest.mark.parametrize("names", [{"cron": HOURLY}, {"cron_expr": HOURLY}, {"cron": HOURLY, "cron_expr": HOURLY}])
+def test_company_config_takes_the_hourly_value_when_it_is_given(names):
+    assert CompanyConfig(**names).cron == HOURLY
+
+
+@pytest.mark.parametrize("names", [{"cron": None}, {"cron_expr": None}, {"cron": HOURLY, "cron_expr": EVERY_MINUTE}])
+def test_agentos_does_not_start_with_a_cron_nobody_asked_for(tmp_path, names):
+    from agno.company.routines import _AUTOMATION_SCHEDULE_ID
+
+    db = SqliteDb(db_file=str(tmp_path / "company.db"))
+    with pytest.raises(ValueError):
+        AgentOS(db=db, company=CompanyConfig(**names), scheduler=True, telemetry=False)
+    assert db.get_schedule(_AUTOMATION_SCHEDULE_ID) is None
+    db.close()
 
 
 def test_company_config_stores_cron_as_its_field():
