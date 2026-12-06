@@ -40,6 +40,7 @@ class VoyageAIEmbedder(Embedder):
             _client_params["api_key"] = self.api_key
         # The SDK chooses its default host from the API key and appends /embeddings itself.
         if self.base_url and self.base_url != _DEFAULT_EMBEDDINGS_URL:
+            # Trim trailing slashes first so endpoints like /v1/embeddings/ match the suffix below.
             base_url = self.base_url.rstrip("/")
             if urlsplit(base_url).path.endswith("/embeddings"):
                 base_url = base_url.removesuffix("/embeddings")
