@@ -53,11 +53,13 @@ The REST API directs new schedules for manager specialists to Super Agent.
 The schedule owner also needs permission. A polling denial records the accepted run ID in schedule
 history so you can inspect the work already started.
 
-If an existing role or identity already owns the default name, scheduled
-dispatch stops until you select the intended role and account with
-`scheduler_service_account=`. If the schedule
-database cannot store service accounts (for example, MongoDB), the accounts
-use the configured SQL authorization database. Deployments using a custom
+If the default scheduler finds a stored user or role named `scheduler`, or
+another stored account named `scheduler-worker`, AgentOS starts and logs a
+warning. To resume scheduled dispatch, select a dedicated role and account
+with `scheduler_service_account=`.
+
+If the schedule database cannot store service accounts (for example, MongoDB),
+the accounts use the configured SQL authorization database. Deployments using a custom
 authorization provider keep their existing scheduler transport.
 
 Administrators can schedule custom FastAPI endpoints on `base_app`, in mounted

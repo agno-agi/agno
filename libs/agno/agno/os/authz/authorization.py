@@ -266,10 +266,18 @@ class Authorization:
         return self.scheduler_service_account
 
     async def _aprovision_service_accounts(self, db: Any) -> None:
+        from agno.os.authz._role_store import RoleNameIsUser
+
         for account in self.service_accounts.values():
             if isinstance(account, _DefaultSchedulerAccount):
                 if self._provision_default_scheduler:
-                    await self._aprovision_scheduler(db, account)
+                    try:
+                        await self._aprovision_scheduler(db, account)
+                    except RoleNameIsUser:
+                        log_warning(
+                            f"User ID {account.role.id!r} already exists. Scheduled dispatch is unavailable. "
+                            "Select a dedicated role and account with Authorization(scheduler_service_account=...)."
+                        )
                 continue
             if await self.aget_role(account.role.id) is None:
                 raise ValueError(f"Service account {account.name!r} references unknown role {account.role.id!r}")
@@ -290,6 +298,8 @@ class Authorization:
                     "with Authorization(scheduler_service_account=...) to enable scheduled dispatch."
                 )
                 return
+            # Check before reserving the account. The role write checks again if a user joined during setup.
+            await self._ensure_role_store()._arefuse_role_named_after_user(account.role.id)
             # Older third-party adapters can still provision accounts through their original contract.
             prefix = PENDING_SCHEDULER_PREFIX if can_finish_setup else "internal"
             if not await account._provision(db, token_prefix=prefix):

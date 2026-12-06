@@ -225,6 +225,55 @@ async def test_existing_scheduler_role_requires_explicit_selection(tmp_path):
         assert await auth.scheduler_service_account._status(db) == "unavailable"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("directory_only", [False, True], ids=["assigned-subject", "directory-user"])
+async def test_user_named_scheduler_keeps_api_available(tmp_path, use_async, directory_only, caplog):
+    from agno.db.sqlite import AsyncSqliteDb
+    from agno.os.authz import ServiceAccount, UserDirectory
+
+    path = str(tmp_path / "upgrade.db")
+    seed = SqliteDb(db_file=path)
+    reader = Role("reader", scopes=["agents:read"])
+    existing = Authorization(db=seed, roles=[reader])
+    reading_user = "operator" if directory_only else "scheduler"
+    existing.assign(reading_user, "reader")
+    if directory_only:
+        UserDirectory(db=seed).upsert("scheduler", name="Existing user")
+
+    db = AsyncSqliteDb(db_file=path) if use_async else seed
+    dispatch = Role("dispatch", scopes=["agents:read"])
+    for selected in (None, ServiceAccount("scheduled-jobs", role=dispatch)):
+        auth = Authorization(
+            roles=[reader, dispatch], scheduler_service_account=selected, verification_keys=[SECRET], algorithm="HS256"
+        )
+        app = AgentOS(
+            id=OS_ID,
+            agents=[Agent(id="research", model=_FixtureModel())],
+            db=db,
+            authorization=auth,
+            scheduler=True,
+            telemetry=False,
+        ).get_app()
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+        ):
+            response = await client.get("/agents/research", headers=_auth(reading_user))
+            assert response.status_code == 200, response.text
+            assert await auth.aroles_of("scheduler") == ([] if directory_only else ["reader"])
+            assert await auth.aget_role("scheduler") is None
+            if directory_only:
+                assert UserDirectory(db=seed).get("scheduler")["name"] == "Existing user"
+
+            credential = app.state.scheduler_executor.internal_service_token
+            response = await client.get("/agents/research", headers={"Authorization": f"Bearer {credential}"})
+            assert response.status_code == (200 if selected else 403), response.text
+            assert seed.get_service_account_by_name("scheduler-worker") is None
+            if selected is None:
+                assert "scheduler_service_account=" in caplog.text
+
+
 @pytest.mark.parametrize("as_list", [False, True])
 def test_provider_override_keeps_its_existing_scheduler_transport(tmp_path, as_list):
     from agno.os.authz import ScopeAuthorizationProvider
