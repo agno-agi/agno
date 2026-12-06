@@ -739,7 +739,9 @@ def _review_replies(task: Dict[str, Any]) -> List[Dict[str, Any]]:
     replies: List[Dict[str, Any]] = []
     for entry in task.get("transitions") or []:
         origin, target = entry.get("from"), entry.get("target")
-        if target == "backlog" or entry.get("worker_changed") or (target == "in_review" and not entry.get("ended_run")):
+        # Returning Ready work to review on the board leaves its reply for the next attempt.
+        finished_attempt = origin == "in_progress" and target == "in_review" and not entry.get("ended_run")
+        if target == "backlog" or entry.get("worker_changed") or finished_attempt:
             replies = []
         elif target == "ready" and (origin == "in_review" or (origin == "in_progress" and entry.get("ended_run"))):
             if entry.get("reason"):

@@ -226,7 +226,8 @@ def test_the_task_state_says_what_was_asked_and_since_when(system):
     assert state["waiting_since"] == task["transitions"][-1]["created_at"]
 
 
-def test_the_question_is_gone_once_the_task_runs_again(system):
+@pytest.mark.parametrize("reopen_review", [False, True], ids=["ready", "returned-to-review"])
+def test_the_question_is_gone_once_the_task_runs_again(system, reopen_review):
     task = asking_task(system)
     answer = "Use the 2026 rate card."
     sent = system.client.post(
@@ -240,6 +241,14 @@ def test_the_question_is_gone_once_the_task_runs_again(system):
     assert sent.json()["needs_input"] is None
     # Answered and not yet started, the Task is no longer in the queue as one that asks.
     assert listed(system, needs_input=True)["meta"]["total_count"] == 0
+
+    if reopen_review:
+        reopened = system.client.post(
+            f"/company/tasks/{task['id']}/transitions",
+            json={"target": "in_review", "reason": "Review the answer before running"},
+            headers=headers(),
+        )
+        assert reopened.status_code == 200, reopened.text
 
     again = system.execute(task["id"], model=LatestInput())
     # The next attempt was given the answer and the result it answers.
