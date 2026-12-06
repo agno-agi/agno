@@ -298,8 +298,11 @@ def read_source(
     return [
         {
             **(
-                {"document_hash": hash_string_sha256(document.content)}
-                if revision and links is not None and not fresh and document.meta_data.get("matches_filters", True)
+                {
+                    "document_hash": hash_string_sha256(document.content),
+                    "matches_filters": document.meta_data.get("matches_filters", True),
+                }
+                if revision and links is not None and not fresh
                 else {}
             ),
             "source_id": source["id"],
@@ -352,10 +355,18 @@ def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[
         "title": proposal.title,
         "brief": proposal.brief,
         "dedupe_key": hash_string_sha256(json.dumps(identity)),
-        "evidence": [{k: v for k, v in item.items() if k not in {"content", "document_hash"}} for item in selected],
+        "evidence": [
+            {k: v for k, v in item.items() if k not in {"content", "document_hash", "matches_filters"}}
+            for item in selected
+        ],
     }
     if all("document_hash" in item for item in selected):
-        fields["metadata"] = {"document_hashes": {item["content_hash"]: item["document_hash"] for item in selected}}
+        metadata: Dict[str, Any] = {
+            "document_hashes": {item["content_hash"]: item["document_hash"] for item in selected}
+        }
+        if not all(item["matches_filters"] for item in selected):
+            metadata["outside_source_filters"] = True
+        fields["metadata"] = metadata
     return fields
 
 

@@ -476,6 +476,32 @@ async def test_fresh_intake_revalidates_the_original_backlog_task_after_a_filter
 
 
 @pytest.mark.asyncio
+async def test_wider_lookback_revalidates_an_issue_first_read_by_link(chat, github):
+    from datetime import datetime, timedelta, timezone
+
+    from agno.company.routines import _has_source_evidence
+
+    updated = datetime.now(timezone.utc) - timedelta(days=10)
+    github.pages[0][0]["updated_at"] = updated.strftime("%Y-%m-%dT%H:%M:%SZ")
+    manager = CompanyManager(chat.db)
+    source_id = (await chat.add())["id"]
+    manager.edit_source(source_id, config={"days": 3})
+    original = await chat.propose(source_id)
+
+    manager.edit_source(source_id, config={"days": 7})
+    still_outside = await chat.propose(source_id)
+    assert not await _has_source_evidence(still_outside, manager)
+
+    manager.edit_source(source_id, config={"days": 14})
+    assert not await _has_source_evidence(still_outside, manager)
+    renewed = await chat.propose(source_id)
+    (saved,) = chat.tasks()
+    assert saved["id"] == renewed["id"] == original["id"]
+    assert saved["status"] == "backlog" and saved["evidence"] == original["evidence"]
+    assert await _has_source_evidence(saved, manager)
+
+
+@pytest.mark.asyncio
 async def test_an_issue_cited_twice_in_one_proposal_is_still_one_task(chat, github):
     added = await chat.add()
     first = await chat.propose(added["id"])

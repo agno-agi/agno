@@ -230,8 +230,10 @@ def existing_task_proposal(
 
     # A new reader revision changes the observation hash even when every cited document is unchanged.
     # Keep the proposal's evidence intact and record which current hashes verify those same documents.
-    current_hashes = (data.get("metadata") or {}).get("document_hashes") or {}
-    if not current_hashes:
+    observation = data.get("metadata") or {}
+    current_hashes = observation.get("document_hashes") or {}
+    # Direct-link reads retain their content hashes, but only a matching new observation can renew evidence.
+    if not current_hashes or observation.get("outside_source_filters"):
         return task
     metadata = task.get("metadata") or {}
     original_hashes = metadata.get("document_hashes") or {}
