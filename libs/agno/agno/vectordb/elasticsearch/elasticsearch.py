@@ -2677,6 +2677,9 @@ class Elasticsearch(VectorDb):
         Returns:
             bool: True if successful, False otherwise
         """
+        if not metadata:
+            log_warning("No metadata provided for deletion; refusing to match every document.")
+            return False
         filter_conditions = self._build_filter_conditions(metadata)
         return self._delete_by_query({"bool": {"filter": filter_conditions}}, f"metadata {metadata}")
 
