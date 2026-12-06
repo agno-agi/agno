@@ -982,6 +982,14 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
 
         from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
 
+        account = getattr(self.agent_os, "_scheduler_account", None)
+        if account and schedule.id in (PROACTIVE_SCHEDULE_ID, _AUTOMATION_SCHEDULE_ID):
+            scopes = ["goals:read", "tasks:read", "projects:read"]
+            if schedule.id == _AUTOMATION_SCHEDULE_ID:
+                scopes.extend(["tasks:write", "projects:write"])
+            await account._require_dispatch(
+                self.agent_os._service_account_db, self.agent_os._authz_role_store.provider, scopes
+            )
         if schedule.id == PROACTIVE_SCHEDULE_ID:
             # Super Agent's proactive check runs in this process.
             from agno.os.manager.proactive import _run_proactive_check
@@ -997,7 +1005,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                     accounts = getattr(self.agent_os._authz_role_store, "service_accounts", {})
                     if name not in accounts:
                         raise PermissionError(f"Routine {schedule.name!r} references unknown service account {name!r}")
-                    await accounts[name]._require_active(self.agent_os.db)
+                    await accounts[name]._require_active(self.agent_os._service_account_db)
                 elif (payload.get("metadata") or {}).get("service_account") or (
                     payload.get(AUTHORIZATION_KEY) or {}
                 ).get("routine_binding", {}).get("account"):
@@ -1454,6 +1462,19 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
         if task.get("executor_type") == "engineering":
             raise _AutomationSkip("Engineering executors cannot be started yet")
         _executor(os.registry, task.get("executor_type"), task.get("executor_id"))
+        scheduler = getattr(os, "_scheduler_account", None)
+        if scheduler:
+            family = task["executor_type"] + "s"
+            try:
+                await scheduler._require_dispatch(
+                    os._service_account_db,
+                    os._authz_role_store.provider,
+                    [f"{family}:run"],
+                    family,
+                    task["executor_id"],
+                )
+            except PermissionError as exc:
+                raise _AutomationSkip(str(exc)) from exc
         if authority is not None:
             await authority.arequire(task["executor_type"] + "s", "run", task["executor_id"])
             await authority.arequire("tasks", "write")
@@ -1511,6 +1532,8 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                     detail = response.json().get("detail", response.text)
                 except ValueError:
                     detail = response.text
+                if response.headers.get("X-Agno-Scheduler-Denied"):
+                    raise _AutomationSkip(detail)
                 if response.status_code == 409 and detail in {
                     "The previous Task run is still active",
                     "Cannot start Task work in a cancelled Project",
