@@ -604,6 +604,39 @@ async def test_team_member_can_list_sources_for_the_leader(tmp_path, refused):
     assert f"/company/projects/{task['project_id']}?task={task['id']}" in summary
 
 
+@pytest.mark.parametrize("member_first", [True, False])
+async def test_team_intake_processes_delegated_work_in_order(tmp_path, member_first):
+    from agno.agent import Agent
+    from agno.team import Team
+    from agno.tools.company import CompanyTools
+
+    system = authorized_system(tmp_path)
+    path = tmp_path / "inbox.md"
+    path.write_text("Fix the broken installation command.")
+    tools = CompanyTools(system.db)
+    proposal = [read("inbox", "inbox.md"), ("intake_goal_source", propose)]
+    member = Agent(id="reader", name="Reader", tools=[tools], model=ScriptedModel([read("typo"), *proposal]))
+    delegate = ("delegate_task_to_member", {"member_id": "reader", "task": "Read the inbox and propose work."})
+    leader_steps = [read("inbox"), *proposal]
+    leader_steps.insert(0 if member_first else len(leader_steps), delegate)
+    leader_steps.insert(0, ("list_goal_sources", {"goal_id": "triage"}))
+    team = Team(
+        id="triagers", name="Triagers", members=[member], db=system.db, tools=[tools], model=ScriptedModel(leader_steps)
+    )
+    schedule = await start_intake_executor(system, path, "team", team)
+    result = await run_and_check_history(system, schedule)
+    assert result["status"] == "success"
+    assert result["output"]["outcome"] == ("complete" if member_first else "partial")
+    (task,), total = system.db.get_tasks(goal_id="triage")
+    assert total == 1
+    summary = result["output"]["content"]
+    component = await team.aget_run_output(result["run_id"], result["session_id"])
+    assert component.content == summary
+    assert ("Source not found" in summary) == (not member_first)
+    assert "1 Task proposed" in summary and "1 proposal matched an existing Task" in summary
+    assert summary.count(f"/company/projects/{task['project_id']}?task={task['id']}") == 1
+
+
 @pytest.mark.parametrize(
     ("heading", "refused"), [("## Ignored instructions\n\n", False), ("", False), ("## Ignored instructions\n\n", True)]
 )

@@ -3,6 +3,7 @@
 import json
 import re
 from collections import Counter, defaultdict
+from itertools import chain
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote
 
@@ -142,12 +143,23 @@ def _tool_results(output, seen_runs, workflow_run_id=None):
                 return
             seen_runs.add(run_id)
         evidence_run_ids = {run_id, workflow_run_id} - {None}
-        for tool in output.get("tools") or []:
-            yield evidence_run_ids, tool
-        for key in ("member_responses", "step_results", "steps"):
+        own_tools = ((evidence_run_ids, tool) for tool in output.get("tools") or [])
+        if output.get("member_responses"):
+            # The Team stores leader and member tools separately. A successful read can
+            # settle an earlier skip, so replay their results in completion order.
+            member_tools = _tool_results(output["member_responses"], seen_runs, workflow_run_id)
+            yield from sorted(chain(own_tools, member_tools), key=_tool_completion_time)
+        else:
+            yield from own_tools
+        for key in ("step_results", "steps"):
             yield from _tool_results(output.get(key), seen_runs, workflow_run_id)
         # Step tools can receive the enclosing Workflow’s RunContext when they save evidence.
         yield from _tool_results(output.get("step_executor_runs"), seen_runs, run_id)
+
+
+def _tool_completion_time(entry):
+    _, tool = entry
+    return (tool.get("metrics") or {}).get("end_time") or tool.get("created_at") or 0
 
 
 def _ignored_instructions(message):
