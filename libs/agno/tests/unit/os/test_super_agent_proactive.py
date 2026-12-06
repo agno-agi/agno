@@ -84,10 +84,8 @@ class FakeSlack:
         # An error Slack answers with after it took the message.
         self.fails_after_taking = None
         self.cursors: list = []
-        # Seconds after the call at which Slack shows a message it took, and what a history answer adds.
-        self.lands_late = 0
-        self.history_adds: dict = {}
-        self.chatter_at = time.time() + 1
+        # What happens right before Slack answers a page of history, by page.
+        self.before_page: dict = {}
         self.ctx = SimpleNamespace(markdown=True, unfurl_links=True, unfurl_media=False, web=lambda: self)
 
     async def astart(self):
@@ -126,25 +124,32 @@ class FakeSlack:
         page = int(kwargs.get("cursor") or 0)
         if not kwargs.get("cursor"):
             self.pass_began = time.time()
-        # The chatter was written as these tests began. A search that starts later does not read it.
-        if page < self.pages_before and float(kwargs.get("oldest") or 0) <= self.chatter_at:
+        happens = self.before_page.pop(page, None)
+        if happens:
+            happens()
+        if page < self.pages_before:
             chatter = [{"ts": f"1796492000.{page:06d}", "text": "lunch?"}]
             return {"ok": True, "messages": chatter, "response_metadata": {"next_cursor": str(page + 1)}}
-        # A search that ends at a time does not see a message Slack showed after it. Neither does a search
-        # that goes on from a cursor: what Slack showed since its first page is above the pages it read.
-        until = float(kwargs["latest"]) if kwargs.get("latest") else None
-        if kwargs.get("cursor"):
-            until = min(until or self.pass_began, self.pass_began)
-        seen = [m for m in self.messages if until is None or m["landed"] <= until]
-        found = [{"ts": m["ts"], "metadata": m["sent"]["metadata"]} for m in seen]
-        return {"ok": True, "messages": found, **self.history_adds}
+        # A search that goes on from a cursor reads older pages: what Slack showed since its first page is
+        # above them, and it does not see that.
+        seen = [m for m in self.messages if not kwargs.get("cursor") or m["landed"] < self.pass_began]
+        # A search that ends at a time does not see what Slack showed after it.
+        seen = [m for m in seen if not kwargs.get("latest") or m["landed"] <= float(kwargs["latest"])]
+        return {"ok": True, "messages": [{"ts": m["ts"], "metadata": m["sent"]["metadata"]} for m in seen]}
+
+    async def conversations_replies(self, **kwargs):
+        self._call("conversations.replies")
+        posted = [m for m in self.messages if m["ts"] == kwargs["ts"]]
+        if posted:
+            return {"ok": True, "messages": [{"ts": kwargs["ts"], "metadata": posted[0]["sent"]["metadata"]}]}
+        return {"ok": True, "messages": [{"ts": kwargs["ts"], "text": "lunch?"}]}
 
     async def chat_postMessage(self, **message):
         self._call("chat.postMessage")
         # Whether the client would send the post again on its own after a dropped connection.
         self.resends = getattr(self, "retry_handlers", ["the client's default"]) != []
         ts = f"1796492745.{len(self.messages) + 1:06d}"
-        self.messages.append({"ts": ts, "sent": message, "landed": time.time() + self.lands_late})
+        self.messages.append({"ts": ts, "sent": message, "landed": time.time()})
         if self.fails_after_taking is not None:
             raise self.fails_after_taking
         return {"ok": True, "channel": CHANNEL_ID, "ts": ts}
@@ -1048,33 +1053,44 @@ def test_a_search_that_runs_out_of_pages_leaves_the_post_pending_and_goes_on_lat
     assert len(system.slack.posts) == 1 and len(system.model.runs) == 1
 
 
-def a_check_later(monkeypatch):
-    """The next checks run fifteen minutes on, as the schedule runs them."""
-    monkeypatch.setattr(proactive, "time", SimpleNamespace(time=lambda: time.time() + 900))
-
-
-def test_only_a_search_read_to_its_end_sends_the_post_again(system, monkeypatch):
+def test_a_history_without_the_post_never_sends_it_again(system, monkeypatch):
+    warned = []
+    monkeypatch.setattr(proactive, "log_warning", lambda message: warned.append(message))
     system.propose()
     system.slack.refuses["chat.postMessage"] = TimeoutError("no answer")
     first = system.check(item=1, message=FOUND)
     assert first["status"] == "failed" and first["error"] == (
         "Slack did not confirm the post to #agentos (C0AGENTOS): no answer"
     )
-    assert system.receipts()[0]["state"] == "sending" and system.slack.posts == []
     system.slack.refuses.clear()
-    a_check_later(monkeypatch)
+    sends = system.slack.calls.count("chat.postMessage")
+    # Each check reads the channel to its end, and the post is not there. That shows nothing: Slack may
+    # show it later. The receipt waits and the decision stays quiet.
+    for _ in range(3):
+        assert tally(system.check(item=1, message="x"), waiting=1)
+    receipt = system.receipts()[0]
+    assert receipt["state"] == "sending" and "search_cursor" not in receipt
+    assert receipt["error"] == "Slack did not confirm it, and it is not in the channel"
+    assert system.slack.calls.count("chat.postMessage") == sends and system.slack.posts == []
+    assert system.slack.calls.count("conversations.history") == 3 and len(system.model.runs) == 1
+    assert len([message for message in warned if "so it is not sent again" in message]) == 1
+    # A day on the channel is not searched for it any more. Nothing is sent then either.
+    system.age(2)
+    assert tally(system.check(item=1, message="x"), waiting=1)
+    assert system.slack.calls.count("conversations.history") == 3 and system.slack.posts == []
+
+
+def test_a_search_out_of_pages_goes_on_at_the_next_check(system, monkeypatch):
+    system.propose()
+    system.slack.refuses["chat.postMessage"] = TimeoutError("no answer")
+    system.check(item=1, message=FOUND)
+    system.slack.refuses.clear()
     monkeypatch.setattr(proactive, "_HISTORY_PAGES", 2)
     system.slack.pages_before = 3
-    # Two checks read two pages each. The second reaches the end, and what arrived since the first is not read yet.
-    for _ in range(2):
+    for _ in range(3):
         assert tally(system.check(item=1, message="x"), waiting=1) and system.slack.posts == []
-    assert system.slack.cursors == [None, "1", "2", "3"]
-    # The third reads that as well: the post is nowhere, so it goes out, with no second model run.
-    third = system.check(item=1, message="A different wording")
-    assert tally(third, waiting=1, posted=1) and system.slack.cursors[4:] == [None]
-    assert not {"search_cursor", "search_began", "search_from"} & set(system.receipts()[0])
-    assert [post["markdown_text"] for post in system.slack.posts] == [f"{FOUND}\n\n{REPLY_LINE}"]
-    assert len(system.model.runs) == 1
+    # Two pages a check, to the end, and from the newest page again.
+    assert system.slack.cursors == [None, "1", "2", "3", None, "1"]
 
 
 def test_a_post_that_may_be_in_slack_is_not_sent_again_while_the_channel_cannot_be_read(system, monkeypatch):
@@ -1516,6 +1532,27 @@ def test_receipts_and_posts_keep_their_stored_names_across_a_restart(system, tmp
     restarted.close()
 
 
+def test_a_reply_about_a_failure_is_given_the_failed_attempt_and_told_what_a_retry_came_to(system):
+    failed = system.propose("Sync the docs")
+    system.finish(failed["id"], 1, status="ERROR", content="The sync timed out.")
+    system.check(item=1, message="The docs sync failed.")
+    ts = "1796492745.000001"
+    told = system.thread(ts)
+    # The retry tool is bound to the failure the person saw, by the Task and the attempt.
+    assert (told["item id"], told["failed attempt"]) == (failed["id"], 1)
+    assert told["state now"] == "still waiting, as in the original post"
+    retried = "changed since the original post: the Task was retried after the failure in the original post. "
+    # Someone retried it and attempt 2 failed too. A late reply still carries attempt 1.
+    system.finish(failed["id"], 2, status="ERROR", content="The sync timed out again.")
+    told = system.thread(ts)
+    assert told["state now"] == retried + "It is on attempt 2, whose run failed as well"
+    assert told["failed attempt"] == 1 and "The requested action no longer applies" in told["to act"]
+    system.finish(failed["id"], 2, content="Synced.")
+    assert system.thread(ts)["state now"] == retried + "It is on attempt 2, whose run finished and waits for review"
+    system.put(failed["id"], status="in_progress")
+    assert system.thread(ts)["state now"] == retried + "It is on attempt 2, which is running"
+
+
 # ----------------------------------------------------------------- only actions a person can take
 
 
@@ -1533,110 +1570,130 @@ def test_a_review_whose_project_is_cancelled_while_the_model_chose_is_not_posted
 # ----------------------------------------------------------------- one post while delivery is unsure
 
 
-def test_a_check_that_stood_still_past_its_lease_posts_nothing_once_another_took_over(system, monkeypatch):
-    system.propose()
+def two_checks(system, monkeypatch, stands_still_at):
+    """Worker A stands still at one point of its send, its lease runs out, worker B runs a whole check, A goes on.
+
+    Returns both run records. stands_still_at is "receipt written" or "last look at the lease".
+    """
+    from agno.fs import FileSystem
+
     ahead = {"seconds": 0.0}
     monkeypatch.setattr(proactive, "time", SimpleNamespace(time=lambda: time.time() + ahead["seconds"]))
-    real = proactive._ProactiveReceipts.asave
+    save, read = proactive._ProactiveReceipts.asave, FileSystem.aread_with_meta
     schedule = SimpleNamespace(timeout_seconds=30)
 
-    async def two_workers():
-        reached, go_on = asyncio.Event(), asyncio.Event()
+    async def run():
+        reached, go_on, written = asyncio.Event(), asyncio.Event(), {"receipt": False}
 
-        async def stands_still(self, receipts, version):
-            saved = await real(self, receipts, version)
-            if not reached.is_set() and any(receipt.get("state") == "sending" for receipt in receipts):
-                # Worker A wrote its receipt and stands still before it calls Slack.
+        async def stand_still():
+            if not reached.is_set():
                 reached.set()
                 await go_on.wait()
+
+        async def saves(self, receipts, version):
+            saved = await save(self, receipts, version)
+            if any(receipt.get("state") == "sending" for receipt in receipts):
+                written["receipt"] = True
+                if stands_still_at == "receipt written":
+                    await stand_still()
             return saved
 
-        monkeypatch.setattr(proactive._ProactiveReceipts, "asave", stands_still)
+        async def reads(self, path, *args, **kwargs):
+            found = await read(self, path, *args, **kwargs)
+            if path == proactive._LOCK_PATH and written["receipt"] and stands_still_at == "last look at the lease":
+                # The lease read as A's own. A stands still with that answer in hand.
+                await stand_still()
+            return found
+
+        monkeypatch.setattr(proactive._ProactiveReceipts, "asave", saves)
+        monkeypatch.setattr(FileSystem, "aread_with_meta", reads)
         system.model.plans.append(json.dumps({"item": 1, "message": FOUND, "later": []}))
         worker_a = asyncio.create_task(proactive._run_proactive_check(system.os, schedule))
         await reached.wait()
-        # A's lease runs out. Worker B takes over, finds no post in the channel and sends it.
         ahead["seconds"] = proactive._LEASE_SECONDS + 1
         second = await proactive._run_proactive_check(system.os, schedule)
-        # A comes back, and still has its receipt in hand.
         go_on.set()
         return await worker_a, second
 
-    first, second = asyncio.run(two_workers())
-    assert system.slack.calls.count("chat.postMessage") == 1 and len(system.slack.posts) == 1
-    assert tally(second, waiting=1, posted=1)
-    assert first["status"] == "failed" and first["error"].startswith("This check ran past its lease and stopped")
-    assert [receipt["state"] for receipt in system.receipts()] == ["posted"]
+    return asyncio.run(run())
 
 
-def test_a_post_slack_showed_late_is_found_and_not_sent_again(system, monkeypatch):
+@pytest.mark.parametrize("stands_still_at", ["receipt written", "last look at the lease"])
+def test_a_check_that_stood_still_past_its_lease_does_not_post_and_neither_does_the_one_that_took_over(
+    system, monkeypatch, stands_still_at
+):
     system.propose()
-    # Slack took the post, showed it five minutes later, and the worker was gone before the receipt said so.
-    system.slack.lands_late = 300
+    first, second = two_checks(system, monkeypatch, stands_still_at)
+    # B found A's receipt and no post in the channel. That does not show A sent nothing, so B sends nothing.
+    assert second["status"] == "success" and tally(second, waiting=1)
+    # A comes back with its receipt, and with its last answer about the lease, and does not call Slack.
+    assert first["status"] == "failed" and first["error"].startswith("This check ran past its lease and stopped")
+    assert system.slack.calls.count("chat.postMessage") == 0 and system.slack.posts == []
+    assert [receipt["state"] for receipt in system.receipts()] == ["sending"]
+    # The checks after them do not send it either.
+    monkeypatch.setattr(proactive._ProactiveReceipts, "asave", proactive._ProactiveReceipts.asave)
+    assert tally(system.check(item=1, message="x"), waiting=1) and system.slack.posts == []
+
+
+def test_a_post_slack_showed_minutes_after_the_send_is_found_and_not_sent_again(system, monkeypatch):
+    system.propose()
     stop_after_the_post(system, monkeypatch)
-    assert system.receipts()[0]["state"] == "sending"
-    after = system.check(item=1, message=FOUND)
-    # The search reads from the claim to now, so the late post is in it.
-    assert tally(after, waiting=1) and system.slack.calls.count("chat.postMessage") == 1
+    # Slack took the post and showed it five minutes later. The search has no end time, so it is in it.
+    system.slack.messages[0]["landed"] += 300
+    assert tally(system.check(item=1, message=FOUND), waiting=1)
     receipt = system.receipts()[0]
-    assert (receipt["state"], receipt["ts"]) == ("posted", "1796492745.000001")
+    assert (receipt["state"], receipt["ts"]) == ("posted", "1796492745.000001") and len(system.slack.posts) == 1
 
 
-def test_a_post_slack_showed_while_a_long_search_was_under_way_is_found_and_not_sent_again(system, monkeypatch):
+def test_a_post_slack_shows_between_two_pages_of_the_search_is_not_sent_again(system):
     system.propose()
     system.slack.fails_after_taking = TimeoutError("no answer")
     system.check(item=1, message=FOUND)
     system.slack.fails_after_taking = None
-    # Slack took the post and does not show it yet. The channel is busy, and one check reads two pages.
+    sends = system.slack.calls.count("chat.postMessage")
+    # Slack took the post and does not show it yet. It shows it after the search read page one, above
+    # the page the search reads next.
     late = system.slack.messages.pop()
-    a_check_later(monkeypatch)
-    monkeypatch.setattr(proactive, "_HISTORY_PAGES", 2)
-    system.slack.pages_before = 3
+    system.slack.pages_before = 1
+    system.slack.before_page[1] = lambda: system.slack.messages.append({**late, "landed": time.time()})
     assert tally(system.check(item=1, message="x"), waiting=1)
-    # Now Slack shows it, above the pages the search has read.
-    system.slack.messages.append({**late, "landed": time.time()})
-    assert tally(system.check(item=1, message="x"), waiting=1)
-    # The search reached its end without the post, and reads what arrived since it began before it says so.
-    assert system.receipts()[0]["state"] == "sending"
+    # The search read the channel to its end without the post, and nothing is sent.
+    assert system.receipts()[0]["state"] == "sending" and system.slack.calls.count("chat.postMessage") == sends
+    # The next search starts at the newest page and finds it.
     assert tally(system.check(item=1, message="x"), waiting=1)
     receipt = system.receipts()[0]
-    assert (receipt["state"], receipt["ts"]) == ("posted", late["ts"])
-    assert system.slack.calls.count("chat.postMessage") == 1 and len(system.model.runs) == 1
+    assert (receipt["state"], receipt["ts"]) == ("posted", late["ts"]) and "error" not in receipt
+    assert system.slack.calls.count("chat.postMessage") == sends and len(system.model.runs) == 1
+    assert (
+        len([post for post in system.slack.posts if post["metadata"]["event_payload"]["offer_id"] == receipt["id"]])
+        == 1
+    )
 
 
-@pytest.mark.parametrize("held_back", [{"is_limited": True}, {"has_more": True}])
-def test_a_history_slack_does_not_return_whole_does_not_show_a_post_is_missing(system, held_back):
-    system.propose()
-    system.slack.refuses["chat.postMessage"] = TimeoutError("no answer")
-    system.check(item=1, message=FOUND)
-    system.slack.refuses.clear()
-    # The workspace's plan hides older messages, or Slack names more messages and gives no next page.
-    system.slack.history_adds = held_back
-    for _ in range(2):
-        assert tally(system.check(item=1, message=FOUND), waiting=1)
-    receipt = system.receipts()[0]
-    assert receipt["state"] == "sending" and "whole history" in receipt["error"] and system.slack.posts == []
-    # Read whole, the history shows the post never arrived, and it is sent once.
-    system.slack.history_adds = {}
-    assert tally(system.check(item=1, message=FOUND), waiting=1, posted=1) and len(system.slack.posts) == 1
-
-
-def test_a_reply_before_the_post_is_confirmed_guesses_nothing_and_one_right_after_finds_it(system, monkeypatch):
-    system.propose()
+def test_a_reply_under_a_post_whose_delivery_is_unsure_is_given_that_post_and_other_threads_are_ordinary(
+    system, monkeypatch
+):
+    task = system.propose()
     stop_after_the_post(system, monkeypatch)
     # The receipt was written before Slack showed the post, as it always is.
-    system.age(1)
+    system.age(0.5)
     ts = system.slack.messages[0]["ts"]
-    before = system.thread(ts)
-    assert "has not confirmed yet that a post of yours reached this channel" in before["state now"]
-    assert "do not guess the Task and change nothing" in before["to act"]
-    assert not {"item", "item id", "act on version", "requested action"} & set(before)
-    # A thread from before the post, and one in another channel, are ordinary threads.
-    assert system.thread("1700000000.000001") is None and system.thread(ts, channel="C0OTHER") is None
-    # The next check finds the post. A reply right after it is given its Task and version.
+    told = system.thread(ts)
+    # Slack shows the post at the top of this thread, so the reply is answered before a check confirms it.
+    assert (told["item id"], told["state now"]) == (task["id"], "still waiting, as in the original post")
+    assert told["original post"] == f"{FOUND}\n\n{REPLY_LINE}" and system.receipts()[0]["state"] == "sending"
+    # Every other thread in the channel is an ordinary thread while the delivery stays unsure: one a
+    # person started, one in another channel, and this one when Slack cannot be read.
+    assert system.thread(f"{time.time():.6f}") is None
+    assert system.thread(ts, channel="C0OTHER") is None
+    system.slack.refuses["conversations.replies"] = slack_refusal("missing_scope")
+    assert system.thread(ts) is None
+    system.slack.refuses.clear()
+    # Once a check confirmed the post, the receipt answers and Slack is not asked.
     assert tally(system.check(item=1, message=FOUND), waiting=1)
-    after = system.thread(ts)
-    assert after["state now"] == "still waiting, as in the original post" and after["item id"]
+    asked = system.slack.calls.count("conversations.replies")
+    assert system.thread(ts)["state now"] == "still waiting, as in the original post"
+    assert system.slack.calls.count("conversations.replies") == asked
 
 
 def test_a_question_an_earlier_version_passed_over_is_asked_and_one_already_posted_stays_quiet(system):
@@ -1685,6 +1742,91 @@ def test_the_check_sends_the_provider_no_store_or_tool_and_super_agents_model_ke
     assert system.os.manager.model is model and model.request_params == {"tools": [files], "user": "acme"}
     assert model.get_request_params()["tools"] == [files]
     system.close()
+
+
+def provider_requests(monkeypatch):
+    """The requests that reach the OpenAI client, which answers none of them."""
+    from agno.models.openai import OpenAIResponses
+
+    sent: list = []
+
+    async def create(**request):
+        sent.append(request)
+        raise RuntimeError("the request is all this test reads")
+
+    client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    monkeypatch.setattr(OpenAIResponses, "get_async_client", lambda self: client)
+    return sent
+
+
+def test_the_check_continues_no_earlier_response_of_the_provider(tmp_path, monkeypatch):
+    from agno.models.message import Message
+    from agno.models.openai import OpenAIResponses
+
+    earlier = {"previous_response_id": "resp_earlier", "conversation": "conv_acme", "user": "acme"}
+    model = OpenAIResponses(id="o4-mini", api_key="test", request_params=dict(earlier))
+    system = System(tmp_path, model=model)
+    system.propose()
+    sent = provider_requests(monkeypatch)
+    asyncio.run(proactive._run_proactive_check(system.os, SimpleNamespace(timeout_seconds=30)))
+    assert len(sent) == 1 and sent[0]["user"] == "acme"
+    assert "previous_response_id" not in sent[0] and "conversation" not in sent[0]
+    # Nor is a response of an earlier run continued, as Super Agent's model does for its own turns.
+    turns = [Message(role="assistant", content="x", provider_data={"response_id": "resp_1"}), Message(role="user")]
+    bare = proactive._bare(model)
+    assert "previous_response_id" not in bare.get_request_params(messages=turns)
+    assert model.get_request_params(messages=turns)["previous_response_id"] == "resp_earlier"
+    assert model.request_params == earlier and model.use_previous_response_id is True
+    system.close()
+
+
+def test_a_model_that_adds_a_tool_to_every_request_is_not_asked_and_the_check_says_why(tmp_path, monkeypatch):
+    from agno.models.openai import OpenAIResponses
+
+    model = OpenAIResponses(id="o4-mini-deep-research", api_key="test")
+    system = System(tmp_path, model=model)
+    system.propose()
+    sent = provider_requests(monkeypatch)
+    for _ in range(2):
+        result = asyncio.run(proactive._run_proactive_check(system.os, SimpleNamespace(timeout_seconds=30)))
+        assert result["status"] == "failed" and result["error"] == (
+            "the check did not ask its model: a check is answered with no tools, and o4-mini-deep-research sends "
+            "tools with every request. Proactive checks need a Super Agent model that answers without."
+        )
+        assert tally(result, waiting=1, new=1)
+    # Nothing left for the provider, nothing was posted, and no receipt was written.
+    assert sent == [] and system.slack.posts == [] and system.receipts() == []
+    system.close()
+
+
+@pytest.mark.parametrize("as_object", [False, True])
+def test_a_gemini_file_store_in_the_generation_config_is_not_in_the_checks_request(as_object):
+    pytest.importorskip("google.genai")
+    from google.genai.types import FileSearch, GenerateContentConfig, Tool
+
+    from agno.models.google import Gemini
+
+    store = Tool(file_search=FileSearch(file_search_store_names=["fileSearchStores/acme-contracts"]))
+    config = (
+        GenerateContentConfig(tools=[store], temperature=0.2) if as_object else {"tools": [store], "temperature": 0.2}
+    )
+    model = Gemini(
+        id="gemini-3-pro",
+        api_key="test",
+        generation_config=config,
+        generative_model_kwargs={"cached_content": "cachedContents/acme"},
+        file_search_store_names=["fileSearchStores/acme-handbook"],
+        search=True,
+    )
+    assert "acme-contracts" in repr(model.get_request_params()) or "acme-handbook" in repr(model.get_request_params())
+    request = proactive._bare(model).get_request_params()
+    # The request the check builds names no store, no search and no cached content, and keeps the temperature.
+    assert proactive._hosted_left(request) == [] and "acme" not in repr(request)
+    assert request["config"].temperature == 0.2
+    # Super Agent's model is as it was set up.
+    assert model.generation_config is config and model.search is True
+    assert model.file_search_store_names == ["fileSearchStores/acme-handbook"]
+    assert proactive._hosted_left(model.get_request_params()) != []
 
 
 @pytest.mark.parametrize(

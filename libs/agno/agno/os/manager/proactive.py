@@ -55,7 +55,7 @@ _SHOWN = 25
 _ASKED_SHOWN = 30
 # Seconds a receipt is kept whatever became of its item, so a late reply still finds its post.
 _KEPT_SECONDS = 90 * 24 * 60 * 60
-# Seconds before a receipt left at "sending" is looked for in the channel.
+# Seconds before a post whose delivery is unsure is looked for in the channel.
 _SETTLE_SECONDS = 60
 
 # Seconds a check's model run may take.
@@ -68,11 +68,11 @@ _CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9]{6,}$")
 _CHANNEL_PAGES = 20
 # Rows one listing of waiting work reads. Past it, items wait for a later check and keep their receipts.
 _LISTED = 500
-# Pages of channel history, and seconds, one search for a sent post may take before it is left unsettled.
+# Pages of channel history, and seconds, one search for a sent post may take at one check.
 _HISTORY_PAGES = 20
 _SEARCH_SECONDS = 120
-# What a receipt keeps of a search that is not finished: its place, when its pass began, where the next begins.
-_SEARCH_KEPT = ("search_cursor", "search_began", "search_from")
+# Seconds after a send for which a post whose delivery is unsure is looked for in the channel.
+_CONFIRM_SECONDS = 24 * 60 * 60
 # Characters of an item's brief or result a check is shown, and Tasks under way it is told of per status.
 _DETAIL_SHOWN = 700
 _UNDERWAY_SHOWN = 15
@@ -88,6 +88,14 @@ _UNSETTLED_ERRORS = frozenset({"internal_error", "fatal_error"})
 # What Slack turns into a notification: <!channel>, <@U123>, and @channel written plainly.
 _PING_TOKEN = re.compile(r"<[!@][^>]*>")
 _PING_WORD = re.compile(r"@(?=(?:channel|here|everyone)\b)", re.IGNORECASE)
+# What became of a retry, by the decision the Task holds now or by its status.
+_RETRIED = {
+    "failed": "whose run failed as well",
+    "in_review": "whose run finished and waits for review",
+    "needs_input": "which stopped with a question for a person",
+    "in_progress": "which is running",
+    "done": "and the Task is done",
+}
 # The kinds whose requested action starts an attempt of the Task. The other kinds only change its status.
 _STARTS_WORK = frozenset({"proposed", "failed", "needs_input"})
 
@@ -508,6 +516,7 @@ async def _aproject_stops(db: Any, task: Dict[str, Any], kind: str) -> Optional[
 async def _anow(db: Any, receipt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The decision the receipt's item holds right now, or None when it waits on nobody."""
     from agno.company.execution import _call
+    from agno.db.schemas.tasks import task_attempt
 
     project = receipt["item_type"] == "project"
     row = await _call(db, "get_project" if project else "get_task", receipt["item_id"])
@@ -516,11 +525,13 @@ async def _anow(db: Any, receipt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     kind = _kind(row, project=project)
     # The Task's Project may refuse the requested action: starting work, or any change once it is cancelled.
     refused = await _aproject_stops(db, row, kind) if kind is not None and not project else None
+    attempt = None if project else task_attempt(row)
     if kind is None or refused is not None:
-        return {"status": row.get("status"), "refused": refused}
+        return {"status": row.get("status"), "refused": refused, "attempt": attempt}
     return {
         **_decision(kind, row, {"id": row.get("goal_id"), "name": receipt.get("goal_name")}),
         "status": row["status"],
+        "attempt": attempt,
     }
 
 
@@ -537,8 +548,9 @@ class _ProactiveReceipts:
     """The receipts of proactive checks, and the lease one check holds while it works.
 
     A receipt says a decision was asked ("posted") or considered and left out ("passed"). One being sent
-    is written as "sending" before Slack is called, so a worker that stops in between leaves a trace the
-    next check settles against the channel.
+    is written as "sending" before Slack is called, so a worker that stops in between leaves a trace. From
+    then on the post may be in Slack: finding it in the channel confirms it, and nothing sends it again.
+    Only a post Slack refused ("unsent") is sent again.
     """
 
     def __init__(self, company_db: Any):
@@ -599,7 +611,10 @@ class _ProactiveReceipts:
         if self.lease is None or time.time() + seconds >= self.lease_until:
             return False
         existing = await self.files.aread_with_meta(_LOCK_PATH)
-        return existing is not None and (existing.metadata.version or 0) == self.lease
+        if existing is None or (existing.metadata.version or 0) != self.lease:
+            return False
+        # The read itself may have stood still, so the time left is measured again after it.
+        return time.time() + seconds < self.lease_until
 
     async def arelease(self, version: int) -> None:
         from agno.fs.errors import VersionConflictError
@@ -624,27 +639,44 @@ def _when(at: Any, timezone: str) -> str:
         return "earlier"
 
 
-def _unsettled_thread(receipts: List[Dict[str, Any]], channel_id: str, thread_ts: str) -> Optional[Dict[str, Any]]:
-    """What a reply is told while a post that may be this thread's is not confirmed yet, or None."""
+async def _aconfirmed_here(
+    agent_os: Any, config: Proactive, receipts: List[Dict[str, Any]], channel_id: str, thread_ts: str
+) -> Optional[Dict[str, Any]]:
+    """The receipt whose post this thread is under, when its delivery was unsure and Slack shows the post here.
+
+    Any other thread in the channel is an ordinary thread, also while a delivery stays unsure.
+    """
     try:
         started = float(thread_ts)
     except (TypeError, ValueError):
         return None
-    for receipt in receipts:
-        claimed = receipt.get("claimed_at") or 0
-        if receipt.get("state") == "sending" and receipt.get("channel_id") == channel_id and started >= claimed - 60:
-            return {
-                "state now": (
-                    "AgentOS has not confirmed yet that a post of yours reached this channel, and this thread may be "
-                    "under it. Which Task and attempt that post was about is not known here"
-                ),
-                "to act": (
-                    "When the reply reads as an answer to a post you cannot see here, such as 'start it', 'retry "
-                    "it' or a bare answer, do not guess the Task and change nothing. Say the post is still being "
-                    "confirmed and ask the person to reply again in a few minutes. A request that names its Task "
-                    "itself is an ordinary request."
-                ),
-            }
+    unsure = [
+        receipt
+        for receipt in receipts
+        if receipt.get("state") == "sending"
+        and receipt.get("channel_id") == channel_id
+        and started >= (receipt.get("claimed_at") or 0) - 60
+    ]
+    interfaces = _slack_interfaces(agent_os, config) if unsure else []
+    if not interfaces:
+        return None
+    try:
+        response = await asyncio.wait_for(
+            interfaces[0]
+            .ctx.web()
+            .conversations_replies(channel=channel_id, ts=thread_ts, limit=1, include_all_metadata=True),
+            timeout=_SLACK_SECONDS,
+        )
+    except Exception:
+        return None
+    first = next(iter(response.get("messages") or []), None) or {}
+    if str(first.get("ts")) != thread_ts:
+        return None
+    mark = _marked(first)
+    for receipt in unsure:
+        if mark is not None and receipt.get("id") == mark:
+            # The post is in Slack. The next check records that; this reply is answered now.
+            return {**receipt, "state": "posted", "ts": thread_ts, "at": receipt.get("claimed_at")}
     return None
 
 
@@ -666,7 +698,9 @@ async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> 
         None,
     )
     if receipt is None:
-        return _unsettled_thread(receipts, channel_id, thread_ts)
+        receipt = await _aconfirmed_here(agent_os, config, receipts, channel_id, thread_ts)
+    if receipt is None:
+        return None
     kind = "Project" if receipt["item_type"] == "project" else "Task"
     action = receipt["action"]
     told: Dict[str, Any] = {
@@ -687,6 +721,13 @@ async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> 
             state = "its question was answered, and the Task now asks: " + json.dumps(now.get("question"))
         elif now.get("refused"):
             state = f"its Project stops it: {now['refused']}"
+        elif receipt.get("kind") == "failed" and now.get("attempt") != (receipt.get("version") or {}).get("attempt"):
+            # A reply about the failure in the original post is told what the retry after it came to.
+            went = _RETRIED.get(str(now.get("kind") or now.get("status")), f"and its status is {now.get('status')}")
+            state = (
+                f"the Task was retried after the failure in the original post. It is on attempt "
+                f"{now.get('attempt')}, {went}"
+            )
         else:
             state = f"its status is now {now.get('status')}"
         told["state now"] = f"changed since the original post: {state}"
@@ -925,26 +966,19 @@ def _message(interface: Any, channel: str, text: str, receipt_id: str) -> Dict[s
 
 
 async def _afind_posted(destination: _Destination, receipt: Dict[str, Any]) -> Optional[str]:
-    """The timestamp of the channel message that carries this receipt's mark.
+    """The timestamp of the channel message that carries this receipt's mark, or None when no page read has it.
 
-    None only when the history from the send to now was read to its end and the mark is not there. Raises
-    while the channel cannot be read, the search is unfinished or Slack holds messages back: the receipt
-    keeps where it stopped.
+    Raises while the channel cannot be read or the page budget ran out: the receipt keeps where it stopped.
     """
     from agno.os.interfaces.slack.helpers import slack_error_code
 
     client = destination.interface.ctx.web()
-    claimed = int(receipt.get("claimed_at") or 0)
-    # Whether the pass under way began in this call, so that it ends with the channel read up to now.
-    whole = False
+    cursor: Optional[str] = receipt.get("search_cursor")
     for _ in range(_HISTORY_PAGES):
-        cursor: Optional[str] = receipt.get("search_cursor")
-        if not cursor:
-            whole, receipt["search_began"] = True, int(time.time())
         kwargs: Dict[str, Any] = {
             "channel": receipt.get("channel_id") or destination.channel_id,
             # From the claim to now: a post that left late is in the channel as well.
-            "oldest": str(receipt.get("search_from") or claimed - 60),
+            "oldest": str(int(receipt.get("claimed_at") or 0) - 60),
             "limit": 200,
             "include_all_metadata": True,
         }
@@ -958,61 +992,63 @@ async def _afind_posted(destination: _Destination, receipt: Dict[str, Any]) -> O
                 receipt.pop("search_cursor", None)
             raise
         for message in response.get("messages") or []:
-            metadata = message.get("metadata") or {}
-            if (
-                metadata.get("event_type") == POST_EVENT
-                and (metadata.get("event_payload") or {}).get(_POST_EVENT_ID) == receipt["id"]
-            ):
-                for name in _SEARCH_KEPT:
-                    receipt.pop(name, None)
+            if _marked(message) == receipt["id"]:
+                receipt.pop("search_cursor", None)
                 return str(message.get("ts"))
         cursor = (response.get("response_metadata") or {}).get("next_cursor")
-        if response.get("is_limited") or (response.get("has_more") and not cursor):
-            # Slack holds messages back, by the workspace's plan or with no next page: the post may be among them.
+        if not cursor:
+            # The next search starts at the newest page again: Slack may show the post only then.
             receipt.pop("search_cursor", None)
-            raise RuntimeError("Slack did not return the channel's whole history, so the post may be in it")
-        if cursor:
-            # The pages read so far hold no mark, so a later check goes on from here.
-            receipt["search_cursor"] = cursor
-            continue
-        receipt.pop("search_cursor", None)
-        if whole:
-            for name in _SEARCH_KEPT:
-                receipt.pop(name, None)
             return None
-        # The pass began at an earlier check. What reached the channel since then is read before the search ends.
-        receipt["search_from"] = (receipt.get("search_began") or claimed) - 60
+        # The pages read so far hold no mark, so a later check goes on from here.
+        receipt["search_cursor"] = cursor
     raise RuntimeError(f"the search of the channel's history is unfinished after {_HISTORY_PAGES} pages")
 
 
+def _marked(message: Dict[str, Any]) -> Optional[str]:
+    """The receipt a Slack message is marked with, or None when it is not a proactive post."""
+    metadata = message.get("metadata") or {}
+    if metadata.get("event_type") != POST_EVENT:
+        return None
+    return (metadata.get("event_payload") or {}).get(_POST_EVENT_ID)
+
+
 async def _areconcile(destination: _Destination, receipts: List[Dict[str, Any]]) -> bool:
-    """Settle receipts a stopped worker left at "sending". True when any receipt changed."""
+    """Look in the channel for posts whose delivery is unsure. True when any receipt changed.
+
+    Finding the post confirms it. Not finding it shows nothing: Slack may show the post later, or on a
+    page already read. So a post that may have reached Slack is never sent again, and its decision stays quiet.
+    """
     changed = False
     for receipt in receipts:
-        if receipt.get("state") != "sending" or (receipt.get("claimed_at") or 0) > time.time() - _SETTLE_SECONDS:
+        claimed = receipt.get("claimed_at") or 0
+        if (
+            receipt.get("state") != "sending"
+            or not time.time() - _CONFIRM_SECONDS < claimed <= time.time() - _SETTLE_SECONDS
+        ):
             continue
         reached = receipt.get("search_cursor")
         try:
             ts = await asyncio.wait_for(_afind_posted(destination, receipt), timeout=_SEARCH_SECONDS)
+            problem = None if ts is not None else "Slack did not confirm it, and it is not in the channel"
         except Exception as exc:
-            # History unread, or not read to its end: the post may be there, so it is not sent a second time.
-            changed = changed or receipt.get("search_cursor") != reached
-            if not receipt.get("error"):
-                receipt["error"] = str(exc)[:300] or type(exc).__name__ or "unknown"
-                changed = True
-                log_warning(f"A proactive post for {receipt.get('title')!r} may or may not be in Slack: {exc}")
-            continue
-        changed = True
-        receipt.pop("error", None)
+            ts, problem = None, str(exc)[:300] or type(exc).__name__ or "unknown"
+        changed = changed or receipt.get("search_cursor") != reached
         if ts is not None:
+            receipt.pop("error", None)
             receipt.update(state="posted", ts=ts, at=receipt.get("claimed_at"))
-        else:
-            # Slack never got it: it is sent on this check, with no second model run.
-            receipt["state"] = "unsent"
+            changed = True
+        elif not receipt.get("error"):
+            receipt["error"] = problem
+            changed = True
+            log_warning(
+                f"A proactive post for {receipt.get('title')!r} may or may not be in Slack, so it is not sent again: "
+                f"{problem}"
+            )
     return changed
 
 
-# Settings of a model that send a provider's own tools, searches or stores with every request.
+# Settings of a model that send a provider's own tools, searches, stores or an earlier conversation with a request.
 _HOSTED_FIELDS = (
     "mcp_servers",
     "skills",
@@ -1024,50 +1060,119 @@ _HOSTED_FIELDS = (
     "parallel_search",
     "file_search_store_names",
     "search_parameters",
+    "cached_content",
 )
-# The same, as keys of the extra parameters a model adds to every request.
+# The same, as keys of the request and of the extra parameters a model adds to it.
 _HOSTED_KEYS = frozenset(
-    {"tools", "tool_choice", "tool_resources", "mcp_servers", "container", "web_search_options", "search_parameters"}
+    {
+        "tools",
+        "tool_choice",
+        "tool_config",
+        "tool_resources",
+        "mcp_servers",
+        "container",
+        "plugins",
+        "web_search_options",
+        "search_parameters",
+        "cached_content",
+        "previous_response_id",
+        "previous_interaction_id",
+        "conversation",
+    }
 )
+# The settings of a model that hold such extra parameters.
+_EXTRA_FIELDS = ("request_params", "extra_body", "generation_config", "generative_model_kwargs")
+# How a check that could not ask its model begins its reason.
+_NOT_ASKED = "the check did not ask its model"
 
 
 def _bare(model: Any) -> Any:
-    """A copy of the model whose requests carry no tool, search or store of the provider. The model is not changed."""
+    """A copy of the model whose requests carry no tool, search, store or earlier conversation of the provider.
+
+    The model itself is not changed: Super Agent goes on talking with it as it is set up.
+    """
     bare = copy(model)
     for name in _HOSTED_FIELDS:
         value = getattr(bare, name, None)
         if value:
             setattr(bare, name, False if isinstance(value, bool) else None)
-    for name in ("request_params", "extra_body"):
+    for name in _EXTRA_FIELDS:
         extra = getattr(bare, name, None)
         if isinstance(extra, dict):
             setattr(bare, name, {key: value for key, value in extra.items() if key not in _HOSTED_KEYS} or None)
+        elif extra is not None and hasattr(extra, "model_copy"):
+            held = {key: None for key in _HOSTED_KEYS if getattr(extra, key, None)}
+            setattr(bare, name, extra.model_copy(update=held) if held else extra)
+    if getattr(bare, "use_previous_response_id", False):
+        # Each check is asked from nothing: no earlier response is continued.
+        bare.use_previous_response_id = False
     return bare
 
 
-def _judge(agent_os: Any) -> Any:
-    """The agent a check asks: Super Agent's model with no tools, no members, no memory and no database."""
+def _hosted_left(value: Any) -> List[str]:
+    """The provider tools, stores and earlier conversations a built request still names."""
+    if hasattr(value, "model_dump"):
+        value = value.model_dump(exclude_none=True)
+    found: List[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            found += [str(key)] if key in _HOSTED_KEYS and item else _hosted_left(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found += _hosted_left(item)
+    return found
+
+
+def _adds_by_itself(bare: Any) -> List[str]:
+    """What the model's own request construction still adds to a request that was given no tools."""
+    build = getattr(bare, "get_request_params", None)
+    if not callable(build):
+        return []
+    try:
+        return sorted(set(_hosted_left(build())))
+    except Exception:
+        # A request that cannot be built without a conversation is checked by nothing here.
+        return []
+
+
+def _judge(agent_os: Any) -> Tuple[Any, Optional[str]]:
+    """The agent a check asks, or why it cannot be asked.
+
+    It is Super Agent's model with no tools, no members, no memory and no database. A model that adds a
+    tool of its provider to every request, as a deep research model does, is not asked at all.
+    """
     from agno.agent import Agent
 
     model = agent_os.manager.model
-    source, known = getattr(agent_os, "_proactive_judge", None) or (None, None)
-    if known is None or source is not model:
+    source, known, refusal = getattr(agent_os, "_proactive_judge", None) or (None, None, None)
+    if source is not model:
+        bare = _bare(model)
+        added = _adds_by_itself(bare)
+        refusal = (
+            f"{_NOT_ASKED}: a check is answered with no tools, and {getattr(model, 'id', 'the model')} sends "
+            f"{', '.join(added)} with every request. Proactive checks need a Super Agent model that answers without."
+            if added
+            else None
+        )
         known = Agent(
             name="Super Agent proactive check",
             # The check reads no file store and searches nothing, also where the provider would do it by itself.
-            model=_bare(model),
+            model=bare,
             instructions=_JUDGMENT,
             output_schema=_Choice,
             telemetry=False,
         )
-        agent_os._proactive_judge = (model, known)
-    return known
+        agent_os._proactive_judge = (model, known, refusal)
+    return known, refusal
 
 
 async def _aask(agent_os: Any, message: str, seconds: float) -> Tuple[str, Any, Dict[str, Any]]:
     """One model run that sees only the message. Returns its status, answer and run ID."""
+    judge, refusal = _judge(agent_os)
+    if refusal is not None:
+        return refusal, None, {}
     try:
-        response = await asyncio.wait_for(_judge(agent_os).arun(message), timeout=seconds)
+        response = await asyncio.wait_for(judge.arun(message), timeout=seconds)
     except asyncio.TimeoutError:
         return "the run did not end in time", None, {}
     except Exception as exc:
@@ -1100,7 +1205,7 @@ async def _asend(destination: _Destination, receipt: Dict[str, Any], store: _Pro
 
     message = _message(destination.interface, str(destination.channel_id), receipt["text"], receipt["id"])
     client = destination.interface.ctx.web()
-    # The Slack client sends a post again after a dropped connection. Here the next check settles it instead.
+    # The Slack client sends a post again after a dropped connection. Here a post is sent once.
     client.retry_handlers = []
     # The call ends inside the lease. A check that lost its lease leaves the post to the check that took over.
     if not await store.aholds(_SLACK_SECONDS):
@@ -1113,7 +1218,7 @@ async def _asend(destination: _Destination, receipt: Dict[str, Any], store: _Pro
             # Slack answered with a refusal, so nothing is in the channel.
             receipt["state"] = "unsent"
             return f"Slack refused the post to {destination.label}: {code}"
-        # No clear answer: the receipt stays at "sending" and a later check looks in the channel.
+        # No clear answer: the post may be in Slack, so it stays at "sending" and is not sent again.
         return f"Slack did not confirm the post to {destination.label}: {code or str(exc) or type(exc).__name__}"
     receipt.update(state="posted", ts=str(response["ts"]), channel_id=str(response["channel"]), at=int(time.time()))
     return None
@@ -1136,7 +1241,7 @@ async def _run_proactive_check(agent_os: Any, schedule: Any) -> Dict[str, Any]:
     try:
         return await _acheck(agent_os, schedule, config, destination, store)
     except (_LeaseLost, VersionConflictError):
-        # What this check had begun, a post included, is the next check's to settle against the channel.
+        # A post this check had begun may be in Slack. Later checks look for it and do not send it again.
         return _result("failed", error="This check ran past its lease and stopped. The next check goes on from it.")
     finally:
         await store.arelease(lease)
@@ -1225,7 +1330,7 @@ async def _acheck(
             counts["posted"] += 1
             said["raised"] = receipt.get("title")
 
-    # A post chosen earlier that Slack never got is sent now, with no model run. It is this check's one post.
+    # A post chosen earlier that Slack refused is sent now, with no model run. It is this check's one post.
     for receipt in [receipt for receipt in receipts if receipt.get("state") == "unsent"]:
         if not counts["posted"] and not errors:
             await send(receipt)
@@ -1242,6 +1347,7 @@ async def _acheck(
         choice = _choice(answer, len(shown)) if status == "success" else None
         if status != "success":
             errors.append(status)
+            counts["model_runs"] = 0 if status.startswith(_NOT_ASKED) else 1
         elif choice is None:
             # The answer stays out of the schedule's run record: nothing of it reached Slack.
             errors.append("the check's answer could not be read")
