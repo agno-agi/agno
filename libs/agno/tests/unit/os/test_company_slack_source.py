@@ -1329,6 +1329,8 @@ def test_a_policy_that_names_the_slack_source_accepts_its_proposals(policy, slac
     saved = policy.manager.create_source(goal_id=goal_id, type="slack", reference="#bugs")
     created = policy.api_routine(goal_id, policy={"source_ids": [saved["id"]]})
     assert created.status_code == 201, created.text
+    # The channel ID and its name refer to the same destination, whatever the lookback window.
+    policy.manager.edit_source(saved["id"], reference="C0BUGS", config={"lookback_hours": 12})
     _, task = slack_proposal(policy, goal_id, created.json()["id"], slack, saved)
     FakeSlack.calls.clear()
     outcome = policy.outcome(policy.tick(), task["id"])
@@ -1336,6 +1338,28 @@ def test_a_policy_that_names_the_slack_source_accepts_its_proposals(policy, slac
     assert record["status"] != "backlog" and receipts(record), outcome
     # The acceptance read the thread again through the Slack interface on AgentOS.
     assert ("conversations.replies", {"channel": "C0BUGS", "ts": slack.report, "limit": 200}) in FakeSlack.calls
+
+
+def test_changed_slack_channel_waits_until_the_policy_is_saved_again(policy, slack):
+    goal_id = policy.manager.create(name="Support")["id"]
+    source = policy.manager.create_source(goal_id=goal_id, type="slack", reference="#random")
+    allow = {"source_ids": [source["id"]]}
+    routine = policy.api_routine(goal_id, policy=allow).json()
+    url = "/company/routines/" + routine["id"]
+    auth = headers(SOURCE_SCOPES)
+
+    edit = policy.client.patch("/company/sources/" + source["id"], json={"reference": "#bugs"}, headers=auth)
+    assert edit.status_code == 200, edit.text
+    _, task = slack_proposal(policy, goal_id, routine["id"], slack, source)
+    renamed = policy.client.patch(url, json={"instructions": "Triage bug reports."}, headers=auth)
+    assert renamed.status_code == 200, renamed.text
+    held = policy.outcome(policy.tick(), task["id"])
+    assert held["status"] == "skipped" and "#bugs" in held["reason"]
+    assert policy.db.get_task(task["id"])["job_id"] is None
+
+    approved = policy.client.patch(url, json={"auto_accept": allow}, headers=auth)
+    assert approved.status_code == 200, approved.text
+    assert policy.outcome(policy.tick(), task["id"])["status"] == "accepted"
 
 
 def test_archiving_the_slack_source_does_not_release_its_proposals(policy, slack):

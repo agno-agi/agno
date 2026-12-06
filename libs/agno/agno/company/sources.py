@@ -368,15 +368,28 @@ def edited_reader(source: Dict[str, Any], changes: Dict[str, Any], slack: Any):
     validate_source_fields(
         dict(type=source["type"], reference=reference, config=config, credential_ref=source.get("credential_ref"))
     )
+    destination_changed = source["type"] == "github" and reference.lower() != source["reference"].lower()
     if source["type"] == "slack":
         if "config" in changes and any(k in config for k in ("team_id", "channel_id")):
             raise ValueError("Slack channel and workspace IDs are bound by AgentOS")
         config = {k: v for k, v in config.items() if k not in ("team_id", "channel_id")}
         if "reference" in changes or not current.get("channel_id"):
             reference, config = bind_slack_channel(reference, config, slack, current.get("team_id"))
+            if current.get("channel_id"):
+                destination_changed = config["channel_id"] != current["channel_id"] or (
+                    current.get("team_id") is not None and config.get("team_id") != current["team_id"]
+                )
+            else:
+                # A declaration can name an as-yet unbound channel by name or ID.
+                destination_changed = source["reference"].lower() not in (
+                    reference.lower(),
+                    config["channel_id"].lower(),
+                )
         else:
             config.update({k: current[k] for k in ("channel_id", "team_id") if k in current})
     if reference == source["reference"] and config == current:
         return reference, source.get("config")
     metadata = {**(stored.get("metadata") or {}), "revision": str(uuid4())}
+    if destination_changed:
+        metadata["destination_revision"] = metadata["revision"]
     return reference, {**config, "metadata": metadata}

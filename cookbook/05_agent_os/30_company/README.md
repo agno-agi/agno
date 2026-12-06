@@ -54,6 +54,11 @@ server-owned fields, including credentials and provenance, are outside the edit 
 Reload on 409. Tasks keep their historical evidence. Intake must read the edited Source
 again before proposing work from it.
 
+If a Routine has auto-accept enabled for a GitHub repository or Slack channel and
+you change the Source to a different repository or channel, its proposals wait for
+a person. Review the new destination and save the Routine’s `auto_accept` policy
+again to approve it. Changing filters or the lookback window keeps the approval.
+
 ### Running a Routine under sign-in
 
 Declare a workspace account and give it the role your Routine needs.

@@ -15,6 +15,7 @@ from pydantic.json_schema import SkipJsonSchema
 from agno.company.declarations import AutoAccept, Goal, Routine, Source
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import (
+    _approve_source_destinations,
     _require_migrated_routine,
     _routine_executor_endpoint,
     _routine_message,
@@ -79,7 +80,7 @@ class SourceResponse(BaseModel):
         metadata = (value or {}).get("metadata") or {}
         if "revision" not in metadata:
             return value
-        provenance = {k: v for k, v in metadata.items() if k != "revision"}
+        provenance = {k: v for k, v in metadata.items() if k not in {"revision", "destination_revision"}}
         return {
             **{k: v for k, v in value.items() if k != "metadata"},
             **({"metadata": provenance} if provenance else {}),
@@ -557,6 +558,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                 policy = chosen.model_dump()
                 await _authorize_auto_accept(request, policy, agent_os)
                 fields["payload"]["metadata"]["auto_accept"] = policy
+                await _approve_source_destinations(db, fields["payload"]["metadata"])
             except HTTPException as exc:
                 if not defaulted:
                     raise
@@ -617,7 +619,9 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             await _authorize_auto_accept(request, policy, agent_os)
             # The request sets auto_accept, so the stored grant is not carried into the new payload.
             kept = {key: value for key, value in row["payload"].items() if key != "_agno_company_acceptance"}
-            updates["payload"] = {**kept, "metadata": {**row["payload"]["metadata"], "auto_accept": policy}}
+            metadata = {**row["payload"]["metadata"], "auto_accept": policy}
+            await _approve_source_destinations(db, metadata)
+            updates["payload"] = {**kept, "metadata": metadata}
         goal_id = row["payload"]["metadata"]["goal_id"]
         if "name" in updates:
             from agno.company.routine_binding import stored_binding

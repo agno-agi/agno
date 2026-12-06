@@ -18,7 +18,15 @@ def _work(payload: Dict[str, Any]) -> Dict[str, Any]:
     work["metadata"] = {
         k: v
         for k, v in (work.get("metadata") or {}).items()
-        if k not in {"auto_accept", "service_account", "deleted_at", "initial_enabled", "routine_origin"}
+        if k
+        not in {
+            "auto_accept",
+            "approved_source_destinations",
+            "service_account",
+            "deleted_at",
+            "initial_enabled",
+            "routine_origin",
+        }
     }
     return work
 

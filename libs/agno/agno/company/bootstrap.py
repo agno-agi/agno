@@ -7,7 +7,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from agno.company.declarations import Goal
 from agno.company.execution import _call
-from agno.company.routines import _declared_schedule_fields, _require_migrated_routine
+from agno.company.routines import _approve_source_destinations, _declared_schedule_fields, _require_migrated_routine
 from agno.db.schemas.scheduler import Schedule
 from agno.db.utils import is_unique_violation
 from agno.scheduler import ScheduleManager
@@ -242,6 +242,7 @@ async def arehydrate_goal(
             try:
                 if routine.auto_accept:
                     # The schedule manager drops an acceptance grant from every payload it writes.
+                    await _approve_source_destinations(db, fields["payload"]["metadata"])
                     schedule = await _create_declared_routine(schedule_db, fields, routine_owner, routine.enabled)
                 else:
                     schedule = await schedules.acreate(

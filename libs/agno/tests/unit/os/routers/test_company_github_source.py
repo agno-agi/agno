@@ -660,12 +660,12 @@ def _monitor(tmp_path, added):
     return system, goal, routine_id, source_id, scopes
 
 
-def _proposals(system, goal, routine_id, source_id):
+def _proposals(system, goal, routine_id, source_id, repository=REPOSITORY):
     """What a Routine run leaves: a Task from issue 1, and a Task in the same Goal that cites no issue."""
     from agno.company.routines import _RoutineAuthorization
     from agno.run.authorization import authorization_scope
 
-    link = f"https://github.com/{REPOSITORY}/issues/1"
+    link = f"https://github.com/{repository}/issues/1"
     project, plain = system.proposes(goal["id"], routine_id)
     with authorization_scope(lambda: _RoutineAuthorization(None, routine_id=routine_id, goal_id=goal["id"])):
         (read,) = system.manager.read_source(source_id, "routine-run", links=[link])
@@ -738,6 +738,28 @@ def test_a_goal_with_a_github_source_waits_unless_the_policy_names_sources(tmp_p
     assert (stored["status"], stored["executor_id"]) == ("in_progress", "miniagent")
     assert stored["job_id"] is not None and job(task) is not None
     assert system.db.get_task(plain["id"])["status"] == "backlog" and job(plain) is None
+    system.db.close()
+
+
+@pytest.mark.usefixtures("unavailable_manager_docs")
+def test_changing_repository_requires_approval_for_the_new_repository(tmp_path, github):
+    from tests.unit.os.test_mini_agent_tasks import headers
+
+    system, goal, routine_id, source_id, scopes = _monitor(tmp_path, "with the Goal")
+    url = f"/company/routines/{routine_id}"
+    policy = {"auto_accept": {"source_ids": [source_id]}}
+    auth = headers(scopes)
+    assert system.client.patch(url, json=policy, headers=auth).status_code == 200
+    repository = "acme/replacement"
+    system.manager.edit_source(source_id, reference=repository)
+    github.items[1] = {**item(1), "html_url": f"https://github.com/{repository}/issues/1"}
+    task, _ = _proposals(system, goal, routine_id, source_id, repository)
+    held = system.outcome(system.tick(), task["id"])
+    assert held["status"] == "skipped" and repository in held["reason"]
+    assert system.db.get_task(task["id"])["job_id"] is None
+
+    assert system.client.patch(url, json=policy, headers=auth).status_code == 200
+    assert system.outcome(system.tick(), task["id"])["status"] == "accepted"
     system.db.close()
 
 
