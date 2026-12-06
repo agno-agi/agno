@@ -878,21 +878,27 @@ class MCPTools(Toolkit):
                 if self._session_context is not None:
                     try:
                         await self._session_context.__aexit__(None, None, None)
-                    except (RuntimeError, Exception):
-                        pass  # Silently ignore cleanup errors
-                    self.session = None
-                    self._session_context = None
+                    except BaseException:
+                        pass  # Silently ignore cleanup errors (including CancelledError)
+                    finally:
+                        self.session = None
+                        self._session_context = None
 
                 if self._context is not None:
                     try:
                         await self._context.__aexit__(None, None, None)
-                    except (RuntimeError, Exception):
-                        pass  # Silently ignore cleanup errors
-                    self._context = None
-            except (RuntimeError, BaseException):
+                    except BaseException:
+                        pass  # Silently ignore cleanup errors (including CancelledError)
+                    finally:
+                        self._context = None
+            except BaseException:
                 pass  # Silently ignore all cleanup errors
-
-        self._initialized = False
+            finally:
+                self.session = None
+                self._session_context = None
+                self._context = None
+                self._active_contexts = []
+                self._initialized = False
 
     async def __aenter__(self) -> "MCPTools":
         await self._connect()
@@ -900,16 +906,25 @@ class MCPTools(Toolkit):
 
     async def __aexit__(self, _exc_type, _exc_val, _exc_tb):
         """Exit the async context manager."""
-        if self._session_context is not None:
-            await self._session_context.__aexit__(_exc_type, _exc_val, _exc_tb)
+        try:
+            if self._session_context is not None:
+                try:
+                    await self._session_context.__aexit__(_exc_type, _exc_val, _exc_tb)
+                finally:
+                    self.session = None
+                    self._session_context = None
+
+            if self._context is not None:
+                try:
+                    await self._context.__aexit__(_exc_type, _exc_val, _exc_tb)
+                finally:
+                    self._context = None
+        finally:
             self.session = None
             self._session_context = None
-
-        if self._context is not None:
-            await self._context.__aexit__(_exc_type, _exc_val, _exc_tb)
             self._context = None
-
-        self._initialized = False
+            self._active_contexts = []
+            self._initialized = False
 
     async def build_tools(self) -> None:
         """Build the tools for the MCP toolkit"""
