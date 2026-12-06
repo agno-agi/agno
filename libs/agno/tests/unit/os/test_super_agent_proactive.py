@@ -1076,9 +1076,11 @@ def test_a_post_slack_refuses_fails_the_check_and_is_sent_once_slack_takes_it(sy
 
 def test_an_answer_that_cannot_be_read_posts_nothing_and_records_nothing(system):
     system.propose()
-    for answer in ("I would raise the upgrade.", json.dumps({"item": 7, "message": "x", "later": []})):
+    for answer in ("I would raise the upgrade.", json.dumps({"item": 7, "message": "Never posted.", "later": []})):
         result = system.check(answer=answer)
-        assert result["status"] == "failed" and "could not be read" in result["error"]
+        # The schedule's run record names the failure and holds none of the answer.
+        assert result["status"] == "failed" and result["error"] == "the check's answer could not be read"
+        assert result["run_id"] and result["input"] is None
     assert system.slack.posts == [] and system.receipts() == []
     # The answer may come with words around it.
     worded = "Here is my choice:\n```json\n" + json.dumps({"item": 1, "message": FOUND, "later": []}) + "\n```"
@@ -1266,10 +1268,13 @@ def test_a_channel_slack_refuses_later_is_looked_up_again_and_super_agent_says_s
 def test_nothing_the_model_wrote_notifies_the_channel_or_a_person(system):
     system.propose()
     loud = "<!channel> <!here> @channel @everyone <@U0SOMEONE> <!subteam^S012|team> The upgrade waits."
+    # Tokens written inside each other, so that removing one leaves another.
+    loud = "<<!x>!channel> <<@U1>@U0SOMEONE> @@here @@@channel <<<!a>!b>!everyone> " + loud
     system.check(item=1, message=loud)
     posted = system.slack.posts[0]["markdown_text"]
     assert posted.endswith(f"The upgrade waits.\n\n{REPLY_LINE}")
-    assert "<!" not in posted and "@channel" not in posted and "@everyone" not in posted and "U0SOMEONE" not in posted
+    assert "<!" not in posted and "U0SOMEONE" not in posted
+    assert not any(word in posted for word in ("@channel", "@here", "@everyone"))
     # The reply line still mentions the bot, which is how a reply reaches Super Agent.
     assert posted.count("<@") == 1
 
@@ -1330,4 +1335,48 @@ def test_super_agent_pauses_and_resumes_the_check_for_an_administrator_and_canno
     assert refused.startswith("Not done") and system.db.get_schedule(PROACTIVE_SCHEDULE_ID) is not None, refused
     assert call("resume_schedule", schedule=PROACTIVE_SCHEDULE_ID).startswith("Resumed")
     assert system.db.get_schedule(PROACTIVE_SCHEDULE_ID)["enabled"] is True
+    system.close()
+
+
+def set_project(system, project_id, status):
+    table = system.db._get_table(table_type="projects")
+    with system.db.Session() as session, session.begin():
+        session.execute(table.update().where(table.c.id == project_id).values(status=status))
+
+
+def test_a_task_of_a_cancelled_project_is_not_offered(system):
+    project = system.company.create_project(name="Docs refresh", goal_id=GOAL)
+    system.propose("Rewrite the quickstart", project_id=project["id"])
+    system.check(item=1, message="The Docs refresh Project waits for approval.")
+    # A person says no to the Project. Its Task stays in the backlog and can never start.
+    set_project(system, project["id"], "cancelled")
+    assert decisions(system) == []
+    assert tally(system.check(item=1, message=FOUND)) and len(system.slack.posts) == 1
+
+
+def test_a_task_whose_project_is_cancelled_while_the_model_chose_is_not_posted(system):
+    project = system.company.create_project(name="Docs refresh", goal_id=GOAL)
+    set_project(system, project["id"], "active")
+    system.propose("Rewrite the quickstart", project_id=project["id"])
+    system.model.meanwhile = lambda: set_project(system, project["id"], "cancelled")
+    result = system.check(item=1, message=FOUND)
+    assert result["output"]["dropped"] == 1 and system.slack.posts == []
+
+
+def test_an_administrator_by_stored_role_starts_a_check_where_users_are_isolated(tmp_path):
+    from fastapi.testclient import TestClient
+
+    authorization = Authorization(verification_keys=[TOKEN_SECRET], algorithm="HS256")
+    authorization.define_role("owner", ["agent_os:admin"])
+    authorization.assign("ada", "owner")
+    system = System(tmp_path, authorization=authorization, user_isolation=True)
+    ensure(system)
+    client = TestClient(system.app)
+    path = f"/schedules/{PROACTIVE_SCHEDULE_ID}/trigger"
+    # The schedule has no owner. An administrator whose token carries no scope still finds it.
+    # No scheduler runs in this test, so the answer past the lookup and the administrator check is a 503.
+    started = client.post(path, headers=headers([], user="ada"))
+    assert (started.status_code, started.json()["detail"]) == (503, "Scheduler is not running"), started.text
+    refused = client.post(path, headers=headers(["schedules:read", "schedules:write"], user="sam"))
+    assert refused.status_code == 403 and "Only an administrator" in refused.json()["detail"]
     system.close()

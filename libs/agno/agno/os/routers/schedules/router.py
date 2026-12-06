@@ -631,9 +631,13 @@ def get_schedule_router(
         request: Request,
         _: bool = Depends(auth_dependency),
     ) -> Dict[str, Any]:
+        from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
+
         company_trigger = managed_by == "company"
         owner = get_scoped_user_id(request)
-        existing = await _db_call("get_schedule", schedule_id, user_id=None if company_trigger else owner)
+        # The proactive check has no owner: it is found for anyone, and only an administrator starts it.
+        unowned = company_trigger or schedule_id == PROACTIVE_SCHEDULE_ID
+        existing = await _db_call("get_schedule", schedule_id, user_id=None if unowned else owner)
         if existing is None or (company_trigger and existing.get("managed_by") != "company"):
             raise HTTPException(status_code=404, detail="Schedule not found")
         await _require_changeable(existing, request, "trigger")

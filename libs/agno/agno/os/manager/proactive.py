@@ -451,6 +451,8 @@ async def _adecisions(agent_os: Any) -> List[Dict[str, Any]]:
 
     Work under no Goal, or under an archived one, is left out: nothing reaches Slack unless a Goal holds it.
     """
+    from agno.company.execution import _project_run_block
+
     db = agent_os._company_db
     goals = {goal["id"]: goal for goal in await _apages(db, "get_goals") if goal.get("deleted_at") is None}
     tasks: Dict[str, Dict[str, Any]] = {}
@@ -458,10 +460,17 @@ async def _adecisions(agent_os: Any) -> List[Dict[str, Any]]:
         for row in await _apages(db, "get_tasks", has_goal=True, **filters):
             tasks.setdefault(row["id"], row)
     projects = await _apages(db, "get_projects", status="proposed")
-    unapproved = {row["id"] for row in projects}
-    found = [(_kind(row), row) for row in tasks.values()]
-    # A proposed Task of a Project nobody approved cannot start: the Project's own offer is the decision.
-    found = [(kind, row) for kind, row in found if kind != "proposed" or row.get("project_id") not in unapproved]
+    # A proposed Task whose Project is proposed or cancelled cannot start, so "start it" is not offered for it.
+    closed: Dict[Any, bool] = {row["id"]: True for row in projects}
+    found = []
+    for row in tasks.values():
+        kind, project_id = _kind(row), row.get("project_id")
+        if kind == "proposed" and project_id is not None:
+            if project_id not in closed:
+                closed[project_id] = await _project_run_block(db, row) is not None
+            if closed[project_id]:
+                continue
+        found.append((kind, row))
     found += [(_kind(row, project=True), row) for row in projects]
     decisions = [
         _decision(kind, row, goals[row["goal_id"]])
@@ -473,18 +482,16 @@ async def _adecisions(agent_os: Any) -> List[Dict[str, Any]]:
 
 async def _anow(db: Any, offer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The decision the offered item holds right now, or None when it waits on nobody."""
-    from agno.company.execution import _call
+    from agno.company.execution import _call, _project_run_block
 
     project = offer["item_type"] == "project"
     row = await _call(db, "get_project" if project else "get_task", offer["item_id"])
     if row is None or row.get("deleted_at") is not None:
         return None
     kind = _kind(row, project=project)
-    if kind == "proposed" and row.get("project_id"):
-        holder = await _call(db, "get_project", row["project_id"])
-        if holder is not None and holder.get("status") == "proposed":
-            # Its Project waits for approval first.
-            kind = None
+    if kind == "proposed" and await _project_run_block(db, row) is not None:
+        # Its Project is proposed or cancelled, so the Task cannot start.
+        kind = None
     if kind is None:
         return {"status": row.get("status")}
     return {**_decision(kind, row, {"id": row.get("goal_id"), "name": offer.get("goal_name")}), "status": row["status"]}
@@ -682,7 +689,9 @@ covers it.
 Raise an item only when something is blocked, it matters now, and nothing covers it.
 
 Usually worth a post:
-- A question that stopped a Task in the middle of its work.
+- A question that stopped a Task in the middle of its work. The Task is the blocked work, and it does \
+not move until a person answers. Raise it unless another item, raised or under way, settles the same \
+question.
 - A failed Task that people or other work depend on.
 - A proposal that reacts to a change outside this AgentOS which left it behind. The usual case is an \
 upgrade: its brief or its evidence shows that the upstream released a version newer than the one this \
@@ -800,7 +809,11 @@ def _post_text(answer: str, decision: Dict[str, Any], destination: _Destination,
     """The post: what Super Agent wrote, then the one reply that acts on it."""
     mention = f"<@{destination.bot_user_id}>" if destination.bot_user_id else f"@{name}"
     # The model read text from outside the company: nothing it wrote may notify the channel or a person.
-    calm = _PING_WORD.sub("", _PING_TOKEN.sub("", answer))[:_ANSWER_LENGTH].strip()
+    calm, before = answer, ""
+    while calm != before:
+        # Again until nothing changes: removing one token can leave another behind.
+        before, calm = calm, _PING_WORD.sub("", _PING_TOKEN.sub("", calm))
+    calm = calm[:_ANSWER_LENGTH].strip()
     return f"{calm}\n\n{decision['action']['reply'].format(mention=mention)}"
 
 
@@ -1077,7 +1090,8 @@ async def _acheck(
         if status != "success":
             errors.append(status)
         elif choice is None:
-            errors.append(f"the check's answer could not be read: {str(answer)[:200]}")
+            # The answer stays out of the schedule's run record: nothing of it reached Slack.
+            errors.append("the check's answer could not be read")
         else:
             raised, text, later = choice
             chosen: Optional[Dict[str, Any]] = None
