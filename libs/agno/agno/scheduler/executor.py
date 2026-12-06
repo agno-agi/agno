@@ -131,6 +131,8 @@ class ScheduleExecutor:
         schedule: Union[Schedule, Dict[str, Any]],
         db: Any,
         release_schedule: bool = True,
+        *,
+        triggered_by: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute *schedule* and persist run records.
 
@@ -192,6 +194,7 @@ class ScheduleExecutor:
                         "requirements": None,
                         # Denormalised from the parent Schedule so the runs router can scope without a JOIN
                         "user_id": sched.user_id,
+                        **({"triggered_by": triggered_by} if triggered_by is not None else {}),
                         "created_at": now,
                     }
                     if asyncio.iscoroutinefunction(getattr(db, "create_schedule_run", None)):
@@ -248,6 +251,7 @@ class ScheduleExecutor:
                     "requirements": None,
                     # Denormalised from the parent Schedule so the runs router can scope without a JOIN
                     "user_id": sched.user_id,
+                    **({"triggered_by": triggered_by} if triggered_by is not None else {}),
                     "created_at": now,
                 }
 

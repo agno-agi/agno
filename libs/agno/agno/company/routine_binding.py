@@ -1,0 +1,128 @@
+"""The service account authorized to execute a stored Company Routine."""
+
+import hashlib
+import json
+from typing import Any, Dict, Literal, Optional
+
+from agno.db.schemas.scheduler import Schedule
+from agno.run.authorization import AUTHORIZATION_KEY
+
+
+def _work(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Run arguments whose modification requires approval from the account administrator."""
+    work = {
+        k: v
+        for k, v in payload.items()
+        if k not in {AUTHORIZATION_KEY, "_agno_company_acceptance", "_agno_pending_creation"}
+    }
+    work["metadata"] = {
+        k: v
+        for k, v in (work.get("metadata") or {}).items()
+        if k not in {"auto_accept", "service_account", "deleted_at", "initial_enabled"}
+    }
+    return work
+
+
+def _work_digest(schedule: Schedule) -> str:
+    work = [schedule.id, schedule.user_id, schedule.method, schedule.endpoint, _work(schedule.payload or {})]
+    return hashlib.sha256(json.dumps(work, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def stored_binding(schedule: Schedule) -> Dict[str, Any]:
+    snapshot = (schedule.payload or {}).get(AUTHORIZATION_KEY) or {}
+    binding = snapshot.get("routine_binding")
+    if binding:
+        return binding
+    # Rows written by the initial Routine API already have a trusted administrator grant.
+    legacy = snapshot.get("bound_routine_account")
+    if legacy and legacy == ((schedule.payload or {}).get("metadata") or {}).get("service_account"):
+        return {"source": "api", "account": legacy, "work": _work_digest(schedule)}
+    return {}
+
+
+def approves_work(binding: Dict[str, Any], schedule: Schedule) -> bool:
+    return bool(binding.get("work") and binding["work"] == _work_digest(schedule))
+
+
+def bound_account(schedule: Schedule) -> Optional[str]:
+    if schedule.managed_by != "company" or schedule.method != "POST":
+        return None
+    binding = stored_binding(schedule)
+    if binding.get("account") and approves_work(binding, schedule):
+        return binding["account"]
+    return None
+
+
+def binding_payload(
+    schedule: Schedule, account: Optional[str], source: Literal["deployment", "api"], *, needs_adoption: bool = False
+) -> Dict[str, Any]:
+    payload = dict(schedule.payload or {})
+    metadata = dict(payload.get("metadata") or {})
+    if account:
+        metadata["service_account"] = account
+    else:
+        metadata.pop("service_account", None)
+    payload["metadata"] = metadata
+    # This envelope is overwritten at each caller-controlled persistence boundary.
+    snapshot = dict(payload.get(AUTHORIZATION_KEY) or {"context": {"principal_id": schedule.user_id}})
+    binding: Dict[str, Any] = {"source": source, "account": account}
+    if account and not needs_adoption:
+        binding["work"] = _work_digest(schedule)
+    snapshot.pop("bound_routine_account", None)
+    snapshot["routine_binding"] = binding
+    payload[AUTHORIZATION_KEY] = snapshot
+    return payload
+
+
+async def reconcile_binding(
+    db: Any, schedule: Schedule, account: Optional[str], owner: Optional[str], fields: Dict[str, Any]
+) -> None:
+    from agno.company.execution import _call
+    from agno.db.schemas.scheduler import routine_write_condition
+
+    for _ in range(3):
+        payload = schedule.payload or {}
+        binding = stored_binding(schedule)
+        if binding.get("source") == "api" or (not binding and not account):
+            return
+        if binding:
+            # An out-of-band work edit or a legacy mismatch still needs explicit adoption.
+            needs_adoption = bool(binding.get("account") and not bound_account(schedule))
+        else:
+            needs_adoption = (
+                AUTHORIZATION_KEY in payload
+                or schedule.user_id != owner
+                or schedule.name != fields["name"]
+                or schedule.method != "POST"
+                or schedule.endpoint != fields["endpoint"]
+                or _work(payload) != _work(fields["payload"])
+            )
+        if not account:
+            # Restore ordinary scheduling when the deployment removes its assignment.
+            updated = dict(payload)
+            snapshot = dict(updated.pop(AUTHORIZATION_KEY, {}) or {})
+            snapshot.pop("routine_binding", None)
+            if snapshot.keys() - {"context"}:
+                updated[AUTHORIZATION_KEY] = snapshot
+            metadata = dict(updated["metadata"])
+            metadata.pop("service_account", None)
+            updated["metadata"] = metadata
+        else:
+            updated = binding_payload(schedule, account, "deployment", needs_adoption=needs_adoption)
+        if updated == payload:
+            return
+        result = await _call(
+            db,
+            "update_schedule",
+            schedule.id,
+            expected_routine=routine_write_condition(schedule.to_dict()),
+            preserve_updated_at=True,
+            payload=updated,
+        )
+        if result is not None:
+            return
+        current = await _call(db, "get_schedule", schedule.id)
+        if current is None:
+            return
+        schedule = Schedule.from_dict(current)
+    raise RuntimeError(f"Routine {schedule.name!r} changed repeatedly during service account setup")

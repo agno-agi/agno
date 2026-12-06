@@ -114,12 +114,13 @@ class MigrationManager:
             ):
                 current_version = _BEFORE_COMPANY_RENAME
 
-            # A compactions table created by a 3.3.0 development build is stamped current and can still
-            # be without the owner column, so its stamp is not trusted while the column is missing.
+            # Tables created by earlier 3.3 builds can carry the current version and lack a newer column.
             if (
-                table_type == "compactions"
+                table_type in {"compactions", "schedule_runs"}
                 and current_version >= _COMPANY_RENAME_VERSION <= _target_version
-                and await self._compaction_owner_pending()
+                and await self._column_pending(
+                    table_name, "owner_id" if table_type == "compactions" else "triggered_by"
+                )
             ):
                 current_version = _BEFORE_COMPANY_RENAME
 
@@ -177,13 +178,13 @@ class MigrationManager:
             return await v3_3_0.acompany_rename_pending(self.db)
         return v3_3_0.company_rename_pending(self.db)
 
-    async def _compaction_owner_pending(self) -> bool:
-        """Whether the compactions table exists without its owner column."""
+    async def _column_pending(self, table_name: str, column: str) -> bool:
+        """Whether an existing table still needs the given column."""
         from agno.db.migrations.versions import v3_3_0
 
         if isinstance(self.db, AsyncBaseDb):
-            return await v3_3_0.acompaction_owner_pending(self.db)
-        return v3_3_0.compaction_owner_pending(self.db)
+            return await v3_3_0.acolumn_pending(self.db, table_name, column)
+        return v3_3_0.column_pending(self.db, table_name, column)
 
     async def _company_files_pending(self) -> bool:
         """Whether Company files still wait in their namespaces from before 3.3.0."""

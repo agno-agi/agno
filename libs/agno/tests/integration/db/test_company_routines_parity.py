@@ -15,7 +15,7 @@ from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import _manager_call
 from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, Schedule
+from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, Schedule, routine_write_condition
 from agno.scheduler import ScheduleManager
 from agno.scheduler.poller import SchedulePoller
 from agno.tools.company import CompanyTools
@@ -58,7 +58,16 @@ async def test_trigger_read_pause_and_latest_run(system):
     assert started.status_code == 200, started.text
     assert started.json()["status"] == "success", started.text
     last = (await client.get(path)).json()["last_run"]
-    assert set(last) == {"status", "triggered_at", "completed_at", "run_id", "session_id", "error"}
+    assert set(last) == {
+        "status",
+        "triggered_at",
+        "triggered_by",
+        "user_id",
+        "completed_at",
+        "run_id",
+        "session_id",
+        "error",
+    }
     assert last["run_id"] == started.json()["run_id"] and last["session_id"]
     assert last["status"] == "success" and last["completed_at"] >= last["triggered_at"]
     assert last["error"] is None
@@ -705,3 +714,15 @@ async def test_execution_keeps_routine_order_and_edit_changes_it(system, clock):
     assert (await client.patch("/company/routines/" + older["id"], json={"name": "edited"})).status_code == 200
     assert await order("updated_at") == [older["id"], newer["id"]]
     assert await order("created_at") == [newer["id"], older["id"]]
+
+
+@pytest.mark.asyncio
+async def test_stale_routine_editor_cannot_replace_newer_work(system):
+    client, db, _, _, _ = system
+    routine = await create_routine(client)
+    row = await _call(db, "get_schedule", routine["id"])
+    condition = routine_write_condition(row)
+    fresh = {**row["payload"], "message": "Use the revised instructions."}
+    assert await _call(db, "update_schedule", row["id"], expected_routine=condition, payload=fresh)
+    assert await _call(db, "update_schedule", row["id"], expected_routine=condition, payload=row["payload"]) is None
+    assert (await _call(db, "get_schedule", row["id"]))["payload"] == fresh

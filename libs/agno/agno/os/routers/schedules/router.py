@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from agno.db.schemas.scheduler import routine_write_condition
 from agno.db.utils import is_unique_violation
 from agno.os.middleware.user_scope import caller_is_admin, get_scoped_user_id, resolve_run_user_id
 from agno.os.routers.run_permissions import _require_endpoint_permission
@@ -113,23 +114,44 @@ def get_schedule_router(
 
         return await _caller_is_admin(agent_os, request)
 
-    async def _stamp_run(payload, request):
+    async def _stamp_run(row, request, *, existing=None, selected=False):
+        from agno.company.routine_binding import approves_work, binding_payload, stored_binding
+        from agno.db.schemas.scheduler import Schedule
         from agno.run.authorization import AUTHORIZATION_KEY
 
-        stamped = stamp_authorization(payload)
-        if managed_by != "company":
-            return stamped
+        payload = stamp_authorization(row.get("payload"))
+        if managed_by != "company" or not agent_os.authorization:
+            return payload
+        schedule = Schedule.from_dict({**row, "payload": payload})
+        previous = stored_binding(Schedule.from_dict(existing)) if existing else {}
         name = ((payload or {}).get("metadata") or {}).get("service_account")
-        if not name or not agent_os.authorization:
-            return stamped
-        account = getattr(agent_os._authz_role_store, "service_accounts", {}).get(name)
-        if not account:
-            raise HTTPException(422, f"Unknown Routine service account {name!r}")
-        snapshot = (stamped or {}).get(AUTHORIZATION_KEY)
-        if not snapshot or snapshot.get("service_account") or not await _administers(request):
-            raise HTTPException(403, "Selecting a Routine service account requires an administrator")
-        snapshot["bound_routine_account"] = name
-        return stamped
+        if not selected and previous:
+            name = previous.get("account")
+            if name and approves_work(previous, schedule):
+                # The acceptance policy carries its own grant. Preserve the run grant for unchanged work.
+                return {**(payload or {}), AUTHORIZATION_KEY: existing["payload"][AUTHORIZATION_KEY]}
+        if not name and not selected and not previous:
+            return payload
+        if name or selected:
+            snapshot = (payload or {}).get(AUTHORIZATION_KEY)
+            if not snapshot or snapshot.get("service_account") or not await _administers(request):
+                raise HTTPException(
+                    403, "Selecting a Routine service account or changing its work requires an administrator"
+                )
+            if name and name not in getattr(agent_os._authz_role_store, "service_accounts", {}):
+                raise HTTPException(422, f"Unknown Routine service account {name!r}")
+        source: Literal["api", "deployment"] = (
+            "deployment" if not selected and previous.get("source") == "deployment" else "api"
+        )
+        if name or (selected and schedule.user_id != resolve_run_user_id(request)):
+            # Approval to assign an account never lends the administrator's personal grants to its owner.
+            schedule.payload = {**(payload or {}), AUTHORIZATION_KEY: {"context": {"principal_id": schedule.user_id}}}
+        return binding_payload(
+            schedule,
+            name,
+            source,
+            needs_adoption=bool(previous.get("account") and not previous.get("work") and not selected),
+        )
 
     async def _owner_scope(request: Request) -> Optional[str]:
         """The owner the caller's schedules are filtered to. None for a caller who sees every schedule.
@@ -321,7 +343,8 @@ def get_schedule_router(
                     "update_schedule",
                     existing["id"],
                     user_id=creator_user_id,
-                    payload={**(await _stamp_run(payload, request) or {}), pending_key: True},
+                    expected_routine=routine_write_condition(existing),
+                    payload={**(await _stamp_run({**existing, "payload": payload}, request) or {}), pending_key: True},
                 )
                 if result is None:
                     raise HTTPException(status_code=500, detail="Failed to recover schedule")
@@ -337,7 +360,7 @@ def get_schedule_router(
             "description": body.description,
             "method": body.method,
             "endpoint": body.endpoint,
-            "payload": await _stamp_run(payload, request),
+            "payload": payload,
             "cron_expr": body.cron_expr,
             "timezone": body.timezone,
             "timeout_seconds": body.timeout_seconds,
@@ -363,6 +386,7 @@ def get_schedule_router(
             schedule_dict.update(
                 managed_by=managed_by, target_type=target.group(1).rstrip("s"), target_id=target.group(2)
             )
+        schedule_dict["payload"] = await _stamp_run(schedule_dict, request)
         try:
             result = await _db_call("create_schedule", schedule_dict)
         except Exception as e:
@@ -404,6 +428,8 @@ def get_schedule_router(
         await _require_changeable(existing, request, "update")
 
         updates = body.model_dump(exclude_unset=True)
+        if body._routine_before is not None and body._routine_before != routine_write_condition(existing):
+            raise HTTPException(409, "Routine changed during this edit. Read it again and retry.")
         if not updates:
             return existing
 
@@ -415,6 +441,7 @@ def get_schedule_router(
 
             # Turning auto_accept off grants nothing, so the Routine keeps the run authority it had.
             execution_changed = not _only_turns_auto_accept_off(existing.get("payload"), updates["payload"])
+        execution_changed = execution_changed or body._binding_selected
         if execution_changed:
             await _require_endpoint_permission(
                 request,
@@ -487,7 +514,11 @@ def get_schedule_router(
         # Timing and descriptive edits must not replace the saved execution identity.
         # Only changes checked against the target above acquire the editor's authority.
         if execution_changed:
-            updates["payload"] = await _stamp_run(updates.get("payload", existing.get("payload")), request)
+            updates["payload"] = await _stamp_run(
+                {**existing, **updates}, request, existing=existing, selected=body._binding_selected
+            )
+        if body._routine_before is not None:
+            updates["expected_routine"] = body._routine_before
         try:
             result = await _db_call("update_schedule", schedule_id, user_id=owner_filter, **updates)
         except Exception as e:
@@ -495,6 +526,8 @@ def get_schedule_router(
                 raise HTTPException(status_code=409, detail=f"Schedule with name '{updates['name']}' already exists")
             raise
         if result is None:
+            if body._routine_before is not None:
+                raise HTTPException(409, "Routine changed during this edit. Read it again and retry.")
             raise HTTPException(status_code=500, detail="Failed to update schedule")
         return result
 
@@ -602,6 +635,7 @@ def get_schedule_router(
         updates: Dict[str, Any] = {"enabled": True, "next_run_at": next_run_at}
         if defer_activation and pending_key in (existing.get("payload") or {}):
             # Activation and completion of creation are one scheduler storage update.
+            updates["expected_routine"] = routine_write_condition(existing)
             updates["payload"] = {key: value for key, value in existing["payload"].items() if key != pending_key}
         result = await _db_call("update_schedule", schedule_id, user_id=owner_filter, **updates)
         if result is None:
@@ -630,6 +664,7 @@ def get_schedule_router(
             updates["disabled_reason"] = None
         if defer_activation and pending_key in (existing.get("payload") or {}):
             # An explicit pause overrides automatic recovery of an interrupted creation.
+            updates["expected_routine"] = routine_write_condition(existing)
             updates["payload"] = {key: value for key, value in existing["payload"].items() if key != pending_key}
         result = await _db_call("update_schedule", schedule_id, user_id=owner_filter, **updates)
         if result is None:
@@ -666,10 +701,15 @@ def get_schedule_router(
         # Firing runs the endpoint under the internal service token, so re-check the caller's own permission.
         await _require_endpoint_permission(request, existing["endpoint"], existing.get("method") or "POST")
 
-        from agno.company.routines import _bound_routine_account
+        from agno.company.routine_binding import stored_binding
         from agno.db.schemas.scheduler import Schedule
 
-        if company_trigger and not _bound_routine_account(agent_os, Schedule.from_dict(existing)):
+        account = (
+            stored_binding(Schedule.from_dict(existing)).get("account")
+            if company_trigger and agent_os.authorization
+            else None
+        )
+        if company_trigger and not account:
             # A manual Company run without a service account uses and records the caller's authority. Keep the
             # saved owner and authority intact for future scheduled executions. A
             # caller with no identity (auth disabled) keeps the saved owner.
@@ -681,6 +721,10 @@ def get_schedule_router(
 
         executor = getattr(request.app.state, "scheduler_executor", None)
         if executor is not None:
+            if account:
+                return await executor.execute(
+                    existing, os_db, release_schedule=False, triggered_by=resolve_run_user_id(request)
+                )
             run = await executor.execute(existing, os_db, release_schedule=False)
             return run
 

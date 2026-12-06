@@ -54,13 +54,26 @@ intake = Routine(
 ```
 
 Pass `authorization` to AgentOS and include `intake` on your Goal. The `ROUTINES` scopes
-cover Mini Agent and its Company work. For a custom executor, explicitly grant that
+grant Mini Agent read and run access, Goal and Source reads, and Project, Task and Wiki reads and writes. For a custom executor, explicitly grant that
 component's run permission in the role. Task acceptance has its own policy.
 
 With authorization enabled, AgentOS provisions the account at startup. Scheduled and
 manually triggered runs record `sa:routine-worker` in their history. Changing the role
 or revoking the account takes effect on the next run. YAML and the Routine API use the
-account name as a string. Binding a service account through the API requires an administrator.
+account name as a string. An administrator can set `service_account` by name with `PATCH /company/routines/{id}`, or clear it with
+`{"service_account": null}`. Either choice survives restart. Updating the instructions or executor of a
+bound Routine requires an administrator. Pausing, archiving, restoring and changing acceptance preserve its account.
+
+| Operation | What the operator sees |
+| --- | --- |
+| Read a Routine | `service_account` gives the selected account. `service_account_source` identifies deployment or API management. |
+| Upgrade an existing deployment | Matching work keeps its ID and history. If the stored work differs, `service_account_needs_adoption` is true. Review the work and explicitly bind the account through the API. |
+| Rotate a deployment-managed account | Set the new account on the declaration and restart. A binding managed through the API keeps its administrator's choice. |
+| Inspect a run | `user_id` identifies the execution principal. For a manual service-account run, `triggered_by` identifies the caller. |
+
+For an existing SQL deployment, apply `await MigrationManager(db).up(table_type="schedule_runs")`
+on the scheduler database before running the upgraded workers. Import `MigrationManager` from
+`agno.db.migrations.manager`. Existing run records have an empty `triggered_by`.
 
 ### Upgrading from agno 3.2.0
 
@@ -182,9 +195,9 @@ Omitting the opt-in flag creates no new Routine; it does not remove a previously
 saved schedule. Pause an existing Routine through its Company API/UI control.
 
 The example uses SQLite and no authentication for local development. For an
-authorized deployment, use PostgreSQL and configure the Routine through the
-existing authenticated Routine API, setup API or human Company chat so the
-caller's grant is saved.
+authorized deployment, use PostgreSQL. Declare a service account as shown above, or
+configure a caller-owned Routine through the authenticated Routine API, setup API
+or human Company chat to save the caller's grant.
 A code/YAML declaration's `user_id` is attribution, not a grant. An authorized
 execution-changing PATCH (for example, updating `instructions`) can authorize an
 existing declared Routine. A timing-only edit does not replace its authority.
@@ -200,9 +213,10 @@ retains those grants and Routine restrictions. Company-wide collaborative reads
 keep their existing visibility; Source contents and mutations retain Goal
 checks, and private sessions retain the deployment's ownership isolation.
 
-Any caller with `routines:write`, `schedules:write` and the executor's run
-permission can manually trigger, edit, pause or resume a Routine, including one
-created by another user or seeded without an owner. Manual runs use the caller's
+A caller with `routines:write`, `schedules:write` and the executor's run
+permission can trigger, pause or resume a Routine, including one created by another
+user or seeded without an owner. Changing the work of a service-account Routine
+also requires an administrator. For a Routine without a service account, manual runs use the caller's
 authority and record that caller in the run's `user_id`. The scheduler follows
 the run with that authority, so the caller also needs the executor's read
 permission for the run to be recorded as successful. The saved Routine creator
@@ -1787,7 +1801,8 @@ execution history.
 Create, read, update, pause, and resume responses include `schedule_type`
 (`scheduled` or `on_demand`) and `last_run`. The latter is null before the first
 run, then contains `status`, `triggered_at`, `completed_at`, `run_id`,
-`session_id`, and `error`. List pages fetch the latest runs together in one
+`session_id`, `error`, the execution principal (`user_id`) and the manual caller for
+a service-account run (`triggered_by`). List pages fetch the latest runs together in one
 query. Run history remains at `GET /company/routines/{id}/runs`.
 
 Omit `cron` (or use null) to create an on-demand Routine in code, YAML,

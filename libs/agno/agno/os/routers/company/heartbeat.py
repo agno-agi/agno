@@ -21,6 +21,7 @@ from agno.company.routines import (
     _schedule_fields,
 )
 from agno.db.base import AsyncBaseDb
+from agno.db.schemas.scheduler import routine_write_condition
 from agno.db.utils import get_sort_value
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import caller_is_admin, get_scoped_user_id, resolve_run_user_id
@@ -47,6 +48,8 @@ class RoutineCreate(Routine):
 
 
 class RoutineLastRun(BaseModel):
+    triggered_by: Optional[str] = None
+    user_id: Optional[str] = None
     status: str
     triggered_at: Optional[int] = None
     completed_at: Optional[int] = None
@@ -97,6 +100,8 @@ class RoutineResponse(ScheduleResponse):
     )
     last_run: Optional[RoutineLastRun] = None
     service_account: Optional[str] = None
+    service_account_source: Optional[Literal["deployment", "api"]] = None
+    service_account_needs_adoption: bool = False
     deleted_at: Optional[int] = None
     auto_accept_note: Optional[str] = Field(
         default=None,
@@ -312,16 +317,26 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         return {**policy.model_dump(), "executor_type": kind, "executor_id": policy.default_executor}
 
     async def routine_responses(rows):
-        from agno.company.routines import _bound_routine_account
+        from agno.company.routine_binding import bound_account, stored_binding
         from agno.db.schemas.scheduler import Schedule
 
         latest = await call(schedule_db.get_latest_schedule_runs, [row["id"] for row in rows])
         normalized = []
         for row in rows:
             metadata = dict(stored_metadata(row))
-            account = _bound_routine_account(agent_os, Schedule.from_dict(row))
-            if account:
-                metadata["service_account"] = account
+            schedule = Schedule.from_dict(row)
+            account = bound_account(schedule) if agent_os.authorization else None
+            binding = stored_binding(schedule)
+            row = {
+                **row,
+                "service_account": account,
+                "service_account_source": binding.get("source"),
+                "service_account_needs_adoption": bool(
+                    agent_os.authorization
+                    and (binding.get("account") or metadata.get("service_account"))
+                    and not account
+                ),
+            }
             metadata["auto_accept"] = await returned_policy(metadata.get("auto_accept"))
             normalized.append({**row, "payload": {**(row.get("payload") or {}), "metadata": metadata}})
         rows = normalized
@@ -337,7 +352,6 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                     **row,
                     "schedule_type": schedule_type(row),
                     "last_run": latest.get(row["id"]),
-                    "service_account": stored_metadata(row).get("service_account"),
                     "deleted_at": row["payload"]["metadata"].get("deleted_at"),
                     "routine_name": row["name"].removeprefix(goal_id + ".") if goal_id else row["name"],
                     "goal_id": goal_id,
@@ -514,7 +528,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         row = await routine(routine_id, request)
         await active_goal(row)
         updates: Dict[str, Any] = body.model_dump(exclude_unset=True)
-        if any(value is None for key, value in updates.items() if key != "cron_expr"):
+        if any(value is None for key, value in updates.items() if key not in {"cron_expr", "service_account"}):
             raise HTTPException(422, "Routine fields cannot be null")
         if "cron_expr" in updates:
             if updates["cron_expr"] == "":
@@ -578,6 +592,10 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             if account_name is None:
                 metadata.pop("service_account", None)
             else:
+                from agno.db.schemas.service_accounts import is_valid_service_account_name
+
+                if not is_valid_service_account_name(account_name):
+                    raise HTTPException(422, "Expected a service account name")
                 metadata["service_account"] = account_name
             updates["payload"] = {**payload, "metadata": metadata}
 
@@ -589,6 +607,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                 "message": _routine_message(row["payload"]["metadata"]["goal_id"], updates.pop("instructions")),
             }
         update = await call(ScheduleUpdate, **updates)
+        update._routine_before = routine_write_condition(row)
+        update._binding_selected = "service_account" in body.model_fields_set
         return await routine_response(await call(handlers["update_schedule"], routine_id, update, request))
 
     # Super Agent's chat tools read and change a Routine through these, as the chatting person.
@@ -678,7 +698,14 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             )
         await call(handlers["disable_schedule"], routine_id, request)
         metadata = {**row["payload"]["metadata"], "deleted_at": int(time.time())}
-        await call(schedule_db.update_schedule, routine_id, payload={**row["payload"], "metadata": metadata})
+        changed = await call(
+            schedule_db.update_schedule,
+            routine_id,
+            expected_routine=routine_write_condition(row),
+            payload={**row["payload"], "metadata": metadata},
+        )
+        if changed is None:
+            raise HTTPException(409, "Routine changed during this edit. Read it again and retry.")
         if metadata.get("goal_id"):
             # An archived Routine leaves the Goal's routine_ids, so Goal Routine counts skip it.
             await call(manager._unlink_routine, metadata["goal_id"], routine_id)
@@ -706,7 +733,14 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         metadata = dict(row["payload"]["metadata"])
         if metadata.pop("deleted_at", None) is None:
             raise HTTPException(409, "Routine is not archived")
-        await call(schedule_db.update_schedule, routine_id, payload={**row["payload"], "metadata": metadata})
+        changed = await call(
+            schedule_db.update_schedule,
+            routine_id,
+            expected_routine=routine_write_condition(row),
+            payload={**row["payload"], "metadata": metadata},
+        )
+        if changed is None:
+            raise HTTPException(409, "Routine changed during this edit. Read it again and retry.")
         # An on-demand Routine has no schedule to pause, so restore resumes it; a scheduled one stays paused.
         if is_on_demand(row["cron_expr"]):
             return await resume_routine(routine_id, request)

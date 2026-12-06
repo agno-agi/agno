@@ -2331,13 +2331,21 @@ class BaseDb(ABC):
         raise NotImplementedError
 
     def update_schedule(
-        self, schedule_id: str, user_id: Optional[str] = None, *, preserve_updated_at: bool = False, **kwargs: Any
+        self,
+        schedule_id: str,
+        user_id: Optional[str] = None,
+        *,
+        preserve_updated_at: bool = False,
+        expected_routine: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
         """Update a schedule by ID.
 
         ``preserve_updated_at`` leaves ``updated_at`` as stored; the executor sets it when it disables a
         Company routine, so only a user edit moves that timestamp. An adapter that does not name the
         parameter still disables the row, and the executor logs that the timestamp will advance.
+        When supplied, ``expected_routine`` compares the inspected Routine fields in the same
+        write. A concurrent change returns None without updating the row.
         """
         raise NotImplementedError
 
@@ -4547,13 +4555,21 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError
 
     async def update_schedule(
-        self, schedule_id: str, user_id: Optional[str] = None, *, preserve_updated_at: bool = False, **kwargs: Any
+        self,
+        schedule_id: str,
+        user_id: Optional[str] = None,
+        *,
+        preserve_updated_at: bool = False,
+        expected_routine: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
         """Update a schedule by ID.
 
         ``preserve_updated_at`` leaves ``updated_at`` as stored; the executor sets it when it disables a
         Company routine, so only a user edit moves that timestamp. An adapter that does not name the
         parameter still disables the row, and the executor logs that the timestamp will advance.
+        When supplied, ``expected_routine`` compares the inspected Routine fields in the same
+        write. A concurrent change returns None without updating the row.
         """
         raise NotImplementedError
 

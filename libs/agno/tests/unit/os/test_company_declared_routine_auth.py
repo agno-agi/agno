@@ -106,6 +106,7 @@ async def test_existing_declared_routine_runs_under_sign_in(tmp_path, goals, nam
     system.os.company.goals = goals
     assert await _start_company(system.os)
     assert system.client.get("/company/routines").status_code == 401
+    row = system.db.get_schedule(row["id"])
     assert system.db.get_schedule_by_name(name)["id"] == row["id"]
     seen = []
     invoke = _FixtureModel.ainvoke
@@ -122,7 +123,7 @@ async def test_existing_declared_routine_runs_under_sign_in(tmp_path, goals, nam
     assert result["status"] == "success", result.get("error")
     principal = "sa:research-worker" if name == "custom.research" else "sa:routine-worker"
     assert result["user_id"] == principal
-    assert AUTHORIZATION_KEY not in system.db.get_schedule(row["id"])["payload"]
+    assert row["payload"][AUTHORIZATION_KEY]["routine_binding"]["source"] == "deployment"
     response = system.client.get(f"/company/routines/{row['id']}", headers=system.caller("platform", "role"))
     assert response.json()["last_run"]["status"] == "success"
     authority = restore_authorization(system.app, seen[0].snapshot())
@@ -292,7 +293,8 @@ async def test_manual_trigger_uses_bound_account(tmp_path, goals):
             )
         assert response.status_code == 200, response.text
         assert response.json()["status"] == "success", response.text
-        assert system.db.get_latest_schedule_runs([row["id"]])[row["id"]]["user_id"] == "sa:routine-worker"
+        last = system.db.get_latest_schedule_runs([row["id"]])[row["id"]]
+        assert (last["user_id"], last["triggered_by"]) == ("sa:routine-worker", "admin@example.com")
 
 
 @pytest.mark.asyncio
@@ -323,3 +325,128 @@ async def test_changed_declaration_selects_new_account_on_existing_routine(tmp_p
         assert response.json()["service_account"] == research_worker.name
         run = await fire(restarted, row)
         assert (run["user_id"], run["status"]) == ("sa:research-worker", "success")
+
+
+def system_at(path, account="routine-worker", instructions="Review."):
+    system = authorized_system(path)
+    system.os.company.goals = [
+        Goal(
+            id="docs",
+            name="Docs",
+            routines=[Routine(name="review", cron="0 * * * *", instructions=instructions, service_account=account)],
+        )
+    ]
+    return system
+
+
+def routine(system):
+    row = system.db.get_schedule_by_name("docs.review")
+    return row, "/company/routines/" + row["id"], system.caller("admin", "role")
+
+
+@pytest.mark.asyncio
+async def test_restored_after_restart(tmp_path):
+    system = system_at(tmp_path)
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+        assert system.client.post(url + "/archive", headers=admin).status_code == 200
+    system = system_at(tmp_path)
+    async with system.app.router.lifespan_context(system.app):
+        for action in ("restore", "resume"):
+            response = system.client.post(url + "/" + action, headers=admin)
+            assert response.status_code == 200, response.text
+        result = await fire(system, routine(system)[0])
+        assert result["status"] == "success", result.get("error")
+
+
+@pytest.mark.asyncio
+async def test_rotation_while_goal_is_archived(tmp_path):
+    system = system_at(tmp_path)
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+        assert system.client.delete("/company/goals/docs", headers=admin).status_code == 204
+    system = system_at(tmp_path, "research-worker")
+    system.os.company.goals[0].routines.append(Routine(name="extra", cron="0 * * * *", instructions="Review."))
+    async with system.app.router.lifespan_context(system.app):
+        assert system.db.get_schedule_by_name("docs.extra") is None
+        assert system.client.post("/company/goals/docs/restore", headers=admin).status_code == 200
+        assert system.client.post(url + "/resume", headers=admin).status_code == 200
+        run = await fire(system, routine(system)[0])
+        assert (run["user_id"], run["status"]) == ("sa:research-worker", "success")
+
+
+@pytest.mark.asyncio
+async def test_account_after_rotation_then_edit(tmp_path):
+    system = system_at(tmp_path)
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+    system = system_at(tmp_path, "research-worker")
+    async with system.app.router.lifespan_context(system.app):
+        assert system.client.get(url, headers=admin).json()["service_account"] == "research-worker"
+        refused = system.client.patch(
+            url, headers=system.caller("platform", "role"), json={"instructions": "Review releases."}
+        )
+        assert refused.status_code == 403
+        response = system.client.patch(url, headers=admin, json={"instructions": "Review releases."})
+        assert response.status_code == 200, response.text
+        result = await fire(system, routine(system)[0])
+        assert (result["status"], result["user_id"]) == ("success", "sa:research-worker")
+
+
+@pytest.mark.asyncio
+async def test_api_adopts_divergent_legacy_work_and_keeps_ownership(tmp_path):
+    system = system_at(tmp_path, account=None)
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+    system = system_at(tmp_path, instructions="Review releases.")
+    async with system.app.router.lifespan_context(system.app):
+        assert system.client.get(url, headers=admin).json()["service_account_needs_adoption"] is True
+        assert (await fire(system, routine(system)[0]))["status"] == "failed"
+        response = system.client.patch(url, headers=admin, json={"service_account": "routine-worker"})
+        assert response.status_code == 200, response.text
+        run = await fire(system, routine(system)[0])
+        assert run["status"] == "success", run.get("error")
+    system = system_at(tmp_path, "research-worker")
+    async with system.app.router.lifespan_context(system.app):
+        current = system.client.get(url, headers=admin).json()
+        assert (current["service_account_source"], current["service_account"]) == ("api", "routine-worker")
+        assert (await fire(system, routine(system)[0]))["user_id"] == "sa:routine-worker"
+
+
+@pytest.mark.asyncio
+async def test_clear_binding(tmp_path):
+    system = system_at(tmp_path)
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+        response = system.client.patch(url, headers=admin, json={"service_account": None})
+        assert response.status_code == 200, response.text
+        assert response.json()["service_account"] is None
+    system = system_at(tmp_path)
+    async with system.app.router.lifespan_context(system.app):
+        current = system.client.get(url, headers=admin).json()
+        assert current["service_account"] is None and current["service_account_source"] == "api"
+        assert (await fire(system, routine(system)[0]))["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_disable_auto_accept(tmp_path):
+    system = system_at(tmp_path)
+    system.os.company.goals[0].routines = [
+        Routine(
+            name="review", cron="0 * * * *", instructions="Review.", service_account="routine-worker", auto_accept=True
+        )
+    ]
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+        assert system.client.get(url, headers=admin).json()["service_account"] == "routine-worker"
+        response = system.client.patch(url, headers=admin, json={"auto_accept": False})
+        assert response.status_code == 200, response.text
+        result = await fire(system, routine(system)[0])
+        assert result["status"] == "success", result.get("error")
+
+        platform = system.caller("platform", "role")
+        response = system.client.patch(url, headers=platform, json={"auto_accept": True})
+        assert response.status_code == 200, response.text
+        row = routine(system)[0]
+        assert row["payload"]["_agno_company_acceptance"]["user_id"] == "platform@example.com"
+        assert (await fire(system, row))["user_id"] == "sa:routine-worker"

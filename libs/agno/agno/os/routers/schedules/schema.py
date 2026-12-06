@@ -4,7 +4,7 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from agno.scheduler.cron import CRON_NAMES_DIFFER, one_cron
@@ -77,6 +77,10 @@ class ScheduleCreate(BaseModel):
 
 
 class ScheduleUpdate(BaseModel):
+    # Populated by the Routine handler after loading the row. Never populated from request JSON.
+    _routine_before: Optional[Dict[str, Any]] = PrivateAttr(default=None)
+    _binding_selected: bool = PrivateAttr(default=False)
+
     name: Optional[str] = Field(default=None, max_length=255)
     cron: Optional[str] = Field(
         default=None,
@@ -207,9 +211,10 @@ class ScheduleStateResponse(BaseModel):
 
 
 class ScheduleRunResponse(BaseModel):
+    triggered_by: Optional[str] = None
     id: str
     schedule_id: str
-    # Execution identity: the caller for manual Company runs, otherwise the schedule owner.
+    # Execution identity: the principal used to execute the run, including a bound Routine service account.
     user_id: Optional[str] = None
     attempt: int
     triggered_at: Optional[int] = None
