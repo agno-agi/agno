@@ -720,7 +720,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             raise HTTPException(409, "Routine has no running run")
         from agno.os.routers.company.runs import _run_route
         from agno.os.routers.run_permissions import _require_endpoint_permission
-        from agno.scheduler.executor import terminal_run_status
+        from agno.scheduler.executor import terminal_run_result
 
         # Cancelling enters the executor route under the internal service token, so re-check the caller's own permission.
         await _require_endpoint_permission(request, row["endpoint"], "POST")
@@ -730,28 +730,25 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             owner, session_id = run.get("user_id"), run.get("session_id")
             response = await _run_route(request, path + "/cancel", "POST", owner=owner, session_id=session_id)
             if response.status_code < 300:
-                status: Optional[str] = None
-                error: Optional[str] = "Run was cancelled"
+                updates = None
+                cancelled = {"status": "cancelled", "error": "Run was cancelled"}
                 if outlived(run, row, request):
-                    status = "cancelled"
+                    updates = cancelled
                 else:
                     # A live run stops at its next checkpoint and its executor records the result, so only
                     # a finished or missing run is recorded here.
                     current = await _run_route(request, path, "GET", owner=owner, session_id=session_id)
                     if current.status_code == 404:
                         # The run no longer exists, so no executor is left to settle the row.
-                        status = "cancelled"
+                        updates = cancelled
                     elif current.status_code < 300:
-                        settled = terminal_run_status(json.loads(bytes(current.body)), company_routine=True)
-                        if settled is not None:
-                            status, error = settled
-                if status is not None:
+                        updates = terminal_run_result(json.loads(bytes(current.body)), company_routine=True)
+                if updates is not None:
                     await call(
                         schedule_db.update_schedule_run,
                         run["id"],
-                        status=status,
-                        error=error,
                         completed_at=int(time.time()),
+                        **updates,
                     )
             responses.append(response)
         # A failed cancel is reported even when a later one succeeded.

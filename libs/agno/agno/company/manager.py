@@ -1290,7 +1290,7 @@ class CompanyManager:
         max_chars: int = 8000,
     ):
         """Page Source discovery or read a bounded fragment with the full document's hash."""
-        from agno.company.sources import browse_source
+        from agno.company.sources import SourceNotFound, browse_source
 
         source = self.get_source(source_id)
         from agno.company.routines import _require_routine_goal
@@ -1298,7 +1298,7 @@ class CompanyManager:
         if source is not None:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
-            raise LookupError("Source not found")
+            raise SourceNotFound("Source not found")
         source = self._slack_bound(source)
         return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
@@ -2518,7 +2518,7 @@ class AsyncCompanyManager:
         max_chars: int = 8000,
     ):
         """Page Source discovery or read a bounded fragment with the full document's hash."""
-        from agno.company.sources import abrowse_source
+        from agno.company.sources import SourceNotFound, abrowse_source
 
         source = await self.get_source(source_id)
         from agno.company.routines import _require_routine_goal
@@ -2526,7 +2526,7 @@ class AsyncCompanyManager:
         if source is not None:
             _require_routine_goal(source["goal_id"])
         if source is None or await self.get(source["goal_id"]) is None:
-            raise LookupError("Source not found")
+            raise SourceNotFound("Source not found")
         source = await self._slack_bound(source)
         return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 

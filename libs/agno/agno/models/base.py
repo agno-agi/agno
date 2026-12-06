@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from hashlib import md5
 from pathlib import Path
-from time import sleep, time
+from time import perf_counter, sleep, time
 from types import AsyncGeneratorType, GeneratorType
 from typing import (
     TYPE_CHECKING,
@@ -84,6 +84,15 @@ class MessageData:
     response_provider_data: Optional[Dict[str, Any]] = None
 
     extra: Optional[Dict[str, Any]] = None
+
+
+def _tool_call_metrics(timer: Timer, clock_offset: float) -> Optional[ToolCallMetrics]:
+    if timer.end_time is None or timer.elapsed <= 0:
+        return None
+    # Timer records monotonic seconds. Use its actual stop time even when the
+    # model receives this result after waiting for other calls in the batch.
+    end_time = clock_offset + timer.end_time
+    return ToolCallMetrics(timer=timer, duration=timer.elapsed, start_time=end_time - timer.elapsed, end_time=end_time)
 
 
 def _log_messages(messages: List[Message]) -> None:
@@ -2249,6 +2258,7 @@ class Model(ABC):
         result_store: Optional["ResultStore"] = None,
     ) -> Iterator[Union[ModelResponse, RunOutputEvent, TeamRunOutputEvent]]:
         # Start function call
+        clock_offset = time() - perf_counter()
         function_call_timer = Timer()
         function_call_timer.start()
         # Yield a tool_call_started event
@@ -2374,18 +2384,7 @@ class Model(ABC):
             if function_call.function.show_result and function_call_output is not None:
                 yield ModelResponse(content=function_call_output)
 
-        # Create ToolCallMetrics for the tool execution
-        tool_metrics = None
-        if function_call_timer is not None and function_call_timer.elapsed > 0:
-            from time import time
-
-            tool_metrics = ToolCallMetrics()
-            tool_metrics.timer = function_call_timer
-            tool_metrics.duration = function_call_timer.elapsed
-            # Calculate Unix timestamps (Timer uses perf_counter which is relative)
-            current_time = time()
-            tool_metrics.end_time = current_time
-            tool_metrics.start_time = current_time - function_call_timer.elapsed
+        tool_metrics = _tool_call_metrics(function_call_timer, clock_offset)
 
         # Replace an oversized successful result with its stored envelope
         # BEFORE the tool message (and the ToolExecution derived from it) is
@@ -2884,6 +2883,7 @@ class Model(ABC):
         # thrown into it, and its task wrapper isolates the tool's contextvars.
         # A bare await loses both; replicating them needs Task.cancelling(),
         # which requires Python 3.11.
+        clock_offset = time() - perf_counter()
         results = await asyncio.gather(
             *(self.arun_function_call(fc) for fc in function_calls_to_run), return_exceptions=True
         )
@@ -3139,18 +3139,7 @@ class Model(ABC):
                 if function_call.function.show_result and function_call_output is not None:
                     yield ModelResponse(content=function_call_output)
 
-            # Create ToolCallMetrics for the tool execution
-            tool_metrics = None
-            if function_call_timer is not None and function_call_timer.elapsed > 0:
-                from time import time
-
-                tool_metrics = ToolCallMetrics()
-                tool_metrics.timer = function_call_timer
-                tool_metrics.duration = function_call_timer.elapsed
-                # Calculate Unix timestamps (Timer uses perf_counter which is relative)
-                current_time = time()
-                tool_metrics.end_time = current_time
-                tool_metrics.start_time = current_time - function_call_timer.elapsed
+            tool_metrics = _tool_call_metrics(function_call_timer, clock_offset)
 
             # Replace an oversized successful result with its stored envelope
             # BEFORE the tool message (and the ToolExecution derived from it)

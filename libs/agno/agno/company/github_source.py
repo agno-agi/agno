@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from agno.company.sources import SourceUnavailable
 from agno.db.schemas.sources import source_revision
 from agno.knowledge.document import Document
 
@@ -87,18 +88,18 @@ def _get(url: str, token: Optional[str], params: Optional[Dict[str, Any]] = None
         headers["Authorization"] = "Bearer " + token
     try:
         response = httpx.get(url, params=params, headers=headers, timeout=20)
-    except httpx.HTTPError as exc:
-        raise ValueError("GitHub could not be reached") from exc
+    except httpx.TransportError as exc:
+        raise SourceUnavailable("GitHub could not be reached") from exc
     status = response.status_code
     if status == 200:
         return response
     limited = response.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in response.headers
-    if status in (403, 429) and limited:
+    if status == 429 or (status == 403 and limited):
         reset = response.headers.get("x-ratelimit-reset", "")
         until = datetime.fromtimestamp(int(reset), timezone.utc).strftime(" until %H:%M UTC") if reset.isdigit() else ""
         if token:
-            raise ValueError("GitHub rate limit reached" + until)
-        raise ValueError(
+            raise SourceUnavailable("GitHub rate limit reached" + until)
+        raise SourceUnavailable(
             "GitHub rate limit reached"
             + until
             + ": without a token GitHub allows 60 requests an hour for each IP address; "
@@ -108,6 +109,8 @@ def _get(url: str, token: Optional[str], params: Optional[Dict[str, Any]] = None
         raise ValueError("GitHub rejected the Source's token")
     if status in (301, 404, 410):
         raise ValueError("GitHub repository or item not found; a private repository needs a credential_ref")
+    if status == 408 or 500 <= status < 600:
+        raise SourceUnavailable(f"GitHub request failed with status {status}")
     raise ValueError(f"GitHub request failed with status {status}")
 
 
