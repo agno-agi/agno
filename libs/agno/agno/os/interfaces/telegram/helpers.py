@@ -148,6 +148,17 @@ async def send_message(
     return result
 
 
+def _is_wav(audio: Any) -> bool:
+    """Whether an audio artifact is a WAV file, judged by its format or MIME type."""
+    audio_format = getattr(audio, "format", None)
+    if isinstance(audio_format, str) and audio_format:
+        return audio_format.lower().lstrip(".") in ("wav", "wave")
+    mime_type = getattr(audio, "mime_type", None)
+    if isinstance(mime_type, str) and "/" in mime_type:
+        return mime_type.split("/", 1)[1].split(";", 1)[0].strip().lower() in ("wav", "wave", "x-wav")
+    return False
+
+
 async def send_response_media(
     bot: "AsyncTeleBot",
     response: Any,
@@ -157,27 +168,59 @@ async def send_response_media(
 ) -> bool:
     any_media_sent = False
 
-    items: list[tuple[Any, Any]] = []
+    items: list[tuple[Any, Any, Optional[str]]] = []
     for img in getattr(response, "images", None) or []:
-        items.append((img, bot.send_photo))
+        items.append((img, bot.send_photo, None))
     for aud in getattr(response, "audio", None) or []:
-        items.append((aud, bot.send_audio))
+        # Bot API sendAudio takes MP3 and M4A files only, so WAV bytes are sent as a document below.
+        items.append((aud, bot.send_audio, "audio.wav" if _is_wav(aud) else None))
     for vid in getattr(response, "videos", None) or []:
-        items.append((vid, bot.send_video))
+        items.append((vid, bot.send_video, None))
     for doc in getattr(response, "files", None) or []:
-        items.append((doc, bot.send_document))
+        items.append((doc, bot.send_document, None))
 
-    for item, sender in items:
-        data = getattr(item, "url", None) or (item.get_content_bytes() if hasattr(item, "get_content_bytes") else None)
-        if not data:
-            continue
+    for item, sender, wav_filename in items:
         try:
-            await sender(
-                chat_id,
-                data,
-                reply_to_message_id=reply_to_message_id,
-                message_thread_id=message_thread_id,
-            )
+            # A WAV goes out with its bytes: the ones it holds, else the ones behind its URL (bounded public fetch below).
+            reference = getattr(item, "media_reference", None)
+            read_bytes = item.get_content_bytes if hasattr(item, "get_content_bytes") else None
+            if wav_filename:
+                data = (
+                    getattr(item, "content", None)
+                    or getattr(item, "url", None)
+                    or getattr(reference, "url", None)
+                    or (read_bytes() if read_bytes else None)
+                )
+            else:
+                # Same choice as before this change: a URL goes to Telegram as is, otherwise the bytes are read here.
+                data = getattr(item, "url", None) or (read_bytes() if read_bytes else None)
+            if not data:
+                if wav_filename:
+                    log_warning(f"Skipped a WAV audio artifact in chat {chat_id}: its bytes could not be read")
+                continue
+            if wav_filename and isinstance(data, str):
+                # Pin public DNS and bound downloads: artifact URLs can come from remote agents.
+                from agno.knowledge.reader.utils.public_fetch import afetch_public_page
+
+                _, data = await afetch_public_page(data, max_bytes=50 * 1024 * 1024)
+                if not data:
+                    log_warning(f"Skipped a WAV audio artifact in chat {chat_id}: its URL could not be read")
+                    continue
+            if wav_filename and isinstance(data, bytes):
+                await bot.send_document(
+                    chat_id,
+                    data,
+                    reply_to_message_id=reply_to_message_id,
+                    message_thread_id=message_thread_id,
+                    visible_file_name=wav_filename,
+                )
+            else:
+                await sender(
+                    chat_id,
+                    data,
+                    reply_to_message_id=reply_to_message_id,
+                    message_thread_id=message_thread_id,
+                )
             any_media_sent = True
             reply_to_message_id = None
         except Exception as e:

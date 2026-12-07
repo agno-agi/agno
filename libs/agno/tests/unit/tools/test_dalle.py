@@ -32,7 +32,7 @@ def test_default_gpt_image_request_uses_supported_quality():
 
     _, request = _generate(tools, [_image_data(b64_json=base64.b64encode(b"png").decode())])
 
-    assert request["model"] == "gpt-image-2"
+    assert request["model"] == "gpt-image-2.6-sunburst"
     assert request["quality"] == "auto"
 
 
@@ -44,10 +44,12 @@ def test_gpt_image_accepts_gpt_image_qualities(quality):
 @pytest.mark.parametrize("quality", ["standard", "hd"])
 def test_gpt_image_rejects_dalle_qualities(quality):
     with pytest.raises(ValueError, match="Invalid quality for gpt-image-2"):
-        DalleTools(api_key="test-key", quality=quality)
+        DalleTools(api_key="test-key", model="gpt-image-2", quality=quality)
 
 
-@pytest.mark.parametrize("model", ["gpt-image-2", "gpt-image-1.5", "gpt-image-1-mini"])
+@pytest.mark.parametrize(
+    "model", ["gpt-image-2", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-1.5", "gpt-image-1-mini"]
+)
 def test_accepts_supported_models(model):
     assert DalleTools(api_key="test-key", model=model).model == model
 

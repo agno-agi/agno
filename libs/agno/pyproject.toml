@@ -120,7 +120,7 @@ mistral = [
     "httpx2!=2.16.1",  # 2.16.1 made QueryParamTypes a string alias, so mistralai raises SyntaxError on import; fixed in 2.16.2
 ]
 ollama = ["ollama"]
-openai = ["openai>=1.106.0"]  # >=1.106.0: callable api_key (sync+async token provider), openai/openai-python#2588
+openai = ["openai[realtime]>=1.106.0"]  # >=1.106.0: callable api_key (sync+async token provider), openai/openai-python#2588; [realtime]: OpenAITools.generate_speech connects through client.realtime.connect
 portkey = ["portkey-ai"]
 
 # Dependencies for Token Counting
