@@ -1,4 +1,4 @@
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from agno.os.interfaces.slack import executor
 from agno.os.interfaces.slack.context import (
@@ -103,19 +103,44 @@ def _is_thread_followup(event: Dict[str, Any], ctx: SlackContext) -> bool:
     return f"<@{ctx.bot_user_id}>" not in (event.get("text") or "")
 
 
-async def _thread_opener_mentions_bot(event_context: EventContext, client: Any, ctx: SlackContext) -> bool:
-    thread_ts = event_context.thread_ts
+def _thread_key(channel: str, thread_ts: str) -> str:
+    return f"thread_engaged:{channel}:{thread_ts}"
+
+
+def _engages_bot(message: Dict[str, Any], ctx: SlackContext) -> bool:
+    """Whether a thread message is this bot's own post or mentions it."""
+    if message.get("user") == ctx.bot_user_id or (ctx.bot_id and message.get("bot_id") == ctx.bot_id):
+        return True
+    return f"<@{ctx.bot_user_id}>" in (message.get("text") or "")
+
+
+async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: SlackContext) -> bool:
+    """Whether this bot was mentioned in the thread or posted in it; asked of Slack once per thread while cached."""
+    key = _thread_key(event_context.channel, event_context.thread_ts)
+    cached = ctx.lookup_cache.get(key)
+    # False is a cached answer; only None is a miss
+    if cached is not None:
+        return cached
+    engaged = False
+    cursor: Optional[str] = None
     try:
-        history = await client.conversations_history(
-            channel=event_context.channel, latest=thread_ts, inclusive=True, limit=1
-        )
+        while not engaged:
+            kwargs: Dict[str, Any] = {"channel": event_context.channel, "ts": event_context.thread_ts, "limit": 200}
+            if cursor:
+                kwargs["cursor"] = cursor
+            response = await client.conversations_replies(**kwargs)
+            engaged = any(_engages_bot(message, ctx) for message in response.get("messages") or [])
+            cursor = (response.get("response_metadata") or {}).get("next_cursor")
+            if not cursor:
+                break
     except Exception as exc:
-        log_warning(f"Slack thread opener lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")
+        # A failed lookup is not cached, so the next reply asks again
+        log_warning(f"Slack thread lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")
         return False
-    messages = history.get("messages") or []
-    # If the opener was deleted, history can return the preceding channel message.
-    mention = f"<@{ctx.bot_user_id}>"
-    return bool(messages and messages[0].get("ts") == thread_ts and mention in (messages[0].get("text") or ""))
+    # A mention accepted during the lookup has already opened the thread
+    if engaged or not ctx.lookup_cache.get(key):
+        ctx.lookup_cache.set(key, engaged)
+    return engaged
 
 
 async def handle_message(payload: Dict[str, Any], client: Any, ctx: SlackContext) -> None:
@@ -126,6 +151,9 @@ async def handle_message(payload: Dict[str, Any], client: Any, ctx: SlackContext
     if not responds and not _is_thread_followup(event, ctx):
         return
     event_context = new_event_context(payload, ctx)
+    if responds and ctx.reply_to_thread_after_mention and event.get("type") == "app_mention":
+        # A mention opens its thread to untagged replies, over an earlier lookup that found none
+        ctx.lookup_cache.set(_thread_key(event_context.channel, event_context.thread_ts), True)
     # The same message is already being answered (app_mention + message, or a redelivery),
     # or was stopped before its other delivery arrived
     if ctx.runs.find_run(event_context.run_id) is not None or ctx.runs.was_stopped(event_context.run_id):
@@ -133,9 +161,7 @@ async def handle_message(payload: Dict[str, Any], client: Any, ctx: SlackContext
     # Register before the first await, so an early Stop finds the run
     ctx.runs.register(event_context)
     try:
-        if not responds and (
-            not await _thread_opener_mentions_bot(event_context, client, ctx) or event_context.stopped
-        ):
+        if not responds and (not await _thread_engages_bot(event_context, client, ctx) or event_context.stopped):
             ctx.runs.unregister(event_context.run_id)
             return
         await resolve_context(event_context, payload, client, ctx)
