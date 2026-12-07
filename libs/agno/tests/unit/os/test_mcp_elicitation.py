@@ -323,7 +323,8 @@ async def test_retry_after_a_disconnect_does_not_run_the_tool_again(monkeypatch)
     assert retry.structured_content["status"] == "COMPLETED"
 
 
-async def _concurrent_answers_on_two_workers(monkeypatch, tmp_path):
+async def _stored_paused_run(monkeypatch, tmp_path):
+    """A paused run stored in SQLite, with a slow model so concurrent continuations overlap."""
     from agno.db.sqlite import SqliteDb
 
     agent = _delete_agent(monkeypatch)
@@ -336,6 +337,11 @@ async def _concurrent_answers_on_two_workers(monkeypatch, tmp_path):
     ctx = SimpleNamespace(input_responses={requirement.id: ElicitResult(action="accept", content={"confirm": True})})
     # Each worker has its own process-local lock, so the lock cannot keep two workers apart
     monkeypatch.setattr(mcp_mod, "_paused_run_lock", lambda run_id: asyncio.Lock())
+    return os, paused, state, ctx
+
+
+async def _concurrent_answers_on_two_workers(monkeypatch, tmp_path):
+    os, _, state, ctx = await _stored_paused_run(monkeypatch, tmp_path)
     return await asyncio.gather(
         mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"),
         mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"),
@@ -350,6 +356,23 @@ async def test_concurrent_answers_on_two_workers_continue_the_run_once(monkeypat
     statuses = sorted(result.structured_content["status"] for result in results)
     # One answer continued the run; the other found it already claimed
     assert statuses == ["COMPLETED", "RUNNING"]
+
+
+@pytest.mark.asyncio
+async def test_manual_continue_and_an_answer_continue_the_run_once(monkeypatch, tmp_path):
+    os, paused, state, ctx = await _stored_paused_run(monkeypatch, tmp_path)
+    requirements = [{**paused.active_requirements[0].to_dict(), "confirmation": True}]
+
+    async def manual_continue():
+        async with Client(build_mcp_server(os)) as client:
+            arguments = {"run_id": paused.run_id, "session_id": "s1", "agent_id": "demo-agent"}
+            return await client.call_tool(
+                "continue_run", {**arguments, "requirements": requirements}, raise_on_error=False
+            )
+
+    await asyncio.gather(mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"), manual_continue())
+
+    assert DELETED == ["a.txt"]
 
 
 def test_admin_approval_pause_is_not_asked():

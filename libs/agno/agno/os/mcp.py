@@ -1462,6 +1462,32 @@ async def _claim_paused_run(agent: Any, data: Dict[str, Any], user_id: Optional[
     )
 
 
+async def _claim_for_manual_continue(
+    component: Any, run_id: str, session_id: Optional[str], user_id: Optional[str]
+) -> Optional[Dict[str, Any]]:
+    """Claim an agent's paused run for continue_run, as answering a question does, so only one continues it.
+
+    Returns the claimed run data, to hand back if the continuation fails, or None when nothing was claimed:
+    a database that cannot claim atomically, or a run that is neither paused nor running.
+    """
+    from agno.agent.agent import Agent
+    from agno.db.utils import canonical_run_status
+
+    if not isinstance(component, Agent) or not callable(getattr(component.db, "update_run_if_matches", None)):
+        return None
+    _, data = await _read_paused_run(component, run_id, session_id, user_id)
+    if data is None:
+        return None
+    status = canonical_run_status(data.get("status"))
+    if status == RunStatus.running.value:
+        raise Exception(f"Run {run_id} is already being continued.")
+    if status != RunStatus.paused.value:
+        return None
+    if not await _claim_paused_run(component, data, user_id, to=RunStatus.running.value, frm=RunStatus.paused.value):
+        raise Exception(f"Run {run_id} is already being continued.")
+    return data
+
+
 def _elicits_paused_runs(os: "AgentOS") -> bool:
     mcp_config: "Optional[MCPConfig]" = getattr(os, "mcp_config", None)
     return mcp_config is None or mcp_config.elicit_paused_runs
@@ -3306,18 +3332,28 @@ def build_mcp_server(
         component = await _resolve_paused_run_component(
             os, component_type, component_id, run_id=run_id, session_id=session_id, user_id=user_id
         )
+        # Claims the run like an answered question does, so the two cannot both continue it
+        claimed = await _claim_for_manual_continue(component, run_id, session_id, user_id)
         await _report_progress(ctx, 0.0, f"Continuing run {run_id}")
 
         async def continue_paused() -> Any:
             # Detach from FastMCP's tool-call span so the resumed run is its own root trace.
-            with _detached_trace_context():
-                return await run_service.continue_paused_run(
-                    component,
-                    run_id=run_id,
-                    session_id=session_id,
-                    user_id=user_id,
-                    requirements=requirements,
-                )
+            try:
+                with _detached_trace_context():
+                    return await run_service.continue_paused_run(
+                        component,
+                        run_id=run_id,
+                        session_id=session_id,
+                        user_id=user_id,
+                        requirements=requirements,
+                    )
+            except Exception:
+                # Hand the run back if it never started, so it can still be continued
+                if claimed is not None:
+                    await _claim_paused_run(
+                        component, claimed, user_id, to=RunStatus.paused.value, frm=RunStatus.running.value
+                    )
+                raise
 
         try:
             # The continued run goes on when this call ends early, like a run a run tool started.
