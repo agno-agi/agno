@@ -1462,13 +1462,13 @@ async def _claim_paused_run(agent: Any, data: Dict[str, Any], user_id: Optional[
     )
 
 
-async def _claim_for_manual_continue(
+async def _manual_continue_claim(
     component: Any, run_id: str, session_id: Optional[str], user_id: Optional[str]
 ) -> Optional[Dict[str, Any]]:
-    """Claim an agent's paused run for continue_run, as answering a question does, so only one continues it.
+    """The stored data continue_run claims an agent's paused run with, as answering a question does.
 
-    Returns the claimed run data, to hand back if the continuation fails, or None when nothing was claimed:
-    a database that cannot claim atomically, or a run that is neither paused nor running.
+    None when there is nothing to claim: a database that cannot claim atomically, or a run that is
+    neither paused nor running. A run that is already running is refused.
     """
     from agno.agent.agent import Agent
     from agno.db.utils import canonical_run_status
@@ -1481,11 +1481,7 @@ async def _claim_for_manual_continue(
     status = canonical_run_status(data.get("status"))
     if status == RunStatus.running.value:
         raise Exception(f"Run {run_id} is already being continued.")
-    if status != RunStatus.paused.value:
-        return None
-    if not await _claim_paused_run(component, data, user_id, to=RunStatus.running.value, frm=RunStatus.paused.value):
-        raise Exception(f"Run {run_id} is already being continued.")
-    return data
+    return data if status == RunStatus.paused.value else None
 
 
 def _elicits_paused_runs(os: "AgentOS") -> bool:
@@ -1493,19 +1489,48 @@ def _elicits_paused_runs(os: "AgentOS") -> bool:
     return mcp_config is None or mcp_config.elicit_paused_runs
 
 
+async def _claim_and_continue(
+    component: Any,
+    run_id: str,
+    session_id: Optional[str],
+    user_id: Optional[str],
+    requirements: Optional[List[Dict[str, Any]]],
+    data: Optional[Dict[str, Any]],
+) -> Tuple[Any, bool]:
+    """Claim a stored paused run, then continue it. Returns the run and whether this call continued it.
+
+    Every path that continues a paused agent run goes through here, so an answer and continue_run
+    cannot both continue it. With ``data`` None the database cannot claim, and the run is continued
+    unclaimed. Run it inside the detached continuation, so a cancelled call cannot leave it claimed.
+    """
+    paused, running = RunStatus.paused.value, RunStatus.running.value
+    if data is not None and not await _claim_paused_run(component, data, user_id, to=running, frm=paused):
+        current, _ = await _read_paused_run(component, run_id, session_id, user_id)
+        return current, False
+    try:
+        with _detached_trace_context():
+            continued = await run_service.continue_paused_run(
+                component, run_id=run_id, session_id=session_id, user_id=user_id, requirements=requirements
+            )
+    except Exception:
+        # Hand the run back if it never started, so it can still be continued
+        if data is not None:
+            await _claim_paused_run(component, data, user_id, to=paused, frm=running)
+        raise
+    return continued, True
+
+
 async def _continue_answered_run(agent: Any, run_output: Any, asked: List[Any], user_id: Optional[str]) -> Any:
-    """Continue a paused run with the requirements the user just resolved."""
-    run_id = run_output.run_id
+    """Continue a paused run with the requirements the user just resolved over the open call."""
+    run_id, session_id = run_output.run_id, run_output.session_id
 
     async def continue_paused() -> Any:
-        with _detached_trace_context():
-            return await run_service.continue_paused_run(
-                agent,
-                run_id=run_id,
-                session_id=run_output.session_id,
-                user_id=user_id,
-                requirements=mcp_elicitation.answered_requirements(asked),
-            )
+        _, data = await _read_paused_run(agent, run_id, session_id, user_id)
+        continued, _ = await _claim_and_continue(
+            agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked), data
+        )
+        # Someone else continued it while the user answered: return where it is
+        return continued or run_output
 
     # The continued run goes on when this call ends early, like a run a run tool started.
     return await _outlive_the_call(continue_paused(), agent, run_id)
@@ -1589,27 +1614,12 @@ async def _answer_paused_agent_run(
             # A repeated answer finds the run already continued: return where it is instead of running it again
             if asked is None or not mcp_elicitation.apply_responses(asked, responses):
                 return stored, False
-            paused, running = RunStatus.paused.value, RunStatus.running.value
             # Postgres and SQLite claim the run atomically, so only one worker continues it; other
             # databases rely on the lock above, which holds within one worker
-            if data is not None and not await _claim_paused_run(agent, data, user_id, to=running, frm=paused):
-                current, _ = await _read_paused_run(agent, run_id, session_id, user_id)
-                return current or stored, False
-            try:
-                with _detached_trace_context():
-                    continued = await run_service.continue_paused_run(
-                        agent,
-                        run_id=run_id,
-                        session_id=session_id,
-                        user_id=user_id,
-                        requirements=mcp_elicitation.answered_requirements(asked),
-                    )
-            except Exception:
-                # Hand the run back if it never started, so continue_run can still resume it
-                if data is not None:
-                    await _claim_paused_run(agent, data, user_id, to=paused, frm=running)
-                raise
-            return continued, True
+            run, continued = await _claim_and_continue(
+                agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked), data
+            )
+            return run or stored, continued
 
     run_output, continued = await _outlive_the_call(resume(), agent, run_id)
     if not continued:
@@ -3332,28 +3342,16 @@ def build_mcp_server(
         component = await _resolve_paused_run_component(
             os, component_type, component_id, run_id=run_id, session_id=session_id, user_id=user_id
         )
-        # Claims the run like an answered question does, so the two cannot both continue it
-        claimed = await _claim_for_manual_continue(component, run_id, session_id, user_id)
         await _report_progress(ctx, 0.0, f"Continuing run {run_id}")
 
         async def continue_paused() -> Any:
-            # Detach from FastMCP's tool-call span so the resumed run is its own root trace.
-            try:
-                with _detached_trace_context():
-                    return await run_service.continue_paused_run(
-                        component,
-                        run_id=run_id,
-                        session_id=session_id,
-                        user_id=user_id,
-                        requirements=requirements,
-                    )
-            except Exception:
-                # Hand the run back if it never started, so it can still be continued
-                if claimed is not None:
-                    await _claim_paused_run(
-                        component, claimed, user_id, to=RunStatus.paused.value, frm=RunStatus.running.value
-                    )
-                raise
+            # Claimed here, in the detached continuation, like an answered question: a call cancelled
+            # before this point leaves the run paused, and the two cannot both continue it
+            data = await _manual_continue_claim(component, run_id, session_id, user_id)
+            run, continued = await _claim_and_continue(component, run_id, session_id, user_id, requirements, data)
+            if not continued:
+                raise Exception(f"Run {run_id} is already being continued.")
+            return run
 
         try:
             # The continued run goes on when this call ends early, like a run a run tool started.

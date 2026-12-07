@@ -346,11 +346,11 @@ agent_os = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, request_sta
   1. `old,new`: every worker can open state sealed with the new key.
   2. `new,old`: workers seal with the new key and still open the old.
   3. `new`, after state sealed with the old key has expired (10 minutes).
-- An answered run is claimed before it continues: on Postgres and SQLite the run moves from
-  PAUSED to RUNNING in one atomic write, so only one worker continues it and a concurrent
-  answer on another worker finds it already running. The MCP `continue_run` tool claims an
-  agent's run the same way, so an answer and a manual `continue_run` cannot both continue
-  it. Other databases serialize answers within one worker only, so concurrent answers on
+- An answered run is claimed before it continues, on both protocols: on Postgres and
+  SQLite the run moves from PAUSED to RUNNING in one atomic write, so only one worker
+  continues it and a concurrent answer on another worker finds it already running. The MCP
+  `continue_run` tool claims an agent's run the same way, so an answer and a manual
+  `continue_run` cannot both continue it. Other databases serialize answers within one worker only, so concurrent answers on
   different workers can still continue the same run twice. The REST `/continue` route does
   not claim.
 - Legacy clients (`2025-11-25` and earlier) answer over the open call on the worker that

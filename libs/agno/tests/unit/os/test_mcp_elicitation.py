@@ -375,6 +375,64 @@ async def test_manual_continue_and_an_answer_continue_the_run_once(monkeypatch, 
     assert DELETED == ["a.txt"]
 
 
+@pytest.mark.asyncio
+async def test_continue_run_interrupted_before_continuing_leaves_the_run_paused(monkeypatch, tmp_path):
+    os, paused, _, _ = await _stored_paused_run(monkeypatch, tmp_path)
+    requirements = [{**paused.active_requirements[0].to_dict(), "confirmation": True}]
+
+    # The call is interrupted while it reports progress, before the continuation starts
+    async def interrupted(*args, **kwargs):
+        raise RuntimeError("call interrupted")
+
+    monkeypatch.setattr(mcp_mod, "_report_progress", interrupted)
+    async with Client(build_mcp_server(os)) as client:
+        arguments = {"run_id": paused.run_id, "session_id": "s1", "agent_id": "demo-agent"}
+        await client.call_tool("continue_run", {**arguments, "requirements": requirements}, raise_on_error=False)
+
+    stored = await mcp_mod._read_paused_run(os.agents[0], paused.run_id, "s1", None)
+    assert stored[0].status.value == "PAUSED"
+    assert DELETED == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_answer_after_a_manual_continue_does_not_run_the_tool_again(monkeypatch, tmp_path):
+    from agno.db.sqlite import SqliteDb
+
+    from agno.os.services import runs as run_service
+
+    agent = _delete_agent(monkeypatch)
+    agent.db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    os = AgentOS(agents=[agent], mcp_server=True, telemetry=False)
+    continuations = []
+    continue_paused_run = run_service.continue_paused_run
+
+    async def counted(*args, **kwargs):
+        continuations.append(kwargs["run_id"])
+        return await continue_paused_run(*args, **kwargs)
+
+    monkeypatch.setattr(run_service, "continue_paused_run", counted)
+
+    async def handler(message, response_type, params, context):
+        # While the user is being asked, someone continues the same run with continue_run
+        session = await agent.aget_session(session_id="s1")
+        run = session.runs[-1]
+        requirements = [{**run.active_requirements[0].to_dict(), "confirmation": True}]
+        async with Client(build_mcp_server(os)) as other:
+            arguments = {"run_id": run.run_id, "session_id": "s1", "agent_id": "demo-agent"}
+            await other.call_tool("continue_run", {**arguments, "requirements": requirements})
+        return {"confirm": True}
+
+    async with Client(build_mcp_server(os), mode="legacy", elicitation_handler=handler) as client:
+        result = await client.call_tool(
+            "run_agent", {"agent_id": "demo-agent", "message": "go", "session_id": "s1"}, raise_on_error=False
+        )
+
+    # The manual continue_run continued the run; the late answer found it claimed and did not continue it again
+    assert len(continuations) == 1
+    assert DELETED == ["a.txt"]
+    assert not result.is_error
+
+
 def test_admin_approval_pause_is_not_asked():
     requirement = RunRequirement(
         tool_execution=ToolExecution(
