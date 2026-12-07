@@ -302,9 +302,6 @@ Both protocols work. On `2025-11-25` and earlier AgentOS asks over the open call
 
 - Agents only for now; teams and workflows return the PAUSED result.
 - `MCPConfig(elicit_paused_runs=False)` always returns the PAUSED result.
-- On `2026-07-28` the state the client echoes back is sealed with a per-process key, so a
-  retry must reach the same worker. With several workers, set shared keys:
-  `MCPConfig(request_state_keys=["<secret>"])`.
 - Legacy clients need the server-to-client channel, so `stateless=True` turns asking off
   for them; modern clients still get asked.
 
@@ -313,6 +310,48 @@ Both protocols work. On `2025-11-25` and earlier AgentOS asks over the open call
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py          # legacy
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py auto     # 2026-07-28
 ```
+
+### Single worker
+
+Nothing to set: asking is on by default. With `MCPConfig`, the default tools are opt-in,
+so publish them alongside it:
+
+```python
+agent_os = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, elicit_paused_runs=True))
+```
+
+### Multi-worker deployment
+
+On `2026-07-28` the answer arrives in a new request, with the continuation state the
+client echoes back. That state is sealed with a per-process key by default, so a retry
+that reaches another worker is rejected. Give every worker the same keys so any worker
+can read it:
+
+```python
+import os
+
+from agno.os import AgentOS
+from agno.os.config import MCPConfig
+
+# Comma-separated, set by your secret manager (a Kubernetes Secret, AWS Secrets Manager,
+# Vault, ...) in every worker's environment. Generate a key with:
+#   python -c "import secrets; print(secrets.token_urlsafe(32))"
+state_keys = [key for key in os.environ["MCP_REQUEST_STATE_KEYS"].split(",") if key]
+
+agent_os = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, request_state_keys=state_keys))
+```
+
+- The first key seals new state; every configured key can open it. To rotate without
+  rejecting answers, roll out each step to every worker before the next:
+  1. `old,new`: every worker can open state sealed with the new key.
+  2. `new,old`: workers seal with the new key and still open the old.
+  3. `new`, after state sealed with the old key has expired (10 minutes).
+- Duplicate answers to one run are serialized within one worker, which continues the
+  run once. Concurrent answers that reach different workers can still continue the same
+  run twice, until AgentOS has an atomic claim on resuming a paused run. `continue_run`
+  has the same limit today.
+- Legacy clients (`2025-11-25` and earlier) answer over the open call on the worker that
+  asked, so they need no keys.
 
 ## Stateless transport
 

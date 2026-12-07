@@ -249,6 +249,25 @@ async def test_elicit_paused_runs_off_returns_the_paused_result(monkeypatch, mod
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_agent_without_storage_gets_the_paused_result(monkeypatch, mode):
+    agent = _delete_agent(monkeypatch)
+    agent.db = None
+    asked = []
+
+    async def handler(message, response_type, params, context):
+        asked.append(message)
+        return {"confirm": True}
+
+    result = await _run(AgentOS(agents=[agent], mcp_server=True, telemetry=False), handler, mode)
+
+    # The run cannot be read back to continue it, so the user is not asked
+    assert asked == []
+    assert not result.is_error
+    assert _status(result) == "PAUSED"
+
+
+@pytest.mark.asyncio
 async def test_repeated_answer_does_not_continue_the_run_twice(monkeypatch):
     agent = _delete_agent(monkeypatch)
 

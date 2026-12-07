@@ -1483,7 +1483,13 @@ async def _finish_agent_run(
     """
     from agno.agent.agent import Agent
 
-    if not (isinstance(agent, Agent) and _elicits_paused_runs(os) and mcp_elicitation.client_can_elicit(ctx)):
+    # Continuing an answered run reads it back from storage, so a run that is not stored is not asked about
+    if not (
+        isinstance(agent, Agent)
+        and _run_is_stored(agent)
+        and _elicits_paused_runs(os)
+        and mcp_elicitation.client_can_elicit(ctx)
+    ):
         return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
     while round_number < mcp_elicitation.MAX_ELICITATION_ROUNDS:
         asked = mcp_elicitation.questions(run_output)
@@ -2919,7 +2925,7 @@ def build_mcp_server(
     if mcp_config is not None and mcp_config.request_state_keys:
         from mcp.server.request_state import RequestStateSecurity
 
-        # Shared keys let any worker read the state a client echoes back after answering
+        # Shared keys let another worker decrypt the state a client echoes back after answering
         request_state_security = RequestStateSecurity(keys=mcp_config.request_state_keys)
     mcp = FastMCP(
         server_name,
