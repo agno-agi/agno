@@ -2062,7 +2062,6 @@ class BaseDb(ABC):
         sources: Optional[Dict[str, Any]] = None,
         *,
         routine_names: Optional[List[str]] = None,
-        adopt: bool = False,
     ) -> Tuple[Dict[str, Any], List[str], List[str]]:
         """Seed or reconcile a trusted Goal declaration atomically. Return the Goal, conflicting fields and Routine names eligible for initial adoption."""
         raise NotImplementedError("Goal deployment sync not supported by the configured database")
@@ -4322,7 +4321,6 @@ class AsyncBaseDb(ABC):
         sources: Optional[Dict[str, Any]] = None,
         *,
         routine_names: Optional[List[str]] = None,
-        adopt: bool = False,
     ) -> Tuple[Dict[str, Any], List[str], List[str]]:
         """Seed or reconcile a trusted Goal declaration atomically. Return the Goal, conflicting fields and Routine names eligible for initial adoption."""
         raise NotImplementedError("Goal deployment sync not supported by the configured database")

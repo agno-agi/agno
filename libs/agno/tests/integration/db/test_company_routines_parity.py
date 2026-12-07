@@ -919,12 +919,12 @@ async def test_manual_trigger_racing_deploy_reserves_selected_target(system, mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy_baseline", [False, True], ids=["first-opt-in", "previous-pr-baseline"])
-async def test_render_issue_triage_adopts_daily_cadence_once(system, legacy_baseline):
+@pytest.mark.parametrize("recorded_baseline", [False, True], ids=["first-opt-in", "baseline-row-deleted"])
+async def test_render_issue_triage_adopts_daily_cadence_once(system, recorded_baseline):
     from datetime import datetime, timezone
 
     from agno.company import Goal, Routine
-    from agno.company.bootstrap import _start_company, aadopt_goal_declaration
+    from agno.company.bootstrap import _start_company
 
     client, db, worker, os, _ = system
     hourly = Routine(
@@ -977,8 +977,8 @@ async def test_render_issue_triage_adopts_daily_cadence_once(system, legacy_base
         }
     )
     os.company.goals = [goal]
-    if legacy_baseline:
-        # The previous PR recorded the daily declaration while leaving the hourly row untouched.
+    if recorded_baseline:
+        # A baseline that already records the daily declaration reads the hourly row as an operator's choice.
         from agno.company.routines import _routine_message
 
         declarations = await _call(db, "_get_table_on_first_use", "goal_declarations", db.goal_declarations_table_name)
@@ -1011,10 +1011,17 @@ async def test_render_issue_triage_adopts_daily_cadence_once(system, legacy_base
         await arehydrate_goal(db, other, trusted=True)
         await _call(db, "update_goal", other.id, objective="Operator edit")
         os.company.goals = [other, goal]
-        await aadopt_goal_declaration(os, goal.id)
-        assert (await _call(db, "get_goal", other.id))["objective"] == "Operator edit"
-    else:
-        await _start_company(os)
+        # Without its baseline row, the next start is this Goal's first opt-in. Other Goals keep theirs.
+        delete = declarations.delete().where(declarations.c.goal_id == goal.id)
+        if isinstance(db, AsyncBaseDb):
+            async with db.async_session_factory.begin() as session:
+                await session.execute(delete)
+        else:
+            with db.Session() as session, session.begin():
+                session.execute(delete)
+    await _start_company(os)
+    if recorded_baseline:
+        assert (await _call(db, "get_goal", "other"))["objective"] == "Operator edit"
 
     saved = await _call(db, "get_goal", goal.id)
     assert saved["objective"] == goal.objective

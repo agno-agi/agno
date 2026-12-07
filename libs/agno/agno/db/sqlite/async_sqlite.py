@@ -7056,7 +7056,6 @@ class AsyncSqliteDb(AsyncBaseDb):
         sources: Optional[Dict[str, Any]] = None,
         *,
         routine_names: Optional[List[str]] = None,
-        adopt: bool = False,
     ) -> Tuple[Dict[str, Any], List[str], List[str]]:
         from agno.db.sql.declarations import sync_goal_declaration
 
@@ -7065,7 +7064,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         table = await self._get_table_on_first_use("sources", self.sources_table_name) if sources else None
         async with self.async_session_factory() as sess, sess.begin():
             return await sess.run_sync(
-                sync_goal_declaration, goals, declarations, seed, declared_fields, table, sources, routine_names, adopt
+                sync_goal_declaration, goals, declarations, seed, declared_fields, table, sources, routine_names
             )
 
     async def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
