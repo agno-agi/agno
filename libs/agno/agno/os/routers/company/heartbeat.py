@@ -188,6 +188,7 @@ class RoutineUpdate(BaseModel):
 class Setup(Goal):
     id: None = None
     user_id: None = None
+    sync_on_deploy: SkipJsonSchema[Literal[False]] = False
 
 
 def get_heartbeat_router(agent_os: Any) -> APIRouter:

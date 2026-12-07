@@ -229,6 +229,10 @@ def validate_schedule_update(kwargs: dict) -> None:
         )
 
 
+class RoutineDispatchChanged(ValueError):
+    """The selected Routine executor changed before its run was reserved."""
+
+
 @dataclass
 class Schedule:
     """Model for a scheduled job."""

@@ -12,7 +12,11 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import and_, func, literal, or_, select, union_all
 
 from agno.db.schemas.company import validate_company_details
-from agno.db.schemas.goals import _UNSET_OBJECTIVE, ObjectiveChanged, same_text
+from agno.db.schemas.goals import (
+    _UNSET_OBJECTIVE,
+    ObjectiveChanged,
+    same_text,
+)
 from agno.db.schemas.projects import is_default_project, refuse_default_project
 from agno.db.schemas.tasks import (
     MOVABLE_TASK_STATUSES,

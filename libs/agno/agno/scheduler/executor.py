@@ -135,6 +135,10 @@ class ScheduleExecutor:
             await self._client.aclose()
             self._client = None
 
+    def _manual_run_options(self, schedule: Schedule, db: Any) -> Dict[str, Any]:
+        """Additional conditions for inserting a manually triggered run."""
+        return {}
+
     # ------------------------------------------------------------------
     async def execute(
         self,
@@ -261,10 +265,11 @@ class ScheduleExecutor:
                     "created_at": now,
                 }
 
+                run_kwargs = {} if release_schedule else self._manual_run_options(sched, db)
                 if asyncio.iscoroutinefunction(getattr(db, "create_schedule_run", None)):
-                    await db.create_schedule_run(run_dict)
+                    await db.create_schedule_run(run_dict, **run_kwargs)
                 else:
-                    db.create_schedule_run(run_dict)
+                    db.create_schedule_run(run_dict, **run_kwargs)
 
                 try:
                     token = _active_schedule_run.set((db, run_record_id))

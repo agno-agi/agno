@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agno.agent import Agent
-from agno.company import Goal
+from agno.company import Goal, Routine
 from agno.company.manager import CompanyManager
 from agno.company.routines import _RoutineAuthorization, load_routine_skills
 from agno.db.schemas.scheduler import Schedule
@@ -513,6 +513,43 @@ def test_yaml_and_code_rehydrate_without_reset(tmp_path):
     db.close()
 
 
+def test_first_opt_in_adopts_code_and_subsequent_api_edit_survives_restarts(tmp_path):
+    path = tmp_path / "company.db"
+    goal = Goal(id="triage", name="Triage", objective="All issues")
+    endpoint = "/company/goals/triage"
+
+    def restart(declaration):
+        db = SqliteDb(db_file=str(path), goals_table="team_goals")
+        return db, TestClient(AgentOS(db=db, company=CompanyConfig(goals=[declaration]), telemetry=False).get_app())
+
+    original, app = restart(goal)
+    with app as client:
+        assert client.post("/company/setup", json={"name": "Other", "sync_on_deploy": True}).status_code == 422
+        response = client.patch(endpoint, json={"objective": "Billing", "metadata": {"baseline": "team note"}})
+        assert response.status_code == 200
+    assert not original.table_exists(original.goal_declarations_table_name)
+    original.close()
+
+    goal = goal.model_copy(update={"name": "Issue triage"})
+    for opt_in in (False, True):
+        db, app = restart(goal.model_copy(update={"sync_on_deploy": opt_in}))
+        with app as client:
+            saved = client.get(endpoint).json()
+            expected = ("Issue triage", "All issues") if opt_in else ("Triage", "Billing")
+            assert (saved["name"], saved["objective"]) == expected
+            assert saved["metadata"]["baseline"] == "team note"
+            if opt_in:
+                assert client.patch(endpoint, json={"objective": "Billing"}).status_code == 200
+        assert db.table_exists(db.goal_declarations_table_name) == opt_in
+        db.close()
+
+    db, app = restart(goal.model_copy(update={"sync_on_deploy": True, "name": "SDK triage"}))
+    with app as client:
+        saved = client.get(endpoint).json()
+        assert (saved["name"], saved["objective"]) == ("SDK triage", "Billing")
+    db.close()
+
+
 @pytest.mark.parametrize("isolation", [False, True])
 def test_sources_and_routines_need_scopes_not_ownership(tmp_path, isolation):
     from datetime import datetime, timedelta, timezone
@@ -760,8 +797,12 @@ def test_members_trigger_routines_as_themselves(tmp_path, monkeypatch, isolation
         db.update_schedule(routine_id, enabled=False)
         assert client.post(path + "/trigger", headers=auth).status_code == 409
         assert background.await_count == 1
-        # Timer execution still uses the saved owner and grant, not the last manual caller.
-        scheduled = asyncio.run(executor.execute(saved, db, release_schedule=False))
+        # A timer claim runs under the persisted owner and grant after a manual caller has run it.
+        db.update_schedule(routine_id, enabled=True, cron_expr="0 * * * *", next_run_at=1)
+        claimed = db.claim_due_schedule("timer")
+        assert claimed is not None and claimed["id"] == routine_id
+        scheduled = asyncio.run(executor.execute(claimed, db))
+        assert db.get_schedule(routine_id)["locked_by"] is None
         assert scheduled["user_id"] == owner
         forwarded_headers = background.call_args.args[2]
         assert forwarded_headers.get(SCHEDULE_OWNER_HEADER) == owner
@@ -1856,3 +1897,173 @@ async def test_async_manager_pauses_the_routines_of_a_deleted_goal(tmp_path):
     assert await manager.delete(goal["id"]) is True
     stored = await db.get_schedule(schedule.id)
     assert stored["enabled"] is False and stored["disabled_reason"] == "company_goal_archived"
+
+
+def test_deployment_rejects_conflicting_goals_before_sync(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "duplicate.db"))
+    goal = Goal(id="triage", name="Triage", objective="First", sync_on_deploy=True)
+    other = goal.model_copy(update={"objective": "Second"})
+    app = AgentOS(db=db, company=CompanyConfig(goals=[goal, other]), telemetry=False).get_app()
+    with pytest.raises(ValueError, match="triage.*objective"), TestClient(app):
+        pass
+    assert db.get_goal("triage") is None
+    # A second declaration can still contribute Routines while omitting the objective.
+    part = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    app = AgentOS(db=db, company=CompanyConfig(goals=[part, goal]), telemetry=False).get_app()
+    with TestClient(app):
+        assert db.get_goal("triage")["objective"] == "First"
+    db.close()
+
+
+def test_deploy_requires_stable_id_and_valid_name(tmp_path):
+    from agno.company.bootstrap import rehydrate_goal
+
+    db = SqliteDb(db_file=str(tmp_path / "names.db"))
+    with pytest.raises(ValueError, match="id"):
+        rehydrate_goal(db, Goal(name="Triage", sync_on_deploy=True), trusted=True)
+    goal = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    rehydrate_goal(db, goal, trusted=True)
+    with pytest.raises(ValueError, match="name"):
+        rehydrate_goal(db, goal.model_copy(update={"name": " "}), trusted=True)
+    assert db.get_goal("triage")["name"] == "Triage"
+    db.close()
+
+
+@pytest.mark.parametrize("sync", [False, True])
+def test_deploy_seeds_resolved_name_from_goal_subclass(tmp_path, sync):
+    from agno.company.bootstrap import rehydrate_goal
+
+    class Triage(Goal):
+        name: str = "Triage"
+
+    db = SqliteDb(db_file=str(tmp_path / "seed.db"))
+    goal = Triage(id="triage", sync_on_deploy=sync)
+    assert rehydrate_goal(db, goal, trusted=True)["name"] == "Triage"
+    db.update_goal(goal.id, name="My triage")
+    assert rehydrate_goal(db, goal, trusted=True)["name"] == "My triage"
+    db.close()
+
+
+@pytest.mark.parametrize("full_first", [False, True])
+@pytest.mark.parametrize("existing", [False, True], ids=["fresh", "first-opt-in"])
+def test_split_goal_sync_is_independent_of_declaration_order(tmp_path, mocker, existing, full_first):
+    from agno.company import Source
+
+    db = SqliteDb(db_file=str(tmp_path / "split.db"))
+    path = "/company/goals/triage"
+    if existing:
+        old = Goal(id="triage", name="Triage", objective="Old objective")
+        app = AgentOS(db=db, company=CompanyConfig(goals=[old]), telemetry=False).get_app()
+        with TestClient(app) as client:
+            assert client.patch(path, json={"objective": None}).status_code == 200
+
+    part = Goal(id="triage", name="Triage", sync_on_deploy=existing, sources=[Source(type="github", reference="org/a")])
+    full = Goal(
+        id="triage",
+        name="Triage",
+        objective="From Git",
+        sync_on_deploy=True,
+        sources=[Source(type="github", reference="org/b")],
+    )
+    sync = mocker.spy(db, "sync_goal_declaration")
+    goals = [full, part] if full_first else [part, full]
+    for startup in (1, 2):
+        app = AgentOS(db=db, company=CompanyConfig(goals=goals), telemetry=False).get_app()
+        with TestClient(app) as client:
+            assert client.get(path).json()["objective"] == "From Git"
+            assert {s["reference"] for s in db.get_sources(goal_id="triage")[0]} == {"org/a", "org/b"}
+            assert sync.call_count == startup
+        goals = list(reversed(goals))
+    db.close()
+
+
+def test_split_goal_keeps_seed_only_field_out_of_sync(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "seed-only-field.db"))
+    synced = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    seed = Goal(id="triage", name="Triage", objective="Initial")
+    for declared in ("Initial", "Changed in Git"):
+        goals = [synced, seed.model_copy(update={"objective": declared})]
+        app = AgentOS(db=db, company=CompanyConfig(goals=goals), telemetry=False).get_app()
+        with TestClient(app) as client:
+            assert client.get("/company/goals/triage").json()["objective"] == "Initial"
+    db.close()
+
+
+@pytest.mark.parametrize("existing_table", [False, True])
+def test_synced_goal_without_routines_can_use_read_only_scheduler(tmp_path, existing_table):
+    import sqlite3
+
+    from sqlalchemy import create_engine
+
+    from agno.company.bootstrap import rehydrate_goal
+
+    path = tmp_path / "scheduler.db"
+    sqlite3.connect(path).close()
+    if existing_table:
+        writable = SqliteDb(db_file=str(path))
+        rehydrate_goal(writable, Goal(id="other", name="Other", sync_on_deploy=True), trusted=True)
+        writable.close()
+    scheduler = SqliteDb(db_engine=create_engine(f"sqlite:///file:{path}?mode=ro&uri=true"))
+    company = SqliteDb(db_file=str(tmp_path / "company.db"))
+    goal = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    app = AgentOS(db=scheduler, company=CompanyConfig(db=company, goals=[goal]), telemetry=False).get_app()
+    with TestClient(app) as client:
+        assert client.get("/company/goals/triage").json()["name"] == "Triage"
+        assert scheduler.table_exists(scheduler.goal_declarations_table_name) == existing_table
+    scheduler.close()
+    company.close()
+
+
+@pytest.mark.parametrize("explicit_first", [False, True])
+def test_first_opt_in_applies_only_explicit_routine_fields_across_goal_parts(tmp_path, explicit_first):
+    db = SqliteDb(db_file=str(tmp_path / "opt-in.db"))
+    reader = Agent(id="reader", telemetry=False)
+    routine = Routine(
+        name="triage",
+        executor_type="agent",
+        executor_id="reader",
+        instructions="Read issues.",
+        cron="0 * * * *",
+        timezone="Europe/London",
+    )
+    goal = Goal(id="triage", name="Triage", routines=[routine])
+    os = AgentOS(db=db, agents=[reader], company=CompanyConfig(goals=[goal]), telemetry=False)
+    with TestClient(os.get_app()):
+        (sid,) = db.get_goal("triage")["metadata"]["routine_ids"]
+    # An omitted cron keeps the hourly cadence. One part explicitly adopts the default timezone.
+    routine = Routine(name="triage", executor_type="agent", executor_id="reader", instructions="Review bugs.")
+    implicit = goal.model_copy(update={"routines": [routine], "sync_on_deploy": True})
+    explicit = implicit.model_copy(update={"routines": [routine.model_copy(update={"timezone": "UTC"})]})
+    parts = [explicit, implicit] if explicit_first else [implicit, explicit]
+    os = AgentOS(db=db, agents=[reader], company=CompanyConfig(goals=parts), telemetry=False)
+    with TestClient(os.get_app()):
+        saved = db.get_schedule(sid)
+        assert saved["cron_expr"] == "0 * * * *" and saved["timezone"] == "UTC"
+        assert saved["payload"]["message"].endswith("Review bugs.")
+    db.close()
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_goal_only_deploy_with_scheduler_without_routine_baselines(tmp_path, use_async):
+    import asyncio
+
+    from agno.company.execution import _call
+    from agno.db.base import AsyncBaseDb, BaseDb
+    from agno.db.sqlite import AsyncSqliteDb
+
+    class PlainScheduler(SqliteDb):
+        sync_routine_declarations = BaseDb.sync_routine_declarations
+
+    class AsyncPlainScheduler(AsyncSqliteDb):
+        sync_routine_declarations = AsyncBaseDb.sync_routine_declarations
+
+    scheduler = (AsyncPlainScheduler if use_async else PlainScheduler)(db_file=str(tmp_path / "schedules.db"))
+    company = SqliteDb(db_file=str(tmp_path / "company.db"))
+    goal = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    app = AgentOS(db=scheduler, company=CompanyConfig(db=company, goals=[goal]), telemetry=False).get_app()
+    with TestClient(app) as client:
+        assert client.get("/company/goals/triage").json()["name"] == "Triage"
+    with pytest.raises(NotImplementedError):
+        asyncio.run(_call(scheduler, "sync_routine_declarations", goal.id, {"scan": {}}))
+    asyncio.run(_call(scheduler, "close"))
+    company.close()

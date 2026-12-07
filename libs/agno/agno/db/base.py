@@ -397,6 +397,9 @@ class BaseDb(ABC):
         self.schedules_table_name = schedules_table or "agno_schedules"
         self.goals_table_name = goals_table or "agno_company_goals"
         self.company_table_name = self.goals_table_name + "_details"
+        self.goal_declarations_table_name = bound_index_name(
+            type(self).__name__, self.goals_table_name, "_declarations"
+        )
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -2052,6 +2055,23 @@ class BaseDb(ABC):
         """Compare-and-swap name/description; None means the record changed or is absent."""
         raise NotImplementedError("Company details not supported by the configured database")
 
+    def sync_goal_declaration(
+        self,
+        seed: Dict[str, Any],
+        declared_fields: set[str],
+        sources: Optional[Dict[str, Any]] = None,
+        *,
+        routine_names: Optional[List[str]] = None,
+    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        """Seed or reconcile a trusted Goal declaration atomically. Return the Goal, conflicting fields and Routine names eligible for initial adoption."""
+        raise NotImplementedError("Goal deployment sync not supported by the configured database")
+
+    def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        """Reconcile the work and cadence of matched Routines in their schedule database."""
+        if not routines:
+            return []  # This adapter has no Routine baselines to release.
+        raise NotImplementedError("Routine deployment sync not supported by the configured database")
+
     def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a Goal; goal_data carries its owner and timestamps."""
         raise NotImplementedError("Company goals not supported by the configured database")
@@ -3007,6 +3027,9 @@ class AsyncBaseDb(ABC):
         self.schedules_table_name = schedules_table or "agno_schedules"
         self.goals_table_name = goals_table or "agno_company_goals"
         self.company_table_name = self.goals_table_name + "_details"
+        self.goal_declarations_table_name = bound_index_name(
+            type(self).__name__, self.goals_table_name, "_declarations"
+        )
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -4290,6 +4313,23 @@ class AsyncBaseDb(ABC):
     async def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
         """Compare-and-swap name/description; None means the record changed or is absent."""
         raise NotImplementedError("Company details not supported by the configured database")
+
+    async def sync_goal_declaration(
+        self,
+        seed: Dict[str, Any],
+        declared_fields: set[str],
+        sources: Optional[Dict[str, Any]] = None,
+        *,
+        routine_names: Optional[List[str]] = None,
+    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        """Seed or reconcile a trusted Goal declaration atomically. Return the Goal, conflicting fields and Routine names eligible for initial adoption."""
+        raise NotImplementedError("Goal deployment sync not supported by the configured database")
+
+    async def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        """Reconcile the work and cadence of matched Routines in their schedule database."""
+        if not routines:
+            return []  # This adapter has no Routine baselines to release.
+        raise NotImplementedError("Routine deployment sync not supported by the configured database")
 
     async def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a Goal; goal_data carries its owner and timestamps."""
