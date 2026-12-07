@@ -213,6 +213,26 @@ async def test_thread_lookup_is_asked_once_per_thread(engaged):
 
 
 @pytest.mark.asyncio
+async def test_thread_found_closed_is_asked_again_once_that_answer_ends():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    opener = {"ts": "100.0", "user": "U1", "text": "anyone?"}
+    client.conversations_replies.side_effect = [
+        {"messages": [opener]},
+        # The bot posted in the thread by a route no event reports, such as an agent's Slack tool
+        {"messages": [opener, {"ts": "100.2", "user": BOT_USER_ID, "text": "Posting the numbers here."}]},
+    ]
+    with (
+        patch("agno.os.interfaces.slack.handlers._THREAD_CLOSED_SECONDS", 0.0),
+        patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run,
+    ):
+        await handle_message(_thread_reply("100.1"), client, ctx)
+        await handle_message(_thread_reply("100.3"), client, ctx)
+        await handle_message(_thread_reply("100.4"), client, ctx)
+    assert [call.args[0].message_ts for call in run.await_args_list] == ["100.3", "100.4"]
+    assert client.conversations_replies.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_failed_thread_lookup_is_asked_again():
     ctx, client = _thread_ctx(), make_async_client_mock()
     client.conversations_replies.side_effect = [
