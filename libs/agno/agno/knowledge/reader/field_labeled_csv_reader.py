@@ -37,7 +37,7 @@ class FieldLabeledCSVReader(Reader):
     @staticmethod
     def _get_stream_name(file: IO[Any]) -> str:
         stream_name = getattr(file, "name", None)
-        return stream_name.split(".")[0] if isinstance(stream_name, str) else "csv_file"
+        return Path(stream_name).stem if isinstance(stream_name, str) else "csv_file"
 
     @classmethod
     def get_supported_chunking_strategies(cls) -> List[ChunkingStrategyType]:

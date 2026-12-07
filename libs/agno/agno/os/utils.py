@@ -126,7 +126,9 @@ def drop_media_references(media_dicts: Any) -> Any:
     return media_dicts
 
 
-INTERNAL_RUN_OPTIONS = frozenset({"run_context", "debug_mode", "yield_run_output", "background_tasks", "websocket"})
+INTERNAL_RUN_OPTIONS = frozenset(
+    {"run_context", "debug_mode", "yield_run_output", "background_tasks", "websocket", "_parent_run_id"}
+)
 
 
 def _check_object_json_schema(schema: Dict[str, Any]) -> None:
@@ -1610,6 +1612,11 @@ def find_factory_by_id(
         if isinstance(component, BaseFactory) and component.id == component_id:
             return component
     return None
+
+
+def is_served_from_code(component_id: str, components: Optional[Sequence[Any]]) -> bool:
+    """Whether the id names an agent, team or workflow this OS was given, not one it loads from the db."""
+    return any(getattr(component, "id", None) == component_id for component in components or [])
 
 
 def factory_row_handle(factory: Union[AgentFactory, TeamFactory, WorkflowFactory]) -> Union[Agent, Team, Workflow]:

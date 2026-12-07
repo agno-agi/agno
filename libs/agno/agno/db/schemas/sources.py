@@ -5,12 +5,20 @@ from typing import Any, Dict
 from urllib.parse import urlsplit
 
 
+def same_github_repository(left: str, right: str) -> bool:
+    return left.lower() == right.lower()
+
+
 def validate_source_fields(fields: Dict[str, Any]) -> None:
     unknown = set(fields) - {"goal_id", "type", "reference", "credential_ref", "config"}
     if unknown:
         raise ValueError(f"Unsupported source fields: {sorted(unknown)}")
-    if "type" in fields and fields["type"] not in {"git", "markdown", "website"}:
-        raise ValueError("Source type must be git, markdown or website")
+    if "type" in fields and fields["type"] not in {"git", "github", "markdown", "website", "slack"}:
+        raise ValueError("Source type must be git, github, markdown, website or slack")
+    if fields.get("type") == "slack":
+        from agno.company.slack_source import validate_slack_source_fields
+
+        return validate_slack_source_fields(fields)
     if "reference" in fields:
         reference = fields["reference"]
         if not isinstance(reference, str) or not reference.strip():
@@ -29,6 +37,10 @@ def validate_source_fields(fields: Dict[str, Any]) -> None:
         not isinstance(credential, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", credential)
     ):
         raise ValueError("credential_ref must name an environment variable")
+    if fields.get("type") == "github":
+        from agno.company.github_source import validate_github_source
+
+        return validate_github_source(fields)
     config = fields.get("config")
     if config is not None:
         if not isinstance(config, dict) or set(config) - (
@@ -50,3 +62,12 @@ def validate_source_fields(fields: Dict[str, Any]) -> None:
             Repository(reference, branch)
         elif config is not None and "branch" in config:
             Repository("https://github.com/validation/repository", branch)
+
+
+class SourceChanged(ValueError):
+    """A concurrent edit or a duplicate Source prevents the requested edit."""
+
+
+def source_revision(source: Dict[str, Any]) -> str:
+    """Sources saved before editing was supported have the original evidence hashes."""
+    return ((source.get("config") or {}).get("metadata") or {}).get("revision", "")

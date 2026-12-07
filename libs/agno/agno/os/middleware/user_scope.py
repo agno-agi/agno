@@ -645,14 +645,16 @@ async def verify_run_belongs_to_component(
     with the component half of the same check and no owner predicate.
 
     Dormant when authorization is off (there is no per-resource grant to defend) and
-    for internal callers. A session or run that cannot be found is left to the handler:
+    for unscoped internal callers. A session or run that cannot be found is left to the handler:
     cancel-before-start legitimately targets a run that has no row yet, and the other
     verbs 404 on their own. A mismatch is a 404, masking the run's existence exactly as
     the owner check does.
     """
     if not getattr(request.state, "authorization_enabled", False):
         return
-    if getattr(request.state, "is_internal_service", False):
+    if getattr(request.state, "is_internal_service", False) and not getattr(
+        request.state, "_agno_scheduler_account", None
+    ):
         return
     if db is None or isinstance(db, RemoteDb):
         return

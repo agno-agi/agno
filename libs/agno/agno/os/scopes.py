@@ -657,15 +657,13 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
                 "GET /company/wiki": ["wiki:read"],
                 "GET /company/wiki/*": ["wiki:read"],
                 "PUT /company/wiki/*": ["wiki:write"],
-                # The shared notes of the Company file tree, read beside the wiki.
-                "GET /company/notes": ["wiki:read"],
-                "GET /company/notes/*": ["wiki:read"],
                 "GET /company/decisions": ["decisions:read"],
                 "POST /company/decisions": ["decisions:write"],
                 # Company Goal endpoints
                 # Company Sources, scheduler-backed Routines and first-Goal setup.
                 "GET /company/sources": ["sources:read"],
                 "POST /company/sources": ["sources:write"],
+                "PATCH /company/sources/*": ["sources:write"],
                 "DELETE /company/sources/*": ["sources:delete"],
                 "POST /company/sources/*/restore": ["sources:delete"],
                 "GET /company/routines": ["routines:read"],
@@ -721,9 +719,12 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
 
 def _first_mapping(scope_mappings: Dict[str, List[str]], method: str, path: str) -> Optional[Tuple[str, List[str]]]:
     """The first mapping that matches ``method`` and ``path``, with its key; an exact key first."""
-    route_key = f"{method} {path}"
-    if route_key in scope_mappings:
-        return route_key, scope_mappings[route_key]
+    # Try the path with and without one trailing newline, as the router's `$` matches both.
+    paths = [path, path[:-1]] if path.endswith("\n") else [path]
+    for candidate in paths:
+        route_key = f"{method} {candidate}"
+        if route_key in scope_mappings:
+            return route_key, scope_mappings[route_key]
 
     for pattern, scopes in scope_mappings.items():
         pattern_method, pattern_path = pattern.split(" ", 1)
@@ -737,7 +738,7 @@ def _first_mapping(scope_mappings: Dict[str, List[str]], method: str, path: str)
         if "{" in normalized_pattern:
             normalized_pattern = re.sub(r"\{[^}]+\}", "*", normalized_pattern)
 
-        if fnmatch.fnmatch(path, normalized_pattern):
+        if any(fnmatch.fnmatch(candidate, normalized_pattern) for candidate in paths):
             return pattern, scopes
     return None
 
@@ -760,7 +761,9 @@ def get_required_scopes_for_route(scope_mappings: Dict[str, List[str]], method: 
     """
     found = _first_mapping(scope_mappings, method, path)
     for old, new in RENAMED_ROUTE_PREFIXES.items():
-        if not _under_prefix(path, new) or (found is not None and _under_prefix(found[0].split(" ", 1)[1], new)):
+        if not _under_prefix(path.removesuffix("\n"), new) or (
+            found is not None and _under_prefix(found[0].split(" ", 1)[1], new)
+        ):
             continue
         legacy = _first_mapping(scope_mappings, method, old + path[len(new) :])
         if legacy is not None and _under_prefix(legacy[0].split(" ", 1)[1], old):

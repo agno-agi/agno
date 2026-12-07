@@ -70,7 +70,7 @@ from agno.run.team import (
 from agno.session import TeamSession
 from agno.team._members import member_knowledge_filters, member_storage
 from agno.tools.function import Function
-from agno.utils.agent import get_chat_history_json
+from agno.utils.agent import get_chat_history_json, search_chat_history_text
 from agno.utils.knowledge import (
     get_agentic_or_user_search_filters,
     get_run_response_kwarg,
@@ -105,17 +105,15 @@ _MEMBER_TERMINAL_EVENT_TYPES = (
 )
 
 
-def _member_run_kwargs(team: "Team", member: Any) -> Dict[str, Any]:
-    """Run options that tell a harness member (Claude Code, Codex) it runs for this team.
-
-    Membership is passed on every call instead of being stored on the member, because the same
-    harness agent instance can also run on its own, for example when AgentOS serves it directly.
-    A native Agent or sub-team gets nothing extra.
-    """
+def _member_run_kwargs(team: "Team", member: Any, parent_run_id: Optional[str]) -> Dict[str, Any]:
+    """Identify this delegation before the member runs its hooks or stores its result."""
     from agno.agents.base import BaseExternalAgent
+    from agno.team.team import Team
 
     if isinstance(member, BaseExternalAgent):
         return {"_team_id": team.id}
+    if isinstance(member, (Agent, Team)):
+        return {"_parent_run_id": parent_run_id}
     return {}
 
 
@@ -227,6 +225,44 @@ def _get_chat_history_function(team: "Team", session: TeamSession, async_mode: b
     else:
         get_chat_history_func = get_chat_history  # type: ignore
     return Function.from_callable(get_chat_history_func, name="get_chat_history")
+
+
+def _search_chat_history_function(team: "Team", session: TeamSession, async_mode: bool = False):
+    def search_chat_history(pattern: str, context_lines: int = 2) -> str:
+        """Search the earlier turns of this conversation, including turns that are no longer in context.
+
+        Use this to recover something said earlier: a name, number, path, decision or instruction.
+
+        Args:
+            pattern: Text to find, matched case-insensitively line by line against the user's
+                messages and the replies. Separate alternatives with "|" to find any of them,
+                e.g. "budget|deadline".
+            context_lines: Lines of surrounding context to show around each match (at most 10).
+
+        Returns:
+            str: The matching lines, each labelled with its turn number and who said it.
+        """
+        return search_chat_history_text(session, pattern, context_lines, team_id=team.id)
+
+    async def asearch_chat_history(pattern: str, context_lines: int = 2) -> str:
+        """Search the earlier turns of this conversation, including turns that are no longer in context.
+
+        Use this to recover something said earlier: a name, number, path, decision or instruction.
+
+        Args:
+            pattern: Text to find, matched case-insensitively line by line against the user's
+                messages and the replies. Separate alternatives with "|" to find any of them,
+                e.g. "budget|deadline".
+            context_lines: Lines of surrounding context to show around each match (at most 10).
+
+        Returns:
+            str: The matching lines, each labelled with its turn number and who said it.
+        """
+        return search_chat_history_text(session, pattern, context_lines, team_id=team.id)
+
+    if async_mode:
+        return Function.from_callable(asearch_chat_history, name="search_chat_history")
+    return Function.from_callable(search_chat_history, name="search_chat_history")
 
 
 def _update_session_state_tool(team: "Team", run_context: RunContext, session_state_updates: dict) -> str:
@@ -740,7 +776,7 @@ def _get_delegate_task_function(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 for member_agent_run_output_event in member_agent_run_response_stream:
@@ -798,7 +834,7 @@ def _get_delegate_task_function(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
 
                 check_if_run_cancelled(member_agent_run_response)  # type: ignore
@@ -926,7 +962,7 @@ def _get_delegate_task_function(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 async for member_agent_run_response_event in member_agent_run_response_stream:
@@ -984,7 +1020,7 @@ def _get_delegate_task_function(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 check_if_run_cancelled(member_agent_run_response)  # type: ignore
                 # Also check if the parent team's run was cancelled while the member was executing
@@ -1096,7 +1132,7 @@ def _get_delegate_task_function(
                         metadata=run_context.metadata,
                         run_id=member_run_id,
                         yield_run_output=True,
-                        **_member_run_kwargs(team, member_agent),
+                        **_member_run_kwargs(team, member_agent, run_response.run_id),
                     )
                     draining_after_cancel = False
                     for member_agent_run_response_chunk in member_agent_run_response_stream:
@@ -1157,7 +1193,7 @@ def _get_delegate_task_function(
                         add_session_state_to_context=add_session_state_to_context,
                         metadata=run_context.metadata,
                         run_id=member_run_id,
-                        **_member_run_kwargs(team, member_agent),
+                        **_member_run_kwargs(team, member_agent, run_response.run_id),
                     )
 
                     check_if_run_cancelled(member_agent_run_response)  # type: ignore
@@ -1270,7 +1306,7 @@ def _get_delegate_task_function(
                     metadata=run_context.metadata,
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, agent),
+                    **_member_run_kwargs(team, agent, run_response.run_id),
                 )
                 member_agent_run_response = None
                 try:
@@ -1405,7 +1441,7 @@ def _get_delegate_task_function(
                             add_session_state_to_context=add_session_state_to_context,
                             metadata=run_context.metadata,
                             run_id=member_run_id,
-                            **_member_run_kwargs(team, member_agent),
+                            **_member_run_kwargs(team, member_agent, run_response.run_id),
                         )
                         check_if_run_cancelled(member_agent_run_response)
                         if run_response.run_id is not None:

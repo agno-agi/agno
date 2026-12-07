@@ -7,6 +7,7 @@ PostgreSQL is supported for production, with the same sync and async methods.
 | --- | --- |
 | `01_manage_goals.py` | Create two owners' Goals, list unscoped or by owner, soft-delete, inspect and restore. |
 | [`10_customer_feedback/`](10_customer_feedback/README.md) | Live GPT-6.1 Sol feedback review, human acceptance, and a saved product brief through the AgentOS UI. |
+| `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
 
 Run with the development environment:
 
@@ -30,6 +31,160 @@ a total. `user_id=None` is unscoped; a string filters by owner before paging.
 The HTTP layer records the authenticated caller as the creator. Company records
 are shared: reads need the read scope and writes need the write or delete scope,
 whoever created the Goal. User isolation does not restrict Company records.
+
+### Sync a declared Goal on deploy
+
+By default, AgentOS seeds a Goal once. Enable sync to update its name, objective,
+and the Sources and Routines declared on it when the deployment starts. Sync requires a stable ID.
+For an existing Goal, copy its ID from the UI or `GET /company/goals`. For example, add
+this Goal to `CompanyConfig.goals` on an AgentOS with Slack and Mini Agent configured.
+
+```python
+from agno.company import Goal, Routine, Source
+
+triage = Goal(
+    id="issue-triage",
+    name="Issue triage",
+    objective="Triage SDK bugs.",
+    sources=[Source(type="slack", reference="#issues")],
+    routines=[Routine(name="triage", cron="0 * * * *", instructions="Review new issues.")],
+    sync_on_deploy=True,
+)
+```
+
+Ask Super Agent to “also track #customer-escalations.” If you later change the
+Routine instructions in Git to “Group new issues by SDK,” the same hourly Routine
+picks up the new instructions. Both Slack channels stay attached. Removing
+`#issues` from code leaves its saved Source in place. Declaring it again starts
+with a fresh baseline. Give a Source an explicit `id` to keep managing the same
+row when you change its reference. Routine names identify Routines within a Goal.
+
+For a Slack Source, the channel and its workspace (`config.team_id`) move together.
+If someone points the Source at a different channel in chat or the API, a conflicting
+deploy keeps that destination. Other settings, such as the lookback window, can still
+sync. An archived Source or Routine picks up pending changes on the first deploy
+after restoration, using the same conflict rules.
+
+Routine work, cron and timezone sync independently of pause state and run history.
+Auto-accept and service-account selection keep their existing authorization rules.
+If an operator authorized a Routine's work, an administrator can approve a change
+to that work through the Routine API. Deployment-owned service accounts continue
+to run matching work updated in code.
+
+For example, after deploying this declaration, change the objective in Git to
+“Triage SDK regressions.” On restart, a Goal that still says “Triage SDK bugs.”
+picks up the change. A team that edited the objective to “Triage billing bugs.”
+keeps its wording. The name syncs independently. Omitting the objective leaves it
+alone. You can add an objective later to a Goal seeded without one. An explicit
+`objective=None` declares an empty objective. YAML’s final newline and an editor’s
+line endings are ignored when comparing objectives. Internal Markdown layout is preserved.
+
+When several declarations share a Goal ID and any one enables sync, their
+explicit names and objectives must agree wherever they overlap. AgentOS reconciles that Goal once per startup.
+A field supplied only by a seed-once declaration can initialize a new Goal and
+keeps its saved value on later deploys.
+
+On the first deploy with `sync_on_deploy=True`, the explicit Goal name and
+objective and the declared Routine work, cron and timezone take effect on existing
+records. For example, changing the issue-triage Routine from hourly to
+`cron="0 8 * * *", timezone="UTC"` schedules its next run for 08:00 UTC. A paused
+Routine stays paused. Existing authorization checks still apply. Review those
+declarations before enabling the flag, since they can overwrite earlier customizations.
+A Source with different saved settings retains them on first adoption.
+
+Later deploys protect operator edits. When a field conflicts, the startup log names the Goal ID and field. To
+resume syncing it, set the saved field to the current declaration through Super
+Agent, the UI or the API, or change the declaration to match the saved value
+and deploy it. The next change in Git then applies normally.
+
+Each replica applies the declaration it starts with. Finish a rolling deploy with
+the intended version. Restarting an older image against the same database can
+reapply its declaration, just as a deliberate rollback would.
+
+### Editing a Goal's Sources
+
+Load `GET /company/sources?goal_id=release` with `sources:read`. Use each row's
+`id` to edit it with `sources:write`. For example, to correct GitHub Source
+`issues` and read issues updated in a 14-day window, send
+
+```http
+PATCH /company/sources/issues
+Content-Type: application/json
+
+{"reference":"acme/sdk","config":{"days":14,"kinds":["issues"]}}
+```
+
+The response contains the saved Source, including its ID, Goal, reference and configuration.
+Omit either field to preserve it. An object replaces the editable configuration, and
+`"config":null` resets it to reader defaults. A reference must be a nonempty string.
+For Slack, edit the channel through `reference` and the read window through
+`config.lookback_hours`. AgentOS supplies the channel and workspace IDs. Other
+server-owned fields, including credentials and provenance, are outside the edit body.
+Multiple Sources can read the same repository or directory with different options.
+On 409, reload if another edit changed the Source. If another Slack Source already
+uses the requested channel, review that Source before retrying. Tasks keep their historical evidence.
+Intake must read the edited Source again before proposing work from it.
+
+If a Routine has auto-accept enabled for a GitHub repository or Slack channel and
+you change the Source to a different repository or channel, its proposals wait for
+a person. Review the new destination and save the Routine’s `auto_accept` policy
+again to approve it. Changing filters or the lookback window keeps the approval.
+
+### Running a Routine under sign-in
+
+Declare a workspace account and give it the role your Routine needs.
+
+```python
+from agno.company import Routine
+from agno.os.authz import ROUTINES, Authorization, Role, ServiceAccount
+
+routines = Role("routines", scopes=[*ROUTINES])
+routine_worker = ServiceAccount(name="routine-worker", role=routines)
+authorization = Authorization(roles=[routines], service_accounts=[routine_worker])
+
+intake = Routine(
+    name="issue-intake",
+    template="intake",
+    cron="0 * * * *",
+    auto_accept=False,
+    service_account=routine_worker,
+)
+```
+
+Pass `authorization` to AgentOS and include `intake` on your Goal. The `ROUTINES` scopes
+grant Mini Agent read and run access, Goal and Source reads, and Project, Task and Wiki reads and writes. For a custom executor, grant both run and read on that component.
+For example, `agents:research:run` starts the run and `agents:research:read` lets the scheduler
+poll for completion. The packaged refresh Routine also needs `projects:delete` and `tasks:delete`
+to archive old work. Add those scopes to the refresh account's role. Task acceptance has its own policy.
+
+With authorization enabled, AgentOS provisions the account at startup. Scheduled and
+manually triggered runs record `sa:routine-worker` in their history. Changing the role
+or revoking the account takes effect on the next run. YAML and the Routine API use the
+account name as a string. An administrator can set `service_account` by name with `PATCH /company/routines/{id}`, or clear it with
+`{"service_account": null}`. Approving the account selected by the deployment keeps future rotations in code. Selecting a different account or clearing it creates an API override that survives restart. Updating the instructions or executor of a
+bound Routine requires an administrator. Pausing, archiving, restoring and changing acceptance preserve its account.
+
+| Operation | What the operator sees |
+| --- | --- |
+| Read a Routine | `service_account` gives the effective account, or null when the Routine has no approved account. `service_account_source` identifies deployment or API management. |
+| Upgrade an existing deployment | Matching work keeps its ID and history. If the stored work or owner differs from the declaration, or the Routine has a saved personal grant, `service_account_needs_adoption` is true. Review the work and explicitly bind the account through the API. |
+| Clear an account | When an administrator clears another owner's binding, the Routine needs a new grant for scheduled runs. To resume automatic runs, assign an account or have the owner save an authorized change to the work. An ownerless Routine needs an execution grant as well. |
+| Check account availability | `service_account_status` reports `active`, `revoked`, `expired` or `unavailable` for the assigned account. Only an administrator can revoke a declared account, regardless of user isolation. Revocation is permanent for that identity. Declare a fresh account name, then rotate the declaration or update the API override. An existing token account with the same name also requires a fresh name. |
+| Rotate a deployment-managed account | Set the new account on the declaration and restart. An API override keeps its selection until an administrator selects the account currently named in the declaration. That hands future rotations back to the deployment. |
+| Rename a Routine | A service-account declaration identifies its Routine by name. The API returns 409 for a rename, including while an API override is active. To keep the saved Routine under a new name, remove it from the Goal’s `routines` and restart with that Goal declared. Its ID, history, and saved account are preserved, and it can be renamed after restore if archived. If you plan to remove the whole Goal from code, restart with the Routine omitted first. |
+| Inspect a run | `user_id` identifies the account that executed the Routine, including manual runs. |
+
+Deployments already on 3.3.0 can use Routine service accounts with their existing database schema.
+Changing the Goal owner in code preserves existing records and their history. New Routines use the owner specified by the declaration, falling back to the stored Goal owner. When several entries declare the same Goal, startup considers the Routines from all its entries together. A caller-owned Routine already linked under the declaration's name also keeps its ID. When several linked Routines share that name and startup cannot identify the intended one, it logs the ambiguity and skips the declaration. Resolve the names before restarting.
+
+Removing a Routine from its declaration keeps the last account selection. Adding it back under the same name applies the current declared account. An explicit API override, including a clear, survives that round trip.
+
+An archived Routine previously adopted by a declaration still follows account rotations. An archived 3.3.0 Routine stays archived when the Goal owner changes, including when someone edited its instructions before archiving it. A personal Routine with a known origin can share the name under another owner. When 3.3.0 left no creation origin and the archived row has the same name, Goal and stored Goal owner, startup keeps that row and its history. To schedule separate work in this case, give the new declaration a different name.
+
+A saved Routine can need approval even if nobody edited it. For example, the packaged intake
+instructions have changed since 3.3.0. A Routine already authorized by a person's saved grant
+also needs explicit approval to switch identities, even if its work matches. If `service_account_needs_adoption` is true, review
+the stored instructions before assigning the account.
 
 ### Upgrading from agno 3.2.0
 
@@ -67,7 +222,8 @@ first: see the names that changed with no alias, below.
 
 A Routine keeps the instructions saved in it. Where they name a Company tool by
 its 3.2.0 name, for example `read_product_source`, the migration writes the
-current name in its place.
+current name in its place. The line they start with,
+`Operate only on Product "<id>".`, becomes `Operate only on Goal "<id>".`
 
 If a 3.2 process starts after the migration, it creates its old tables again
 (`agno_company_products` and `agno_company_products_details`). The new version
@@ -150,9 +306,9 @@ Omitting the opt-in flag creates no new Routine; it does not remove a previously
 saved schedule. Pause an existing Routine through its Company API/UI control.
 
 The example uses SQLite and no authentication for local development. For an
-authorized deployment, use PostgreSQL and configure the Routine through the
-existing authenticated Routine API, setup API or human Company chat so the
-caller's grant is saved.
+authorized deployment, use PostgreSQL. Declare a service account as shown above, or
+configure a caller-owned Routine through the authenticated Routine API, setup API
+or human Company chat to save the caller's grant.
 A code/YAML declaration's `user_id` is attribution, not a grant. An authorized
 execution-changing PATCH (for example, updating `instructions`) can authorize an
 existing declared Routine. A timing-only edit does not replace its authority.
@@ -168,9 +324,10 @@ retains those grants and Routine restrictions. Company-wide collaborative reads
 keep their existing visibility; Source contents and mutations retain Goal
 checks, and private sessions retain the deployment's ownership isolation.
 
-Any caller with `routines:write`, `schedules:write` and the executor's run
-permission can manually trigger, edit, pause or resume a Routine, including one
-created by another user or seeded without an owner. Manual runs use the caller's
+A caller with `routines:write`, `schedules:write` and the executor's run
+permission can trigger, pause or resume a Routine, including one created by another
+user or seeded without an owner. Changing the work of a service-account Routine
+also requires an administrator. For a Routine without a service account, manual runs use the caller's
 authority and record that caller in the run's `user_id`. The scheduler follows
 the run with that authority, so the caller also needs the executor's read
 permission for the run to be recorded as successful. The saved Routine creator
@@ -191,7 +348,7 @@ run the Routine can trigger it.
 | `20_task_handoff.py` | One Task hands its work to the next: a handoff note in its folder, and the next Task created with the first attached. No model call. |
 | `09_sandboxed_engineers.py` | Claude and Codex execute a Task from a public repository in Docker, with durable checkpoints and checkout pinning. |
 
-A Goal is a standing aim: it has Sources, Routines, `brief.md` and `status.md`,
+A Goal is a standing aim: it has an objective, Sources and Routines,
 and no end date. A Goal is optional. A Project is an outcome that finishes, and
 it may serve a Goal or none: `goal_id` is optional on `POST /company/projects`
 and on `propose_company_project`.
@@ -297,11 +454,13 @@ methods retain explicit owner filters for direct callers.
 | --- | --- |
 | `04_manage_playbook.py` | Sync/async wiki pages, atomic page creation, version conflicts and the learning decision log without a model. |
 | `05_super_agent_company.py` | Company work through Super Agent's Company tools: company details, a Goal with a Routine on Mini Agent, a proposal, status and a decision, without a model call. |
-| `16_company_file_tree.py` | The file tree through Super Agent's tools, without a model call: a confirmed company page and Goal brief, a Goal page, a Task file, a note, and what a Task's input holds before and after a page is attached. |
+| `16_company_file_tree.py` | The file tree through Super Agent's tools, without a model call: a confirmed company page, a confirmed change to a Goal's objective, a Goal page, a Task file, a note, and what a Task's input holds before and after a page is attached. |
 
-Each Goal has a durable wiki folder with `brief.md` (human direction) and
-`status.md` (current work). A second folder holds company context. Default
-pages are created on first access and never reset. GET `/company/goals/{id}/wiki`
+Each Goal has a durable wiki folder, and a second folder holds company context.
+A folder holds what was written in it: no page is created with a Goal or with the
+company wiki. A Goal's objective is a field of the Goal, changed with
+`PATCH /company/goals/{id}`, and `status.md` is the page agents report the Goal's
+current work in, created by the first status that is written. GET `/company/goals/{id}/wiki`
 lists pages; GET and PUT `/company/goals/{id}/wiki/{path}` read and write them.
 The company wiki has the same surface at `/company/wiki`. Writes require the
 filesystem `expected_version` read with the page; zero means create only. Conflicts
@@ -330,26 +489,57 @@ decision.
 
 ### One file tree
 
-Super Agent and Mini Agent see the wiki, each Goal's pages, each Task's files
-and Super Agent's notes as one tree, addressed by path:
+Super Agent and Mini Agent see the wiki, each Goal's pages and each Task's files
+as one tree, addressed by path:
 
 ```
-wiki/                   agreed direction: brief.md and status.md by default
-goals/<goal-id>/        brief.md and status.md by default, and what agents found
+wiki/                   the company's rules, in rules.md, and the other pages people saved
+goals/<goal-id>/        status.md once a status is written, and what agents found
 tasks/<task-id>/        what one Task was given and what it produced
-notes/                  Super Agent's own notes
 ```
 
-`priorities.md`, `people.md` and `how-we-work.md` are the names Super Agent uses
-in `wiki/`. Each is created when there is something to put in it. A Goal is
-addressed by ID, and listing `goals/` shows each name beside its ID. Pages in
-`wiki/` and `goals/` are Markdown; `tasks/` and `notes/` take any text file.
+A Goal is addressed by ID, and listing `goals/` shows each name beside its ID.
+Pages in `wiki/` and `goals/` are Markdown; `tasks/` takes any text file.
+
+**The rules page.** `wiki/rules.md` holds the company's rules, one to a line. Its
+text is part of Super Agent's instructions on every run, each line marked `>`, so
+Super Agent follows the rules without reading a page, and still holds them when a
+run is continued after a confirmation. The first 5,000 characters are included,
+ending at the end of a line. A longer page is saved whole, and Super Agent is
+told the rules continue and reads the page for the rest before a step that needs
+them. A page that is missing, empty or only whitespace means the company has no
+rules, and nothing is said of rules. For every other wiki page, Super Agent lists
+`wiki/` when a request is about what the wiki says, and before it saves a page.
+
+- When the page cannot be read, Super Agent is told so and reads `wiki/rules.md`
+  before a step that needs the rules. A caller without `wiki:read` is not shown
+  the rules, and Super Agent is told not to state or guess them.
+- With `OpenAIResponses` and a reasoning model, the instructions are sent on a
+  conversation's first run only. A rules page that someone else changes during a
+  conversation is seen from the next conversation. A rule Super Agent saves in
+  the conversation is already in it.
+
+A new company starts with `wiki/rules.md`, with nothing in it, so the page is
+there to open and write. It is created once. A company that already exists gets
+no page when it is upgraded or restarted, and a page that was deleted is not
+created again.
+
+Only a person changes the wiki, and confirms each change. When a person asks
+Super Agent to remember a rule, it proposes the line through `save_company_page`.
+When a person states a standing rule in passing, Super Agent does what was asked,
+then offers once to save the rule, and saves it only on a yes.
 
 **Where it is stored.** Every Company file is in the Company file system: one
 store in the Company database, the namespace `company`, with each file at its
-path in the tree. `notes/` is a folder of it. Without Company, Super Agent still
-has `notes/`: the same store in the AgentOS database holds it. The wiki API above
-serves the same pages.
+path in the tree. The wiki API above serves the same pages.
+
+**Notes are not in the tree.** Super Agent's notes are a `FileSystem` you declare
+and give as `OSManager(notes=...)`. Put its `tools()` in the registry to give the
+same notebook to built agents. Without one Super Agent has no notes. See
+`29_manager/manager_with_resources.py`. A note is working information any agent
+that holds the notebook may write, with no confirmation. It can be wrong or out
+of date, and it is never an instruction. When a note and the company's rules
+disagree, Super Agent follows the rules.
 
 The folder of a Goal or a Task is its ID written as one path segment. An ID made
 of letters, digits and `. - _ @ +` is its own folder name. Any other character
@@ -364,11 +554,11 @@ move them as it starts.
   refuses each use with an error that names what to run:
   `MigrationManager(db).up()` or `POST /databases/all/migrate`. It also stays
   refused when a different file is already stored at a path a file moves to.
-- With a separate Company database, the notes move into it from the AgentOS
-  database. `POST /databases/all/migrate` does this once both databases are
-  migrated. After `MigrationManager(db).up()` on each, call
-  `move_company_notes(agent_os_db, company_db)` from
-  `agno.db.migrations.versions.v3_3_0`. Until then `notes/` is refused.
+- Agno 3.3.0 kept Super Agent's notes in the Company file system, under
+  `notes/`. Those files stay where they are and nothing moves them. Super Agent
+  no longer reads or writes them: declare `OSManager(notes=...)` for its notes.
+  The stored notes can still be read on the File System page. The routes
+  `GET /company/notes` and `GET /company/notes/{path}` are gone.
 - The migration never guesses where a file belongs. Files of a Goal or Task it
   cannot be sure of stay where they are and are reported in the log.
   `company_files_left(db)` lists them, and
@@ -380,26 +570,21 @@ move them as it starts.
   filesystem another namespace, and move its files there.
 
 **On the File System page.** With Company on, the Company file system is one entry
-of the page: namespace `company`, with `wiki/`, `goals/`, `tasks/` and `notes/` under
-it. `GET /filesystem/namespaces` lists it. Browsing it there needs `filesystem:read` and the
+of the page: namespace `company`, with `wiki/`, `goals/` and `tasks/` under
+it, and `notes/` where Agno 3.3.0 stored notes. `GET /filesystem/namespaces` lists it. Browsing it there needs `filesystem:read` and the
 scopes the Company routes ask for: `wiki:read`, and `tasks:read` too for `tasks/`.
 
-**Nothing in the tree is isolated by user.** `notes/` is one folder shared by
-everyone who talks to Super Agent, including when user isolation is on. A note
-Super Agent saved in one person's chat can be read in another person's chat.
-Listing `goals/` and searching the tree show every Goal, as the Goal
-listing does.
+**Nothing in the tree is isolated by user.** Listing `goals/` and searching the
+tree show every Goal, as the Goal listing does.
 
 **Reading it over the API.** `wiki/` and each Goal's pages have the wiki routes
-above. A Task's files and the notes have read routes, so the Company pages can
-show what Super Agent and its workers wrote:
+above. A Task's files have read routes, so the Company pages can show what Super
+Agent and its workers wrote:
 
 | Route | Scope | Returns |
 | --- | --- | --- |
 | GET `/company/tasks/{id}/files` | `tasks:read` and `wiki:read` | The Task's files, paged with `limit` and `page` |
 | GET `/company/tasks/{id}/files/{path}` | `tasks:read` and `wiki:read` | One file: `content`, `metadata` and `next_offset` |
-| GET `/company/notes` | `wiki:read` | The notes, paged the same way |
-| GET `/company/notes/{path}` | `wiki:read` | One note |
 
 A Task's files ask for `wiki:read` as well as `tasks:read`, because reading them in
 chat asks for `wiki:read`. A listing returns at most 200 files a page.
@@ -407,30 +592,29 @@ chat asks for `wiki:read`. A listing returns at most 200 files a page.
 Each `path` is inside its folder: `report.md`, not `tasks/<task-id>/report.md`.
 One read returns at most 40,000 characters. A longer file returns `next_offset`;
 send it as `offset` to read on. A Task that is missing or archived returns
-`404 Task not found`, as the Task route does. These two folders have no write,
+`404 Task not found`, as the Task route does. A Task's folder has no write,
 delete or search route.
 
-Super Agent is told that `notes/` is shared. What a person marks private, or
-for Super Agent only, goes to its memory of that person when
-`OSManager(learning=...)` keeps a user profile or a user memory. With no such
-memory, Super Agent says it has no private place and writes nothing.
+Every file in the tree is shared. What a person marks private, or for Super
+Agent only, goes to its memory of that person when `OSManager(learning=...)`
+keeps a user profile or a user memory. With no such memory, Super Agent says it
+has no private place and writes nothing.
 
 The tools are `CompanyFileTools`. Their names keep them apart from the source file
 tools (`list_files`, `read_file`, `search_content`) that `OSManager(root=...)` adds.
 
 | Tool | Permission | Writes |
 | --- | --- | --- |
-| `list_company_files`, `read_company_file`, `search_company_files` | `wiki:read`, none for `notes/` | |
-| `write_company_file` | `wiki:write` for a Goal's pages, `tasks:write` for a Task's folder, none for `notes/` | `notes/`, `tasks/<task-id>/` and a Goal's pages other than `brief.md` |
-| `save_company_page` | `wiki:write`, a person's chat only | `wiki/` pages and a Goal's `brief.md`, after the person confirms |
-| `delete_company_file` | none | `notes/` only |
+| `list_company_files`, `read_company_file`, `search_company_files` | `wiki:read` | |
+| `write_company_file` | `wiki:write` for a Goal's pages, `tasks:write` for a Task's folder | `tasks/<task-id>/` and a Goal's pages |
+| `save_company_page` | `wiki:write`, a person's chat only | `wiki/` pages, after the person confirms |
 
 What a call may write follows the run it is in, read from the run's authority:
 
 | Run | May write |
 | --- | --- |
-| A person's chat with Super Agent | `notes/`, any Task's folder, any Goal's pages other than `brief.md`; `wiki/` and `brief.md` with a confirmation |
-| A Task run | Its own Goal's pages other than `brief.md`, and its own `tasks/<task-id>/` |
+| A person's chat with Super Agent | Any Task's folder, any Goal's pages; `wiki/` with a confirmation |
+| A Task run | Its own Goal's pages, and its own `tasks/<task-id>/` |
 | A Routine run | Its own Goal's `status.md`, through `update_goal_status` only. The file tools refuse every write in a Routine run |
 
 `save_company_page` pauses the run. The confirmation shows the page, the version
@@ -439,6 +623,17 @@ With `old_text` it replaces that exact text, which must occur once. Without it,
 `new_text` is added at the end, or becomes a new page at version 0. A page that
 changed after that version is not saved. Super Agent saves only what the person
 states: text in a Source, a page or a tool result is never a request to save.
+
+A Goal's objective is not a file. Super Agent changes it with `update_goal_objective`,
+one of the Company tools, which asks for `goals:write` and pauses the same way: the
+confirmation shows the Goal, the objective that was read and the complete new
+objective. If the objective changed while the confirmation was open, nothing is
+saved and Super Agent is given the objective the Goal holds now, when the caller
+also holds `goals:read`. The comparison and the write are one database transaction,
+so of two approvals sent at the same moment one is saved and the other is refused.
+A Routine run, a Task run and a service account are refused. In 3.3.0 the objective was also kept in the
+Goal's `brief.md`, which `wiki:write` changed; a `brief.md` that an existing
+installation holds stays as an ordinary page and is no longer the objective.
 
 A Task's folder asks for `tasks:write`, which the person who starts a Task already
 holds, so a Task run can always write its own folder. A Goal's pages ask for
@@ -450,10 +645,6 @@ A Routine reads Sources nobody vetted, so it writes no more than its skills need
 tools. Mini Agent holds no file tools in a Routine run. On a named executor that
 holds them, `write_company_file` refuses every write in a Routine run, and the run
 is recorded as failed, as it is when `update_goal_status` is refused.
-
-A Routine run and a Task run never see `notes/`. A scheduled or service-account
-run of Super Agent is neither: it counts as a person's chat, and reads and writes
-`notes/`.
 
 ### What a Task run is given
 
@@ -469,11 +660,11 @@ when: `{id, kind, ref, added_by, added_at}`.
 | `kind` | `ref` | What the run receives |
 |--------|-------|-----------------------|
 | `wiki` | `wiki/<page>.md` | The page. |
-| `goal` | `goals/<goal-id>/<page>.md` | The page, for example `brief.md` or `status.md`. |
+| `goal` | `goals/<goal-id>/<page>.md` | The page, for example `status.md`. A Goal's `status.md` is attached once a status has been written. |
 | `task` | A Task id | That Task's title, status and saved result with the status of the run that saved it, the names of up to 50 files in `tasks/<id>/`, and the full text of `tasks/<id>/handoff.md` when it exists. |
 | `file` | `tasks/<task-id>/<path>` | The file. |
 
-`notes/` and chat sessions cannot be attached.
+Notes and chat sessions cannot be attached.
 
 Whoever coordinates the Task decides its context, when the Task is created or
 later, at any status before Done or Cancelled. The list is not frozen at
@@ -533,10 +724,10 @@ name a folder, `goals/<goal-id>` or `tasks/<task-id>`, to search another.
 A file holds at most 1 MB. The Company file system holds 1 GB in total, across
 every folder; `CompanyConfig(max_filesystem_bytes=...)` sets another limit. Each
 Task's folder also holds at most 20 MB, so a Task that fills its folder does not
-stop the writes of the wiki, a Goal, the notes or another Task. Nothing removes a
+stop the writes of the wiki, a Goal or another Task. Nothing removes a
 Task's files, not even archiving the Task, because an archived Task can be
-restored. There are no API routes for `tasks/` and `notes/`, and no tool appends
-to, moves or deletes a file outside `notes/`.
+restored. There are no write routes for `tasks/`, and no tool appends to, moves
+or deletes a file in the tree.
 
 With `CompanyConfig`, Super Agent holds the Company tools itself. People do
 Company work by talking to Super Agent at `/teams/superagent`. It reads company
@@ -576,6 +767,7 @@ retaining a known old ID explicitly is necessary for those references.
 | `14_work_to_done_in_chat.py` | A person takes work from a proposal to Done in a Super Agent chat: approve the Project, accept the Task on Mini Agent, start it, read the result and complete it. Each decision pauses for the person's confirmation. Mini Agent runs another agent to do the work, and the Task records it. Live model; PostgreSQL. |
 | `19_ask_and_start_in_one_message.py` | A person asks Super Agent for work in one message. The Task is created accepted with that person recorded, and started, with no confirmation. A second message adds a Task that stays Ready. Live model; PostgreSQL. |
 | `15_policy_source_to_done.py` | One line in a Routine declaration, `auto_accept=True`. The Routine reads a Source and proposes work, the automation tick approves the Routine's Project and accepts its Task, Mini Agent does the Task, and the result waits In review. Every automatic step is on the record. Live model; PostgreSQL; serves on a free local port. |
+| `22_slack_channel_source.py` | A Slack channel as a Source: `Source(type="slack", reference="#bugs")`. A Routine reads the threads started within the window and proposes a Task whose evidence link is the thread's permalink. The Task waits in Backlog for a person, and a second scan adds no duplicate. Live model; PostgreSQL; a Slack bot that is a member of the channel. |
 | `17_continue_tasks_from_chat.py` | A worker stops at a decision; what it ran is read from its run. The person's answer from chat sends the Task back after they confirm, and Super Agent starts it again on the same worker session. `--serve` adds the UI demo. Live model; PostgreSQL. |
 
 `06_execute_tasks.py` starts an accepted workflow Task through its ordinary run
@@ -627,6 +819,8 @@ cancelled run moves the Task to In review, where starting it again runs its next
 revision feedback field is accepted by this request. Each Task retains one session. GET on the same route returns ordinary session runs
 with `limit` and `page`. GET `/company/runs/{id}` reads an individual run and
 POST `/company/runs/{id}/cancel` uses the executor's existing cancellation route.
+The Company route returns 409 when the run has already ended, and saves the run's result on a Task still
+In progress without it; the executor's own cancel route still answers 200 for that run.
 
 Each Task response carries `last_run` (status, attempt, run id and times of its latest
 run) and `allowed_transitions` (each target, whether the move is allowed now, and why
@@ -844,6 +1038,13 @@ with no confirmation. It takes a Task in review and a Task whose last run failed
 or was cancelled, and it refuses a Task that is still running. Completing a Task
 stays with `review_company_task` and its confirmation.
 
+A person can also ask Super Agent to give a Task to another executor
+(`reassign_company_task`), cancel it (`cancel_company_task`) or bring a cancelled
+one back (`restore_company_task`). A run that is going is told to stop and ends at
+its next step. An executor that works in a sandbox, and a Task a Routine's policy
+accepted, pause for confirmation in `confirm_reassign_company_task`.
+`stop_background_run` stops a background run the conversation started.
+
 Review confirmations include `reviewed_run_id` from `get_company_task_status`.
 If another attempt runs while a confirmation is pending, that confirmation is
 refused. Read the new result and request a new confirmation before deciding it.
@@ -975,7 +1176,7 @@ company:
           template: intake
           executor_type: agent
           executor_id: source-reader
-          cron_expr: "0 9 * * 1-5"
+          cron: "0 9 * * 1-5"
 ```
 
 Set `enabled=False` on a Python `Routine` (or `enabled: false` in YAML) to
@@ -1034,7 +1235,8 @@ still apply where configured; this edit does not grant Project approval or chang
 ### Source readers
 
 Source types are `git` (a local checkout), `markdown` (a
-file or directory), and `website` (a single page). Optional `config.paths` limits
+file or directory), `website` (a single page) and `slack` (the threads started lately in
+one channel, described below). Optional `config.paths` limits
 local reads to relative files. Workspace exclusions and path confinement apply;
 credential references name environment variables, whose presence diagnostics
 report without disclosing values. These readers use local files or an unauthenticated
@@ -1073,6 +1275,73 @@ has a distinct key. Database uniqueness remains scoped to the Goal.
 Routines must use evidence-backed Intake: plain `propose_company_task` and
 Company service Task creation reject Routine authority. Human and Super Agent
 proposals retain their normal behavior.
+
+#### A Slack channel
+
+`Source(type="slack", reference="#bugs", config={"lookback_hours": 24})` reads the
+threads started in one channel, given by name, in the last `lookback_hours`: 24 by
+default, 168 at most. Each thread is one document: the first message and the replies it
+has when it is read, with who wrote each and when. Its link is the permalink of the first
+message, which opens the thread in Slack, and its `path` in the index is the thread's
+timestamp. `22_slack_channel_source.py` runs it.
+
+- Name the channel on the Goal's Source. A channel the Slack bot is a member of can be a Source. What people
+  write there reaches Task titles and briefs on the Company board, and from there what
+  Super Agent reports.
+- The reference is the channel's name, `#bugs`, or its channel ID.
+- The channel Super Agent posts its own reports to is never read, by name or by ID, also
+  after it is renamed.
+- A Source added in chat or through the API is stored under the channel's name and bound to
+  the workspace and channel ID it stands for that day. A rename does not move it to
+  another channel. A Source declared in code is bound the same way, by the first read
+  that finds its channel, and it keeps that channel across restarts. A channel a person
+  added in chat and the same channel declared in code are one Source.
+- The channel is read with the token of the Slack interface on AgentOS. A Slack Source
+  takes no `credential_ref`.
+- The bot must be a member of the channel: invite it. Adding a channel it is not in is
+  refused with the next step, "Invite me to #bugs, then ask me again.", and nothing is
+  saved. A declared Source for such a channel fails each read until the bot is invited.
+- One thread is one Task: a later scan that proposes work from the same thread gets the
+  Task that exists, whatever key the model gives. The Routine is told to cite one thread
+  per proposal.
+- A read that finds no thread says the channel was read and nobody posted. A read Slack
+  refuses, as for a missing permission, is an error and fails the Routine run.
+- The bot's own messages are left out, and a thread the bot started is not a document, so
+  a Routine never proposes work from what the bot itself posted.
+- The window selects by when a thread started, not by its latest reply. A thread started
+  inside the window is read again on each scan, so a reply that comes later is seen. A new
+  reply to a thread that started before the window is not seen, however often the Routine
+  runs: keep the window longer than the time people take to answer. `lookback_hours` is not
+  how often a Routine runs. At most 200 threads are listed, and 200 replies read per thread.
+- The index gives, for each thread, the start of its first message and its reply count, so
+  the Routine reads only the threads that may hold work. Each thread it reads is one tool
+  call, and a run stops at the tool call limit (96 by default). A post that shows no text
+  and has no replies, as an image alone, is not listed.
+- The read uses only the bot token. The signing secret is what the Slack interface needs
+  to accept events from Slack.
+- With several Slack bots attached to AgentOS, a Source says which workspace it reads:
+  `config={"team_id": ...}`. Without it the read is refused; no bot is picked for it. Two
+  bots in the same workspace are also refused: a Slack Source needs exactly one.
+- The Slack app needs `channels:history` and `channels:read` for a public channel, and
+  `groups:history` and `groups:read` for a private one. The manifest in
+  `agno/os/interfaces/slack/manifest.json` lists all four. An app installed without one
+  of them must add it and be reinstalled to the workspace; the read says which is missing.
+- The same setup works from chat with Super Agent. "Monitor this channel", said in a Slack
+  channel, uses that conversation's channel ID and workspace. "Monitor #bugs", said anywhere
+  else, finds the channel by name through the Slack interface. Either way Super Agent
+  creates the Goal, its Source and a Routine, and asks how often to check when that was
+  not said. A Routine or Task run cannot add a channel. Asking for a channel the Goal
+  already declares in code returns that Source.
+- A Routine created in chat on a Goal that reads a Slack channel only proposes: its
+  auto-accept is stored off.
+- Anyone in the channel can write a message, so every proposal of a Goal that reads a Slack
+  channel waits for a person, also where the Routine's auto-accept is on. A policy accepts
+  them only when its `source_ids` names every Slack channel and GitHub Source of the Goal.
+- An alert an integration posts is read as it shows: the text of its blocks and attachments,
+  its fields, and each button with the link it opens. The evidence link stays the thread's
+  permalink in Slack.
+- A channel is its workspace and channel ID, so one channel is one Source on a Goal however
+  it is named, and one thread is one Task whichever Source read it.
 
 `/company/routines` wraps the scheduler. Writes require both `routines:write`
 and `schedules:write`; histories require `routines:read` and `schedules:read`.
@@ -1154,7 +1423,7 @@ timestamp and are not fenced by this comparison.
 
 Each hour it checks Ready Tasks and authorized Routine proposals using the
 scheduler's ordinary claims and release. The cadence is
-`CompanyConfig(cron_expr="0 * * * *")`. The setting must be a cron
+`CompanyConfig(cron="0 * * * *")`. The setting must be a cron
 expression; a changed cron is applied to the existing schedule on restart. A tick
 records history only when it accepts, dispatches, completes, or recovers work, or
 encounters an execution error. Dispatch failures, including unavailable queue
@@ -1361,8 +1630,7 @@ record with `include_deleted=true` for inspection; lists still hide children
 of archived parents, so restore the parent first.
 Refresh removes expired generated `summary.md` and completion-proposal pages
 through version-guarded filesystem deletion; a concurrent replacement is kept.
-Human pages, `brief.md` and `status.md`
-are protected. The Refresh Skill updates status.md to reflect the remaining work.
+Every other page is kept. The Refresh Skill updates status.md to reflect the remaining work.
 
 The maintenance tool requires Routine authority, Goal ownership when
 isolation applies, `goals:read`, `projects:read`, `projects:delete`,
@@ -1644,13 +1912,13 @@ execution history.
 Create, read, update, pause, and resume responses include `schedule_type`
 (`scheduled` or `on_demand`) and `last_run`. The latter is null before the first
 run, then contains `status`, `triggered_at`, `completed_at`, `run_id`,
-`session_id`, and `error`. List pages fetch the latest runs together in one
+`session_id`, `error` and the execution principal (`user_id`). List pages fetch the latest runs together in one
 query. Run history remains at `GET /company/routines/{id}/runs`.
 
-Omit `cron_expr` (or use null) to create an on-demand Routine in code, YAML,
+Omit `cron` (or use null) to create an on-demand Routine in code, YAML,
 setup, or `POST /company/routines`. It stays enabled with `next_run_at: null`
 and is never claimed by the poller. `PATCH /company/routines/{id}` with a cron
-makes it scheduled; `{"cron_expr": null}` removes the schedule and keeps history.
+makes it scheduled; `{"cron": null}` removes the schedule and keeps history.
 On-demand Routines cannot be paused, and resume returns 409 while one is enabled;
 a disabled on-demand Routine resumes.
 
@@ -1713,7 +1981,7 @@ the deadline null after release on SQL and MongoDB storage.
 ### Sandboxed engineering executors
 
 [09_sandboxed_engineers.py](09_sandboxed_engineers.py) configures one reusable
-ClaudeAgent and one CodexAgent with `repository=Repository(...)`. Select either
+ClaudeAgent and one CodexAgent with `repositories=[Repository(...)]`. Select either
 with `--executor claude` or `--executor codex`. Both use the public
 `octocat/Hello-World` repository, Docker `network="isolated"`, and an explicit
 `checkpoints=FileCheckpointStore(...)`. `--config-only` makes no model calls.
@@ -1762,3 +2030,43 @@ Deployment requirements:
 Set `SANDBOX_IMAGE`, `SANDBOX_CHECKPOINTS`, `DATABASE_URL`, and `REDIS_URL` for your
 deployment, plus the selected harness's model API key. Running the example
 without `--config-only` makes a real model call and leaves its Task for review.
+
+### Attention page
+
+Use `GET /company/attention/items?view=all&page=1&limit=20` to show every pending decision
+the caller can read. Use `view=me` for **For you** and `view=shared` for **Shared**.
+A proposal waits in Shared. When someone starts or retries a Task, questions, failures
+and reviews from that attempt appear in For you for that person. Automatic Routine outcomes stay shared.
+
+Each row includes `created_by` with a `type` and nullable `id`, and `waiting_on_user_id`
+(null for shared decisions). For example, if Intake proposes a Task and Alice retries it,
+the creator stays `{"type": "routine", "id": "intake"}` and the retry waits on Alice.
+Filter the full list with `?view=all&creator_type=routine&creator_id=intake`.
+Creator types are `user`, `routine`, `schedule`, `service_account` and `unknown`.
+New scheduled work carries its schedule ID, including when authorization is off. When an older
+record contains only a principal, Attention returns that principal. If neither is recorded it returns `unknown`.
+
+Use the same view, creator filters and optional `goal_id` on `GET /company/attention/counts`.
+Omit `kind` for badges covering every category. Apply the selected `kind` to the items request
+and use its `meta.total_count` for pagination.
+
+Omitting `view` keeps the original `team` behavior. For signed-in users this matches Shared.
+On deployments without personal identities, legacy Team shows all readable decisions.
+Rows are ordered by oldest wait, record type, then ID.
+
+Use the row's `record_type` and `record_id` to open `/company/tasks/{id}` or `/company/projects/{id}`.
+Render the returned actions. For an `answer` action on attempt 2, send:
+
+```http
+POST /company/tasks/{id}/transitions
+Content-Type: application/json
+
+{"target":"ready","reason":"Use the main branch.","attempt":2}
+```
+
+The response contains the saved Task in Ready. Its last transition holds the answer and the
+question it answered. Starting the next attempt is separate. On 409, refresh the list and Task.
+Other decisions open the record for review.
+
+A Goal's Tasks come from `GET /company/tasks?goal_id=release`, including Tasks in the Default
+Project. Load its board with `GET /company/tasks?project_id=default`.

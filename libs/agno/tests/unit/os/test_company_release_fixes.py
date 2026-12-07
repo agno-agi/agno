@@ -7,6 +7,7 @@ import pytest
 
 from agno.company.declarations import AutoAccept
 from agno.company.routines import _DECLARED, _policy_fingerprint
+from agno.db.schemas.tasks import task_sessions
 from agno.run.authorization import AUTHORIZATION_KEY
 from tests.unit.os.test_company_policy_path import (
     SCOPES,
@@ -616,11 +617,16 @@ def test_every_optional_argument_of_the_chat_tools_is_nullable_in_the_schema(sys
     assert optional == {
         "add_company_task": {"project_id", "goal_id", "executor_type", "executor_id", "context"},
         "move_company_task": {"project_id", "goal_id"},
-        "message_company_task": {"context"},
+        "message_company_task": {"context", "attempt"},
+        "start_company_task": {"failed_attempt"},
+        "reassign_company_task": {"reason"},
+        "confirm_reassign_company_task": {"stops_run_id", "updated_at", "reason"},
+        "cancel_company_task": {"reason"},
         "approve_company_project": {"updated_at"},
         "accept_company_task": {"executor_type", "executor_id"},
         "review_company_task": {"executor_type", "executor_id"},
         "turn_on_routine_auto_accept": {"default_executor", "kept_policy"},
+        "get_company_task_status": {"offset", "run_id"},
     }
     for name, parameters in optional.items():
         for parameter in parameters:
@@ -851,7 +857,9 @@ def test_a_task_given_to_a_second_executor_does_not_carry_the_first_executors_at
     system.accept(task_id)
     mini = ChainingModel("resp_mini_1")
     saved = system.execute(task_id, model=mini)
-    assert (saved["executor_id"], saved["session_id"]) == ("miniagent", task["session_id"])
+    # Mini Agent works in a session of its own on the same Task, and the Task lists the writer's too.
+    assert saved["executor_id"] == "miniagent" and saved["session_id"] != task["session_id"]
+    assert task_sessions(saved) == [task["session_id"], saved["session_id"]]
     assert saved["result"]["content"] == "Answer from resp_mini_1"
     # Mini Agent is sent its own instructions and this attempt's brief, and nothing the writer said.
     assert [(role, history) for role, history, _ in mini.seen] == [("system", False), ("user", False)], mini.seen
@@ -1103,7 +1111,7 @@ def test_one_task_filling_its_folder_does_not_refuse_another_tasks_or_the_wikis_
     smaller = tree_call(files, "write_company_file", None, use_async, path=f"{first}/report.md", content="x" * 10)
     assert smaller["version"] == 2
     assert tree_call(files, "write_company_file", None, use_async, path=f"{second}/report.md", content="y" * 1000)
-    wiki = CompanyManager(system.db).write_wiki(goal_id=None, path="people.md", content="Ada\n", expected_version=0)
+    wiki = CompanyManager(system.db).write_wiki(goal_id=None, path="pricing.md", content="Ada\n", expected_version=0)
     assert wiki.version == 1
 
 
@@ -1641,28 +1649,35 @@ def test_a_placeholder_is_not_an_executor_a_person_accepts_a_task_on(system):
     assert system.db.get_task(task["id"])["status"] == "backlog"
 
 
-# ----------------------------------------------------------------- notes/ is shared, and a private fact is not a note
+# ----------------------------------------------------------------- notes are shared, and a private fact is not a note
 
 
-def super_agent_prompt(tmp_path, company=True, **manager_options):
+def super_agent_prompt(tmp_path, company=True, notes=True, **manager_options):
+    from agno.db.sqlite import SqliteDb
+    from agno.fs import FileSystem
     from agno.os import CompanyConfig, OSManager
 
+    files = SqliteDb(db_file=str(tmp_path / "notes.db"))
+    if notes:
+        manager_options["notes"] = FileSystem(files, namespace="shared-notes")
     manager = OSManager(model=ScriptedModel(), **manager_options)
     agent_os, db = deployment(tmp_path, manager=manager, **({"company": CompanyConfig()} if company else {}))
     try:
         return " ".join("\n".join(agent_os.manager.instructions()).split())
     finally:
         db.close()
+        files.close()
 
 
-SHARED = "notes/ is shared with everyone who uses this AgentOS"
+SHARED = "Everyone who uses this AgentOS shares the notebook"
 
 
 @pytest.mark.parametrize("company", [True, False])
 def test_super_agent_with_no_personal_memory_is_told_it_has_no_private_place(tmp_path, company):
     prompt = super_agent_prompt(tmp_path, company=company)
     assert SHARED in prompt, prompt
-    assert "You have no private place" in prompt and "write nothing" in prompt
+    assert "nowhere private to keep it. Leave it unsaved." in prompt
+    assert "can’t keep it between conversations. Leave it unsaved." in prompt
     assert "your own notes" not in prompt and "your own folder" not in prompt
 
 
@@ -1674,14 +1689,23 @@ def test_super_agent_with_personal_memory_is_told_a_private_fact_goes_there(tmp_
     learning = True if stores is None else LearningMachine(**stores)
     prompt = super_agent_prompt(tmp_path, company=company, learning=learning)
     assert SHARED in prompt, prompt
-    assert "your memory of that person" in prompt and "no private place" not in prompt
+    assert "keep it only in your memory of that person. Leave it out of notes and other shared places." in prompt
+    assert "nowhere private to keep it" not in prompt
+    assert "in your memory of that person. Leave them out of files." in prompt
 
 
 def test_a_learning_machine_that_keeps_nothing_about_a_person_is_not_a_private_place(tmp_path):
     from agno.learn import LearningMachine
 
     prompt = super_agent_prompt(tmp_path, learning=LearningMachine(session_context=True))
-    assert "You have no private place" in prompt and "your memory of that person" not in prompt
+    assert "nowhere private to keep it" in prompt and "your memory of that person" not in prompt
+
+
+@pytest.mark.parametrize("company", [True, False])
+def test_super_agent_with_no_notes_is_told_nothing_of_a_notebook(tmp_path, company):
+    prompt = super_agent_prompt(tmp_path, company=company, notes=False)
+    assert "notebook" not in prompt and "notes_" not in prompt
+    assert "you have nowhere to save it between conversations" in prompt
 
 
 def test_the_file_tools_say_that_every_file_is_shared():
@@ -1691,9 +1715,6 @@ def test_the_file_tools_say_that_every_file_is_shared():
         described = " ".join(getattr(CompanyFileTools, name).__doc__.split())
         assert "shared with everyone who uses this AgentOS" in described, described
         assert "private" in described
-    for name in ("list_company_files", "alist_company_files"):
-        described = " ".join(getattr(CompanyFileTools, name).__doc__.split())
-        assert "own notes" not in described and "shared with everyone" in described, described
 
 
 # ----------------------------------------------------------------- what Super Agent says about Company work
@@ -1703,14 +1724,21 @@ def test_the_file_tools_say_that_every_file_is_shared():
     "told",
     [
         # Recorded work and a list of waiting work both say how a person accepts it.
-        "say a person accepts it by asking here or in the Company pages",
+        "tell the person they can accept it here or in the Company pages",
         # A fact or a decision said in passing is not a page to save.
-        "Save a page only when asked to",
-        "said in passing is not a request",
-        # A Ready Task is not blocked by who runs it.
-        "A Ready Task is not blocked by its executor",
+        "use save_company_page and include only what they told you",
+        "If an instruction applies only to the work at hand, follow it for that work and leave it out of the wiki",
+        # A standing rule said in passing is proposed once, through the save that the person confirms.
+        "use save_company_page to propose adding the rule to wiki/rules.md on its own line",
+        "The tool asks for confirmation",
+        "If the person declines, drop the proposal and don’t suggest that rule again",
         # A Routine runs on Mini Agent or a named component, and never on Super Agent.
-        "run by Mini Agent or a named component, never by you",
+        "Mini Agent or a named component runs those instructions on a schedule to propose work",
+        # A Task goes where it belongs, and related Tasks filed alone are offered a Project.
+        "Before adding a Task, list the Goals and Projects so you can put it in the right place",
+        "offer once to move them into a Project",
+        # A status request is not only about Tasks.
+        "For a general status update, cover both the company’s work and activity on the platform",
     ],
 )
 def test_super_agent_is_told_how_to_speak_about_company_work(tmp_path, told):
@@ -1722,4 +1750,6 @@ def test_the_page_save_tool_is_for_a_page_the_person_asked_to_save():
 
     for name in ("save_company_page", "asave_company_page"):
         described = " ".join(getattr(CompanyFileTools, name).__doc__.split())
-        assert "only when the person asked" in described and "said in passing" in described, described
+        assert "asks in this conversation to save or edit a wiki page" in described
+        assert "mentions a standing company rule in passing" in described
+        assert "Leave other passing remarks out of the wiki" in described

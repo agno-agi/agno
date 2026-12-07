@@ -160,6 +160,8 @@ class Team:
 
     # If True, adds a tool to allow the team to read the chat history
     read_chat_history: bool = False
+    # If True, adds a tool to allow the team to search the chat history for literal text
+    search_chat_history: bool = False
 
     # --- System message settings ---
     # A description of the Team that is added to the start of the system message.
@@ -211,9 +213,9 @@ class Team:
 
     # --- Checkpointing ---
     # When to persist run state to the database. Mirrors Agent.checkpoint.
-    #   "runs"  — default, write only at terminal states (today's behavior)
-    #   "tool-batch" — write after each team-level model turn (post-gather barrier)
-    #   "tools" — reserved for 3.0; raises NotImplementedError in 2.x
+    #   "runs" - default, write only at terminal states
+    #   "tool-batch" - also write the run and session state after each tool batch. A run that dies is not resumed.
+    #   "tools" - reserved for 3.0; raises NotImplementedError in 2.x
     # None during construction means "fall back to OS-level setting, else 'runs'".
     checkpoint: Optional[Literal["runs", "tool-batch", "tools"]] = None
 
@@ -539,6 +541,7 @@ class Team:
         search_knowledge: bool = True,
         add_search_knowledge_instructions: bool = True,
         read_chat_history: bool = False,
+        search_chat_history: bool = False,
         store_media: bool = True,
         media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         store_tool_messages: bool = True,
@@ -659,6 +662,7 @@ class Team:
             search_knowledge=search_knowledge,
             add_search_knowledge_instructions=add_search_knowledge_instructions,
             read_chat_history=read_chat_history,
+            search_chat_history=search_chat_history,
             store_media=store_media,
             media_storage=media_storage,
             store_tool_messages=store_tool_messages,
@@ -723,7 +727,8 @@ class Team:
             callable_members_cache_key=callable_members_cache_key,
         )
 
-        # Component metadata (set by get_teams during DB loading)
+        # Component metadata: the stored version and stage, set when loaded from the db.
+        # None on a team defined in code.
         self._version: Optional[int] = None
         self._stage: Optional[str] = None
 
@@ -1998,6 +2003,8 @@ def get_team_by_id(
             team = Team.from_dict(cfg, db=db, registry=registry, links=links, strict=strict)
         # Ensure team.id is set to the component_id
         team.id = id
+        team._version = resolved_version
+        team._stage = row.get("stage")
         # Only fall back to the caller-provided db if the config didn't
         # reconstruct one, matching Team.load.
         if team.db is None:

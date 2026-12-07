@@ -66,16 +66,17 @@ from datetime import date as date_type
 from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from urllib.parse import unquote_to_bytes
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from agno.os.authz._role_store import RoleChangeRefused
-from agno.utils.log import log_warning
 from agno.os.authz.audit import AUDIT_SORT_FIELDS, DEFAULT_AUDIT_SORT_FIELD
 from agno.os.authz.user_directory import DEFAULT_USER_SORT_FIELD, USER_SORT_FIELDS
 from agno.os.schema import PaginatedResponse, PaginationInfo, SortOrder
 from agno.os.scopes import AgentOSScope
+from agno.utils.log import log_warning
 
 if TYPE_CHECKING:
     from agno.os.authz.authorization import Authorization
@@ -298,6 +299,19 @@ def _page(items: list, page: int, limit: int) -> PaginatedResponse:
     return _paginated(items[start : start + limit], page, limit, len(items))
 
 
+def _last_segment_as_sent(request: Request) -> Optional[bytes]:
+    """The last segment of the request path as the client sent it, percent-decoded once.
+
+    The routed path is decoded before it is split into segments, so a slash sent as ``%2F``
+    splits a segment there. Here it stays inside the segment. None when the server passes
+    no raw path. A query string on the raw path is ignored.
+    """
+    raw_path = request.scope.get("raw_path")
+    if not raw_path:
+        return None
+    return unquote_to_bytes(raw_path.partition(b"?")[0].rsplit(b"/", 1)[-1])
+
+
 def _token_scopes_enforced(request: Request) -> bool:
     """True when a scope plane actually enforces on this OS -- i.e. the token's
     ``scopes`` claim carries authorization weight for resource access.
@@ -495,6 +509,8 @@ def get_roles_router(
             mappings = get_default_scope_mappings()
         raws = {scope for required in mappings.values() for scope in required}
         raws.add("agent_os:admin")
+        if getattr(request.app.state, "scheduler_account", None):
+            raws.add("schedules:run")
         # A built-in component is reached only by its own scope, never by a type-wide one, so each
         # is listed by name for a role to be given it
         from agno.registry._reserved import MANAGER_RESOURCES
@@ -574,11 +590,12 @@ def get_roles_router(
         roles = await store.aroles_of(subject)
         return roles[0] if roles else None
 
-    @router.get("/subjects/{subject}/roles")
+    # ASGI decodes escaped slashes before routing; URL-shaped subjects need a path converter.
+    @router.get("/subjects/{subject:path}/roles")
     async def get_user_role(subject: str) -> dict:
         return {"subject": subject, "role": await _role_of(subject)}
 
-    @router.post("/subjects/{subject}/roles")
+    @router.post("/subjects/{subject:path}/roles")
     async def assign_role(subject: str, body: AssignRoleRequest, actor: str = Depends(require_admin)) -> dict:
         """Set the subject's role. One role per subject: this REPLACES any
         current role (a role select in a UI, not a multi-grant)."""
@@ -599,8 +616,14 @@ def get_roles_router(
             raise HTTPException(status_code=400, detail=str(e))
         return {"subject": subject, "role": await _role_of(subject)}
 
-    @router.delete("/subjects/{subject}/roles/{role}")
-    async def revoke_role(subject: str, role: str, actor: str = Depends(require_admin)) -> dict:
+    @router.delete("/subjects/{subject:path}/roles/{role}")
+    async def revoke_role(request: Request, subject: str, role: str, actor: str = Depends(require_admin)) -> dict:
+        # The role is the last path segment. Sent with an encoded slash ("a%2Fb"), the routed
+        # path reads "a" as the end of the subject and "b" as the role, which names a
+        # different subject. No role slug holds a slash, so that request names no role.
+        sent = _last_segment_as_sent(request)
+        if sent is not None and sent != role.encode("utf-8"):
+            raise HTTPException(status_code=404, detail=f"Role {sent.decode('utf-8', 'replace')!r} not found")
         try:
             await store.aunassign(subject, role, actor=actor)
         except RoleChangeRefused as e:
@@ -838,7 +861,7 @@ def get_users_router(
             await _grant_default_role(body.id, actor)
         return await _user(user)
 
-    # Declared before /{user_id} so the path parameter does not swallow it.
+    # Declared before /{user_id:path} so the path parameter does not swallow it.
     @router.get("/metrics", response_model=UserManagementMetrics)
     async def get_user_metrics(
         starting_date: Optional[date_type] = Query(
@@ -855,14 +878,15 @@ def get_users_router(
             user_store, role_store, starting_at=starting_at, ending_before=ending_before
         )
 
-    @router.get("/{user_id}", response_model=UserSchema)
+    # Preserve slashes in URL-shaped IDs after ASGI URL decoding, as on the subject routes.
+    @router.get("/{user_id:path}", response_model=UserSchema)
     async def get_user(user_id: str):
         user = await user_store.aget(user_id)
         if user is None:
             raise HTTPException(status_code=404, detail=f"User {user_id!r} not found")
         return await _user(user)
 
-    @router.patch("/{user_id}", response_model=UserSchema)
+    @router.patch("/{user_id:path}", response_model=UserSchema)
     async def update_user(user_id: str, body: UpdateUserRequest, actor: str = Depends(require_admin)):
         """Update a user. ``disabled`` is the revocation kill-switch: a disabled user is
         denied at the enforcement point on their next request, even with a still-valid token."""
@@ -879,7 +903,7 @@ def get_users_router(
             user = await user_store.aset_disabled(user_id, body.disabled, actor=actor)
         return await _user(user)
 
-    @router.delete("/{user_id}")
+    @router.delete("/{user_id:path}")
     async def delete_user(user_id: str, actor: str = Depends(require_admin)) -> dict:
         # Delete is a COMPLETE removal: revoke the user's role assignments in the same
         # operation. Otherwise deleting a (disabled) user would REVERSE their revocation --

@@ -2,13 +2,16 @@
 
 import asyncio
 import json
-from typing import Any, Callable, List
+from typing import Any, Callable, Dict, List
 
 from agno.company.execution import _call
 from agno.db.base import AsyncBaseDb
 from agno.exceptions import MigrationRequiredError
 from agno.run.authorization import _caller_authorization
 from agno.utils.log import log_info, log_warning
+
+# The wiki page that holds the company's rules.
+RULES_PAGE = "rules.md"
 
 
 def _context(base: List[str], record: Any) -> List[str]:
@@ -70,11 +73,49 @@ def _company_instructions(db: Any, base: List[str]) -> Callable:
     return _CompanyInstructions(db, base)
 
 
+async def _initialize_company(db: Any, name: str, description: Any) -> Dict[str, Any]:
+    """Keep the company details row, and give a new company its rules page.
+
+    A new company gets wiki/rules.md, with nothing in it, so the page is there to open and write.
+    A company is new for the one call that finds no details row, and only when it holds no Goal and
+    no wiki page: Company stored Goals and pages before it stored details. Every later call finds
+    the row, so a company that already has it gets no page, and a page that was deleted is not
+    created again.
+    """
+    new = await _call(db, "get_company") is None
+    row = await _call(db, "initialize_company", name, description)
+    if new:
+        await _create_rules_page(db)
+    return row
+
+
+async def _create_rules_page(db: Any) -> None:
+    from agno.company.filesystem import company_folder
+    from agno.fs.errors import VersionConflictError
+
+    try:
+        _, goals = await _call(db, "get_goals", limit=1)
+        if goals:
+            return
+        wiki = company_folder(db, "wiki")
+        if isinstance(db, AsyncBaseDb):
+            if not await wiki.alist():
+                await wiki.awrite(RULES_PAGE, "", expected_version=0)
+        elif not await asyncio.to_thread(wiki.list):
+            await asyncio.to_thread(lambda: wiki.write(RULES_PAGE, "", expected_version=0))
+    except (VersionConflictError, MigrationRequiredError, NotImplementedError):
+        # Another process starting the same company wrote the page first, or the company's files
+        # are from an earlier version of Agno.
+        return
+    except Exception as exc:
+        log_warning(f"The company's rules page was not created: {exc}")
+
+
 async def _seed_company(agent_os: Any) -> None:
     """Apply CompanyConfig at startup; other than a pending migration, failure only leaves out company context."""
     config = agent_os.company
     try:
-        row = await _call(agent_os._company_db, "initialize_company", config.name, config.description)
+        row = await _initialize_company(agent_os._company_db, config.name, config.description)
     except NotImplementedError:
         return
     except MigrationRequiredError:

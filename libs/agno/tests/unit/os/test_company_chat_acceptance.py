@@ -62,7 +62,9 @@ def test_asked_work_is_ready_with_the_person_as_accepter_and_mini_agent_as_execu
     client, db, agent_os, queue = system
     reply = add(agent_os, context())
     task = only_task(db)
-    assert reply.startswith("Added") and "Ready and not started" in reply and task["id"] in reply, reply
+    assert reply.startswith("Added") and "Ready and waits until someone starts it" in reply and task["id"] in reply, (
+        reply
+    )
     assert (task["status"], task["accepted_by"], task["user_id"]) == ("ready", "alice", "alice")
     assert (task["executor_type"], task["executor_id"]) == ("agent", MINI_AGENT_ID)
     assert (task["project_id"], task["goal_id"], task["origin"]) == (DEFAULT_PROJECT_ID, None, "human")
@@ -252,7 +254,7 @@ def test_work_for_an_executor_that_pushes_code_is_a_proposal_the_person_confirms
     from tests.unit.os.test_company_sandboxed_task_goal import writer_pushes_code
 
     client, db, agent_os, queue = system
-    goal_id = writer_pushes_code(monkeypatch, client, agent_os)
+    writer_pushes_code(monkeypatch, client, agent_os)
     reply = add(agent_os, context(), start=True, executor_type="agent", executor_id="writer")
     task = only_task(db)
     assert reply.startswith("Recorded") and "runs in a sandbox and can push code" in reply, reply
@@ -261,7 +263,8 @@ def test_work_for_an_executor_that_pushes_code_is_a_proposal_the_person_confirms
         None,
         "writer",
         None,
-        goal_id,
+        # No Goal was named, and none is looked for.
+        None,
     )
     # It took none of the run's places for accepted work.
     for number in range(ACCEPTED_TASKS_PER_RUN):
@@ -540,7 +543,7 @@ def test_the_default_policy_leaves_a_task_in_the_default_project_for_a_person(po
 def test_a_task_added_to_be_started_later_is_not_picked_up_by_the_automation_tick(policy):  # noqa: F811
     tools = CompanyTaskTools(policy.os)
     added = asyncio.run(tools.aadd_company_task("Later", "Do it.", False, _agno_run_context=policy_chat()))
-    assert added.endswith("It is Ready and not started."), added
+    assert added.endswith("It is Ready and waits until someone starts it."), added
     held = only_task(policy.db)
     assert held["transitions"][-1]["start_on_request"] is True
     # A Task accepted in the Company pages is still picked up, as before.
@@ -575,7 +578,7 @@ def test_a_task_asked_to_be_done_is_not_held(policy):  # noqa: F811
 
 
 @pytest.mark.parametrize("start", [False, True])
-def test_a_task_past_five_added_to_be_started_later_is_still_held_once_it_is_accepted(policy, start):  # noqa: F811
+def test_a_task_past_five_is_held_once_it_is_accepted_in_chat_until_it_is_started(policy, start):  # noqa: F811
     tools = CompanyTaskTools(policy.os)
     for number in range(ACCEPTED_TASKS_PER_RUN):
         asyncio.run(tools.aadd_company_task(f"Task {number}", "Do it.", False, _agno_run_context=policy_chat()))
@@ -584,22 +587,49 @@ def test_a_task_past_five_added_to_be_started_later_is_still_held_once_it_is_acc
     sixth = next(row for row in policy.db.get_tasks(limit=100)[0] if row["title"] == "Sixth")
     assert sixth["status"] == "backlog"
 
-    # The person confirms it. What they asked for decides whether it waits for a start.
+    # The person confirms it. Accepting in chat never starts a Task: when they asked for it to be
+    # done, the answer that recorded the proposal said to start it once it is accepted.
+    assert ("Then start it with start_company_task." in reply) is start
     assert accept(policy.os, policy_chat(), sixth, executor=("agent", MINI_AGENT_ID)).startswith("Accepted")
     accepted = policy.db.get_task(sixth["id"])
     acceptance = accepted["transitions"][-1]
     assert (accepted["status"], acceptance["target"]) == ("ready", "ready")
-    assert acceptance.get("start_on_request") is (None if start else True)
+    assert acceptance["start_on_request"] is True
     policy.tick()
-    after = policy.db.get_task(sixth["id"])
-    if start:
-        # Asked to be done, it is picked up like any accepted Task.
-        assert after["status"] == "in_progress"
-    else:
-        # Asked only to be added, it is held like the five before it.
-        assert after == accepted
-        started = asyncio.run(tools.astart_company_task(sixth["id"], _agno_run_context=policy_chat()))
-        assert started.startswith("Queued"), started
+    assert policy.db.get_task(sixth["id"]) == accepted
+    started = asyncio.run(tools.astart_company_task(sixth["id"], _agno_run_context=policy_chat()))
+    assert started.startswith("Queued"), started
+
+
+def test_a_proposal_accepted_in_chat_is_held_until_someone_starts_it(policy):  # noqa: F811
+    tools = CompanyTaskTools(policy.os)
+    proposal = policy.manager.create_task(title="Proposed", brief="Do it.", user_id="alice")
+    assert proposal["status"] == "backlog" and not proposal.get("metadata")
+
+    reply = accept(policy.os, policy_chat(), proposal, executor=("agent", MINI_AGENT_ID))
+    assert reply.startswith("Accepted") and reply.endswith("Accepted Tasks are Ready and not started."), reply
+    accepted = policy.db.get_task(proposal["id"])
+    assert accepted["status"] == "ready" and accepted["transitions"][-1]["start_on_request"] is True
+
+    policy.tick()
+
+    # The answer said it is not started, so the automation leaves it for the person.
+    assert policy.db.get_task(proposal["id"]) == accepted
+    started = asyncio.run(tools.astart_company_task(proposal["id"], _agno_run_context=policy_chat()))
+    assert started.startswith("Queued"), started
+    assert policy.db.get_task(proposal["id"])["status"] == "in_progress"
+
+    # The same proposal accepted in the Company pages is picked up, as before.
+    paged = policy.manager.create_task(title="Paged proposal", brief="Do it.", user_id="alice")
+    moved = policy.client.post(
+        f"/company/tasks/{paged['id']}/transitions",
+        json={"target": "ready", "reason": "Go", "executor_type": "agent", "executor_id": MINI_AGENT_ID},
+        headers=policy_headers(POLICY_SCOPES),
+    )
+    assert moved.status_code == 200, moved.text
+    assert "start_on_request" not in policy.db.get_task(paged["id"])["transitions"][-1]
+    policy.tick()
+    assert policy.db.get_task(paged["id"])["status"] == "in_progress"
 
 
 @pytest.mark.parametrize("through", ["chat", "api"])
