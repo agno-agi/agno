@@ -76,6 +76,13 @@ async def scan(system, steps, outcome, *, list_first=True, final_message="Review
     return agent_run
 
 
+def run_output(system, run):
+    """A scanned run's output as the runs API returns it."""
+    schedule = system.db.get_schedule_by_name("triage.intake")
+    response = system.client.get(f"/company/routines/{schedule['id']}/runs", headers=system.caller("admin", "role"))
+    return next(row["output"] for row in response.json()["data"] if row["output"]["content"] == run.content)
+
+
 @pytest.mark.parametrize("indexed", [False, True], ids=["unrelated-later-read", "corrected-id"])
 async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, indexed):  # noqa: F811
     calls = []
@@ -112,6 +119,24 @@ async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, i
     assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
     assert "1 Task proposed from GitHub." in run.content
     assert ("Source not found" in run.content and "issues/12039" in run.content) == (not indexed)
+    output = run_output(intake, run)
+    assert output["tasks"] == [
+        {"task_id": task["id"], "project_id": task["project_id"], "source_id": "repo", "created": True}
+    ]
+    mistyped = [source for source in output["sources"] if source["source_id"] == "mistyped"]
+    assert mistyped == (
+        []
+        if indexed
+        else [
+            {
+                "source_id": "mistyped",
+                "type": None,
+                "reference": None,
+                "read": False,
+                "skipped": [{"path": "issues/12039", "reason": "Source not found"}],
+            }
+        ]
+    )
     assert len(github.requests) == 1
     typo = next(i for i, call in enumerate(calls) if call[:2] == ("read", "mistyped"))
     assert calls[typo + 1] == ("list", "triage")
@@ -137,8 +162,18 @@ async def test_github_proposals_and_disconnected_slack(intake, github):  # noqa:
         task["status"] == "backlog" and f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
         for task in tasks
     )
+    output = run_output(intake, run)
+    disconnected = [{"path": None, "reason": "Slack isn’t connected"}]
+    assert sorted(output["sources"], key=lambda source: source["source_id"]) == [
+        {"source_id": "bugs", "type": "slack", "reference": "#bugs", "read": False, "skipped": disconnected},
+        {"source_id": "feedback", "type": "slack", "reference": "#feedback", "read": False, "skipped": disconnected},
+        {"source_id": "repo", "type": "github", "reference": REPOSITORY, "read": True, "skipped": []},
+    ]
+    assert sorted(task["task_id"] for task in output["tasks"]) == sorted(task["id"] for task in tasks)
+    assert all(task["source_id"] == "repo" and task["created"] for task in output["tasks"])
     repeated = await scan(intake, steps[:5], "partial")
     assert "0 new Tasks proposed. 1 proposal matched an existing Task from GitHub." in repeated.content
+    assert [task["created"] for task in run_output(intake, repeated)["tasks"]] == [False]
     assert intake.db.get_tasks(goal_id="triage")[1] == 22
 
 

@@ -175,7 +175,7 @@ def _ignored_instructions(message):
     return f"\n\n{heading}\n\n{notice}" if notice else ""
 
 
-def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
+def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Compute Intake coverage and Task counts from tool results."""
     metadata = output.get("metadata") or {}
     if metadata.get("template") != "intake":
@@ -189,6 +189,7 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
     missing_ids = {}
     skipped: Dict[Tuple[str, tuple], str] = {}
     task_links: Dict[str, str] = {}
+    tasks: Dict[str, dict] = {}
     counts: Counter = Counter()
     projects = {}
     index_read_at = {}
@@ -275,6 +276,9 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
                 else f"/company/tasks/{quote(task_id, safe='')}"
             )
             task_links[task_id] = f"[{task_id}]({link})"
+            tasks.setdefault(
+                task_id, {"task_id": task_id, "project_id": project_id, "source_id": source_id, "created": created}
+            )
 
     # An unknown index has no document to identify its Source. A full catalog and
     # the same successful index selection on every readable Source cover every possibility.
@@ -319,6 +323,20 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
         sentences.append("The Goal’s Source list had more pages to check.")
 
     groups = defaultdict(list)
+    # Every listed or touched Source, in list order, for clients that show coverage per Source.
+    coverage: Dict[str, dict] = {}
+    for source_id in chain(sources, read, (key[0] for key in skipped)):
+        source = sources.get(source_id, {})
+        coverage.setdefault(
+            source_id,
+            {
+                "source_id": source_id,
+                "type": source.get("type"),
+                "reference": source.get("reference"),
+                "read": source_id in read,
+                "skipped": [],
+            },
+        )
     for (source_id, selection), reason in skipped.items():
         path = selection[0]
         source = sources.get(source_id, {})
@@ -328,6 +346,7 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
         if reason in _SLACK_DISCONNECTED:
             reason = "Slack isn’t connected"
         groups[(_provider(source) or "Source", reason)].append(label)
+        coverage[source_id]["skipped"].append({"path": path, "reason": reason})
     for (provider, reason), labels in groups.items():
         labels = list(dict.fromkeys(labels))
         sentences.append(f"{provider} skipped for {' and '.join(labels)} because {reason.rstrip('.')}.")
@@ -339,4 +358,6 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, str]]:
     return {
         "outcome": "failed" if not read else "partial" if skipped or missing_pages else "complete",
         "content": content,
+        "sources": list(coverage.values()),
+        "tasks": list(tasks.values()),
     }
