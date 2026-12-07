@@ -323,6 +323,35 @@ async def test_retry_after_a_disconnect_does_not_run_the_tool_again(monkeypatch)
     assert retry.structured_content["status"] == "COMPLETED"
 
 
+async def _concurrent_answers_on_two_workers(monkeypatch, tmp_path):
+    from agno.db.sqlite import SqliteDb
+
+    agent = _delete_agent(monkeypatch)
+    agent.db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent.model = SlowAnswerModel([("tool", "delete_file", {"path": "a.txt"}), ("text", None)])
+    os = AgentOS(agents=[agent], mcp_server=True, telemetry=False)
+    paused = await agent.arun("go", session_id="s1")
+    requirement = paused.active_requirements[0]
+    state = {"kind": "agno_paused_run", "run_id": paused.run_id, "session_id": "s1", "agent_id": "demo-agent"}
+    ctx = SimpleNamespace(input_responses={requirement.id: ElicitResult(action="accept", content={"confirm": True})})
+    # Each worker has its own process-local lock, so the lock cannot keep two workers apart
+    monkeypatch.setattr(mcp_mod, "_paused_run_lock", lambda run_id: asyncio.Lock())
+    return await asyncio.gather(
+        mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"),
+        mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_answers_on_two_workers_continue_the_run_once(monkeypatch, tmp_path):
+    results = await _concurrent_answers_on_two_workers(monkeypatch, tmp_path)
+
+    assert DELETED == ["a.txt"]
+    statuses = sorted(result.structured_content["status"] for result in results)
+    # One answer continued the run; the other found it already claimed
+    assert statuses == ["COMPLETED", "RUNNING"]
+
+
 def test_admin_approval_pause_is_not_asked():
     requirement = RunRequirement(
         tool_execution=ToolExecution(
