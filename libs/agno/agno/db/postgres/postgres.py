@@ -10591,13 +10591,15 @@ class PostgresDb(BaseDb):
 
     # --- Goals ---
 
-    def sync_goal_declaration(self, seed: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    def sync_goal_declaration(
+        self, seed: Dict[str, Any], declared_fields: set[str]
+    ) -> Tuple[Dict[str, Any], List[str]]:
         from agno.db.sql.company import sync_goal_declaration
 
         goals = self._get_table_on_first_use("goals", self.goals_table_name)
         declarations = self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
         with self.Session() as sess, sess.begin():
-            return sync_goal_declaration(sess, goals, declarations, seed)
+            return sync_goal_declaration(sess, goals, declarations, seed, declared_fields)
 
     def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         from agno.db.schemas.goals import goal_metadata

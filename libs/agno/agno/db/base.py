@@ -2055,7 +2055,9 @@ class BaseDb(ABC):
         """Compare-and-swap name/description; None means the record changed or is absent."""
         raise NotImplementedError("Company details not supported by the configured database")
 
-    def sync_goal_declaration(self, seed: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    def sync_goal_declaration(
+        self, seed: Dict[str, Any], declared_fields: set[str]
+    ) -> Tuple[Dict[str, Any], List[str]]:
         """Seed or reconcile a trusted Goal declaration atomically. Return the Goal and its conflicting fields."""
         raise NotImplementedError("Goal deployment sync not supported by the configured database")
 
@@ -4301,7 +4303,9 @@ class AsyncBaseDb(ABC):
         """Compare-and-swap name/description; None means the record changed or is absent."""
         raise NotImplementedError("Company details not supported by the configured database")
 
-    async def sync_goal_declaration(self, seed: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    async def sync_goal_declaration(
+        self, seed: Dict[str, Any], declared_fields: set[str]
+    ) -> Tuple[Dict[str, Any], List[str]]:
         """Seed or reconcile a trusted Goal declaration atomically. Return the Goal and its conflicting fields."""
         raise NotImplementedError("Goal deployment sync not supported by the configured database")
 

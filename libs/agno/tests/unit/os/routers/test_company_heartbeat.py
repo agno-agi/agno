@@ -1892,3 +1892,48 @@ async def test_async_manager_pauses_the_routines_of_a_deleted_goal(tmp_path):
     assert await manager.delete(goal["id"]) is True
     stored = await db.get_schedule(schedule.id)
     assert stored["enabled"] is False and stored["disabled_reason"] == "company_goal_archived"
+
+
+def test_deployment_rejects_conflicting_goals_before_sync(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "duplicate.db"))
+    goal = Goal(id="triage", name="Triage", objective="First", sync_on_deploy=True)
+    other = goal.model_copy(update={"objective": "Second"})
+    app = AgentOS(db=db, company=CompanyConfig(goals=[goal, other]), telemetry=False).get_app()
+    with pytest.raises(ValueError, match="triage.*objective"), TestClient(app):
+        pass
+    assert db.get_goal("triage") is None
+    # A second declaration can still contribute Routines while omitting the objective.
+    part = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    app = AgentOS(db=db, company=CompanyConfig(goals=[part, goal]), telemetry=False).get_app()
+    with TestClient(app):
+        assert db.get_goal("triage")["objective"] == "First"
+    db.close()
+
+
+def test_deploy_requires_stable_id_and_valid_name(tmp_path):
+    from agno.company.bootstrap import rehydrate_goal
+
+    db = SqliteDb(db_file=str(tmp_path / "names.db"))
+    with pytest.raises(ValueError, match="id"):
+        rehydrate_goal(db, Goal(name="Triage", sync_on_deploy=True), trusted=True)
+    goal = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    rehydrate_goal(db, goal, trusted=True)
+    with pytest.raises(ValueError, match="name"):
+        rehydrate_goal(db, goal.model_copy(update={"name": " "}), trusted=True)
+    assert db.get_goal("triage")["name"] == "Triage"
+    db.close()
+
+
+@pytest.mark.parametrize("sync", [False, True])
+def test_deploy_seeds_resolved_name_from_goal_subclass(tmp_path, sync):
+    from agno.company.bootstrap import rehydrate_goal
+
+    class Triage(Goal):
+        name: str = "Triage"
+
+    db = SqliteDb(db_file=str(tmp_path / "seed.db"))
+    goal = Triage(id="triage", sync_on_deploy=sync)
+    assert rehydrate_goal(db, goal, trusted=True)["name"] == "Triage"
+    db.update_goal(goal.id, name="My triage")
+    assert rehydrate_goal(db, goal, trusted=True)["name"] == "My triage"
+    db.close()

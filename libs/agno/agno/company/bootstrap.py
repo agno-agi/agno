@@ -8,6 +8,7 @@ from uuid import NAMESPACE_URL, uuid5
 from agno.company.declarations import Goal
 from agno.company.execution import _call
 from agno.company.routines import _approve_source_destinations, _declared_schedule_fields, _require_migrated_routine
+from agno.db.schemas.goals import declaration_value
 from agno.db.schemas.scheduler import Schedule
 from agno.db.utils import is_unique_violation
 from agno.scheduler import ScheduleManager
@@ -48,7 +49,25 @@ async def _create_declared_routine(schedule_db: Any, fields: Any, owner: Optiona
 
 
 def _declared_goal_id(goal: Goal) -> str:
+    if goal.sync_on_deploy and not (goal.id and goal.id.strip()):
+        raise ValueError("Goal sync_on_deploy requires a stable id. For an existing Goal, use its saved id.")
     return goal.id or str(uuid5(NAMESPACE_URL, "agno:company:product:" + goal.name))
+
+
+def _validate_split_declarations(goals: list[Goal]) -> None:
+    """Declarations sharing a synced Goal must agree on the fields they both supply."""
+    synced_ids = {_declared_goal_id(goal) for goal in goals if goal.sync_on_deploy}
+    fields_by_goal: dict[str, dict[str, Optional[str]]] = {}
+    for goal in goals:
+        goal_id = _declared_goal_id(goal)
+        if goal_id not in synced_ids:
+            continue
+        fields = fields_by_goal.setdefault(goal_id, {})
+        for field in goal.model_fields_set & {"name", "objective"}:
+            value = declaration_value(field, getattr(goal, field))
+            if field in fields and fields[field] != value:
+                raise ValueError(f"Conflicting declarations for Goal {goal_id!r} field {field!r}")
+            fields[field] = value
 
 
 async def _declared_slack_source(db: Any, goal_id: str, reference: str) -> bool:
@@ -125,7 +144,8 @@ async def arehydrate_goal(
             ) from exc
     _require_routine_goal(goal_id)
     seed = {
-        **goal.model_dump(include={"name", "objective"}, exclude_unset=True),
+        "name": goal.name,
+        "objective": goal.objective,
         "id": goal_id,
         "metadata": goal.metadata,
         "user_id": goal.user_id,
@@ -134,14 +154,14 @@ async def arehydrate_goal(
         "deleted_at": None,
     }
     if trusted and goal.sync_on_deploy:
-        row, conflicts = await _call(db, "sync_goal_declaration", seed)
+        row, conflicts = await _call(db, "sync_goal_declaration", seed, goal.model_fields_set & {"name", "objective"})
         for field in conflicts:
             log_warning(f"Goal {goal_id!r} has a deployment conflict on {field!r}. Keeping the saved value.")
     else:
         row = await _call(db, "get_goal", goal_id, include_deleted=True)
         if row is None:
             try:
-                row = await _call(db, "create_goal", {**seed, "objective": goal.objective})
+                row = await _call(db, "create_goal", seed)
             except Exception as exc:
                 if not is_unique_violation(exc):
                     raise
@@ -355,14 +375,15 @@ async def _start_company(agent_os: Any) -> bool:
     from agno.utils.log import log_debug, log_error
 
     try:
+        goals = [Goal.model_validate(declaration) for declaration in agent_os.company.goals]
+        _validate_split_declarations(goals)
         if agent_os._company_db is not None:
             await _seed_company(agent_os)
             await _seed_default_project(agent_os._company_db)
         schedule_db = agent_os.db if agent_os.db is not None else agent_os._company_db
         marked = await _deployment_routines(schedule_db) if agent_os.company.goals else {}
         declared: dict[str, set[str]] = {}
-        for declaration in agent_os.company.goals:
-            goal = declaration if isinstance(declaration, Goal) else Goal.model_validate(declaration)
+        for goal in goals:
             goal_id = _declared_goal_id(goal)
             declared.setdefault(goal_id, set()).update(f"{goal_id}.{routine.name}" for routine in goal.routines)
             for routine in goal.routines:

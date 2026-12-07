@@ -7038,13 +7038,15 @@ class AsyncSqliteDb(AsyncBaseDb):
 
     # --- Goals ---
 
-    async def sync_goal_declaration(self, seed: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    async def sync_goal_declaration(
+        self, seed: Dict[str, Any], declared_fields: set[str]
+    ) -> Tuple[Dict[str, Any], List[str]]:
         from agno.db.sql.company import sync_goal_declaration
 
         goals = await self._get_table_on_first_use("goals", self.goals_table_name)
         declarations = await self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
         async with self.async_session_factory() as sess, sess.begin():
-            return await sess.run_sync(sync_goal_declaration, goals, declarations, seed)
+            return await sess.run_sync(sync_goal_declaration, goals, declarations, seed, declared_fields)
 
     async def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         from agno.db.schemas.goals import goal_metadata

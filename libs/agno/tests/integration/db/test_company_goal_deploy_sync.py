@@ -59,3 +59,30 @@ async def test_deploy_racing_an_operator_edit_keeps_the_edit(db):
             _call(db, "update_goal", goal.id, objective="Billing bugs"),
         )
         assert (await _call(db, "get_goal", goal.id))["objective"] == "Billing bugs"
+
+
+@pytest.mark.asyncio
+async def test_objective_added_after_install_and_yaml_line_endings(db):
+    goal = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    await arehydrate_goal(db, goal, trusted=True)
+
+    async def deploy(text):
+        return await arehydrate_goal(db, goal.model_copy(update={"objective": text}), trusted=True)
+
+    assert (await deploy("Triage bugs\n"))["objective"] == "Triage bugs\n"
+    await _call(db, "update_goal", goal.id, objective="Triage bugs")
+    assert (await deploy("Triage regressions"))["objective"] == "Triage regressions"
+
+    # A blank saved objective on first opt-in can be a deliberate edit on an existing installation.
+    legacy = Goal(id="legacy", name="Legacy")
+    await arehydrate_goal(db, legacy, trusted=True)
+    adopted = legacy.model_copy(update={"objective": "Triage bugs", "sync_on_deploy": True})
+    assert (await arehydrate_goal(db, adopted, trusted=True))["objective"] is None
+    # Both ways to clear an objective let a later declaration take effect.
+    await deploy(None)
+    await _call(db, "update_goal", goal.id, objective="")
+    assert (await deploy("New objective"))["objective"] == "New objective"
+    await deploy("Review:\n- SDK\n- Docs")
+    edited = "Review:\n- SDK\n  - Docs"
+    await _call(db, "update_goal", goal.id, objective=edited)
+    assert (await deploy("Review SDK only"))["objective"] == edited

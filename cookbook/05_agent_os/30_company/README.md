@@ -35,7 +35,8 @@ whoever created the Goal. User isolation does not restrict Company records.
 ### Sync a declared Goal on deploy
 
 By default, AgentOS seeds a Goal once. To let future deploys update its name and
-objective, give the Goal a stable ID and enable sync in your deployment configuration.
+objective, enable sync in your deployment configuration. Sync requires a stable ID.
+For an existing Goal, copy its ID from the UI or `GET /company/goals`.
 
 ```python
 from agno.company import Goal
@@ -50,13 +51,19 @@ For example, after deploying this declaration, change the objective in Git to
 “Triage SDK regressions.” On restart, a Goal that still says “Triage SDK bugs.”
 picks up the change. A team that edited the objective to “Triage billing bugs.”
 keeps its wording. The name syncs independently. Omitting the objective leaves it
-alone. An explicit `objective=None` declares an empty objective.
+alone. You can add an objective later to a Goal seeded without one. An explicit
+`objective=None` declares an empty objective. YAML’s final newline and an editor’s
+line endings are ignored when comparing objectives. Internal Markdown layout is preserved.
 
 On first opt-in, AgentOS records the declaration and preserves any differing saved
 values. When a field conflicts, the startup log names the Goal ID and field. To
 resume syncing it, set the saved field to the current declaration through Super
 Agent, the UI or the Goal API, or change the declaration to match the saved text
 and deploy it. The next change in Git then applies normally.
+
+Each replica applies the declaration it starts with. Finish a rolling deploy with
+the intended version. Restarting an older image against the same database can
+reapply its declaration, just as a deliberate rollback would.
 
 ### Editing a Goal's Sources
 
