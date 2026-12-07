@@ -20,7 +20,7 @@ def _sync_source(sess, table, goal, key, declaration, previous, moves, reserved)
     from uuid import uuid4
 
     from agno.company.slack_source import declares_slack_source
-    from agno.db.schemas.sources import validate_source_fields
+    from agno.db.schemas.sources import same_github_repository, validate_source_fields
 
     source_id = previous.get("id", key)
     row = sess.execute(select(table).where(table.c.id == source_id).with_for_update()).mappings().first()
@@ -120,7 +120,13 @@ def _sync_source(sess, table, goal, key, declaration, previous, moves, reserved)
         except ValueError:
             # Separately valid code and operator edits can describe an invalid reader together.
             return entry, [*conflicts, *changes]
-        retargeted = bool({"type", "reference", "credential_ref"} & changes.keys()) or "team_id" in option_changes
+        reference_changed = "reference" in changes and not (
+            saved["type"] == reader["type"] == "github"
+            and same_github_repository(saved["reference"], reader["reference"])
+        )
+        retargeted = (
+            reference_changed or bool({"type", "credential_ref"} & changes.keys()) or "team_id" in option_changes
+        )
         revision = str(uuid4())
         metadata = {**metadata, "revision": revision}
         if retargeted:
@@ -132,6 +138,15 @@ def _sync_source(sess, table, goal, key, declaration, previous, moves, reserved)
         else:
             sess.execute(table.update().where(table.c.id == row["id"]).values(**changes, updated_at=int(time.time())))
     return entry, conflicts
+
+
+def _with_slack_reader_options(current, declared):
+    """Keep the current destination and provenance, replacing only independent reader options."""
+    binding_keys = {"team_id", "channel_id", "metadata"}
+    return {
+        **{k: v for k, v in current.items() if k in binding_keys},
+        **{k: v for k, v in declared.items() if k not in binding_keys},
+    }
 
 
 def _apply_slack_moves(sess, table, goal_id, moves):
@@ -158,7 +173,18 @@ def _apply_slack_moves(sess, table, goal_id, moves):
             break
         # A rejected move keeps its original destination, which can block another move.
         for key in blocked:
-            del pending[key]
+            changes = pending.pop(key)
+            if rows[key]["type"] == "slack":
+                current = rows[key]["config"] or {}
+                config = _with_slack_reader_options(current, changes["config"])
+                if config != current:
+                    config["metadata"] = {
+                        **current.get("metadata", {}),
+                        "revision": changes["config"]["metadata"]["revision"],
+                    }
+                    sess.execute(
+                        table.update().where(table.c.id == key).values(config=config, updated_at=int(time.time()))
+                    )
     for key, changes in pending.items():
         sess.execute(table.update().where(table.c.id == key).values(**changes, updated_at=int(time.time())))
     return moves.keys() - pending.keys()
@@ -420,7 +446,14 @@ def sync_goal_declaration(
             blocked = _apply_slack_moves(sess, sources, goal_id, moves)
             for key, entry in managed.items():
                 if entry["id"] in blocked:
-                    entry["fields"] = prior_sources.get(key, {}).get("fields", {})
+                    previous_fields = prior_sources.get(key, {}).get("fields", {})
+                    if previous_fields.get("type") == "slack":
+                        # Only the destination retries. Reader options have already reconciled.
+                        previous_fields = {
+                            **previous_fields,
+                            "config": _with_slack_reader_options(previous_fields["config"], entry["fields"]["config"]),
+                        }
+                    entry["fields"] = previous_fields
                     conflicts.append(f"Source {entry['id']} reference/config.team_id")
         # Match new declarations to chat-added Sources only after existing Sources reach their final channels.
         for key, source in new_channels.items():

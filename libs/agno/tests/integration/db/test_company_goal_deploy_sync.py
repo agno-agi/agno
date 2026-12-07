@@ -86,3 +86,34 @@ async def test_objective_added_after_install_and_yaml_line_endings(db):
     edited = "Review:\n- SDK\n  - Docs"
     await _call(db, "update_goal", goal.id, objective=edited)
     assert (await deploy("Review SDK only"))["objective"] == edited
+
+
+@pytest.mark.asyncio
+async def test_github_case_only_deploy_preserves_source_approval(db):
+    from agno.company import AsyncCompanyManager, CompanyManager, Source
+    from agno.company.routines import _approve_source_destinations, _open_source_hold
+    from agno.db.base import AsyncBaseDb
+
+    source = Source(id="sdk", type="github", reference="Acme/Original")
+    goal = Goal(id="triage", name="Triage", sources=[source], sync_on_deploy=True)
+    manager = AsyncCompanyManager(db) if isinstance(db, AsyncBaseDb) else CompanyManager(db)
+
+    async def deploy(reference):
+        goal.sources = [source.model_copy(update={"reference": reference})]
+        await arehydrate_goal(db, goal, trusted=True)
+        return await _call(db, "get_source", source.id)
+
+    await deploy(source.reference)
+    original = await deploy("Acme/SDK")
+    policy = {"goal_id": goal.id, "auto_accept": {"source_ids": [source.id]}}
+    await _approve_source_destinations(db, policy)
+    old_revision = original["config"]["metadata"]["destination_revision"]
+    assert policy["approved_source_destinations"] == {source.id: old_revision}
+    renamed = await deploy("acme/sdk")
+    assert renamed["reference"] == "acme/sdk"
+    assert renamed["config"]["metadata"]["destination_revision"] == old_revision
+    assert await _open_source_hold({"goal_id": goal.id}, manager, policy) is None
+    assert await deploy("acme/sdk") == renamed
+    moved = await deploy("acme/new-sdk")
+    assert moved["config"]["metadata"]["destination_revision"] != old_revision
+    assert await _open_source_hold({"goal_id": goal.id}, manager, policy)

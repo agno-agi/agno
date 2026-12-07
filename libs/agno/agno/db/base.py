@@ -2069,6 +2069,8 @@ class BaseDb(ABC):
 
     def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
         """Reconcile the work and cadence of matched Routines in their schedule database."""
+        if not routines:
+            return []  # This adapter has no Routine baselines to release.
         raise NotImplementedError("Routine deployment sync not supported by the configured database")
 
     def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -4327,6 +4329,8 @@ class AsyncBaseDb(ABC):
 
     async def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
         """Reconcile the work and cadence of matched Routines in their schedule database."""
+        if not routines:
+            return []  # This adapter has no Routine baselines to release.
         raise NotImplementedError("Routine deployment sync not supported by the configured database")
 
     async def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:

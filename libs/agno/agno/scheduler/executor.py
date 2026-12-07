@@ -135,6 +135,10 @@ class ScheduleExecutor:
             await self._client.aclose()
             self._client = None
 
+    def _manual_run_options(self, schedule: Schedule, db: Any) -> Dict[str, Any]:
+        """Additional conditions for inserting a manually triggered run."""
+        return {}
+
     # ------------------------------------------------------------------
     async def execute(
         self,
@@ -261,15 +265,7 @@ class ScheduleExecutor:
                     "created_at": now,
                 }
 
-                # A manual trigger has no scheduler claim. Reserve its selected endpoint with the
-                # running-history insert so deployment cannot move the executor across dispatch.
-                run_kwargs = {}
-                if (
-                    sched.managed_by == "company"
-                    and not release_schedule
-                    and "expected_endpoint" in signature(db.create_schedule_run).parameters
-                ):
-                    run_kwargs["expected_endpoint"] = sched.endpoint
+                run_kwargs = {} if release_schedule else self._manual_run_options(sched, db)
                 if asyncio.iscoroutinefunction(getattr(db, "create_schedule_run", None)):
                     await db.create_schedule_run(run_dict, **run_kwargs)
                 else:

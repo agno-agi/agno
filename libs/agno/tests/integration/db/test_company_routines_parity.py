@@ -884,7 +884,9 @@ async def test_manual_trigger_racing_deploy_reserves_selected_target(system, mon
     (sid,) = (await arehydrate_goal(db, goal, registry=os.registry, trusted=True))["metadata"]["routine_ids"]
     path = "/company/routines/" + sid + "/trigger"
     goal.routines = [routine.model_copy(update={"executor_type": "team", "executor_id": "editors"})]
-    executor = await routine_executor(system)
+    executor = CompanyScheduleExecutor(
+        company_db=db, schedule_db=db, base_url="http://test", internal_service_token="test"
+    )
     worker.authorization_app.state.scheduler_executor = executor
     original = executor.execute
     dispatch = AsyncMock(return_value={"status": "success"})

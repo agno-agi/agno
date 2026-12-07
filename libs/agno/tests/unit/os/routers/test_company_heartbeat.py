@@ -2041,3 +2041,29 @@ def test_first_opt_in_applies_only_explicit_routine_fields_across_goal_parts(tmp
         assert saved["cron_expr"] == "0 * * * *" and saved["timezone"] == "UTC"
         assert saved["payload"]["message"].endswith("Review bugs.")
     db.close()
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_goal_only_deploy_with_scheduler_without_routine_baselines(tmp_path, use_async):
+    import asyncio
+
+    from agno.company.execution import _call
+    from agno.db.base import AsyncBaseDb, BaseDb
+    from agno.db.sqlite import AsyncSqliteDb
+
+    class PlainScheduler(SqliteDb):
+        sync_routine_declarations = BaseDb.sync_routine_declarations
+
+    class AsyncPlainScheduler(AsyncSqliteDb):
+        sync_routine_declarations = AsyncBaseDb.sync_routine_declarations
+
+    scheduler = (AsyncPlainScheduler if use_async else PlainScheduler)(db_file=str(tmp_path / "schedules.db"))
+    company = SqliteDb(db_file=str(tmp_path / "company.db"))
+    goal = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    app = AgentOS(db=scheduler, company=CompanyConfig(db=company, goals=[goal]), telemetry=False).get_app()
+    with TestClient(app) as client:
+        assert client.get("/company/goals/triage").json()["name"] == "Triage"
+    with pytest.raises(NotImplementedError):
+        asyncio.run(_call(scheduler, "sync_routine_declarations", goal.id, {"scan": {}}))
+    asyncio.run(_call(scheduler, "close"))
+    company.close()

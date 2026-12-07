@@ -1936,3 +1936,36 @@ def test_deploy_moves_a_source_and_keeps_a_replacement_for_its_old_channel(tmp_p
         assert db.get_sources(goal_id=goal.id) == (rows, count)
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+async def test_blocked_channel_move_applies_lookback_and_retries_only_destination(tmp_path, slack):
+    db, call = managers(tmp_path, False)
+    source = Source(id="feed", type="slack", reference="#bugs", config={"lookback_hours": 24})
+    goal = Goal(id="triage", name="Triage", sources=[source], sync_on_deploy=True)
+    await arehydrate_goal(db, goal, trusted=True)
+    await call("read_source", source_id="feed", run_id="read")
+    saved = db.get_source("feed")
+    other = await call("add_source", goal_id=goal.id, reference="#random", **CHAT)
+    goal.sources = [source.model_copy(update={"reference": "#random", "config": {"lookback_hours": 48}})]
+    await arehydrate_goal(db, goal, trusted=True)
+    blocked = db.get_source("feed")
+    assert blocked["reference"] == saved["reference"]
+    assert blocked["config"]["channel_id"] == saved["config"]["channel_id"]
+    assert blocked["config"]["team_id"] == saved["config"]["team_id"]
+    assert blocked["config"]["lookback_hours"] == 48
+    assert blocked["config"]["metadata"].get("destination_revision") == saved["config"].get("metadata", {}).get(
+        "destination_revision"
+    )
+    await arehydrate_goal(db, goal, trusted=True)
+    assert db.get_source("feed") == blocked
+
+    # A subsequent declaration can update the lookback again while the channel is still occupied.
+    goal.sources[0].config["lookback_hours"] = 72
+    await arehydrate_goal(db, goal, trusted=True)
+    assert db.get_source("feed")["config"]["lookback_hours"] == 72
+    await call("edit_source", source_id=other["id"], reference="#agentos")
+    await arehydrate_goal(db, goal, trusted=True)
+    moved = db.get_source("feed")
+    assert moved["reference"] == "#random" and moved["config"]["lookback_hours"] == 72
+    assert "channel_id" not in moved["config"] and moved["config"]["metadata"]["destination_revision"]
