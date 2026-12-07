@@ -433,6 +433,42 @@ async def test_legacy_answer_after_a_manual_continue_does_not_run_the_tool_again
     assert not result.is_error
 
 
+@pytest.mark.asyncio
+async def test_late_legacy_answer_does_not_consume_a_newer_pause(monkeypatch, tmp_path):
+    from agno.db.sqlite import SqliteDb
+
+    script = [("tool", "delete_file", {"path": "a.txt"}), ("tool", "delete_file", {"path": "b.txt"}), ("text", None)]
+    agent = _agent(monkeypatch, script, [delete_file])
+    agent.db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    os = AgentOS(agents=[agent], mcp_server=True, telemetry=False)
+    asked = []
+
+    async def handler(message, response_type, params, context):
+        asked.append(message)
+        if len(asked) == 1:
+            # While the user is asked about a.txt, continue_run approves it and the run pauses on b.txt
+            session = await agent.aget_session(session_id="s1")
+            run = session.runs[-1]
+            requirements = [{**run.active_requirements[0].to_dict(), "confirmation": True}]
+            async with Client(build_mcp_server(os)) as other:
+                arguments = {"run_id": run.run_id, "session_id": "s1", "agent_id": "demo-agent"}
+                await other.call_tool("continue_run", {**arguments, "requirements": requirements})
+        return {"confirm": True}
+
+    async with Client(build_mcp_server(os), mode="legacy", elicitation_handler=handler) as client:
+        result = await client.call_tool(
+            "run_agent", {"agent_id": "demo-agent", "message": "go", "session_id": "s1"}, raise_on_error=False
+        )
+
+    # The late answer for a.txt left the pause on b.txt alone, so the user was asked about b.txt
+    assert asked == [
+        'Allow delete_file to run with {"path": "a.txt"}?',
+        'Allow delete_file to run with {"path": "b.txt"}?',
+    ]
+    assert DELETED == ["a.txt", "b.txt"]
+    assert result.structured_content["status"] == "COMPLETED"
+
+
 def test_admin_approval_pause_is_not_asked():
     requirement = RunRequirement(
         tool_execution=ToolExecution(

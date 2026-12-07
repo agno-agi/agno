@@ -1520,12 +1520,17 @@ async def _claim_and_continue(
     return continued, True
 
 
-async def _continue_answered_run(agent: Any, run_output: Any, asked: List[Any], user_id: Optional[str]) -> Any:
-    """Continue a paused run with the requirements the user just resolved over the open call."""
+async def _continue_answered_run(
+    agent: Any, run_output: Any, asked: List[Any], user_id: Optional[str], data: Optional[Dict[str, Any]]
+) -> Any:
+    """Continue a paused run with the requirements the user just resolved over the open call.
+
+    ``data`` is the stored run from when the question was asked: the claim is bound to it, so an answer
+    that arrives after the run moved on to a newer pause does not consume that pause.
+    """
     run_id, session_id = run_output.run_id, run_output.session_id
 
     async def continue_paused() -> Any:
-        _, data = await _read_paused_run(agent, run_id, session_id, user_id)
         continued, _ = await _claim_and_continue(
             agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked), data
         )
@@ -1574,13 +1579,15 @@ async def _finish_agent_run(
         if not mcp_elicitation.can_ask_now(ctx):
             break
         await _enforce_run_continuation_allowed(os.db, run_output.run_id)
+        # The pause as stored when the question goes out; the answer can only claim this pause
+        _, asked_pause = await _read_paused_run(agent, run_output.run_id, run_output.session_id, user_id)
         try:
             if not await mcp_elicitation.ask_now(ctx, asked):
                 break
         except Exception as e:
             logger.warning("Could not ask the MCP client to resolve run %s: %s", run_output.run_id, e)
             break
-        run_output = await _continue_answered_run(agent, run_output, asked, user_id)
+        run_output = await _continue_answered_run(agent, run_output, asked, user_id, asked_pause)
         round_number += 1
     return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
 
