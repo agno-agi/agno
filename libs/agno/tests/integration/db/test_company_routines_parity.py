@@ -845,3 +845,72 @@ async def test_claimed_routine_keeps_its_executor_and_releases_to_the_new_cadenc
     current = await _call(db, "get_schedule", sid)
     assert current["endpoint"] == "/teams/editors/runs" and current["next_run_at"] == due
     assert current["locked_by"] is None
+
+
+@pytest.mark.asyncio
+async def test_archived_children_apply_pending_declaration_after_restore(system):
+    from agno.company import Goal, Routine, Source
+
+    client, db, _, os, _ = system
+    routine = Routine(name="scan", executor_type="agent", executor_id="writer", instructions="Review.")
+    source = Source(id="feed", type="github", reference="org/old")
+    goal = Goal(id="triage", name="Triage", routines=[routine], sources=[source], sync_on_deploy=True)
+
+    async def deploy():
+        return await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+
+    (sid,) = (await deploy())["metadata"]["routine_ids"]
+    path = "/company/routines/" + sid
+    assert (await client.post(path + "/archive")).status_code == 200
+    assert (await client.delete("/company/sources/feed")).status_code == 204
+    goal.routines = [routine.model_copy(update={"instructions": "Review regressions."})]
+    goal.sources = [source.model_copy(update={"reference": "org/new"})]
+    await deploy()
+    assert (await client.get(path)).status_code == 404
+    assert (await client.post(path + "/restore")).status_code == 200
+    assert (await client.post("/company/sources/feed/restore")).status_code == 200
+    await deploy()
+    assert (await _call(db, "get_schedule", sid))["payload"]["message"].endswith("Review regressions.")
+    assert (await _call(db, "get_source", "feed"))["reference"] == "org/new"
+
+
+@pytest.mark.asyncio
+async def test_manual_trigger_racing_deploy_reserves_selected_target(system, monkeypatch):
+    from agno.company import Goal, Routine
+
+    client, db, worker, os, _ = system
+    routine = Routine(name="scan", executor_type="agent", executor_id="writer", instructions="Review.")
+    goal = Goal(id="triage", name="Triage", routines=[routine], sync_on_deploy=True)
+    (sid,) = (await arehydrate_goal(db, goal, registry=os.registry, trusted=True))["metadata"]["routine_ids"]
+    path = "/company/routines/" + sid + "/trigger"
+    goal.routines = [routine.model_copy(update={"executor_type": "team", "executor_id": "editors"})]
+    executor = await routine_executor(system)
+    worker.authorization_app.state.scheduler_executor = executor
+    original = executor.execute
+    dispatch = AsyncMock(return_value={"status": "success"})
+    monkeypatch.setattr(executor, "_call_endpoint", dispatch)
+
+    async def deploy_before_history(*args, **kwargs):
+        await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(executor, "execute", deploy_before_history)
+    stale = await client.post(path)
+    assert stale.status_code == 409, stale.text
+    dispatch.assert_not_awaited()
+
+    # In the reverse ordering, a running-history row is visible before bootstrap can move the target.
+    async def deploy_during_dispatch(selected):
+        goal.routines = [routine]
+        await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        saved = await _call(db, "get_schedule", sid)
+        assert saved["endpoint"] == selected.endpoint == "/teams/editors/runs"
+        return {"status": "success"}
+
+    dispatch.side_effect = deploy_during_dispatch
+    fresh = await client.post(path)
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json()["status"] == "success"
+    dispatch.assert_awaited_once()
+    await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+    assert (await _call(db, "get_schedule", sid))["endpoint"] == "/agents/writer/runs"

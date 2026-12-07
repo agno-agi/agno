@@ -8699,12 +8699,19 @@ class PostgresDb(BaseDb):
             result = sess.execute(statement)
             return len(result.scalars().all())
 
-    def create_schedule_run(self, run_data: Dict[str, Any]) -> Dict[str, Any]:
+    def create_schedule_run(
+        self, run_data: Dict[str, Any], *, expected_endpoint: Optional[str] = None
+    ) -> Dict[str, Any]:
         try:
             table = self._get_table(table_type="schedule_runs", create_table_if_not_found=True)
             if table is None:
                 raise RuntimeError("Failed to get or create schedule_runs table")
+            schedules = self._get_table(table_type="schedules") if expected_endpoint is not None else None
             with self.Session() as sess, sess.begin():
+                if expected_endpoint is not None:
+                    from agno.db.sql.declarations import reserve_routine_target
+
+                    reserve_routine_target(sess, schedules, run_data["schedule_id"], expected_endpoint)
                 sess.execute(table.insert().values(**run_data))
             return run_data
         except Exception as e:
@@ -10608,7 +10615,7 @@ class PostgresDb(BaseDb):
         from agno.db.sql.declarations import sync_routine_declarations
 
         table = self._get_table_on_first_use("schedules", self.schedules_table_name) if routines else None
-        runs = self._get_table(table_type="schedule_runs") if routines else None
+        runs = self._get_table_on_first_use("schedule_runs", self.schedule_runs_table_name) if routines else None
         declarations = (
             self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
             if routines

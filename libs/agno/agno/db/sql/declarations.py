@@ -8,7 +8,14 @@ from sqlalchemy import func, select
 from agno.db.schemas.goals import declaration_value, goal_metadata, validate_goal_fields
 
 
-def _sync_source(sess, table, goal, key, declaration, previous):
+def _same_channel(peer, reference, team_id):
+    from agno.company.slack_source import declares_slack_source
+
+    bound_team = (peer.get("config") or {}).get("team_id")
+    return (not team_id or not bound_team or team_id == bound_team) and declares_slack_source(peer, reference)
+
+
+def _sync_source(sess, table, goal, key, declaration, previous, moves):
     """Adopt the existing Source under the Goal lock, including a channel previously added in chat."""
     from uuid import uuid4
 
@@ -21,10 +28,6 @@ def _sync_source(sess, table, goal, key, declaration, previous):
     if declared["type"] == "slack":
         declared["config"] = {k: v for k, v in declared["config"].items() if k != "channel_id"}
 
-    def same_channel(peer, reference, team_id):
-        bound_team = (peer.get("config") or {}).get("team_id")
-        return (not team_id or not bound_team or team_id == bound_team) and declares_slack_source(peer, reference)
-
     if row is None and declared["type"] == "slack" and declaration["id"] is None:
         peers = select(table).where(
             table.c.goal_id == goal["id"], table.c.type == "slack", table.c.deleted_at.is_(None)
@@ -33,7 +36,7 @@ def _sync_source(sess, table, goal, key, declaration, previous):
             (
                 r
                 for r in sess.execute(peers).mappings()
-                if same_channel(r, declared["reference"], declared["config"].get("team_id"))
+                if _same_channel(r, declared["reference"], declared["config"].get("team_id"))
             ),
             None,
         )
@@ -52,7 +55,7 @@ def _sync_source(sess, table, goal, key, declaration, previous):
         raise ValueError("Source id belongs to another Goal")
     entry = {"id": row["id"], "fields": declared}
     if row["deleted_at"] is not None:
-        return entry, []
+        return {"id": row["id"], "fields": previous.get("fields", {})}, []
     config = dict(row["config"] or {})
     metadata = config.pop("metadata", {})
     bindings = {}
@@ -63,12 +66,11 @@ def _sync_source(sess, table, goal, key, declaration, previous):
                 bindings[binding_key] = config.pop(binding_key)
     saved = {**row, "config": config}
     prior = previous.get("fields", {})
-    # A channel can be represented by its name in storage and its bound ID in code.
-    if declares_slack_source(dict(row), declared["reference"]):
-        saved["reference"] = declared["reference"]
-    elif prior.get("reference") and declares_slack_source(dict(row), prior["reference"]):
-        saved["reference"] = prior["reference"]
-    changes, conflicts = _merge_declaration(saved, prior, {k: v for k, v in declared.items() if k != "config"})
+    slack_destination = row["type"] == declared["type"] == "slack"
+    fields = {k: v for k, v in declared.items() if k != "config"}
+    if slack_destination:
+        del fields["reference"]
+    changes, conflicts = _merge_declaration(saved, prior, fields)
     # Keep the credential scoped to its declared destination when an operator changed either side.
     destination = ("type", "reference")
     if changes.get("credential_ref") and any(changes.get(k, saved[k]) != declared[k] for k in destination):
@@ -82,12 +84,30 @@ def _sync_source(sess, table, goal, key, declaration, previous):
     options = declared["config"]
     old_options = prior.get("config", {})
     keys = options.keys() | old_options.keys()
-    if declared["type"] == "slack" and "team_id" not in options:
+    if slack_destination or (declared["type"] == "slack" and "team_id" not in options):
         keys.discard("team_id")
     option_changes, option_conflicts = _merge_declaration(
         config, {k: old_options.get(k) for k in keys} if prior else {}, {k: options.get(k) for k in keys}
     )
     conflicts.extend(f"config.{k}" for k in option_conflicts)
+    if slack_destination:
+        # An omitted workspace may have been discovered on read. Compare channel and workspace
+        # against one declaration so a conflict cannot produce a destination neither side chose.
+        ref, team = declared["reference"], options.get("team_id")
+        prior_ref, prior_team = prior.get("reference"), old_options.get("team_id")
+        stored_team = (row["config"] or {}).get("team_id")
+
+        def matches(reference, team_id):
+            return reference and declares_slack_source(row, reference) and (team_id is None or team_id == stored_team)
+
+        if (ref, team) != (prior_ref, prior_team) and not matches(ref, team):
+            if matches(prior_ref, prior_team) and prior.get("type") == "slack":
+                if ref != row["reference"]:
+                    changes["reference"] = ref
+                if team is not None and team != stored_team:
+                    option_changes["team_id"] = team
+            else:
+                conflicts.append("reference/config.team_id")
     if option_changes:
         changes["config"] = {k: v for k, v in {**config, **option_changes}.items() if v is not None}
     if changes:
@@ -98,28 +118,61 @@ def _sync_source(sess, table, goal, key, declaration, previous):
             # Separately valid code and operator edits can describe an invalid reader together.
             return entry, [*conflicts, *changes]
         retargeted = bool({"type", "reference", "credential_ref"} & changes.keys()) or "team_id" in option_changes
-        if retargeted and reader["type"] == "slack":
-            peers = select(table).where(
-                table.c.goal_id == goal["id"],
-                table.c.type == "slack",
-                table.c.id != row["id"],
-                table.c.deleted_at.is_(None),
-            )
-            if any(
-                same_channel(r, reader["reference"], reader["config"].get("team_id") or bindings.get("team_id"))
-                for r in sess.execute(peers).mappings()
-            ):
-                # Another declared Source may vacate the destination later in this bootstrap.
-                # None of these changes were applied, so retry them against the same baseline.
-                return {"id": row["id"], "fields": prior}, [*conflicts, *changes]
         revision = str(uuid4())
         metadata = {**metadata, "revision": revision}
         if retargeted:
             metadata["destination_revision"] = revision
             bindings = {"team_id": bindings["team_id"]} if reader["type"] == "slack" and "team_id" in bindings else {}
         changes["config"] = {**reader["config"], **bindings, "metadata": metadata}
-        sess.execute(table.update().where(table.c.id == row["id"]).values(**changes, updated_at=int(time.time())))
+        if retargeted and reader["type"] == "slack":
+            moves[row["id"]] = changes
+        else:
+            sess.execute(table.update().where(table.c.id == row["id"]).values(**changes, updated_at=int(time.time())))
     return entry, conflicts
+
+
+def _apply_slack_moves(sess, table, goal_id, moves):
+    """Under the Goal lock, validate the final destinations, including cycles and stationary peers."""
+    rows = {
+        row["id"]: dict(row)
+        for row in sess.execute(
+            select(table).where(table.c.goal_id == goal_id, table.c.deleted_at.is_(None))
+        ).mappings()
+        if row["type"] == "slack" or row["id"] in moves
+    }
+    pending = dict(moves)
+    while pending:
+        targets = {key: {**row, **pending.get(key, {})} for key, row in rows.items()}
+        blocked = {
+            key
+            for key in pending
+            if any(
+                other != key and _same_channel(peer, targets[key]["reference"], targets[key]["config"].get("team_id"))
+                for other, peer in targets.items()
+            )
+        }
+        if not blocked:
+            break
+        # A rejected move keeps its original destination, which can block another move.
+        for key in blocked:
+            del pending[key]
+    for key, changes in pending.items():
+        sess.execute(table.update().where(table.c.id == key).values(**changes, updated_at=int(time.time())))
+    return moves.keys() - pending.keys()
+
+
+def reserve_routine_target(sess, schedules, schedule_id, endpoint):
+    """Serialize a manual run's history insert with an executor change, including on SQLite."""
+    from agno.db.schemas.scheduler import RoutineDispatchChanged
+
+    claim = (
+        schedules.update()
+        .where(schedules.c.id == schedule_id, schedules.c.endpoint == endpoint, schedules.c.enabled.is_(True))
+        .values(updated_at=schedules.c.updated_at)
+        .returning(schedules.c.id)
+    )
+    if sess.execute(claim).first() is None:
+        raise RoutineDispatchChanged("Routine changed before dispatch. Reload it and trigger again.")
 
 
 def _routine_fields(row):
@@ -143,7 +196,7 @@ def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous):
     row = sess.execute(select(table).where(table.c.id == schedule_id).with_for_update()).mappings().first()
     declared = _routine_fields(fields)
     if row is None:
-        return declared, []
+        return previous, []
     payload = dict(row["payload"] or {})
     metadata = dict(payload.get("metadata") or {})
     if (
@@ -152,7 +205,7 @@ def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous):
         or row["name"] != fields["name"]
         or metadata.get("deleted_at") is not None
     ):
-        return declared, []
+        return previous, []
     changes, conflicts = _merge_declaration(_routine_fields(row), previous, declared)
     if not changes:
         return declared, conflicts
@@ -317,10 +370,19 @@ def sync_goal_declaration(
     latest = {**previous, **declared}
     if declared_sources is not None:
         managed = {}
+        moves: dict = {}
         for key, source in declared_sources.items():
-            entry, fields = _sync_source(sess, sources, goal, key, source, previous.get("sources", {}).get(key, {}))
+            entry, fields = _sync_source(
+                sess, sources, goal, key, source, previous.get("sources", {}).get(key, {}), moves
+            )
             managed[key] = entry
             conflicts.extend(f"Source {entry['id']} {field}" for field in fields)
+        if moves:
+            blocked = _apply_slack_moves(sess, sources, goal_id, moves)
+            for key, entry in managed.items():
+                if entry["id"] in blocked:
+                    entry["fields"] = previous.get("sources", {}).get(key, {}).get("fields", {})
+                    conflicts.append(f"Source {entry['id']} reference/config.team_id")
         if managed or "sources" in latest:
             latest["sources"] = managed
     if baseline is None:

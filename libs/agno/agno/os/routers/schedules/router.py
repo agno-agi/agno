@@ -737,7 +737,12 @@ def get_schedule_router(
 
         executor = getattr(request.app.state, "scheduler_executor", None)
         if executor is not None:
-            return await executor.execute(existing, os_db, release_schedule=False)
+            from agno.db.schemas.scheduler import RoutineDispatchChanged
+
+            try:
+                return await executor.execute(existing, os_db, release_schedule=False)
+            except RoutineDispatchChanged as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
 
         raise HTTPException(status_code=503, detail="Scheduler is not running")
 

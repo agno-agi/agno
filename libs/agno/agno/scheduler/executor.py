@@ -261,10 +261,19 @@ class ScheduleExecutor:
                     "created_at": now,
                 }
 
+                # A manual trigger has no scheduler claim. Reserve its selected endpoint with the
+                # running-history insert so deployment cannot move the executor across dispatch.
+                run_kwargs = {}
+                if (
+                    sched.managed_by == "company"
+                    and not release_schedule
+                    and "expected_endpoint" in signature(db.create_schedule_run).parameters
+                ):
+                    run_kwargs["expected_endpoint"] = sched.endpoint
                 if asyncio.iscoroutinefunction(getattr(db, "create_schedule_run", None)):
-                    await db.create_schedule_run(run_dict)
+                    await db.create_schedule_run(run_dict, **run_kwargs)
                 else:
-                    db.create_schedule_run(run_dict)
+                    db.create_schedule_run(run_dict, **run_kwargs)
 
                 try:
                     token = _active_schedule_run.set((db, run_record_id))

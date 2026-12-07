@@ -1863,7 +1863,8 @@ def test_workspace_change_releases_the_previous_channel_binding(tmp_path, slack)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_retarget_retries_after_a_channel_is_freed(tmp_path, reverse):
+@pytest.mark.parametrize("destination", ["#one", "#three"])
+def test_deploy_applies_slack_swaps_and_chains_in_one_transaction(tmp_path, reverse, destination):
     db, _ = managers(tmp_path, False)
     a = Source(id="a", type="slack", reference="#one")
     b = Source(id="b", type="slack", reference="#two")
@@ -1871,12 +1872,45 @@ def test_retarget_retries_after_a_channel_is_freed(tmp_path, reverse):
 
     async def run():
         await arehydrate_goal(db, goal, trusted=True)
-        goal.sources = [a.model_copy(update={"reference": "#two"}), b.model_copy(update={"reference": "#three"})]
+        goal.sources = [a.model_copy(update={"reference": "#two"}), b.model_copy(update={"reference": destination})]
         if reverse:
             goal.sources.reverse()
         await arehydrate_goal(db, goal, trusted=True)
-        await arehydrate_goal(db, goal, trusted=True)
         rows, total = db.get_sources(goal_id=goal.id)
-        assert total == 2 and {r["id"]: r["reference"] for r in rows} == {"a": "#two", "b": "#three"}
+        assert total == 2 and {r["id"]: r["reference"] for r in rows} == {"a": "#two", "b": destination}
+        await arehydrate_goal(db, goal, trusted=True)
+        assert db.get_sources(goal_id=goal.id) == (rows, total)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("operator_moved", [False, True])
+def test_deployment_moves_slack_workspace_and_channel_together(tmp_path, operator_moved):
+    db, call = managers(tmp_path, False)
+    source = Source(id="feed", type="slack", reference="#bugs")
+    goal = Goal(id="triage", name="Triage", sources=[source], sync_on_deploy=True)
+
+    async def run():
+        await arehydrate_goal(db, goal, trusted=True)
+        # The first read discovers the workspace and pins the channel.
+        await call("read_source", source_id="feed", run_id="read")
+        before = db.get_source("feed")
+        assert before["config"]["team_id"] == "T0ACME" and before["config"]["channel_id"] == "C0BUGS"
+        if operator_moved:
+            before = await call("edit_source", source_id="feed", reference="#agentos")
+        goal.sources = [
+            source.model_copy(update={"reference": "#random", "config": {"team_id": "T0OTHER", "lookback_hours": 7}})
+        ]
+        await arehydrate_goal(db, goal, trusted=True)
+        row = db.get_source("feed")
+        assert row["config"]["lookback_hours"] == 7
+        if operator_moved:
+            assert row["reference"] == before["reference"]
+            assert row["config"]["team_id"] == "T0ACME" and row["config"]["channel_id"] == "C0AGENT"
+        else:
+            assert row["reference"] == "#random" and row["config"]["team_id"] == "T0OTHER"
+            assert "channel_id" not in row["config"]
+        await arehydrate_goal(db, goal, trusted=True)
+        assert db.get_source("feed") == row
 
     asyncio.run(run())

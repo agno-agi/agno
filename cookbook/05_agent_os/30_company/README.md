@@ -59,6 +59,12 @@ picks up the new instructions. Both Slack channels stay attached. Removing
 with a fresh baseline. Give a Source an explicit `id` to keep managing the same
 row when you change its reference. Routine names identify Routines within a Goal.
 
+For a Slack Source, the channel and its workspace (`config.team_id`) move together.
+If someone points the Source at a different channel in chat or the API, a conflicting
+deploy keeps that destination. Other settings, such as the lookback window, can still
+sync. An archived Source or Routine picks up pending changes on the first deploy
+after restoration, using the same conflict rules.
+
 Routine work, cron and timezone sync independently of pause state and run history.
 Auto-accept and service-account selection keep their existing authorization rules.
 If an operator authorized a Routine's work, an administrator can approve a change
