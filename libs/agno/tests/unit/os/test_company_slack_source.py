@@ -1969,3 +1969,29 @@ async def test_blocked_channel_move_applies_lookback_and_retries_only_destinatio
     moved = db.get_source("feed")
     assert moved["reference"] == "#random" and moved["config"]["lookback_hours"] == 72
     assert "channel_id" not in moved["config"] and moved["config"]["metadata"]["destination_revision"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement_first", [False, True])
+async def test_blocked_move_waits_to_create_explicit_slack_replacement(tmp_path, replacement_first):
+    db, call = managers(tmp_path, False)
+    FakeSlack.channels.append({"id": "C0SUPPORT", "name": "support", "name_normalized": "support"})
+    feed = Source(id="feed", type="slack", reference="#issues")
+    goal = Goal(id="triage", name="Triage", sources=[feed], sync_on_deploy=True)
+    await arehydrate_goal(db, goal, trusted=True)
+    operator = await call("add_source", goal_id=goal.id, reference="#support", **CHAT)
+    moved = feed.model_copy(update={"reference": "#support"})
+    replacement = Source(id="replacement", type="slack", reference="#issues")
+    goal.sources = [replacement, moved] if replacement_first else [moved, replacement]
+
+    def destinations():
+        rows, _ = db.get_sources(goal_id=goal.id)
+        return {row["id"]: row["reference"] for row in rows}
+
+    for _ in range(2):
+        await arehydrate_goal(db, goal, trusted=True)
+        assert destinations() == {"feed": "#issues", operator["id"]: "#support"}
+    await call("edit_source", source_id=operator["id"], reference="#random")
+    for _ in range(2):
+        await arehydrate_goal(db, goal, trusted=True)
+        assert destinations() == {"feed": "#support", "replacement": "#issues", operator["id"]: "#random"}

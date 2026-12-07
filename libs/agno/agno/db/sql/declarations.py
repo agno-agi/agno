@@ -28,7 +28,7 @@ def _sync_source(sess, table, goal, key, declaration, previous, moves, reserved)
     if declared["type"] == "slack":
         declared["config"] = {k: v for k, v in declared["config"].items() if k != "channel_id"}
 
-    if row is None and declared["type"] == "slack" and declaration["id"] is None:
+    if row is None and declared["type"] == "slack":
         peers = select(table).where(
             table.c.goal_id == goal["id"], table.c.type == "slack", table.c.deleted_at.is_(None)
         )
@@ -40,8 +40,8 @@ def _sync_source(sess, table, goal, key, declaration, previous, moves, reserved)
             ),
             None,
         )
-        if row is not None and row["id"] in reserved:
-            # A blocked move can leave another managed Source at this channel until a later deploy.
+        if row is not None and (declaration["id"] is not None or row["id"] in reserved):
+            # Only an implicit declaration can adopt an unclaimed peer. An explicit ID waits for the channel.
             return None, ["reference/config.team_id"]
     if row is None:
         sess.execute(
@@ -430,11 +430,7 @@ def sync_goal_declaration(
         new_channels = {}
         for key, source in declared_sources.items():
             prior = prior_sources.get(key, {})
-            if (
-                source["type"] == "slack"
-                and source["id"] is None
-                and (not prior or (prior["id"] != key and prior["id"] in declared_sources))
-            ):
+            if source["type"] == "slack" and (not prior or (prior["id"] != key and prior["id"] in declared_sources)):
                 new_channels[key] = source
                 continue
             entry, fields = _sync_source(sess, sources, goal, key, source, prior, moves, reserved)
@@ -455,8 +451,8 @@ def sync_goal_declaration(
                         }
                     entry["fields"] = previous_fields
                     conflicts.append(f"Source {entry['id']} reference/config.team_id")
-        # Match new declarations to chat-added Sources only after existing Sources reach their final channels.
-        for key, source in new_channels.items():
+        # Check channel occupancy after moves. Reserve explicit IDs before matching implicit declarations to chat Sources.
+        for key, source in sorted(new_channels.items(), key=lambda item: item[1]["id"] is None):
             entry, fields = _sync_source(sess, sources, goal, key, source, {}, moves, reserved)
             if entry is not None:
                 managed[key] = entry
