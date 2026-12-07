@@ -3298,15 +3298,18 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
         # providers send none and a fallback like call_{i} is used), and a new call
         # sharing an executed call's id must still take its requirement.
         updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
-        # The toolkit is the run's record of which toolkit owns the call, not a client decision
+        # The toolkit and a mid-call pause's resume record are the run's own, not a client decision
         for tool in run_response.tools:
             if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
                 updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
+                updated_tools_map[tool.tool_call_id].resume_state = tool.resume_state
         run_response.tools = [
             updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None and tool.is_paused else tool
             for tool in run_response.tools
         ]
     else:
+        for tool in updated_tools:
+            tool.resume_state = None
         run_response.tools = updated_tools
 
 
@@ -4994,6 +4997,17 @@ async def _acontinue_run(
                     agent, run_response, agent_session, run_messages, messages_before, run_context
                 )
 
+                # A resumed tool asked again: pause before the model sees the run
+                if any(tool_call.is_paused for tool_call in run_response.tools or []):
+                    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                    return await ahandle_agent_run_paused(
+                        agent,
+                        run_response=run_response,
+                        session=agent_session,
+                        run_context=run_context,
+                        user_id=user_id,
+                    )
+
                 # 8. Get model response
                 model_response: ModelResponse = await acall_model_with_fallback(
                     agent.model,
@@ -5536,6 +5550,20 @@ async def _acontinue_run_stream(
                 await acheckpoint_resolved_tools(
                     agent, run_response, agent_session, run_messages, messages_before, run_context
                 )
+
+                # A resumed tool asked again: pause before the model sees the run
+                if any(tool_call.is_paused for tool_call in run_response.tools or []):
+                    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                    async for item in ahandle_agent_run_paused_stream(
+                        agent,
+                        run_response=run_response,
+                        session=agent_session,
+                        run_context=run_context,
+                        user_id=user_id,
+                        yield_run_output=yield_run_output or False,
+                    ):
+                        yield item
+                    return
 
                 # 8. Process model response
                 if agent.output_model is None:

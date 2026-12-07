@@ -17,6 +17,7 @@ except ModuleNotFoundError:
 
 from agno.media import Audio, Image
 from agno.tools.function import ToolResult
+from agno.tools.input_required import ToolInputRequired
 
 
 @runtime_checkable
@@ -250,6 +251,38 @@ def get_entrypoint_for_tool(
         # server as an ordinary argument of the declared tool.
         tool_name = tool.name
 
+        async def _call_pausable(active_session: MCPSession) -> Any:
+            """Call through the SDK session, which hands back a server's questions instead of failing on them."""
+            from mcp.types import InputRequiredResult
+
+            from agno.tools.input_required import tool_resume
+            from agno.tools.mcp import pause
+
+            resume = tool_resume.get()
+            if resume is not None:
+                # The paused call's own arguments, never the ones a continue request carries
+                arguments, responses, request_state = pause.resume_call(tool_name, resume)
+            else:
+                arguments, responses, request_state = kwargs, None, None
+            result = await active_session.session.call_tool(  # type: ignore[attr-defined]
+                tool_name,
+                arguments,
+                read_timeout_seconds=mcp_tools_instance._call_timeout(),  # type: ignore[union-attr]
+                input_responses=responses,
+                request_state=request_state,
+                allow_input_required=True,
+            )
+            if not isinstance(result, InputRequiredResult):
+                return result
+            if not pause.can_pause(_agno_run_context, _agno_agent, _agno_team):
+                return ToolResult(
+                    content=f"MCP tool '{tool_name}' needs user input, but only an agent's own run can pause for it."
+                )
+            paused = pause.input_required(tool_name, arguments, result)
+            if paused is None:
+                return ToolResult(content=f"MCP tool '{tool_name}' asked for input that cannot be shown as a form.")
+            raise paused
+
         async def _call_with_session(active_session: MCPSession) -> ToolResult:
             try:
                 await ping_session(active_session)
@@ -257,13 +290,19 @@ def get_entrypoint_for_tool(
                 log_exception(e)
 
             log_debug(f"Calling MCP Tool '{tool_name}' with args: {kwargs}")
+            result: CallToolResult
+            if getattr(mcp_tools_instance, "pause_on_elicitation", False) and _is_fastmcp_client(active_session):
+                pausable = await _call_pausable(active_session)
+                if isinstance(pausable, ToolResult):
+                    return pausable
+                result = pausable
             # fastmcp's Client raises ToolError on a failed call, where a ClientSession
             # returns is_error=True. Ask it not to, so both types land on the is_error
             # branch below: a failing tool is ordinary model-loop traffic, and routing it
             # through the generic handler drops the result's meta/structured_content and
             # logs a stack trace for it. Only fastmcp's Client takes the kwarg.
-            if _is_fastmcp_client(active_session):
-                result: CallToolResult = await active_session.call_tool(tool_name, kwargs, raise_on_error=False)
+            elif _is_fastmcp_client(active_session):
+                result = await active_session.call_tool(tool_name, kwargs, raise_on_error=False)
             else:
                 result = await active_session.call_tool(tool_name, kwargs)
 
@@ -409,7 +448,7 @@ def get_entrypoint_for_tool(
                 return await _call_with_session(active_session)
 
             return await _call_with_session(session)
-        except (asyncio.CancelledError, RunCancelledException):
+        except (asyncio.CancelledError, RunCancelledException, ToolInputRequired):
             raise
         except MCPError as e:
             msg = f"MCP tool '{tool_name}' failed: {e}. The MCP server may be unreachable or the request timed out."

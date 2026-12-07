@@ -6,6 +6,8 @@ Answer an MCP server's request for user input, mid tool call, with `elicitation_
 
 - `server.py` — a local MCP server whose `book_table` tool asks the user for a party size and time.
 - `agent.py` — an agent that connects to the server and answers on the console.
+- `pause_server.py` — a local MCP server whose `plan_trip` tool asks two questions in turn, on the 2026-07-28 protocol.
+- `pause_run.py` — an agent whose run pauses on each question and continues with the answer.
 
 ## How it works
 
@@ -29,10 +31,42 @@ Limits:
 - One handler serves every run of the toolkit and receives no Agno run context, so it cannot tell which user or session is asking. It suits a single user, as in a console app; it cannot route questions to different users in AgentOS.
 - A URL elicitation (`ElicitRequestURLParams`) has no `requested_schema`. Check the params type before reading it, as `agent.py` does.
 
+## Pause the run instead
+
+Set `pause_on_elicitation=True` (with `protocol_mode="auto"`) and no handler is needed. When a tool asks, the run pauses with a user input requirement, like any human-in-the-loop tool:
+
+```python
+response = await agent.arun("Plan me a trip to Lisbon.")
+while response.is_paused:
+    for requirement in response.active_requirements:
+        # Each round asks its own fields: "city" first, then "nights"
+        answers = {field.name: input(f"{field.description} ") for field in requirement.user_input_schema}
+        requirement.provide_user_input(answers)
+    response = await agent.acontinue_run(
+        run_id=response.run_id, session_id=response.session_id, requirements=response.requirements
+    )
+```
+
+- Each form field becomes a `UserInputField`. A field name asked in two questions at once gets a unique id prefixed with the question's id, as in `origin.city`, and keeps its original name as a label in `description`.
+- A field the form does not require has `required=False`: leave it empty (`None` or `""`) and it is left out of the answer.
+- An answer is converted to the form's type only when nothing is lost: `"4"` becomes `4`, but `"2.9"` for an integer or `"treu"` for a boolean is rejected.
+- The form's limits are checked too: choices (`enum`, or `oneOf` with `const`), `minLength`/`maxLength`, `minimum`/`maximum`, and the `email`, `uri`, `date` and `date-time` formats. A field's choices are listed in its `description`, a titled choice as `First (q1)`; either the title or the value is accepted, unless the title is ambiguous.
+- A rejected answer is never sent to the server: the run pauses again on the same question, with the reason added to the field's `description`.
+- The answers go back to the server, which may ask again: the run then pauses once more.
+- The call's arguments and the server's request state are stored with the run. A continue request cannot change them, and any process with the same database can continue the run.
+- The server's request state expires (10 minutes by default in FastMCP). A late answer fails the tool call, and the model sees the error.
+- The server must ask through `InputRequiredResult`; `ctx.elicit()` needs the open call of `protocol_mode="legacy"`, which cannot pause.
+- Works for an agent's own run with `acontinue_run`. In a team, a workflow, or with a question that is not a form of strings, numbers and booleans, the tool call returns an error instead.
+- Not supported with `elicitation_handler`, `enable_tasks` or `session`.
+
 ## Run
 
 ```bash
 .venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/agent.py
+```
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/pause_run.py
 ```
 
 Requires `OPENAI_API_KEY`.

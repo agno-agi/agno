@@ -1548,11 +1548,25 @@ def handle_model_response_chunk(
             # Add tool calls to the run_response
             tool_executions_list = model_response_event.tool_executions
             if tool_executions_list is not None:
-                # Add tool calls to the agent.run_response
                 if run_response.tools is None:
-                    run_response.tools = tool_executions_list
-                else:
-                    run_response.tools.extend(tool_executions_list)
+                    run_response.tools = []
+                for paused_tool in tool_executions_list:
+                    # A tool that paused mid-call was added when it started: replace that entry
+                    started = next(
+                        (
+                            i
+                            for i, t in enumerate(run_response.tools)
+                            if t.tool_call_id == paused_tool.tool_call_id
+                            and t.tool_name == paused_tool.tool_name
+                            and t.result is None
+                            and not t.is_paused
+                        ),
+                        None,
+                    )
+                    if started is None:
+                        run_response.tools.append(paused_tool)
+                    else:
+                        run_response.tools[started] = paused_tool
                 # Add requirement to the run_response
                 if run_response.requirements is None:
                     run_response.requirements = []

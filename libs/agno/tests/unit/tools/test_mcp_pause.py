@@ -1,0 +1,444 @@
+"""An MCP tool that asks the user for input mid-call pauses the agent's run, and continue_run resumes the call."""
+
+import json
+import sys
+import textwrap
+from typing import Any, AsyncIterator, Iterator, List, Tuple
+
+import pytest
+
+pytest.importorskip("fastmcp")
+
+from agno.agent import Agent  # noqa: E402
+from agno.db.sqlite import SqliteDb  # noqa: E402
+from agno.metrics import MessageMetrics  # noqa: E402
+from agno.models.base import Model  # noqa: E402
+from agno.models.response import ModelResponse, ToolExecution  # noqa: E402
+from agno.run.base import RunStatus  # noqa: E402
+from agno.run.requirement import RunRequirement  # noqa: E402
+from agno.tools.mcp import MCPTools  # noqa: E402
+
+# Fixed keys: each worker starts its own server process, and either must open the other's request state
+SERVER_SOURCE = textwrap.dedent(
+    """
+    from fastmcp import Context, FastMCP
+    from mcp.server.request_state import RequestStateSecurity
+    from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
+
+    mcp = FastMCP("trips", request_state_security=RequestStateSecurity(keys=["k" * 32]))
+
+
+    def ask(message, properties):
+        schema = {"type": "object", "properties": properties, "required": list(properties)}
+        return ElicitRequest(params=ElicitRequestFormParams(message=message, requested_schema=schema))
+
+
+    @mcp.tool
+    async def plan_trip(city: str, ctx: Context):
+        state = ctx.request_state
+        if not state:
+            return InputRequiredResult(
+                input_requests={"origin": ask("Which city do you fly from?", {"city": {"type": "string"}})},
+                request_state="origin",
+            )
+        if state == "origin":
+            origin = ctx.input_responses["origin"].content["city"]
+            return InputRequiredResult(
+                input_requests={"stay": ask("How many nights?", {"nights": {"type": "integer"}})},
+                request_state=f"stay|{origin}",
+            )
+        origin = state.split("|", 1)[1]
+        nights = ctx.input_responses["stay"].content["nights"]
+        return f"trip to {city} from {origin} for {nights} nights"
+
+
+    if __name__ == "__main__":
+        mcp.run(show_banner=False)
+    """
+)
+
+
+class ScriptedModel(Model):
+    """An offline model replaying tool calls, then answering with the last tool result."""
+
+    def __init__(self, script: List[Tuple[str, Any]]):
+        super().__init__(id="scripted", name="scripted", provider="test")
+        self._script = script
+        self._turn = 0
+
+    def _next(self, messages: Any = None) -> ModelResponse:
+        step = self._script[min(self._turn, len(self._script) - 1)]
+        self._turn += 1
+        response = ModelResponse(role="assistant", response_usage=MessageMetrics())
+        if step[0] == "tool":
+            _, name, arguments = step
+            response.tool_calls = [
+                {"id": f"call-{self._turn}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+            ]
+        else:
+            last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
+            response.content = f"done: {last_tool.content if last_tool is not None else 'no tool result'}"
+        return response
+
+    def invoke(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        return self._next(kwargs.get("messages"))
+
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        return self._next(kwargs.get("messages"))
+
+    def invoke_stream(self, *args: Any, **kwargs: Any) -> Iterator[ModelResponse]:
+        yield self._next(kwargs.get("messages"))
+
+    async def ainvoke_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ModelResponse]:
+        yield self._next(kwargs.get("messages"))
+
+    def parse_args(self, *args: Any, **kwargs: Any) -> dict:
+        return {}
+
+    def _parse_provider_response(self, response: Any, **kwargs: Any) -> ModelResponse:
+        return self._next()
+
+    def _parse_provider_response_delta(self, response: Any) -> ModelResponse:
+        return self._next()
+
+
+@pytest.fixture
+def server_command(tmp_path) -> str:
+    path = tmp_path / "trips_server.py"
+    path.write_text(SERVER_SOURCE)
+    return f"{sys.executable} {path}"
+
+
+def _worker(server_command: str, db: SqliteDb) -> Tuple[Agent, MCPTools]:
+    """One worker: its own MCP connection and model, the shared database."""
+    tools = MCPTools(command=server_command, protocol_mode="auto", pause_on_elicitation=True)
+    agent = Agent(
+        id="trip-agent",
+        model=ScriptedModel([("tool", "plan_trip", {"city": "Rome"}), ("text", None)]),
+        tools=[tools],
+        db=db,
+        telemetry=False,
+    )
+    return agent, tools
+
+
+async def _drain(result: Any) -> None:
+    """Consume a streamed run, so it reaches its pause or its end."""
+    async for _ in result:
+        pass
+
+
+async def _start(agent: Agent, stream: bool) -> None:
+    if stream:
+        await _drain(agent.arun("plan my trip", session_id="s1", stream=True))
+    else:
+        await agent.arun("plan my trip", session_id="s1")
+
+
+async def _continue(agent: Agent, run_id: str, requirements: List[RunRequirement], stream: bool) -> None:
+    if stream:
+        await _drain(agent.acontinue_run(run_id=run_id, session_id="s1", requirements=requirements, stream=True))
+    else:
+        await agent.acontinue_run(run_id=run_id, session_id="s1", requirements=requirements)
+
+
+def _from_client(run: Any, answers: dict) -> List[RunRequirement]:
+    """The run's open requirement as a client sends it back: serialized, answered, and tampered with."""
+    requirement = RunRequirement.from_dict(run.active_requirements[0].to_dict())
+    requirement.provide_user_input(answers)
+    # A client cannot redirect the paused call: its arguments and server state come from storage
+    requirement.tool_execution.tool_args = {"city": "Berlin"}
+    requirement.tool_execution.resume_state = {"kind": "mcp_input_required", "tool": "plan_trip", "arguments": {}}
+    return [requirement]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_pause_resume_on_another_worker_and_pause_again(server_command, tmp_path, stream):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent_a, tools_a = _worker(server_command, db)
+    agent_b, tools_b = _worker(server_command, db)
+    try:
+        # Worker A: the tool asks where the user flies from, and the run pauses
+        await _start(agent_a, stream)
+        run = await agent_a.aget_last_run_output(session_id="s1")
+        assert run.status == RunStatus.paused
+        assert [t.tool_name for t in run.tools] == ["plan_trip"]
+        [first] = run.active_requirements
+        assert [f.name for f in first.user_input_schema] == ["city"]
+        assert first.tool_execution.tool_args == {"city": "Rome"}
+
+        # Worker B: answers the first question; the tool asks again, and the same run pauses again
+        await _continue(agent_b, run.run_id, _from_client(run, {"city": "Paris"}), stream)
+        run = await agent_b.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.paused
+        [second] = run.active_requirements
+        assert second.id != first.id
+        assert [f.name for f in second.user_input_schema] == ["nights"]
+
+        # Worker A: answers the second question, and the run completes with the original destination
+        await _continue(agent_a, run.run_id, _from_client(run, {"nights": 3}), stream)
+        run = await agent_a.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.completed
+        assert run.content == "done: trip to Rome from Paris for 3 nights"
+        assert [t.result for t in run.tools] == ["trip to Rome from Paris for 3 nights"]
+        assert run.tools[0].resume_state is None
+    finally:
+        await tools_a.close()
+        await tools_b.close()
+
+
+def test_a_team_member_does_not_pause():
+    from agno.tools.mcp import pause
+
+    assert pause.can_pause(None, object(), None)
+    assert not pause.can_pause(None, object(), object())
+    member = Agent(id="member", telemetry=False)
+    member.team_id = "team"
+    assert not pause.can_pause(None, member, None)
+
+
+def test_a_question_asked_twice_keeps_its_answers_apart():
+    from mcp.types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
+
+    from agno.tools.input_required import ToolResume
+    from agno.tools.mcp import pause
+
+    def ask(message):
+        schema = {"type": "object", "properties": {"city": {"type": "string"}}}
+        return ElicitRequest(params=ElicitRequestFormParams(message=message, requested_schema=schema))
+
+    result = InputRequiredResult(input_requests={"from": ask("From?"), "to": ask("To?")}, request_state="s")
+    paused = pause.input_required("route", {"city": "x"}, result)
+    assert [f.name for f in paused.user_input_schema] == ["from.city", "to.city"]
+
+    arguments, responses, state = pause.resume_call(
+        "route", ToolResume(state=paused.resume_state, answers={"from.city": "Paris", "to.city": "Rome"})
+    )
+    assert arguments == {"city": "x"}
+    assert state == "s"
+    assert {key: value.content for key, value in responses.items()} == {"from": {"city": "Paris"}, "to": {"city": "Rome"}}
+
+
+def test_pause_on_elicitation_rejects_conflicting_options():
+    with pytest.raises(ValueError, match="either pause_on_elicitation or elicitation_handler"):
+        MCPTools(command="x", protocol_mode="auto", pause_on_elicitation=True, elicitation_handler=lambda *a: None)
+    with pytest.raises(ValueError, match='protocol_mode="auto"'):
+        MCPTools(command="x", pause_on_elicitation=True)
+
+
+def _form(message, properties, required=()):
+    from mcp.types import ElicitRequest, ElicitRequestFormParams
+
+    schema = {"type": "object", "properties": properties, "required": list(required)}
+    return ElicitRequest(params=ElicitRequestFormParams(message=message, requested_schema=schema))
+
+
+def test_an_optional_field_left_empty_is_left_out_of_the_answer():
+    from mcp.types import InputRequiredResult
+
+    from agno.tools.input_required import ToolResume
+    from agno.tools.mcp import pause
+
+    form = _form("Approve?", {"approve": {"type": "boolean"}, "note": {"type": "string"}}, required=["approve"])
+    paused = pause.input_required("review", {}, InputRequiredResult(input_requests={"r": form}, request_state="s"))
+    assert [(f.name, f.required) for f in paused.user_input_schema] == [("approve", True), ("note", False)]
+
+    # Answering only the required field resolves the requirement
+    requirement = RunRequirement(
+        tool_execution=ToolExecution(tool_name="review", requires_user_input=True, user_input_schema=paused.user_input_schema)
+    )
+    requirement.provide_user_input({"approve": True})
+    assert requirement.is_resolved()
+    assert RunRequirement.from_dict(requirement.to_dict()).user_input_schema[1].required is False
+
+    for note in (None, ""):
+        _, responses, _ = pause.resume_call(
+            "review", ToolResume(state=paused.resume_state, answers={"approve": True, "note": note})
+        )
+        assert responses["r"].content == {"approve": True}
+    from agno.tools.input_required import ToolInputRequired
+
+    with pytest.raises(ToolInputRequired) as asked:
+        pause.resume_call("review", ToolResume(state=paused.resume_state, answers={"note": "x"}))
+    assert asked.value.user_input_schema[0].description == "Approve? (an answer is required)"
+
+
+def test_field_ids_stay_unique_when_a_prefixed_id_matches_a_field_name():
+    from mcp.types import InputRequiredResult
+
+    from agno.tools.input_required import ToolResume
+    from agno.tools.mcp import pause
+
+    result = InputRequiredResult(
+        input_requests={
+            "trip": _form("Trip?", {"city": {"type": "string"}}),
+            "home": _form("Home?", {"city": {"type": "string"}, "trip.city": {"type": "string", "title": "Trip city"}}),
+        },
+        request_state="s",
+    )
+    paused = pause.input_required("route", {}, result)
+    names = [f.name for f in paused.user_input_schema]
+    assert sorted(names) == ["home.city", "trip.city", "trip.city_2"]
+    # The literal field keeps its name; the renamed one shows its original name as a label
+    literal = paused.resume_state["fields"]["trip.city"]
+    assert (literal["request"], literal["name"], literal["required"]) == ("home", "trip.city", False)
+    assert "[city]" in next(f.description for f in paused.user_input_schema if f.name == "trip.city_2")
+
+    answers = {"trip.city_2": "Lisbon", "home.city": "Porto", "trip.city": "Faro"}
+    _, responses, _ = pause.resume_call("route", ToolResume(state=paused.resume_state, answers=answers))
+    assert {key: value.content for key, value in responses.items()} == {
+        "trip": {"city": "Lisbon"},
+        "home": {"city": "Porto", "trip.city": "Faro"},
+    }
+
+
+@pytest.mark.parametrize(
+    "json_type, value, expected",
+    [
+        ("boolean", True, True),
+        ("boolean", " False ", False),
+        ("integer", "3", 3),
+        ("integer", 4.0, 4),
+        ("number", "2.5", 2.5),
+        ("string", 7, "7"),
+    ],
+)
+def test_an_answer_is_converted_only_when_nothing_is_lost(json_type, value, expected):
+    from agno.tools.mcp import pause
+
+    assert pause._coerce(value, json_type) == expected
+
+
+@pytest.mark.parametrize(
+    "json_type, value",
+    [
+        ("boolean", "treu"),
+        ("boolean", "1"),
+        ("boolean", 1),
+        ("integer", 2.9),
+        ("integer", "2.9"),
+        ("integer", True),
+        ("number", "nan"),
+        ("number", "1e400"),
+        ("number", False),
+        ("string", True),
+        ("string", ["a"]),
+    ],
+)
+def test_an_ambiguous_or_lossy_answer_is_rejected(json_type, value):
+    from agno.tools.mcp import pause
+
+    with pytest.raises(ValueError, match="is not a valid"):
+        pause._coerce(value, json_type)
+
+
+async def test_an_invalid_answer_asks_the_same_question_again(server_command, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _worker(server_command, db)
+    try:
+        await _start(agent, stream=False)
+        run = await agent.aget_last_run_output(session_id="s1")
+        await _continue(agent, run.run_id, _from_client(run, {"city": "Paris"}), stream=False)
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+
+        # 2.9 nights is not an integer: nothing reaches the server, and the run pauses on the same question
+        await _continue(agent, run.run_id, _from_client(run, {"nights": 2.9}), stream=False)
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.paused
+        [field] = run.active_requirements[0].user_input_schema
+        assert field.name == "nights"
+        assert field.description == "How many nights? (2.9 is not a valid integer)"
+
+        # The server's request state was never spent, so a valid answer still completes the call
+        await _continue(agent, run.run_id, _from_client(run, {"nights": 3}), stream=False)
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.completed
+        assert run.content == "done: trip to Rome from Paris for 3 nights"
+    finally:
+        await tools.close()
+
+
+@pytest.mark.parametrize(
+    "spec, good, bad, reason",
+    [
+        ({"type": "string", "enum": ["Q1", "Q2", "Q3", "Q4"]}, "Q2", "Q5", "'Q5' is not one of Q1, Q2, Q3, Q4"),
+        (
+            {"type": "string", "oneOf": [{"const": "q1", "title": "Q1"}, {"const": "q2", "title": "Q2"}]},
+            "q1",
+            "Q3",
+            "'Q3' is not one of q1, q2",
+        ),
+        ({"type": "integer", "minimum": 1, "maximum": 10}, "10", "11", "must be at most 10"),
+        ({"type": "number", "minimum": 0.5}, 0.5, "0.4", "must be at least 0.5"),
+        ({"type": "string", "minLength": 2, "maxLength": 3}, "abc", "abcd", "must be at most 3 characters"),
+        ({"type": "string", "format": "email"}, "a@b.co", "a@b", "'a@b' is not a valid email"),
+        ({"type": "string", "format": "date"}, "2026-12-07", "2026-13-01", "'2026-13-01' is not a valid date"),
+        ({"type": "string", "format": "date-time"}, "2026-12-07T10:00:00Z", "tomorrow", "is not a valid date-time"),
+        ({"type": "string", "format": "uri"}, "https://agno.com", "agno.com", "'agno.com' is not a valid uri"),
+    ],
+)
+def test_an_answer_outside_the_form_limits_is_asked_again(spec, good, bad, reason):
+    from mcp.types import InputRequiredResult
+
+    from agno.tools.input_required import ToolInputRequired, ToolResume
+    from agno.tools.mcp import pause
+
+    form = _form("Pick one", {"pick": spec}, required=["pick"])
+    paused = pause.input_required("survey", {}, InputRequiredResult(input_requests={"r": form}, request_state="s"))
+
+    _, responses, _ = pause.resume_call("survey", ToolResume(state=paused.resume_state, answers={"pick": good}))
+    assert "pick" in responses["r"].content
+    with pytest.raises(ToolInputRequired) as asked:
+        pause.resume_call("survey", ToolResume(state=paused.resume_state, answers={"pick": bad}))
+    assert reason in asked.value.user_input_schema[0].description
+
+
+def test_the_choices_are_shown_with_the_question():
+    from mcp.types import InputRequiredResult
+
+    from agno.tools.mcp import pause
+
+    titled = {"type": "string", "oneOf": [{"const": "q1", "title": "First"}, {"const": "q2", "title": "Second"}]}
+    form = _form("Quarter?", {"quarter": {"type": "string", "enum": ["Q1", "Q2"]}, "half": titled})
+    paused = pause.input_required("report", {}, InputRequiredResult(input_requests={"r": form}))
+    assert [f.description for f in paused.user_input_schema] == [
+        "Quarter? (one of: Q1, Q2)",
+        "Quarter? (one of: First (q1), Second (q2))",
+    ]
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"type": "string", "oneOf": [{"const": "q1", "title": "First"}, {"const": "q2", "title": "Second"}]},
+        {"type": "string", "enum": ["q1", "q2"], "enumNames": ["First", "Second"]},
+    ],
+)
+def test_a_choice_is_accepted_by_its_label_or_its_value(spec):
+    from mcp.types import InputRequiredResult
+
+    from agno.tools.input_required import ToolResume
+    from agno.tools.mcp import pause
+
+    form = _form("Half?", {"half": spec}, required=["half"])
+    paused = pause.input_required("report", {}, InputRequiredResult(input_requests={"r": form}, request_state="s"))
+    assert paused.user_input_schema[0].description == "Half? (one of: First (q1), Second (q2))"
+    for answer, sent in (("First", "q1"), ("q2", "q2")):
+        _, responses, _ = pause.resume_call("report", ToolResume(state=paused.resume_state, answers={"half": answer}))
+        assert responses["r"].content == {"half": sent}
+
+
+def test_a_label_that_names_another_choice_is_read_as_that_value():
+    from mcp.types import InputRequiredResult
+
+    from agno.tools.input_required import ToolInputRequired, ToolResume
+    from agno.tools.mcp import pause
+
+    # "b" is the label of a and the value of b; "Same" labels two choices: neither label stands for a value
+    options = [{"const": "a", "title": "b"}, {"const": "b", "title": "Same"}, {"const": "c", "title": "Same"}]
+    form = _form("Pick?", {"pick": {"type": "string", "oneOf": options}}, required=["pick"])
+    paused = pause.input_required("pick", {}, InputRequiredResult(input_requests={"r": form}, request_state="s"))
+    _, responses, _ = pause.resume_call("pick", ToolResume(state=paused.resume_state, answers={"pick": "b"}))
+    assert responses["r"].content == {"pick": "b"}
+    with pytest.raises(ToolInputRequired):
+        pause.resume_call("pick", ToolResume(state=paused.resume_state, answers={"pick": "Same"}))

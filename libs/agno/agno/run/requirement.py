@@ -75,7 +75,7 @@ class RunRequirement:
             return False
         if self.tool_execution.requires_user_input:
             return True
-        if self.user_input_schema and not all(field.value is not None for field in self.user_input_schema):
+        if self.user_input_schema and not all(field.is_filled for field in self.user_input_schema):
             return True
 
         return False
@@ -140,7 +140,7 @@ class RunRequirement:
                     if tool_input_field.name in values:
                         tool_input_field.value = values[tool_input_field.name]
             # Only mark as answered when all fields have values
-            if all(f.value is not None for f in self.user_input_schema) and self.tool_execution:
+            if all(f.is_filled for f in self.user_input_schema) and self.tool_execution:
                 self.tool_execution.answered = True
 
     def provide_user_feedback(self, selections: Dict[str, List[str]]) -> None:
@@ -331,7 +331,7 @@ class RunRequirement:
                     if (
                         input_merged
                         and requirement.tool_execution.answered is None
-                        and all(f.value is not None for f in tool_input_schema)
+                        and all(f.is_filled for f in tool_input_schema)
                     ):
                         requirement.tool_execution.answered = True
             if requirement.user_feedback_schema:

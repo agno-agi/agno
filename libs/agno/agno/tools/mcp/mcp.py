@@ -326,6 +326,7 @@ class MCPTools(Toolkit):
         elicitation_handler: Optional[Callable[..., Any]] = None,
         enable_tasks: bool = False,
         task_timeout_seconds: float = 300,
+        pause_on_elicitation: bool = False,
         **kwargs,
     ):
         """
@@ -377,6 +378,13 @@ class MCPTools(Toolkit):
                 ends early or the Agno run is cancelled. Requires ``protocol_mode="auto"`` and
                 ``pip install 'agno[mcp-tasks]'``. Not supported with ``session``.
             task_timeout_seconds: How long to wait for a task to finish when ``enable_tasks`` is True.
+            pause_on_elicitation: If True, a tool that asks the user for input pauses the agent's run
+                instead of failing: the questions arrive as a user input requirement, and
+                ``acontinue_run`` sends the answers back to the server, which may ask again.
+                The server must ask through InputRequiredResult, so this requires
+                ``protocol_mode="auto"``; answers reach it only while its request state is
+                valid. Works for an agent's own run, not yet for teams or workflows. Not
+                supported with ``elicitation_handler``, ``enable_tasks`` or ``session``.
         """
         # Extract these before super().__init__() to bypass early validation
         # (tools aren't available until build_tools() is called)
@@ -441,6 +449,22 @@ class MCPTools(Toolkit):
                 raise ValueError('enable_tasks requires protocol_mode="auto": MCP tasks exist only on 2026-07-28.')
             if task_timeout_seconds <= 0:
                 raise ValueError(f"task_timeout_seconds must be greater than 0, got {task_timeout_seconds}.")
+
+        self.pause_on_elicitation = pause_on_elicitation
+        if pause_on_elicitation:
+            if elicitation_handler is not None:
+                raise ValueError(
+                    "Use either pause_on_elicitation or elicitation_handler: one pauses the run, the other answers in code."
+                )
+            if enable_tasks:
+                raise ValueError("pause_on_elicitation is not supported with enable_tasks yet.")
+            if session is not None:
+                raise ValueError("pause_on_elicitation is not supported with a caller-supplied session.")
+            if protocol_mode != "auto":
+                raise ValueError(
+                    'pause_on_elicitation requires protocol_mode="auto": a tool can pause only when the server '
+                    "asks through InputRequiredResult."
+                )
 
         if session is None and server_params is None:
             if transport == "sse" and url is None:
@@ -909,6 +933,10 @@ class MCPTools(Toolkit):
             # initialize() swallows handshake/tool-discovery errors, so close what _connect() opened.
             await self._safe_cleanup()
         return self._initialized
+
+    def _call_timeout(self) -> float:
+        """The read timeout of one tool call made through the SDK session."""
+        return _request_timeout(self.timeout_seconds, self._connection_params().get("timeout"))
 
     def _connection_params(self, extra_headers: Optional[dict] = None) -> dict:
         """Resolve server_params into a plain dict, filling in the url and merging headers.
