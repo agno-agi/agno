@@ -121,7 +121,13 @@ async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, i
     assert ("Source not found" in run.content and "issues/12039" in run.content) == (not indexed)
     output = run_output(intake, run)
     assert output["tasks"] == [
-        {"task_id": task["id"], "project_id": task["project_id"], "source_id": "repo", "created": True}
+        {
+            "task_id": task["id"],
+            "title": task["title"],
+            "project_id": task["project_id"],
+            "source_id": "repo",
+            "created": True,
+        }
     ]
     mistyped = [source for source in output["sources"] if source["source_id"] == "mistyped"]
     assert mistyped == (
@@ -169,7 +175,9 @@ async def test_github_proposals_and_disconnected_slack(intake, github):  # noqa:
         {"source_id": "feedback", "type": "slack", "reference": "#feedback", "read": False, "skipped": disconnected},
         {"source_id": "repo", "type": "github", "reference": REPOSITORY, "read": True, "skipped": []},
     ]
-    assert sorted(task["task_id"] for task in output["tasks"]) == sorted(task["id"] for task in tasks)
+    assert sorted((task["task_id"], task["title"]) for task in output["tasks"]) == sorted(
+        (task["id"], task["title"]) for task in tasks
+    )
     assert all(task["source_id"] == "repo" and task["created"] for task in output["tasks"])
     repeated = await scan(intake, steps[:5], "partial")
     assert "0 new Tasks proposed. 1 proposal matched an existing Task from GitHub." in repeated.content

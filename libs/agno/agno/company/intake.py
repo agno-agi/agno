@@ -277,7 +277,14 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             )
             task_links[task_id] = f"[{task_id}]({link})"
             tasks.setdefault(
-                task_id, {"task_id": task_id, "project_id": project_id, "source_id": source_id, "created": created}
+                task_id,
+                {
+                    "task_id": task_id,
+                    "title": result.get("title"),
+                    "project_id": project_id,
+                    "source_id": source_id,
+                    "created": created,
+                },
             )
 
     # An unknown index has no document to identify its Source. A full catalog and
