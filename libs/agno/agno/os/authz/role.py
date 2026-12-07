@@ -53,7 +53,7 @@ READ: List[str] = ["agents:read", "teams:read", "workflows:read", "sessions:read
 # Run the agents, teams and workflows, and create and rename sessions.
 RUN: List[str] = ["agents:run", "teams:run", "workflows:run", "sessions:write"]
 
-# Platform access: the built-in components, the Company, schedules and the build tools.
+# Platform access: the built-in components, the Company, schedules, the build tools and reading files.
 # It does not include agent_os:admin.
 PLATFORM: List[str] = [
     # Each built-in by name, with the actions it is reached with. A role cannot hold an action wildcard.
@@ -93,4 +93,42 @@ PLATFORM: List[str] = [
     "components:delete",
     "registry:read",
     "config:read",
+    "filesystem:read",
+]
+
+
+# Built-in Company Routines read Goal evidence, maintain status and propose work on Mini Agent.
+ROUTINES: List[str] = [
+    "agents:miniagent:read",
+    "agents:miniagent:run",
+    "goals:read",
+    "sources:read",
+    "projects:read",
+    "projects:write",
+    "tasks:read",
+    "tasks:write",
+    "wiki:read",
+    "wiki:write",
+]
+
+
+# Dispatch ordinary components, poll their runs, and run Company's scheduled checks.
+# Mini Agent is a built-in and needs its own grant even with agents:run.
+SCHEDULER: List[str] = [
+    "agents:read",
+    "agents:run",
+    "teams:read",
+    "teams:run",
+    "workflows:read",
+    "workflows:run",
+    "agents:miniagent:read",
+    "agents:miniagent:run",
+    "schedules:read",
+    "schedules:run",
+    "goals:read",
+    "projects:read",
+    "projects:write",
+    "tasks:read",
+    "tasks:write",
+    "wiki:read",
 ]

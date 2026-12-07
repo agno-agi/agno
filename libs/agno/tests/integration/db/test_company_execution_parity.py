@@ -131,6 +131,50 @@ async def execute(worker):
 
 
 @pytest.mark.asyncio
+async def test_answered_attempt_stays_closed_when_task_returns_to_review(system):
+    from agno.company.execution import _call
+
+    client, db, _, _, _ = system
+    task = await accepted(client)
+    path = f"/company/tasks/{task['id']}"
+    params = {"goal_id": task["goal_id"]}
+    for number in (1, 2):
+        stored = await _call(db, "get_task", task["id"])
+        run = await _call(db, "start_task_run", task["id"], number, stored["transitions"])
+        await _call(
+            db,
+            "complete_task_run",
+            task["id"],
+            run["job_id"],
+            {"status": "COMPLETED", "run_id": run["job_id"], "needs_input": "Which guide?"},
+        )
+        pending = await client.get("/company/tasks", params={**params, "needs_input": True})
+        assert pending.json()["meta"]["total_count"] == 1
+        reply = await client.post(
+            path + "/transitions", json={"target": "ready", "reason": "Use main", "attempt": number}
+        )
+        assert reply.status_code == 200, reply.text
+        reopened = await client.post(path + "/transitions", json={"target": "in_review", "reason": "Review it"})
+        assert reopened.status_code == 200, reopened.text
+        assert reopened.json()["needs_input"] is None
+        tasks = await client.get("/company/tasks", params={**params, "needs_input": True})
+        assert tasks.json()["meta"]["total_count"] == 0
+        ordinary_reviews = await client.get(
+            "/company/tasks", params={**params, "status": "in_review", "needs_input": False}
+        )
+        assert [row["id"] for row in ordinary_reviews.json()["data"]] == [task["id"]]
+        attention = (await client.get("/company/attention/items", params=params)).json()["data"]
+        assert [(row["kind"], row["question"]) for row in attention] == [("in_review", None)]
+        assert [action["name"] for action in attention[0]["actions"]] == ["open"]
+        counts = (await client.get("/company/attention/counts", params=params)).json()["by_kind"]
+        assert (counts["in_review"], counts["needs_input"]) == (1, 0)
+        late = await client.post(
+            path + "/transitions", json={"target": "ready", "reason": "Late reply", "attempt": number}
+        )
+        assert late.status_code == 409, late.text
+
+
+@pytest.mark.asyncio
 async def test_run_without_attempt_starts_the_next_one(system):
     client, _, worker, _, _ = system
     task = await accepted(client)
@@ -376,6 +420,7 @@ async def test_execution_duplicate_context_history_and_attention(system, kind, i
         "proposals": 0,
         "in_review": 1,
         "failed": 0,
+        "needs_input": 0,
     }
     assert (await client.post(path + "/runs", json={"attempt": 3})).status_code == 409
     assert (
@@ -1030,7 +1075,7 @@ async def test_attention_clears_acted_on_failures_and_preserves_results(system, 
         response = await client.post(path + "/transitions", json=body)
         assert response.status_code == 200, response.text
         attention = (await client.get("/company/attention", params=goal_filter)).json()
-        assert attention == {"proposals": int(step == "backlog"), "in_review": 0, "failed": 0}
+        assert attention == {"proposals": int(step == "backlog"), "in_review": 0, "failed": 0, "needs_input": 0}
     assert (await client.get(path)).json()["result"] == {"status": result_status, "content": "Failure"}
     assert (await client.get("/company/attention")).json()["failed"] == 1
     failed = (await client.get("/company/tasks", params={"failed": "true", "limit": 1})).json()
@@ -1311,7 +1356,12 @@ async def test_cancellation_during_execution_projects_task_result(system, monkey
     assert saved["status"] == "in_review" and saved["result"]["status"] == "CANCELLED"
     assert (await client.get("/company/attention")).json()["failed"] == 1
     assert (await client.post(path + "/transitions", json={"target": "backlog", "reason": "Replan"})).status_code == 200
-    assert (await client.get("/company/attention")).json() == {"proposals": 1, "in_review": 0, "failed": 0}
+    assert (await client.get("/company/attention")).json() == {
+        "proposals": 1,
+        "in_review": 0,
+        "failed": 0,
+        "needs_input": 0,
+    }
     assert (await client.get(path)).json()["result"]["status"] == "CANCELLED"
 
 
@@ -1377,7 +1427,12 @@ async def test_changed_acceptance_during_enqueue_returns_conflict(system, monkey
     job = await worker.store.get_job(run_id)
     assert job["status"] == ("failed" if claimed else "cancelled")
     assert (await client.get(path)).json() == saved
-    assert (await client.get("/company/attention")).json() == {"proposals": 1, "in_review": 0, "failed": 0}
+    assert (await client.get("/company/attention")).json() == {
+        "proposals": 1,
+        "in_review": 0,
+        "failed": 0,
+        "needs_input": 0,
+    }
 
 
 @pytest.mark.asyncio
@@ -2216,7 +2271,7 @@ async def test_automation_filters_candidates_before_paging(system, monkeypatch):
             **{
                 key: value
                 for key, value in ready.items()
-                if key not in {"sandboxed", "last_run", "allowed_transitions"}
+                if key not in {"sandboxed", "last_run", "allowed_transitions", "waiting_since", "needs_input"}
             },
             "id": "completed-" + str(index),
             "status": "done",
@@ -3569,6 +3624,11 @@ async def test_automatic_acceptance_requires_wiki_read(system, tmp_path, isolati
             saved = await _call(db, "get_task", task["id"])
             assert saved["status"] == "in_review"
             assert saved["transitions"][-2]["started_by"] == "alice"
+            assert saved["transitions"][-2]["automatic_dispatch"] is True
+            for view, expected in (("team", [task["id"]]), ("me", [])):
+                listed = await client.get("/company/attention/items", params={"goal_id": goal["id"], "view": view})
+                assert listed.status_code == 200, listed.text
+                assert [row["record_id"] for row in listed.json()["data"]] == expected
             assert await _call(db, "count_company_acceptances", routine["id"], fingerprint, "") == 1
     finally:
         auth_db.close()

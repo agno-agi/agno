@@ -59,7 +59,7 @@ def test_asked_work_is_created_accepted_with_its_context(system):  # noqa: F811
     reply = add(agent_os, context(), project_id=project["id"], context=attached)
 
     task = titled(db, "Write the breaking-changes section")
-    assert reply.startswith("Added") and "Ready and not started" in reply, reply
+    assert reply.startswith("Added") and "Ready and waits until someone starts it" in reply, reply
     assert (task["status"], task["accepted_by"]) == ("ready", "alice")
     assert [(e["kind"], e["ref"], e["added_by"]) for e in task["context"]] == [
         ("task", earlier["id"], "alice"),
@@ -188,12 +188,18 @@ def test_the_tool_and_the_prompt_say_one_thing_about_what_a_run_is_given():
     assert "given only this brief" not in described and "CONTEXT_KINDS" not in described
     assert "With start true the" in described and "attach here: there is no later moment" in described
     assert "It brings file names, not file text" in described
-    # One bullet, directly after the one that says to add asked work accepted.
-    lines = COMPANY_INSTRUCTIONS.splitlines()
-    index = next(i for i, line in enumerate(lines) if line.startswith("- A Task run starts with only its brief"))
-    assert "pauses for the person's confirmation." in lines[index - 1]
-    assert "adding or proposing a Task" in lines[index + 1]
+    # The instructions say the same in one bullet: a run is given its brief and what is attached.
+    said = " ".join(COMPANY_INSTRUCTIONS.split())
+    assert "A Task run starts with only its brief." in said
+    assert "Attach any context it needs from wiki pages, the Goal page or earlier Tasks." in said
     assert "other than Mini Agent" not in COMPANY_INSTRUCTIONS
+
+
+def test_add_company_task_distinguishes_recording_work_from_running_a_component():
+    for entrypoint in (CompanyTaskTools.add_company_task, CompanyTaskTools.aadd_company_task):
+        description = " ".join(entrypoint.__doc__.split())
+        assert "Record work the person asked to track as a Company Task" in description
+        assert "If they simply ask to run a named agent, team or workflow, use its run tool" in description
 
 
 def test_moving_a_task_keeps_its_context_and_its_next_run_is_given_it(system):  # noqa: F811

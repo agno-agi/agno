@@ -9,23 +9,33 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from agno.company.declarations import AutoAccept, Goal, Routine, Source
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import (
+    _approve_source_destinations,
     _require_migrated_routine,
     _routine_executor_endpoint,
     _routine_message,
     _schedule_fields,
 )
 from agno.db.base import AsyncBaseDb
+from agno.db.schemas.scheduler import routine_write_condition
+from agno.db.schemas.sources import SourceChanged
 from agno.db.utils import get_sort_value
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import caller_is_admin, get_scoped_user_id, resolve_run_user_id
 from agno.os.routers.company.schema import MIGRATION_REQUIRED_RESPONSE, refuse_product_id
 from agno.os.routers.schedules.router import get_schedule_router
-from agno.os.routers.schedules.schema import ScheduleCreate, ScheduleResponse, ScheduleRunResponse, ScheduleUpdate
+from agno.os.routers.schedules.schema import (
+    ScheduleCreate,
+    ScheduleResponse,
+    ScheduleRunResponse,
+    ScheduleUpdate,
+    _use_sent_cron,
+)
 from agno.os.schema import PaginatedResponse, PaginationInfo
 from agno.scheduler.cron import is_on_demand
 
@@ -35,11 +45,54 @@ class SourceCreate(Source):
     id: None = None
 
 
+class SourceEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reference: Union[str, SkipJsonSchema[None]] = Field(
+        default=None, description="Omit to keep the reference. Explicit null is invalid."
+    )
+    config: Optional[Dict[str, Any]] = Field(
+        default=None, description="Omit to keep options. An object replaces them; null resets reader defaults."
+    )
+
+    @field_validator("reference")
+    @classmethod
+    def require_reference(cls, value):
+        if value is None:
+            raise ValueError("reference cannot be null")
+        return value
+
+
+class SourceResponse(BaseModel):
+    id: str
+    goal_id: str
+    type: Literal["git", "github", "markdown", "website", "slack"]
+    reference: str
+    credential_ref: Optional[str] = None
+    config: Optional[Dict[str, Any]] = None
+    user_id: Optional[str] = None
+    created_at: int
+    updated_at: Optional[int] = None
+    deleted_at: Optional[int] = None
+
+    @field_validator("config")
+    @classmethod
+    def public_config(cls, value):
+        metadata = (value or {}).get("metadata") or {}
+        if "revision" not in metadata:
+            return value
+        provenance = {k: v for k, v in metadata.items() if k not in {"revision", "destination_revision"}}
+        return {
+            **{k: v for k, v in value.items() if k != "metadata"},
+            **({"metadata": provenance} if provenance else {}),
+        }
+
+
 class RoutineCreate(Routine):
     goal_id: str
 
 
 class RoutineLastRun(BaseModel):
+    user_id: Optional[str] = None
     status: str
     triggered_at: Optional[int] = None
     completed_at: Optional[int] = None
@@ -89,6 +142,10 @@ class RoutineResponse(ScheduleResponse):
         )
     )
     last_run: Optional[RoutineLastRun] = None
+    service_account: Optional[str] = None
+    service_account_source: Optional[Literal["deployment", "api"]] = None
+    service_account_status: Optional[Literal["active", "revoked", "expired", "unavailable"]] = None
+    service_account_needs_adoption: bool = False
     deleted_at: Optional[int] = None
     auto_accept_note: Optional[str] = Field(
         default=None,
@@ -106,9 +163,15 @@ class RoutineUpdate(BaseModel):
     executor_type: Optional[Literal["agent", "team", "workflow"]] = None
     executor_id: Optional[str] = Field(default=None, min_length=1)
     instructions: Optional[str] = None
-    cron_expr: Optional[str] = None
+    cron: Optional[str] = Field(
+        default=None, exclude=True, description="Null makes the Routine on demand. Omit to keep the current cron."
+    )
+    # The earlier name of cron: still read, and left out of the schema.
+    cron_expr: SkipJsonSchema[Optional[str]] = None
     timezone: Optional[str] = None
     auto_accept: Optional[Union[Literal[False], AutoAccept]] = None
+
+    service_account: Optional[str] = None
 
     @field_validator("auto_accept", mode="before")
     @classmethod
@@ -116,10 +179,16 @@ class RoutineUpdate(BaseModel):
         """true is the default policy, as in a Routine declaration."""
         return AutoAccept() if value is True else value
 
+    @model_validator(mode="after")
+    def one_cron_value(self) -> "RoutineUpdate":
+        _use_sent_cron(self)
+        return self
+
 
 class Setup(Goal):
     id: None = None
     user_id: None = None
+    sync_on_deploy: SkipJsonSchema[Literal[False]] = False
 
 
 def get_heartbeat_router(agent_os: Any) -> APIRouter:
@@ -130,7 +199,13 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         dependencies=[Depends(get_scoped_user_id), Depends(refuse_product_id)],
     )
     db = agent_os._company_db
-    manager = AsyncCompanyManager(db) if isinstance(db, AsyncBaseDb) else CompanyManager(db)
+    from agno.company.slack_source import slack_access
+
+    # This manager lives as long as the app, so it asks for the Slack access at each read.
+    def slack():
+        return slack_access(agent_os)
+
+    manager = AsyncCompanyManager(db, slack=slack) if isinstance(db, AsyncBaseDb) else CompanyManager(db, slack=slack)
     auth = get_authentication_dependency(agent_os.settings)
     schedule_db = agent_os.db
     scheduler = get_schedule_router(
@@ -161,6 +236,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             raise HTTPException(404, str(exc))
         except PermissionError as exc:
             raise HTTPException(403, str(exc))
+        except SourceChanged as exc:
+            raise HTTPException(409, str(exc))
         except ValueError as exc:
             raise HTTPException(422, str(exc))
 
@@ -287,15 +364,35 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         return {**policy.model_dump(), "executor_type": kind, "executor_id": policy.default_executor}
 
     async def routine_responses(rows):
+        from agno.company.routine_binding import bound_account, stored_binding
+        from agno.db.schemas.scheduler import Schedule
+
         latest = await call(schedule_db.get_latest_schedule_runs, [row["id"] for row in rows])
-        policies = [await returned_policy(stored_metadata(row).get("auto_accept")) for row in rows]
-        rows = [
-            {
+        normalized = []
+        statuses = {}
+        for row in rows:
+            metadata = dict(stored_metadata(row))
+            schedule = Schedule.from_dict(row)
+            account = bound_account(schedule) if agent_os.authorization else None
+            binding = stored_binding(schedule)
+            name = binding.get("account")
+            if agent_os.authorization and name and name not in statuses:
+                declared = getattr(agent_os._authz_role_store, "service_accounts", {}).get(name)
+                statuses[name] = await declared._status(agent_os._service_account_db) if declared else "unavailable"
+            row = {
                 **row,
-                "payload": {**(row.get("payload") or {}), "metadata": {**stored_metadata(row), "auto_accept": policy}},
+                "service_account": account,
+                "service_account_source": binding.get("source"),
+                "service_account_status": statuses.get(name),
+                "service_account_needs_adoption": bool(
+                    agent_os.authorization
+                    and (binding.get("account") or metadata.get("service_account"))
+                    and not account
+                ),
             }
-            for row, policy in zip(rows, policies)
-        ]
+            metadata["auto_accept"] = await returned_policy(metadata.get("auto_accept"))
+            normalized.append({**row, "payload": {**(row.get("payload") or {}), "metadata": metadata}})
+        rows = normalized
         goals: Dict[str, Any] = {}
         for goal_id in {row["payload"]["metadata"].get("goal_id") for row in rows} - {None}:
             goals[goal_id] = await call(manager.get, goal_id, include_deleted=True)
@@ -330,7 +427,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             meta=PaginationInfo(page=page, limit=limit, total_count=total, total_pages=(total + limit - 1) // limit),
         )
 
-    @router.get("/sources")
+    @router.get("/sources", response_model=PaginatedResponse[SourceResponse])
     async def list_sources(
         request: Request,
         goal_id: Optional[str] = None,
@@ -345,7 +442,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         )
         return page_response(rows, total, limit, page)
 
-    @router.post("/sources", status_code=201)
+    @router.post("/sources", status_code=201, response_model=SourceResponse)
     async def create_source(body: SourceCreate, request: Request, _: bool = Depends(auth)):
         return await call(
             manager.create_source,
@@ -353,12 +450,16 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             user_id=resolve_run_user_id(request),
         )
 
+    @router.patch("/sources/{source_id}", response_model=SourceResponse)
+    async def edit_source(source_id: str, body: SourceEdit, _: bool = Depends(auth)):
+        return await call(manager.edit_source, source_id, **body.model_dump(exclude_unset=True))
+
     @router.delete("/sources/{source_id}", status_code=204)
     async def delete_source(source_id: str, _: bool = Depends(auth)):
         if not await call(manager.delete_source, source_id):
             raise HTTPException(404, "Source not found")
 
-    @router.post("/sources/{source_id}/restore")
+    @router.post("/sources/{source_id}/restore", response_model=SourceResponse)
     async def restore_source(source_id: str, _: bool = Depends(auth)):
         row = await call(manager.get_source, source_id, include_deleted=True)
         if row is None:
@@ -437,6 +538,9 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             raise HTTPException(409, "Routine is paused")
         return await call(handlers["trigger_schedule"], routine_id, request)
 
+    # Super Agent's chat tools run a Routine through this, as the chatting person.
+    agent_os._routine_api_trigger = trigger_routine
+
     @router.post("/routines", status_code=201, response_model=RoutineResponse)
     async def create_routine(body: RoutineCreate, request: Request, _: bool = Depends(auth)):
         await goal(body.goal_id)
@@ -455,6 +559,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                 policy = chosen.model_dump()
                 await _authorize_auto_accept(request, policy, agent_os)
                 fields["payload"]["metadata"]["auto_accept"] = policy
+                await _approve_source_destinations(db, fields["payload"]["metadata"])
             except HTTPException as exc:
                 if not defaulted:
                     raise
@@ -481,7 +586,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         row = await routine(routine_id, request)
         await active_goal(row)
         updates: Dict[str, Any] = body.model_dump(exclude_unset=True)
-        if any(value is None for key, value in updates.items() if key != "cron_expr"):
+        if any(value is None for key, value in updates.items() if key not in {"cron_expr", "service_account"}):
             raise HTTPException(422, "Routine fields cannot be null")
         if "cron_expr" in updates:
             if updates["cron_expr"] == "":
@@ -515,10 +620,20 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             await _authorize_auto_accept(request, policy, agent_os)
             # The request sets auto_accept, so the stored grant is not carried into the new payload.
             kept = {key: value for key, value in row["payload"].items() if key != "_agno_company_acceptance"}
-            updates["payload"] = {**kept, "metadata": {**row["payload"]["metadata"], "auto_accept": policy}}
+            metadata = {**row["payload"]["metadata"], "auto_accept": policy}
+            await _approve_source_destinations(db, metadata)
+            updates["payload"] = {**kept, "metadata": metadata}
         goal_id = row["payload"]["metadata"]["goal_id"]
         if "name" in updates:
+            from agno.company.routine_binding import stored_binding
+            from agno.db.schemas.scheduler import Schedule
+
             updates["name"] = goal_id + "." + updates["name"]
+            if updates["name"] != row["name"] and stored_binding(Schedule.from_dict(row)).get("declared_account"):
+                raise HTTPException(
+                    409,
+                    "This Routine is declared by name in the deployment. Keep its name or retire the declaration before replacing it.",
+                )
         if "executor_type" in updates or "executor_id" in updates:
             # Cancel reaches a live run through the Routine's executor, so the executor stays until it ends.
             if await running_runs(row, request):
@@ -538,6 +653,20 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                 # Scheduler payload validation re-stamps the grant for this editor, or keeps a waiting one.
                 updates["payload"] = payload
 
+        if "service_account" in updates:
+            account_name = updates.pop("service_account")
+            payload = updates.get("payload", row["payload"])
+            metadata = dict(payload["metadata"])
+            if account_name is None:
+                metadata.pop("service_account", None)
+            else:
+                from agno.db.schemas.service_accounts import is_valid_service_account_name
+
+                if not is_valid_service_account_name(account_name):
+                    raise HTTPException(422, "Expected a service account name")
+                metadata["service_account"] = account_name
+            updates["payload"] = {**payload, "metadata": metadata}
+
         if "instructions" in updates:
             if not updates["instructions"].strip():
                 raise HTTPException(422, "Routine instructions must be nonempty")
@@ -546,6 +675,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                 "message": _routine_message(row["payload"]["metadata"]["goal_id"], updates.pop("instructions")),
             }
         update = await call(ScheduleUpdate, **updates)
+        update._routine_before = routine_write_condition(row)
+        update._binding_selected = "service_account" in body.model_fields_set
         return await routine_response(await call(handlers["update_schedule"], routine_id, update, request))
 
     # Super Agent's chat tools read and change a Routine through these, as the chatting person.
@@ -563,7 +694,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
     async def resume_routine(routine_id: str, request: Request, _: bool = Depends(auth)):
         row = await routine(routine_id, request)
         goal_id = row["payload"]["metadata"]["goal_id"]
-        await active_goal(row)
+        stored_goal = await active_goal(row)
         # A disabled on-demand routine still resumes: that is its only checked way back to usable.
         if is_on_demand(row["cron_expr"]) and row["enabled"]:
             raise HTTPException(409, "On-demand Routine is already enabled")
@@ -573,7 +704,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             await call(
                 _routine_executor_endpoint, row["target_type"], row["target_id"], agent_os.registry, agent_os=agent_os
             )
-        await call(db.add_goal_routine, goal_id, routine_id)
+        if routine_id not in ((stored_goal.get("metadata") or {}).get("routine_ids") or []):
+            await call(db.add_goal_routine, goal_id, routine_id)
         return await routine_response(await call(handlers["enable_schedule"], routine_id, request))
 
     # The Scheduler API resumes a Routine through this when an administrator enables one there.
@@ -589,7 +721,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             raise HTTPException(409, "Routine has no running run")
         from agno.os.routers.company.runs import _run_route
         from agno.os.routers.run_permissions import _require_endpoint_permission
-        from agno.scheduler.executor import terminal_run_status
+        from agno.scheduler.executor import terminal_run_result
 
         # Cancelling enters the executor route under the internal service token, so re-check the caller's own permission.
         await _require_endpoint_permission(request, row["endpoint"], "POST")
@@ -599,28 +731,25 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             owner, session_id = run.get("user_id"), run.get("session_id")
             response = await _run_route(request, path + "/cancel", "POST", owner=owner, session_id=session_id)
             if response.status_code < 300:
-                status: Optional[str] = None
-                error: Optional[str] = "Run was cancelled"
+                updates = None
+                cancelled = {"status": "cancelled", "error": "Run was cancelled"}
                 if outlived(run, row, request):
-                    status = "cancelled"
+                    updates = cancelled
                 else:
                     # A live run stops at its next checkpoint and its executor records the result, so only
                     # a finished or missing run is recorded here.
                     current = await _run_route(request, path, "GET", owner=owner, session_id=session_id)
                     if current.status_code == 404:
                         # The run no longer exists, so no executor is left to settle the row.
-                        status = "cancelled"
+                        updates = cancelled
                     elif current.status_code < 300:
-                        settled = terminal_run_status(json.loads(bytes(current.body)), company_routine=True)
-                        if settled is not None:
-                            status, error = settled
-                if status is not None:
+                        updates = terminal_run_result(json.loads(bytes(current.body)), company_routine=True)
+                if updates is not None:
                     await call(
                         schedule_db.update_schedule_run,
                         run["id"],
-                        status=status,
-                        error=error,
                         completed_at=int(time.time()),
+                        **updates,
                     )
             responses.append(response)
         # A failed cancel is reported even when a later one succeeded.
@@ -629,13 +758,28 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
     @router.post("/routines/{routine_id}/archive", response_model=RoutineResponse)
     async def archive_routine(routine_id: str, request: Request, _: bool = Depends(auth)):
         row = await routine(routine_id, request, needs_goal=False)
+        from agno.db.schemas.scheduler import _require_mutable_schedule
+
+        try:
+            _require_mutable_schedule(routine_id)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         if await running_runs(row, request):
             raise HTTPException(
                 409, f"Wait for the run to stop, or cancel it with POST /company/routines/{routine_id}/cancel"
             )
-        await call(handlers["disable_schedule"], routine_id, request)
         metadata = {**row["payload"]["metadata"], "deleted_at": int(time.time())}
-        await call(schedule_db.update_schedule, routine_id, payload={**row["payload"], "metadata": metadata})
+        payload = {**row["payload"], "metadata": metadata}
+        payload.pop("_agno_pending_creation", None)
+        changed = await call(
+            schedule_db.update_schedule,
+            routine_id,
+            expected_routine=routine_write_condition(row),
+            enabled=False,
+            payload=payload,
+        )
+        if changed is None:
+            raise HTTPException(409, "Routine changed during this edit. Read it again and retry.")
         if metadata.get("goal_id"):
             # An archived Routine leaves the Goal's routine_ids, so Goal Routine counts skip it.
             await call(manager._unlink_routine, metadata["goal_id"], routine_id)
@@ -663,7 +807,14 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         metadata = dict(row["payload"]["metadata"])
         if metadata.pop("deleted_at", None) is None:
             raise HTTPException(409, "Routine is not archived")
-        await call(schedule_db.update_schedule, routine_id, payload={**row["payload"], "metadata": metadata})
+        changed = await call(
+            schedule_db.update_schedule,
+            routine_id,
+            expected_routine=routine_write_condition(row),
+            payload={**row["payload"], "metadata": metadata},
+        )
+        if changed is None:
+            raise HTTPException(409, "Routine changed during this edit. Read it again and retry.")
         # An on-demand Routine has no schedule to pause, so restore resumes it; a scheduled one stays paused.
         if is_on_demand(row["cron_expr"]):
             return await resume_routine(routine_id, request)

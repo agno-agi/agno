@@ -1,17 +1,20 @@
 """Validated declarations shared by code, YAML and blank-deployment setup."""
 
-from typing import Any, Dict, List, Literal, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Mapping, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from agno.db.schemas.sources import validate_source_fields
 from agno.registry._reserved import MINI_AGENT_ID
+
+if TYPE_CHECKING:
+    from agno.os.authz.service_account import ServiceAccount
 
 
 class Source(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: Optional[str] = None
-    type: Literal["git", "markdown", "website"]
+    type: Literal["git", "github", "markdown", "website", "slack"]
     reference: str
     credential_ref: Optional[str] = None
     config: Dict[str, Any] = Field(default_factory=dict)
@@ -28,6 +31,20 @@ def _renamed(data: Any, old: str, new: str) -> Any:
         if new in data:
             raise ValueError(f"Give {new} or {old}, not both")
         data = {new if key == old else key: value for key, value in data.items()}
+    return data
+
+
+def _cron_under_one_name(data: Any) -> Any:
+    """Read cron given as cron_expr, its earlier name; two different values are refused."""
+    if isinstance(data, dict) and "cron_expr" in data:
+        from agno.scheduler.cron import one_cron
+
+        data = dict(data)
+        earlier = data.pop("cron_expr")
+        # Only null and the empty string count as not given; anything else is checked as a cron.
+        cron, earlier_given = (None if value in (None, "") else value for value in (data.get("cron"), earlier))
+        given = one_cron(cron, earlier_given)
+        data["cron"] = given if given is not None else data.get("cron", earlier)
     return data
 
 
@@ -138,7 +155,7 @@ class Routine(BaseModel):
     template: Optional[Literal["refresh", "intake", "summary"]] = None
     executor_type: Literal["agent", "team", "workflow"] = "agent"
     executor_id: str = Field(default=MINI_AGENT_ID, min_length=1)
-    cron_expr: Optional[str] = None
+    cron: Optional[str] = Field(default=None, description="Cron expression; omit or null for an on-demand Routine.")
     timezone: str = "UTC"
     enabled: bool = Field(default=True, description="Initial enabled state; existing routines retain later edits.")
     instructions: Optional[str] = None
@@ -147,6 +164,23 @@ class Routine(BaseModel):
         description="True is AutoAccept() with every default. Applied when the Routine is first created; "
         "an existing Routine keeps its stored setting.",
     )
+
+    service_account: Optional[str] = Field(default=None, description="Workspace service account for this Routine.")
+
+    @field_validator("service_account", mode="before")
+    @classmethod
+    def account_name(cls, value: Any) -> Any:
+        from agno.db.schemas.service_accounts import is_valid_service_account_name
+
+        name = value
+        if value is not None and not isinstance(value, str):
+            from agno.os.authz.service_account import ServiceAccount
+
+            if isinstance(value, ServiceAccount):
+                name = value.name
+        if name is not None and (not isinstance(name, str) or not is_valid_service_account_name(name)):
+            raise ValueError("Expected a service account name")
+        return name
 
     @model_validator(mode="before")
     @classmethod
@@ -157,6 +191,43 @@ class Routine(BaseModel):
             data = {**data, "auto_accept": AutoAccept()}
         return data
 
+    if TYPE_CHECKING:
+        # What a type checker is shown: the fields above, and cron_expr, the earlier name of cron.
+        def __init__(
+            self,
+            *,
+            name: Any,
+            template: Any = None,
+            executor_type: Any = "agent",
+            executor_id: Any = MINI_AGENT_ID,
+            cron: Any = None,
+            timezone: Any = "UTC",
+            enabled: Any = True,
+            instructions: Any = None,
+            auto_accept: Any = False,
+            service_account: Optional[Union[str, "ServiceAccount"]] = None,
+            cron_expr: Any = None,
+        ) -> None: ...
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_cron_expr(cls, data: Any) -> Any:
+        """cron_expr is the earlier name of cron."""
+        return _cron_under_one_name(data)
+
+    @property
+    def cron_expr(self) -> Optional[str]:
+        """The earlier name of cron."""
+        return self.cron
+
+    @cron_expr.setter
+    def cron_expr(self, value: Optional[str]) -> None:
+        self.cron = value
+
+    def model_copy(self, *, update: Optional[Mapping[str, Any]] = None, deep: bool = False) -> "Routine":
+        """A copy. ``cron_expr`` in ``update`` is the earlier name of ``cron``."""
+        return super().model_copy(update=_cron_under_one_name(dict(update or {})), deep=deep)
+
     @model_validator(mode="after")
     def validate_schedule(self):
         from agno.scheduler.cron import validate_cron_expr, validate_timezone
@@ -165,7 +236,7 @@ class Routine(BaseModel):
             raise ValueError("Routine instructions must be nonempty")
         if self.template is None and not self.instructions:
             raise ValueError("Routine instructions are required without a template")
-        if self.cron_expr is not None and not validate_cron_expr(self.cron_expr):
+        if self.cron and not validate_cron_expr(self.cron):
             raise ValueError("Invalid cron expression")
         if not validate_timezone(self.timezone):
             raise ValueError("Invalid timezone")
@@ -181,6 +252,7 @@ class Goal(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
     sources: List[Source] = Field(default_factory=list)
     routines: List[Routine] = Field(default_factory=list)
+    sync_on_deploy: bool = False
 
     @model_validator(mode="before")
     @classmethod
