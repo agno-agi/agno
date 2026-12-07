@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agno.agent import Agent
-from agno.company import Goal
+from agno.company import Goal, Routine
 from agno.company.manager import CompanyManager
 from agno.company.routines import _RoutineAuthorization, load_routine_skills
 from agno.db.schemas.scheduler import Schedule
@@ -513,7 +513,7 @@ def test_yaml_and_code_rehydrate_without_reset(tmp_path):
     db.close()
 
 
-def test_first_opt_in_after_api_customization_survives_restarts(tmp_path):
+def test_first_opt_in_adopts_code_and_subsequent_api_edit_survives_restarts(tmp_path):
     path = tmp_path / "company.db"
     goal = Goal(id="triage", name="Triage", objective="All issues")
     endpoint = "/company/goals/triage"
@@ -535,10 +535,11 @@ def test_first_opt_in_after_api_customization_survives_restarts(tmp_path):
         db, app = restart(goal.model_copy(update={"sync_on_deploy": opt_in}))
         with app as client:
             saved = client.get(endpoint).json()
-            assert (saved["name"], saved["objective"]) == ("Triage", "Billing")
+            expected = ("Issue triage", "All issues") if opt_in else ("Triage", "Billing")
+            assert (saved["name"], saved["objective"]) == expected
             assert saved["metadata"]["baseline"] == "team note"
             if opt_in:
-                assert client.patch(endpoint, json={"name": goal.name}).status_code == 200
+                assert client.patch(endpoint, json={"objective": "Billing"}).status_code == 200
         assert db.table_exists(db.goal_declarations_table_name) == opt_in
         db.close()
 
@@ -796,8 +797,12 @@ def test_members_trigger_routines_as_themselves(tmp_path, monkeypatch, isolation
         db.update_schedule(routine_id, enabled=False)
         assert client.post(path + "/trigger", headers=auth).status_code == 409
         assert background.await_count == 1
-        # Timer execution still uses the saved owner and grant, not the last manual caller.
-        scheduled = asyncio.run(executor.execute(saved, db, release_schedule=False))
+        # A timer claim runs under the persisted owner and grant after a manual caller has run it.
+        db.update_schedule(routine_id, enabled=True, cron_expr="0 * * * *", next_run_at=1)
+        claimed = db.claim_due_schedule("timer")
+        assert claimed is not None and claimed["id"] == routine_id
+        scheduled = asyncio.run(executor.execute(claimed, db))
+        assert db.get_schedule(routine_id)["locked_by"] is None
         assert scheduled["user_id"] == owner
         forwarded_headers = background.call_args.args[2]
         assert forwarded_headers.get(SCHEDULE_OWNER_HEADER) == owner
@@ -1965,7 +1970,7 @@ def test_split_goal_sync_is_independent_of_declaration_order(tmp_path, mocker, e
     for startup in (1, 2):
         app = AgentOS(db=db, company=CompanyConfig(goals=goals), telemetry=False).get_app()
         with TestClient(app) as client:
-            assert client.get(path).json()["objective"] == (None if existing else "From Git")
+            assert client.get(path).json()["objective"] == "From Git"
             assert {s["reference"] for s in db.get_sources(goal_id="triage")[0]} == {"org/a", "org/b"}
             assert sync.call_count == startup
         goals = list(reversed(goals))
@@ -2007,3 +2012,32 @@ def test_synced_goal_without_routines_can_use_read_only_scheduler(tmp_path, exis
         assert scheduler.table_exists(scheduler.goal_declarations_table_name) == existing_table
     scheduler.close()
     company.close()
+
+
+@pytest.mark.parametrize("explicit_first", [False, True])
+def test_first_opt_in_applies_only_explicit_routine_fields_across_goal_parts(tmp_path, explicit_first):
+    db = SqliteDb(db_file=str(tmp_path / "opt-in.db"))
+    reader = Agent(id="reader", telemetry=False)
+    routine = Routine(
+        name="triage",
+        executor_type="agent",
+        executor_id="reader",
+        instructions="Read issues.",
+        cron="0 * * * *",
+        timezone="Europe/London",
+    )
+    goal = Goal(id="triage", name="Triage", routines=[routine])
+    os = AgentOS(db=db, agents=[reader], company=CompanyConfig(goals=[goal]), telemetry=False)
+    with TestClient(os.get_app()):
+        (sid,) = db.get_goal("triage")["metadata"]["routine_ids"]
+    # An omitted cron keeps the hourly cadence. One part explicitly adopts the default timezone.
+    routine = Routine(name="triage", executor_type="agent", executor_id="reader", instructions="Review bugs.")
+    implicit = goal.model_copy(update={"routines": [routine], "sync_on_deploy": True})
+    explicit = implicit.model_copy(update={"routines": [routine.model_copy(update={"timezone": "UTC"})]})
+    parts = [explicit, implicit] if explicit_first else [implicit, explicit]
+    os = AgentOS(db=db, agents=[reader], company=CompanyConfig(goals=parts), telemetry=False)
+    with TestClient(os.get_app()):
+        saved = db.get_schedule(sid)
+        assert saved["cron_expr"] == "0 * * * *" and saved["timezone"] == "UTC"
+        assert saved["payload"]["message"].endswith("Review bugs.")
+    db.close()

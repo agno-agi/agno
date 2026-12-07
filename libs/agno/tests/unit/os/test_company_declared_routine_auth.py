@@ -986,14 +986,16 @@ async def test_archive_after_startup_indexes_bindings_keeps_routine_unlinked(tmp
 
 @pytest.mark.asyncio
 async def test_sync_renews_deployment_work_but_preserves_an_api_grant(tmp_path):
-    def deploy(instructions, cron):
+    from agno.company.bootstrap import aadopt_goal_declaration
+
+    def deploy(instructions, cron, sync=True):
         system = system_at(tmp_path, instructions=instructions)
         declared = system.os.company.goals[0]
-        declared.sync_on_deploy = True
+        declared.sync_on_deploy = sync
         declared.routines[0].cron = cron
         return system
 
-    system = deploy("Review.", "0 * * * *")
+    system = deploy("Review.", "0 * * * *", sync=False)
     async with system.app.router.lifespan_context(system.app):
         first_id = routine(system)[0]["id"]
     system = deploy("Review regressions.", "15 * * * *")
@@ -1006,6 +1008,7 @@ async def test_sync_renews_deployment_work_but_preserves_an_api_grant(tmp_path):
         authorized = routine(system)[0]["payload"]
     system = deploy("Review security regressions.", "30 * * * *")
     async with system.app.router.lifespan_context(system.app):
+        await aadopt_goal_declaration(system.os, system.os.company.goals[0].id)
         row = routine(system)[0]
         assert row["cron_expr"] == "30 * * * *"
         assert row["payload"] == authorized

@@ -2056,9 +2056,15 @@ class BaseDb(ABC):
         raise NotImplementedError("Company details not supported by the configured database")
 
     def sync_goal_declaration(
-        self, seed: Dict[str, Any], declared_fields: set[str], sources: Optional[Dict[str, Any]] = None
-    ) -> Tuple[Dict[str, Any], List[str]]:
-        """Seed or reconcile a trusted Goal declaration atomically. Return the Goal and its conflicting fields."""
+        self,
+        seed: Dict[str, Any],
+        declared_fields: set[str],
+        sources: Optional[Dict[str, Any]] = None,
+        *,
+        routine_names: Optional[List[str]] = None,
+        adopt: bool = False,
+    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        """Seed or reconcile a trusted Goal declaration atomically. Return the Goal, conflicting fields and Routine names eligible for initial adoption."""
         raise NotImplementedError("Goal deployment sync not supported by the configured database")
 
     def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
@@ -4308,9 +4314,15 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError("Company details not supported by the configured database")
 
     async def sync_goal_declaration(
-        self, seed: Dict[str, Any], declared_fields: set[str], sources: Optional[Dict[str, Any]] = None
-    ) -> Tuple[Dict[str, Any], List[str]]:
-        """Seed or reconcile a trusted Goal declaration atomically. Return the Goal and its conflicting fields."""
+        self,
+        seed: Dict[str, Any],
+        declared_fields: set[str],
+        sources: Optional[Dict[str, Any]] = None,
+        *,
+        routine_names: Optional[List[str]] = None,
+        adopt: bool = False,
+    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        """Seed or reconcile a trusted Goal declaration atomically. Return the Goal, conflicting fields and Routine names eligible for initial adoption."""
         raise NotImplementedError("Goal deployment sync not supported by the configured database")
 
     async def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:

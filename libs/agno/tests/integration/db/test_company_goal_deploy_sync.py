@@ -73,11 +73,11 @@ async def test_objective_added_after_install_and_yaml_line_endings(db):
     await _call(db, "update_goal", goal.id, objective="Triage bugs")
     assert (await deploy("Triage regressions"))["objective"] == "Triage regressions"
 
-    # A blank saved objective on first opt-in can be a deliberate edit on an existing installation.
+    # First opt-in adopts the explicitly declared objective on an existing installation.
     legacy = Goal(id="legacy", name="Legacy")
     await arehydrate_goal(db, legacy, trusted=True)
     adopted = legacy.model_copy(update={"objective": "Triage bugs", "sync_on_deploy": True})
-    assert (await arehydrate_goal(db, adopted, trusted=True))["objective"] is None
+    assert (await arehydrate_goal(db, adopted, trusted=True))["objective"] == "Triage bugs"
     # Both ways to clear an objective let a later declaration take effect.
     await deploy(None)
     await _call(db, "update_goal", goal.id, objective="")

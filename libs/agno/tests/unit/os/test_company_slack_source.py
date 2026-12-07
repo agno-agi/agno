@@ -1914,3 +1914,25 @@ def test_deployment_moves_slack_workspace_and_channel_together(tmp_path, operato
         assert db.get_source("feed") == row
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("replacement_first", [False, True])
+def test_deploy_moves_a_source_and_keeps_a_replacement_for_its_old_channel(tmp_path, replacement_first):
+    db, _ = managers(tmp_path, False)
+    original = Source(id="feed", type="slack", reference="#bugs")
+    goal = Goal(id="triage", name="Triage", sources=[original], sync_on_deploy=True)
+
+    async def run():
+        await arehydrate_goal(db, goal, trusted=True)
+        moved = original.model_copy(update={"reference": "#triage"})
+        replacement = Source(type="slack", reference="#bugs")
+        goal.sources = [replacement, moved] if replacement_first else [moved, replacement]
+        await arehydrate_goal(db, goal, trusted=True)
+        rows, count = db.get_sources(goal_id=goal.id)
+        assert count == 2 and {row["reference"] for row in rows} == {"#bugs", "#triage"}
+        assert db.get_source("feed")["reference"] == "#triage"
+        goal.sources.reverse()
+        await arehydrate_goal(db, goal, trusted=True)
+        assert db.get_sources(goal_id=goal.id) == (rows, count)
+
+    asyncio.run(run())

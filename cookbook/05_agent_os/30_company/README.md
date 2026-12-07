@@ -84,11 +84,34 @@ explicit names and objectives must agree wherever they overlap. AgentOS reconcil
 A field supplied only by a seed-once declaration can initialize a new Goal and
 keeps its saved value on later deploys.
 
-On first opt-in, AgentOS records the declaration and preserves any differing saved
-values. When a field conflicts, the startup log names the Goal ID and field. To
+On the first deploy with `sync_on_deploy=True`, the explicit Goal name and
+objective and the declared Routine work, cron and timezone take effect on existing
+records. For example, changing the issue-triage Routine from hourly to
+`cron="0 8 * * *", timezone="UTC"` schedules its next run for 08:00 UTC. A paused
+Routine stays paused. Existing authorization checks still apply. Review those
+declarations before enabling the flag, since they can overwrite earlier customizations.
+A Source with different saved settings retains them on first adoption.
+
+Later deploys protect operator edits. When a field conflicts, the startup log names the Goal ID and field. To
 resume syncing it, set the saved field to the current declaration through Super
 Agent, the UI or the API, or change the declaration to match the saved value
 and deploy it. The next change in Git then applies normally.
+
+An earlier preview of this feature could record the daily cron as its baseline
+while leaving the Routine hourly. The same stored values can also mean an operator
+deliberately chose hourly. To apply the code values once for a specific Goal,
+run this command in the updated Render service shell (the template exports
+`agent_os` from `app.main`).
+
+```sh
+python -c 'from app.main import agent_os; from agno.company.bootstrap import adopt_goal_declaration; adopt_goal_declaration(agent_os, "agno-issue-triage")'
+```
+
+Run it once, outside application startup. It reapplies the explicit Goal and
+matched Routine fields, including ones edited by an operator, subject to the same
+authorization checks. The existing Routine ID, run history, pause state, and
+Sources are preserved. Check the Goal objective and the Routine instructions, cron
+and next run in the UI before resuming normal deploys.
 
 Each replica applies the declaration it starts with. Finish a rolling deploy with
 the intended version. Restarting an older image against the same database can

@@ -15,7 +15,7 @@ def _same_channel(peer, reference, team_id):
     return (not team_id or not bound_team or team_id == bound_team) and declares_slack_source(peer, reference)
 
 
-def _sync_source(sess, table, goal, key, declaration, previous, moves):
+def _sync_source(sess, table, goal, key, declaration, previous, moves, reserved):
     """Adopt the existing Source under the Goal lock, including a channel previously added in chat."""
     from uuid import uuid4
 
@@ -40,6 +40,9 @@ def _sync_source(sess, table, goal, key, declaration, previous, moves):
             ),
             None,
         )
+        if row is not None and row["id"] in reserved:
+            # A blocked move can leave another managed Source at this channel until a later deploy.
+            return None, ["reference/config.team_id"]
     if row is None:
         sess.execute(
             table.insert().values(
@@ -186,7 +189,7 @@ def _routine_fields(row):
     }
 
 
-def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous):
+def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous, adopt):
     from agno.company.routine_binding import binding_payload, bound_account, matches_declared_work, stored_binding
     from agno.company.routines import _DECLARED
     from agno.db.schemas.scheduler import Schedule, _schedule_endpoint_targets
@@ -199,14 +202,17 @@ def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous):
         return previous, []
     payload = dict(row["payload"] or {})
     metadata = dict(payload.get("metadata") or {})
-    if (
-        row["managed_by"] != "company"
-        or metadata.get("goal_id") != goal_id
-        or row["name"] != fields["name"]
-        or metadata.get("deleted_at") is not None
-    ):
+    if row["managed_by"] != "company" or metadata.get("goal_id") != goal_id or row["name"] != fields["name"]:
         return previous, []
-    changes, conflicts = _merge_declaration(_routine_fields(row), previous, declared)
+    saved = _routine_fields(row)
+    if adopt:
+        # Using the locked row as the baseline for this adoption keeps all ordinary work, grant
+        # and active-run checks below. A deferred field can retry against the value we actually saw.
+        previous = {**previous, **{key: saved[key] for key in fields["explicit"]}}
+    if metadata.get("deleted_at") is not None:
+        return previous, []
+    considered = {key: declared[key] for key in fields["explicit"]} if adopt else declared
+    changes, conflicts = _merge_declaration(saved, previous, considered)
     if not changes:
         return declared, conflicts
     schedule = Schedule.from_dict(dict(row))
@@ -294,8 +300,9 @@ def sync_routine_declarations(sess, table, runs, declarations, goal_id, routines
     managed = {}
     conflicts: list[str] = []
     for schedule_id, fields in routines.items():
+        adopt = fields["adopt"] or ("routines" not in baseline and fields["first_opt_in"])
         managed[schedule_id], keys = _sync_routine(
-            sess, table, runs, goal_id, schedule_id, fields, previous.get(schedule_id, {})
+            sess, table, runs, goal_id, schedule_id, fields, previous.get(schedule_id, {}), adopt
         )
         conflicts.extend(f"Routine {fields['name']} {key}" for key in keys)
     if previous != managed:
@@ -316,7 +323,7 @@ def _merge_declaration(stored: dict, previous: dict, declared: dict) -> tuple[di
         if key in previous and saved == prior:
             changes[key] = value
         else:
-            # First opt-in has no evidence that a differing value was ever code-owned.
+            # Without a matching baseline, preserve the independent edit.
             conflicts.append(key)
 
     return changes, conflicts
@@ -330,24 +337,40 @@ def sync_goal_declaration(
     declared_fields: set[str],
     sources: Any = None,
     declared_sources: Optional[dict] = None,
-) -> tuple[dict, list[str]]:
+    routine_names: Optional[list[str]] = None,
+    adopt: bool = False,
+) -> tuple[dict, list[str], list[str]]:
     """Commit the Goal and the last explicitly declared values together, including on first install."""
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
     validate_goal_fields({"name": seed["name"], "objective": seed["objective"]})
     insert = pg_insert if sess.bind.dialect.name == "postgresql" else sqlite_insert
-    # This INSERT takes SQLite's write lock even on conflict. On PostgreSQL the SELECT locks the
-    # Goal row. Both locks cover the baseline read, the field comparison and both writes.
-    sess.execute(
-        insert(goals)
-        .values({**seed, "metadata": goal_metadata(seed.get("metadata"))})
-        .on_conflict_do_nothing(index_elements=[goals.c.id])
-    )
+    # Both paths take SQLite's write lock before reading. PostgreSQL also locks the Goal
+    # row, keeping the saved fields and their baseline consistent with operator writes.
     goal_id = seed["id"]
-    goal = dict(sess.execute(select(goals).where(goals.c.id == goal_id).with_for_update()).one()._mapping)
+    if adopt:
+        locked = (
+            sess.execute(
+                goals.update().where(goals.c.id == goal_id).values(updated_at=goals.c.updated_at).returning(goals)
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if locked is None:
+            raise ValueError(f"Cannot adopt missing Goal {goal_id!r}")
+        goal = dict(locked)
+    else:
+        sess.execute(
+            insert(goals)
+            .values({**seed, "metadata": goal_metadata(seed.get("metadata"))})
+            .on_conflict_do_nothing(index_elements=[goals.c.id])
+        )
+        goal = dict(sess.execute(select(goals).where(goals.c.id == goal_id).with_for_update()).mappings().one())
     if goal["deleted_at"] is not None:
-        return goal, []
+        if adopt:
+            raise ValueError(f"Cannot adopt archived Goal {goal_id!r}")
+        return goal, [], []
 
     goal_baseline = declarations.c.goal_id == goal_id
     baseline = sess.execute(select(declarations.c.baseline).where(goal_baseline).with_for_update()).scalar_one_or_none()
@@ -361,32 +384,55 @@ def sync_goal_declaration(
             for key in ("name", "objective")
             if key not in declared and declaration_value(key, goal[key]) == declaration_value(key, seed[key])
         }
-    changes, conflicts = _merge_declaration(goal, previous, declared)
+    goal_prior = goal if adopt or baseline is None else previous
+    changes, conflicts = _merge_declaration(goal, goal_prior, declared)
     if changes:
         updated = sess.execute(
             goals.update().where(goals.c.id == goal_id).values(**changes, updated_at=int(time.time())).returning(goals)
         ).one()
         goal = dict(updated._mapping)
     latest = {**previous, **declared}
+    if baseline is None and routine_names:
+        # Company and scheduler storage can be separate. A restart after this commit must
+        # finish first opt-in for the same Routines without adopting ones added later.
+        latest["initial_routines"] = sorted(routine_names)
     if declared_sources is not None:
+        prior_sources = previous.get("sources", {})
         managed = {}
         moves: dict = {}
+        reserved = set(declared_sources)
+        new_channels = {}
         for key, source in declared_sources.items():
-            entry, fields = _sync_source(
-                sess, sources, goal, key, source, previous.get("sources", {}).get(key, {}), moves
-            )
-            managed[key] = entry
-            conflicts.extend(f"Source {entry['id']} {field}" for field in fields)
+            prior = prior_sources.get(key, {})
+            if (
+                source["type"] == "slack"
+                and source["id"] is None
+                and (not prior or (prior["id"] != key and prior["id"] in declared_sources))
+            ):
+                new_channels[key] = source
+                continue
+            entry, fields = _sync_source(sess, sources, goal, key, source, prior, moves, reserved)
+            if entry is not None:
+                managed[key] = entry
+                reserved.add(entry["id"])
+            conflicts.extend(f"Source {key} {field}" for field in fields)
         if moves:
             blocked = _apply_slack_moves(sess, sources, goal_id, moves)
             for key, entry in managed.items():
                 if entry["id"] in blocked:
-                    entry["fields"] = previous.get("sources", {}).get(key, {}).get("fields", {})
+                    entry["fields"] = prior_sources.get(key, {}).get("fields", {})
                     conflicts.append(f"Source {entry['id']} reference/config.team_id")
+        # Match new declarations to chat-added Sources only after existing Sources reach their final channels.
+        for key, source in new_channels.items():
+            entry, fields = _sync_source(sess, sources, goal, key, source, {}, moves, reserved)
+            if entry is not None:
+                managed[key] = entry
+                reserved.add(entry["id"])
+            conflicts.extend(f"Source {key} {field}" for field in fields)
         if managed or "sources" in latest:
             latest["sources"] = managed
     if baseline is None:
         sess.execute(declarations.insert().values(goal_id=goal_id, baseline=latest))
     elif baseline != latest:
         sess.execute(declarations.update().where(goal_baseline).values(baseline=latest))
-    return goal, conflicts
+    return goal, conflicts, latest.get("initial_routines", [])

@@ -914,3 +914,123 @@ async def test_manual_trigger_racing_deploy_reserves_selected_target(system, mon
     dispatch.assert_awaited_once()
     await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
     assert (await _call(db, "get_schedule", sid))["endpoint"] == "/agents/writer/runs"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_baseline", [False, True], ids=["first-opt-in", "previous-pr-baseline"])
+async def test_render_issue_triage_adopts_daily_cadence_once(system, legacy_baseline):
+    from datetime import datetime, timezone
+
+    from agno.company import Goal, Routine
+    from agno.company.bootstrap import _start_company, aadopt_goal_declaration
+
+    client, db, worker, os, _ = system
+    hourly = Routine(
+        name="agno-issue-intake",
+        executor_type="agent",
+        executor_id="writer",
+        instructions="Review all issues.",
+        cron="0 * * * *",
+    )
+    goal = Goal(id="agno-issue-triage", name="Issue triage", objective="Review all issues.", routines=[hourly])
+    os.company.goals = [goal]
+    await _start_company(os)
+    (sid,) = (await _call(db, "get_goal", goal.id))["metadata"]["routine_ids"]
+    path = "/company/routines/" + sid
+    worker.authorization_app.state.scheduler_executor = await routine_executor(system)
+    assert (await client.post(path + "/trigger")).status_code == 200
+    history = await _call(db, "get_schedule_runs", sid)
+    assert history[1] == 1
+    extra = await client.post(
+        "/company/routines",
+        json={
+            "goal_id": goal.id,
+            "name": "customer-triage",
+            "instructions": "Read escalations.",
+            "executor_type": "agent",
+            "executor_id": "writer",
+        },
+    )
+    assert extra.status_code == 201, extra.text
+    extra_id = extra.json()["id"]
+    extra_source = await client.post(
+        "/company/sources",
+        json={
+            "goal_id": goal.id,
+            "type": "github",
+            "reference": "org/customer-escalations",
+        },
+    )
+    assert extra_source.status_code == 201, extra_source.text
+    source_id = extra_source.json()["id"]
+
+    daily = hourly.model_copy(
+        update={"cron": "0 8 * * *", "timezone": "UTC", "instructions": "Propose at most two Tasks."}
+    )
+    goal = goal.model_copy(
+        update={
+            "objective": "Propose at most two Tasks per UTC day.",
+            "routines": [daily],
+            "sync_on_deploy": True,
+        }
+    )
+    os.company.goals = [goal]
+    if legacy_baseline:
+        # The previous PR recorded the daily declaration while leaving the hourly row untouched.
+        from agno.company.routines import _routine_message
+
+        declarations = await _call(db, "_get_table_on_first_use", "goal_declarations", db.goal_declarations_table_name)
+        insert = declarations.insert().values(
+            goal_id=goal.id,
+            baseline={
+                "name": goal.name,
+                "objective": goal.objective,
+                "routines": {
+                    sid: {
+                        "template": None,
+                        "executor": "/agents/writer/runs",
+                        "cron": daily.cron,
+                        "timezone": daily.timezone,
+                        "instructions": _routine_message(goal.id, daily.instructions),
+                    }
+                },
+            },
+        )
+        if isinstance(db, AsyncBaseDb):
+            async with db.async_session_factory.begin() as session:
+                await session.execute(insert)
+        else:
+            with db.Session() as session, session.begin():
+                session.execute(insert)
+        await _start_company(os)
+        assert (await _call(db, "get_schedule", sid))["cron_expr"] == hourly.cron
+        assert (await _call(db, "get_goal", goal.id))["objective"] == "Review all issues."
+        other = Goal(id="other", name="Other", objective="Other declaration", sync_on_deploy=True)
+        await arehydrate_goal(db, other, trusted=True)
+        await _call(db, "update_goal", other.id, objective="Operator edit")
+        os.company.goals = [other, goal]
+        await aadopt_goal_declaration(os, goal.id)
+        assert (await _call(db, "get_goal", other.id))["objective"] == "Operator edit"
+    else:
+        await _start_company(os)
+
+    saved = await _call(db, "get_goal", goal.id)
+    assert saved["objective"] == goal.objective
+    assert sorted(saved["metadata"]["routine_ids"]) == sorted([sid, extra_id])
+    assert (await _call(db, "get_source", source_id))["reference"] == "org/customer-escalations"
+    schedule = await _call(db, "get_schedule", sid)
+    assert schedule["cron_expr"] == daily.cron and schedule["timezone"] == "UTC"
+    assert datetime.fromtimestamp(schedule["next_run_at"], timezone.utc).strftime("%H:%M") == "08:00"
+    assert schedule["payload"]["message"].endswith(daily.instructions)
+    assert await _call(db, "get_schedule_runs", sid) == history
+    await _start_company(os)
+    assert await _call(db, "get_schedule", sid) == schedule
+
+    assert (
+        await client.patch("/company/goals/" + goal.id, json={"objective": "Only billing issues."})
+    ).status_code == 200
+    assert (await client.patch(path, json={"cron": "0 9 * * *", "instructions": "Review billing."})).status_code == 200
+    edited = await _call(db, "get_schedule", sid)
+    await _start_company(os)
+    assert (await _call(db, "get_goal", goal.id))["objective"] == "Only billing issues."
+    assert await _call(db, "get_schedule", sid) == edited
