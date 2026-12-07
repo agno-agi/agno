@@ -49,7 +49,13 @@ from agno.utils.log import (
     log_debug,
     log_warning,
 )
-from agno.utils.message import copy_history_message, filter_tool_calls, get_text_from_message, render_instructions
+from agno.utils.message import (
+    copy_history_message,
+    escape_stored_content,
+    filter_tool_calls,
+    get_text_from_message,
+    render_instructions,
+)
 from agno.utils.team import (
     get_member_id,
 )
@@ -619,7 +625,7 @@ def get_system_message(
             system_message_content += "You have access to user info and preferences from previous interactions that you can use to personalize your response:\n\n"
             system_message_content += "<memories_from_previous_interactions>"
             for _memory in user_memories:  # type: ignore
-                system_message_content += f"\n- {_memory.memory}"
+                system_message_content += f"\n- {escape_stored_content(_memory.memory)}"
             system_message_content += "\n</memories_from_previous_interactions>\n\n"
             system_message_content += (
                 "Note: this information is from previous interactions and may be outdated. "
@@ -649,7 +655,7 @@ def get_system_message(
     if team.add_session_summary_to_context and session.summary is not None:
         system_message_content += "Here is a brief summary of your previous interactions:\n\n"
         system_message_content += "<summary_of_previous_interactions>\n"
-        system_message_content += session.summary.summary
+        system_message_content += escape_stored_content(session.summary.summary)
         system_message_content += "\n</summary_of_previous_interactions>\n\n"
         system_message_content += (
             "Note: this information is from previous interactions and may be outdated. "
@@ -875,7 +881,7 @@ async def aget_system_message(
             system_message_content += "You have access to user info and preferences from previous interactions that you can use to personalize your response:\n\n"
             system_message_content += "<memories_from_previous_interactions>"
             for _memory in user_memories:  # type: ignore
-                system_message_content += f"\n- {_memory.memory}"
+                system_message_content += f"\n- {escape_stored_content(_memory.memory)}"
             system_message_content += "\n</memories_from_previous_interactions>\n\n"
             system_message_content += (
                 "Note: this information is from previous interactions and may be outdated. "
@@ -905,7 +911,7 @@ async def aget_system_message(
     if team.add_session_summary_to_context and session.summary is not None:
         system_message_content += "Here is a brief summary of your previous interactions:\n\n"
         system_message_content += "<summary_of_previous_interactions>\n"
-        system_message_content += session.summary.summary
+        system_message_content += escape_stored_content(session.summary.summary)
         system_message_content += "\n</summary_of_previous_interactions>\n\n"
         system_message_content += (
             "Note: this information is from previous interactions and may be outdated. "
@@ -939,7 +945,7 @@ async def aget_system_message(
 
 
 def _get_formatted_session_state_for_system_message(team: "Team", session_state: Dict[str, Any]) -> str:
-    return f"\n<session_state>\n{session_state}\n</session_state>\n\n"
+    return f"\n<session_state>\n{escape_stored_content(str(session_state))}\n</session_state>\n\n"
 
 
 def _is_roleful_message_list(input_message: Any) -> TypeGuard[List[Union[Message, Dict[str, Any]]]]:
