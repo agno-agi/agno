@@ -730,7 +730,7 @@ def test_a_check_raises_one_decision_and_says_the_one_reply_that_acts_on_it(syst
     assert f'1. Task "{UPGRADE}" under Goal "AgentOS maintenance": it is proposed and waits' in run["sent"]
     assert '   Its brief: "Open a pull request."' in run["sent"]
     assert "   One reply can: start it, which accepts the proposed Task and starts the work." in run["sent"]
-    assert "What is blocked?" in run["system"] and "you have no tools" in run["system"]
+    assert "Would a decision today unblock work" in run["system"] and "you have no tools" in run["system"]
     assert system.db.get_task(task["id"])["status"] == "backlog"
 
 
