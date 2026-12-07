@@ -1,3 +1,4 @@
+import time
 from typing import Any, Dict, Optional
 
 from agno.os.interfaces.slack import executor
@@ -20,6 +21,9 @@ from agno.os.interfaces.slack.security import authorize_run, authorize_sender, a
 from agno.utils.log import log_debug, log_warning
 
 _NOT_LINKED_MESSAGE = "Your Slack account is not linked to an account on this AgentOS."
+
+# How long a thread found without this bot stays unasked; the bot can post in it unseen, so it is short
+_THREAD_CLOSED_SECONDS = 60.0
 
 # Subtypes that indicate lifecycle events, not user messages
 _IGNORED_SUBTYPES = frozenset(
@@ -115,12 +119,14 @@ def _engages_bot(message: Dict[str, Any], ctx: SlackContext) -> bool:
 
 
 async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: SlackContext) -> bool:
-    """Whether this bot was mentioned in the thread or posted in it; asked of Slack once per thread while cached."""
+    """Whether this bot was mentioned in the thread or posted in it; Slack is asked only when no answer is cached."""
     key = _thread_key(event_context.channel, event_context.thread_ts)
     cached = ctx.lookup_cache.get(key)
-    # False is a cached answer; only None is a miss
-    if cached is not None:
-        return cached
+    if cached is True:
+        return True
+    # A thread found without this bot is cached as the time that answer ends
+    if cached is not None and time.monotonic() < cached:
+        return False
     engaged = False
     cursor: Optional[str] = None
     try:
@@ -138,8 +144,8 @@ async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: Sla
         log_warning(f"Slack thread lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")
         return False
     # A mention accepted during the lookup has already opened the thread
-    if engaged or not ctx.lookup_cache.get(key):
-        ctx.lookup_cache.set(key, engaged)
+    if engaged or ctx.lookup_cache.get(key) is not True:
+        ctx.lookup_cache.set(key, True if engaged else time.monotonic() + _THREAD_CLOSED_SECONDS)
     return engaged
 
 
