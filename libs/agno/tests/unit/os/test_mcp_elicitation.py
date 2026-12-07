@@ -1,5 +1,6 @@
 """The AgentOS MCP server asks the client's user to resolve a paused agent run (MCP elicitation)."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Iterator, List, Optional, Tuple
@@ -287,6 +288,39 @@ async def test_repeated_answer_does_not_continue_the_run_twice(monkeypatch):
 
     assert DELETED == ["a.txt"]
     assert again.structured_content["status"] == "COMPLETED"
+
+
+class SlowAnswerModel(ScriptedModel):
+    """Answers slowly after the tool runs, so a continued run is still going when its call ends."""
+
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        if self._turn > 0:
+            await asyncio.sleep(1.0)
+        return self._next(kwargs.get("messages"))
+
+
+@pytest.mark.asyncio
+async def test_retry_after_a_disconnect_does_not_run_the_tool_again(monkeypatch):
+    agent = _delete_agent(monkeypatch)
+    agent.model = SlowAnswerModel([("tool", "delete_file", {"path": "a.txt"}), ("text", None)])
+    os = AgentOS(agents=[agent], mcp_server=True, telemetry=False)
+    paused = await agent.arun("go", session_id="s1")
+    requirement = paused.active_requirements[0]
+    state = {"kind": "agno_paused_run", "run_id": paused.run_id, "session_id": "s1", "agent_id": "demo-agent"}
+    ctx = SimpleNamespace(input_responses={requirement.id: ElicitResult(action="accept", content={"confirm": True})})
+
+    # The client disconnects while the continued run is still going
+    first = asyncio.ensure_future(mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"))
+    await asyncio.sleep(0.3)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+
+    # Its retry reaches the same worker before the run finishes
+    retry = await mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed")
+
+    assert DELETED == ["a.txt"]
+    assert retry.structured_content["status"] == "COMPLETED"
 
 
 def test_admin_approval_pause_is_not_asked():

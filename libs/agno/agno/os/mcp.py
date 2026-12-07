@@ -20,6 +20,7 @@ from typing import (
     Literal,
     NamedTuple,
     Optional,
+    Tuple,
     Union,
     get_type_hints,
 )
@@ -1528,15 +1529,32 @@ async def _answer_paused_agent_run(
     agent = await _resolve_paused_run_component(
         os, "agents", agent_id, run_id=run_id, session_id=session_id, user_id=user_id
     )
-    async with _paused_run_lock(run_id):
-        stored = await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
-        if stored is None:
-            raise Exception(f"Run {run_id} was not found.")
-        asked = mcp_elicitation.questions(stored)
-        # A repeated answer finds the run already continued: return where it is instead of running it again
-        if asked is None or not mcp_elicitation.apply_responses(asked, ctx.input_responses):
-            return build_run_tool_result(stored, result_mode, continue_run_available=continue_run_available)
-        run_output = await _continue_answered_run(agent, stored, asked, user_id)
+    responses = ctx.input_responses
+
+    async def resume() -> Tuple[Any, bool]:
+        # The lock lives in the run's own task: a disconnect ends the call, not the continuation,
+        # so a retry waits until the run has saved its new state
+        async with _paused_run_lock(run_id):
+            stored = await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
+            if stored is None:
+                raise Exception(f"Run {run_id} was not found.")
+            asked = mcp_elicitation.questions(stored)
+            # A repeated answer finds the run already continued: return where it is instead of running it again
+            if asked is None or not mcp_elicitation.apply_responses(asked, responses):
+                return stored, False
+            with _detached_trace_context():
+                continued = await run_service.continue_paused_run(
+                    agent,
+                    run_id=run_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                    requirements=mcp_elicitation.answered_requirements(asked),
+                )
+            return continued, True
+
+    run_output, continued = await _outlive_the_call(resume(), agent, run_id)
+    if not continued:
+        return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
     return await _finish_agent_run(
         ctx,
         os,
