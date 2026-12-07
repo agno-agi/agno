@@ -833,6 +833,7 @@ def attention_candidates(
         stmt = select(
             projects.c.id,
             projects.c.name,
+            projects.c.user_id,
             projects.c.outcome,
             projects.c.status,
             projects.c.goal_id,
@@ -848,6 +849,9 @@ def attention_candidates(
                     "id",
                     "title",
                     "brief",
+                    "user_id",
+                    "origin",
+                    "routine_id",
                     "goal_id",
                     "project_id",
                     "status",
