@@ -171,7 +171,15 @@ def _wrap_elicitation_handler(handler: Callable[..., Any]) -> Callable[..., Any]
 
     async def _handler(message: str, response_type: Any, params: Any, context: Any) -> Any:
         # A sync handler may block on user input, so it runs off the event loop.
-        result = await asyncio.to_thread(handler, message, response_type, params, context)
+        try:
+            result = await asyncio.to_thread(handler, message, response_type, params, context)
+        except asyncio.CancelledError:
+            # A thread cannot be cancelled: the handler keeps running and its answer is dropped
+            log_warning(
+                f"MCP elicitation ended before the sync elicitation_handler answered ({message!r}). "
+                "The handler keeps running in its thread and its answer will be dropped."
+            )
+            raise
         if inspect.isawaitable(result):
             result = await result
         return result
@@ -360,7 +368,10 @@ class MCPTools(Toolkit):
                 request for user input, called as ``handler(message, response_type, params,
                 context)``. Return the data to accept, or a ``fastmcp.client.elicitation.ElicitResult``
                 to decline or cancel. On "legacy" the handler runs inside the open tool call,
-                so it must answer within ``timeout_seconds``. Not supported with ``session``.
+                so it must answer within ``timeout_seconds``. A sync handler runs in a thread,
+                which cannot be cancelled: after a timeout it keeps running and its answer is
+                dropped. The handler is shared by every run and receives no Agno run context,
+                so it cannot tell which user or session is asking. Not supported with ``session``.
             enable_tasks: If True, a tool the server runs as a task (MCP tasks extension) is
                 awaited up to ``task_timeout_seconds`` and cancelled on the server when the wait
                 ends early or the Agno run is cancelled. Requires ``protocol_mode="auto"`` and

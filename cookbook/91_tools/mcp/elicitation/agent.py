@@ -21,6 +21,7 @@ from agno.agent import Agent
 from agno.models.openai import OpenAIResponses
 from agno.tools.mcp import MCPTools
 from fastmcp.client.elicitation import ElicitResult
+from mcp_types import ElicitRequestFormParams
 
 SERVER = Path(__file__).parent / "server.py"
 
@@ -31,6 +32,9 @@ SERVER = Path(__file__).parent / "server.py"
 
 def ask_user(message, response_type, params, context):
     """Ask on the console for each field the server requested."""
+    # A URL elicitation sends the user to a page and has no form to fill in
+    if not isinstance(params, ElicitRequestFormParams):
+        return ElicitResult(action="decline")
     print(f"\nThe server asks: {message}")
     schema = params.requested_schema
     answers = {}
