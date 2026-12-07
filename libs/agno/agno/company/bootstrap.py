@@ -156,7 +156,6 @@ async def arehydrate_goal(
     _marked: Optional[dict[str, list[str]]] = None,
     _pending_sync: Optional[dict[str, _GoalFields]] = None,
     _routine_sync: Optional[_RoutineSync] = None,
-    _adopt: bool = False,
 ):
     """Insert declared records once, repair interrupted linking, and retain later edits.
 
@@ -204,9 +203,8 @@ async def arehydrate_goal(
             "sync_goal_declaration",
             {**seed, **goal_fields.seed},
             goal_fields.synced,
-            None if _adopt else goal_fields.sources,
+            goal_fields.sources,
             routine_names=list(goal_fields.routines),
-            adopt=_adopt,
         )
         for field in conflicts:
             log_warning(f"Goal {goal_id!r} has a deployment conflict on {field!r}. Keeping the saved value.")
@@ -310,8 +308,6 @@ async def arehydrate_goal(
             or ((existing.get("payload") or {}).get("metadata") or {}).get("goal_id") != goal_id
         ):
             continue
-        if _adopt and existing is None:
-            continue
         if existing is not None:
             schedule = Schedule.from_dict(existing)
         else:
@@ -360,9 +356,8 @@ async def arehydrate_goal(
                 "account": routine.service_account,
                 "explicit": explicit,
                 "first_opt_in": routine.name in routine_sync.initial_names,
-                "adopt": _adopt,
             }
-        if reconcile_accounts and not _adopt:
+        if reconcile_accounts:
             await reconcile_binding(schedule_db, schedule, routine.service_account, routine_owner, fields)
     if trusted and goal.sync_on_deploy and not archived and _routine_sync is None:
         await _sync_routines(schedule_db, goal_id, routine_sync.matched)
@@ -444,7 +439,7 @@ async def _seed_default_project(db: Any) -> None:
         log_warning(f"The Default Project was not stored at startup and is stored on its first use: {exc}")
 
 
-async def _start_company(agent_os: Any, *, adopt_goal_id: Optional[str] = None) -> bool:
+async def _start_company(agent_os: Any) -> bool:
     """Apply CompanyConfig and the Goals declared in code. False when a database must be migrated first.
 
     AgentOS starts either way. Until the migration, Company refuses at first use with the same error.
@@ -456,12 +451,8 @@ async def _start_company(agent_os: Any, *, adopt_goal_id: Optional[str] = None) 
 
     try:
         goals = [Goal.model_validate(declaration) for declaration in agent_os.company.goals]
-        if adopt_goal_id is not None:
-            goals = [goal for goal in goals if goal.sync_on_deploy and goal.id == adopt_goal_id]
-            if not goals:
-                raise ValueError(f"No deployment Goal {adopt_goal_id!r} with sync_on_deploy=True")
         pending_sync = _deployment_goal_fields(goals)
-        if adopt_goal_id is None and agent_os._company_db is not None:
+        if agent_os._company_db is not None:
             await _seed_company(agent_os)
             await _seed_default_project(agent_os._company_db)
         schedule_db = agent_os.db if agent_os.db is not None else agent_os._company_db
@@ -488,37 +479,21 @@ async def _start_company(agent_os: Any, *, adopt_goal_id: Optional[str] = None) 
                 _marked=marked.get(goal_id, {}),
                 _pending_sync=pending_sync,
                 _routine_sync=matched.get(goal_id),
-                _adopt=adopt_goal_id is not None,
             )
             if row.get("deleted_at") is not None:
                 matched.pop(goal_id, None)
         for goal_id, routines in matched.items():
             await _sync_routines(schedule_db, goal_id, routines.matched)
-        if agent_os.authorization and adopt_goal_id is None:
+        if agent_os.authorization:
             for goal_id, names in declared.items():
                 await _retire_omitted_routines(schedule_db, marked.get(goal_id, {}), names)
     except MigrationRequiredError as exc:
-        if adopt_goal_id is not None:
-            raise
         # Reported once, not again each time the migrate endpoint tries.
         (log_debug if agent_os._company_start_pending else log_error)(f"Company is not started: {exc}")
         agent_os._company_start_pending = True
         return False
-    if adopt_goal_id is None:
-        agent_os._company_start_pending = False
+    agent_os._company_start_pending = False
     return True
-
-
-async def aadopt_goal_declaration(agent_os: Any, goal_id: str) -> None:
-    """Apply one opted-in Goal's explicit Goal and Routine fields once from trusted deployment code."""
-    if not goal_id or not goal_id.strip():
-        raise ValueError("A stable Goal ID is required for adoption")
-    await _start_company(agent_os, adopt_goal_id=goal_id)
-
-
-def adopt_goal_declaration(agent_os: Any, goal_id: str) -> None:
-    """Synchronous counterpart for an operator running a one-time adoption in the deployment shell."""
-    asyncio.run(aadopt_goal_declaration(agent_os, goal_id))
 
 
 @asynccontextmanager

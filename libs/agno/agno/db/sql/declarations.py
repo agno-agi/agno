@@ -326,7 +326,7 @@ def sync_routine_declarations(sess, table, runs, declarations, goal_id, routines
     managed = {}
     conflicts: list[str] = []
     for schedule_id, fields in routines.items():
-        adopt = fields["adopt"] or ("routines" not in baseline and fields["first_opt_in"])
+        adopt = "routines" not in baseline and fields["first_opt_in"]
         managed[schedule_id], keys = _sync_routine(
             sess, table, runs, goal_id, schedule_id, fields, previous.get(schedule_id, {}), adopt
         )
@@ -364,7 +364,6 @@ def sync_goal_declaration(
     sources: Any = None,
     declared_sources: Optional[dict] = None,
     routine_names: Optional[list[str]] = None,
-    adopt: bool = False,
 ) -> tuple[dict, list[str], list[str]]:
     """Commit the Goal and the last explicitly declared values together, including on first install."""
     from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -372,30 +371,16 @@ def sync_goal_declaration(
 
     validate_goal_fields({"name": seed["name"], "objective": seed["objective"]})
     insert = pg_insert if sess.bind.dialect.name == "postgresql" else sqlite_insert
-    # Both paths take SQLite's write lock before reading. PostgreSQL also locks the Goal
+    # The insert takes SQLite's write lock before reading. PostgreSQL also locks the Goal
     # row, keeping the saved fields and their baseline consistent with operator writes.
     goal_id = seed["id"]
-    if adopt:
-        locked = (
-            sess.execute(
-                goals.update().where(goals.c.id == goal_id).values(updated_at=goals.c.updated_at).returning(goals)
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if locked is None:
-            raise ValueError(f"Cannot adopt missing Goal {goal_id!r}")
-        goal = dict(locked)
-    else:
-        sess.execute(
-            insert(goals)
-            .values({**seed, "metadata": goal_metadata(seed.get("metadata"))})
-            .on_conflict_do_nothing(index_elements=[goals.c.id])
-        )
-        goal = dict(sess.execute(select(goals).where(goals.c.id == goal_id).with_for_update()).mappings().one())
+    sess.execute(
+        insert(goals)
+        .values({**seed, "metadata": goal_metadata(seed.get("metadata"))})
+        .on_conflict_do_nothing(index_elements=[goals.c.id])
+    )
+    goal = dict(sess.execute(select(goals).where(goals.c.id == goal_id).with_for_update()).mappings().one())
     if goal["deleted_at"] is not None:
-        if adopt:
-            raise ValueError(f"Cannot adopt archived Goal {goal_id!r}")
         return goal, [], []
 
     goal_baseline = declarations.c.goal_id == goal_id
@@ -410,7 +395,7 @@ def sync_goal_declaration(
             for key in ("name", "objective")
             if key not in declared and declaration_value(key, goal[key]) == declaration_value(key, seed[key])
         }
-    goal_prior = goal if adopt or baseline is None else previous
+    goal_prior = goal if baseline is None else previous
     changes, conflicts = _merge_declaration(goal, goal_prior, declared)
     if changes:
         updated = sess.execute(

@@ -97,22 +97,6 @@ resume syncing it, set the saved field to the current declaration through Super
 Agent, the UI or the API, or change the declaration to match the saved value
 and deploy it. The next change in Git then applies normally.
 
-An earlier preview of this feature could record the daily cron as its baseline
-while leaving the Routine hourly. The same stored values can also mean an operator
-deliberately chose hourly. To apply the code values once for a specific Goal,
-run this command in the updated Render service shell (the template exports
-`agent_os` from `app.main`).
-
-```sh
-python -c 'from app.main import agent_os; from agno.company.bootstrap import adopt_goal_declaration; adopt_goal_declaration(agent_os, "agno-issue-triage")'
-```
-
-Run it once, outside application startup. It reapplies the explicit Goal and
-matched Routine fields, including ones edited by an operator, subject to the same
-authorization checks. The existing Routine ID, run history, pause state, and
-Sources are preserved. Check the Goal objective and the Routine instructions, cron
-and next run in the UI before resuming normal deploys.
-
 Each replica applies the declaration it starts with. Finish a rolling deploy with
 the intended version. Restarting an older image against the same database can
 reapply its declaration, just as a deliberate rollback would.

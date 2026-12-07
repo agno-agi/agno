@@ -10607,7 +10607,6 @@ class PostgresDb(BaseDb):
         sources: Optional[Dict[str, Any]] = None,
         *,
         routine_names: Optional[List[str]] = None,
-        adopt: bool = False,
     ) -> Tuple[Dict[str, Any], List[str], List[str]]:
         from agno.db.sql.declarations import sync_goal_declaration
 
@@ -10616,7 +10615,7 @@ class PostgresDb(BaseDb):
         table = self._get_table_on_first_use("sources", self.sources_table_name) if sources else None
         with self.Session() as sess, sess.begin():
             return sync_goal_declaration(
-                sess, goals, declarations, seed, declared_fields, table, sources, routine_names, adopt
+                sess, goals, declarations, seed, declared_fields, table, sources, routine_names
             )
 
     def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
