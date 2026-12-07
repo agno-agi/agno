@@ -142,11 +142,6 @@ class Gemini(Model):
     thinking_level: Optional[str] = None  # "low", "high"
     request_params: Optional[Dict[str, Any]] = None
 
-    # Most Gemini models reject a request that ends with a model turn.
-    # When True, a user turn is appended to a conversation that ends with a model turn.
-    append_trailing_user_message: bool = True
-    trailing_user_message_content: str = "continue"
-
     # Timeout in seconds
     timeout: Optional[float] = None
 
@@ -955,10 +950,6 @@ class Gemini(Model):
                 merged[-1].parts.extend(msg.parts)
             else:
                 merged.append(msg)
-
-        if self.append_trailing_user_message and merged and merged[-1].role == "model":
-            log_debug("Appending trailing user message because the conversation ends with a model turn")
-            merged.append(Content(role="user", parts=[Part.from_text(text=self.trailing_user_message_content)]))
 
         return merged, system_message
 

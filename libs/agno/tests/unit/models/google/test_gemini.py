@@ -965,30 +965,3 @@ def test_explicit_field_still_overrides_generation_config():
 
     assert config.temperature == 0.9
     assert config.top_k == 5
-
-
-def test_format_messages_appends_user_turn_after_trailing_model_turn():
-    model = Gemini(id="gemini-flash-latest")
-    messages = [Message(role="user", content="What is 12 * 8?"), Message(role="assistant", content="<thinking>")]
-
-    formatted, _ = model._format_messages(messages)
-
-    assert [content.role for content in formatted] == ["user", "model", "user"]
-    assert formatted[-1].parts[0].text == "continue"
-
-
-def test_format_messages_keeps_trailing_model_turn_when_disabled():
-    model = Gemini(id="gemini-flash-latest", append_trailing_user_message=False)
-    messages = [Message(role="user", content="What is 12 * 8?"), Message(role="assistant", content="<thinking>")]
-
-    formatted, _ = model._format_messages(messages)
-
-    assert [content.role for content in formatted] == ["user", "model"]
-
-
-def test_format_messages_leaves_trailing_user_turn_alone():
-    model = Gemini(id="gemini-flash-latest")
-
-    formatted, _ = model._format_messages([Message(role="user", content="What is 12 * 8?")])
-
-    assert [content.role for content in formatted] == ["user"]

@@ -1,7 +1,7 @@
 """Integration tests for Gemini reasoning streaming functionality.
 
 This test verifies that reasoning content streams correctly (not all at once)
-for Gemini models with thinking enabled when used as a reasoning_model.
+for Gemini models with thinking_budget enabled when used as a reasoning_model.
 
 These tests verify the streaming reasoning feature where reasoning content
 is delivered incrementally via RunEvent.reasoning_content_delta events.
@@ -13,22 +13,14 @@ from agno.agent import Agent
 from agno.models.google import Gemini
 from agno.run.agent import RunEvent
 
-# Gemini returns no thoughts for a question it can answer without thinking, and a single
-# thought chunk for a short one. This prompt takes several steps, so thoughts arrive in several chunks.
-REASONING_PROMPT = (
-    "A farmer has 3 fields. The first yields 25 * 37 kg of wheat, the second yields 15% less than the first, "
-    "and the third yields the average of the other two. How many kg in total? "
-    "Then find the smallest number of 48 kg sacks needed. Show your reasoning step by step."
-)
-
 
 def _get_reasoning_streaming_agent(**kwargs):
     """Create an agent with Gemini reasoning_model for streaming reasoning tests."""
     default_config = {
         "model": Gemini(id="gemini-flash-latest"),
         "reasoning_model": Gemini(
-            id="gemini-flash-latest",
-            thinking_level="high",
+            id="gemini-2.5-flash",
+            thinking_budget=1024,
             include_thoughts=True,
         ),
         "instructions": "You are an expert problem-solving assistant. Think step by step.",
@@ -45,7 +37,7 @@ def test_reasoning_model_streams_content_deltas():
     """Test that Gemini reasoning_model streams content via reasoning_content_delta events."""
     agent = _get_reasoning_streaming_agent()
 
-    prompt = REASONING_PROMPT
+    prompt = "What is 25 * 37? Show your reasoning step by step."
 
     # Track events
     reasoning_deltas = []
@@ -80,7 +72,7 @@ async def test_reasoning_model_streams_content_deltas_async():
     """Test that Gemini reasoning_model streams content via reasoning_content_delta events (async)."""
     agent = _get_reasoning_streaming_agent()
 
-    prompt = REASONING_PROMPT
+    prompt = "What is 25 * 37? Show your reasoning step by step."
 
     # Track events
     reasoning_deltas = []
@@ -114,7 +106,7 @@ def test_reasoning_streaming_delivers_more_events_than_non_streaming():
     """Test that streaming mode delivers delta events and produces reasoning content."""
     agent = _get_reasoning_streaming_agent()
 
-    prompt = REASONING_PROMPT
+    prompt = "What is 12 * 8?"
 
     # Non-streaming mode
     non_streaming_response = agent.run(prompt, stream=False)
