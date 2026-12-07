@@ -1029,3 +1029,27 @@ def test_system_message_without_content_is_left_out():
     _, system_message = model._format_messages(messages)
 
     assert system_message == "Be helpful"
+
+
+def test_list_content_of_a_system_message_keeps_every_part():
+    from google.genai.types import Part
+
+    model = Gemini(api_key="test-key")
+    part = Part.from_text(text="Always answer in French.")
+
+    for content in ([{"text": "Be helpful."}, {"text": "Be brief."}], ["Be helpful.", "Be brief."], [part]):
+        _, system_message = model._format_messages([Message(role="system", content=content)])
+        assert system_message == content
+
+    _, system_message = model._format_messages(
+        [
+            Message(role="system", content="Reply in one word."),
+            Message(role="developer", content=[{"text": "Be helpful."}, part]),
+            Message(role="system", content="History system"),
+        ]
+    )
+    assert system_message == ["Reply in one word.", {"text": "Be helpful."}, part, "History system"]
+
+    # The request config accepts text and parts side by side
+    config = model.get_request_params(system_message)["config"]
+    assert len(config.system_instruction) == 4
