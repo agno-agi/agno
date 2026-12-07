@@ -6076,6 +6076,8 @@ class AsyncSqliteDb(AsyncBaseDb):
             # an on-demand schedule using the executor's older schedule snapshot.
             updates["next_run_at"] = case(
                 (table.c.cron_expr == "", None),
+                # The claim took a due row. A later deadline was set after the claim, e.g. by a cadence edit.
+                (table.c.next_run_at > table.c.locked_at, table.c.next_run_at),
                 else_=next_run_at if next_run_at is not None else table.c.next_run_at,
             )
             statement = table.update().where(table.c.id == schedule_id)
@@ -7056,7 +7058,13 @@ class AsyncSqliteDb(AsyncBaseDb):
 
         table = await self._get_table_on_first_use("schedules", self.schedules_table_name) if routines else None
         runs = await self._get_table(table_type="schedule_runs") if routines else None
-        declarations = await self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+        declarations = (
+            await self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+            if routines
+            else await self._get_table(table_type="goal_declarations")
+        )
+        if declarations is None:
+            return []
         async with self.async_session_factory() as sess, sess.begin():
             return await sess.run_sync(sync_routine_declarations, table, runs, declarations, goal_id, routines)
 

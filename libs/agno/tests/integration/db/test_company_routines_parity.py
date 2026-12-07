@@ -808,3 +808,40 @@ async def test_deploy_retries_an_executor_change_after_the_run_finishes(system):
     saved = await _call(db, "get_schedule", sid)
     assert (saved["endpoint"], saved["target_type"], saved["target_id"]) == ("/teams/editors/runs", "team", "editors")
     assert (await _call(db, "get_schedule_run", run.id))["status"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_claimed_routine_keeps_its_executor_and_releases_to_the_new_cadence(system):
+    from agno.company import Goal, Routine
+    from agno.scheduler.cron import next_run_for
+
+    _, db, _, os, _ = system
+    old = Routine(name="scan", executor_type="agent", executor_id="writer", instructions="Review.", cron="0 0 1 1 *")
+    goal = Goal(id="triage", name="Triage", routines=[old], sync_on_deploy=True)
+    row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+    (sid,) = row["metadata"]["routine_ids"]
+    await _call(db, "update_schedule", sid, next_run_at=1)
+    claimed = await _call(db, "claim_due_schedule", "worker")
+    assert claimed["id"] == sid
+    # No history row exists yet. Dispatch and cancellation must still agree on the target.
+    new = old.model_copy(update={"executor_type": "team", "executor_id": "editors", "cron": "* * * * *"})
+    changed = goal.model_copy(update={"routines": [new]})
+    await arehydrate_goal(db, changed, registry=os.registry, trusted=True)
+    current = await _call(db, "get_schedule", sid)
+    assert current["endpoint"] == claimed["endpoint"]
+    assert current["cron_expr"] == new.cron
+    due = current["next_run_at"]
+    assert claimed["locked_at"] < due <= int(time.time()) + 60
+    released = await _call(
+        db,
+        "release_schedule",
+        sid,
+        next_run_at=next_run_for(claimed["cron_expr"], claimed["timezone"]),
+        worker_id=claimed["locked_by"],
+        locked_at=claimed["locked_at"],
+    )
+    assert released
+    await arehydrate_goal(db, changed, registry=os.registry, trusted=True)
+    current = await _call(db, "get_schedule", sid)
+    assert current["endpoint"] == "/teams/editors/runs" and current["next_run_at"] == due
+    assert current["locked_by"] is None

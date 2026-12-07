@@ -1839,3 +1839,44 @@ def test_sync_keeps_adopted_chat_source_after_operator_retargets_it(tmp_path, sl
         assert rows[0]["config"]["lookback_hours"] == 8
 
     asyncio.run(run())
+
+
+def test_workspace_change_releases_the_previous_channel_binding(tmp_path, slack):
+    db, call = managers(tmp_path, False)
+    source = Source(id="bugs", type="slack", reference="#bugs", config={"team_id": "T0ACME"})
+    goal = Goal(id="triage", name="Triage", sources=[source], sync_on_deploy=True)
+
+    async def run():
+        await arehydrate_goal(db, goal, trusted=True)
+        bound = await call("add_source", goal_id=goal.id, reference="#bugs", **CHAT)
+        assert bound["id"] == "bugs" and bound["config"]["channel_id"] == "C0BUGS"
+        changed = source.model_copy(update={"config": {"team_id": "T0OTHER"}})
+        goal.sources = [changed]
+        await arehydrate_goal(db, goal, trusted=True)
+        config = db.get_source("bugs")["config"]
+        assert config["team_id"] == "T0OTHER" and "channel_id" not in config
+        assert config["metadata"]["destination_revision"]
+        await arehydrate_goal(db, goal, trusted=True)
+        assert db.get_source("bugs")["config"] == config
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_retarget_retries_after_a_channel_is_freed(tmp_path, reverse):
+    db, _ = managers(tmp_path, False)
+    a = Source(id="a", type="slack", reference="#one")
+    b = Source(id="b", type="slack", reference="#two")
+    goal = Goal(id="triage", name="Triage", sources=[a, b], sync_on_deploy=True)
+
+    async def run():
+        await arehydrate_goal(db, goal, trusted=True)
+        goal.sources = [a.model_copy(update={"reference": "#two"}), b.model_copy(update={"reference": "#three"})]
+        if reverse:
+            goal.sources.reverse()
+        await arehydrate_goal(db, goal, trusted=True)
+        await arehydrate_goal(db, goal, trusted=True)
+        rows, total = db.get_sources(goal_id=goal.id)
+        assert total == 2 and {r["id"]: r["reference"] for r in rows} == {"a": "#two", "b": "#three"}
+
+    asyncio.run(run())

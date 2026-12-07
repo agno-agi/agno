@@ -1982,3 +1982,28 @@ def test_split_goal_keeps_seed_only_field_out_of_sync(tmp_path):
         with TestClient(app) as client:
             assert client.get("/company/goals/triage").json()["objective"] == "Initial"
     db.close()
+
+
+@pytest.mark.parametrize("existing_table", [False, True])
+def test_synced_goal_without_routines_can_use_read_only_scheduler(tmp_path, existing_table):
+    import sqlite3
+
+    from sqlalchemy import create_engine
+
+    from agno.company.bootstrap import rehydrate_goal
+
+    path = tmp_path / "scheduler.db"
+    sqlite3.connect(path).close()
+    if existing_table:
+        writable = SqliteDb(db_file=str(path))
+        rehydrate_goal(writable, Goal(id="other", name="Other", sync_on_deploy=True), trusted=True)
+        writable.close()
+    scheduler = SqliteDb(db_engine=create_engine(f"sqlite:///file:{path}?mode=ro&uri=true"))
+    company = SqliteDb(db_file=str(tmp_path / "company.db"))
+    goal = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    app = AgentOS(db=scheduler, company=CompanyConfig(db=company, goals=[goal]), telemetry=False).get_app()
+    with TestClient(app) as client:
+        assert client.get("/company/goals/triage").json()["name"] == "Triage"
+        assert scheduler.table_exists(scheduler.goal_declarations_table_name) == existing_table
+    scheduler.close()
+    company.close()

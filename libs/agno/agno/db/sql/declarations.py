@@ -19,12 +19,24 @@ def _sync_source(sess, table, goal, key, declaration, previous):
     row = sess.execute(select(table).where(table.c.id == source_id).with_for_update()).mappings().first()
     declared = {k: declaration[k] for k in ("type", "reference", "config", "credential_ref")}
     if declared["type"] == "slack":
-        declared["config"] = {k: v for k, v in declared["config"].items() if k not in ("team_id", "channel_id")}
+        declared["config"] = {k: v for k, v in declared["config"].items() if k != "channel_id"}
+
+    def same_channel(peer, reference, team_id):
+        bound_team = (peer.get("config") or {}).get("team_id")
+        return (not team_id or not bound_team or team_id == bound_team) and declares_slack_source(peer, reference)
+
     if row is None and declared["type"] == "slack" and declaration["id"] is None:
         peers = select(table).where(
             table.c.goal_id == goal["id"], table.c.type == "slack", table.c.deleted_at.is_(None)
         )
-        row = next((r for r in sess.execute(peers).mappings() if declares_slack_source(r, declared["reference"])), None)
+        row = next(
+            (
+                r
+                for r in sess.execute(peers).mappings()
+                if same_channel(r, declared["reference"], declared["config"].get("team_id"))
+            ),
+            None,
+        )
     if row is None:
         sess.execute(
             table.insert().values(
@@ -43,7 +55,12 @@ def _sync_source(sess, table, goal, key, declaration, previous):
         return entry, []
     config = dict(row["config"] or {})
     metadata = config.pop("metadata", {})
-    bindings = {k: config.pop(k) for k in ("team_id", "channel_id") if k in config and row["type"] == "slack"}
+    bindings = {}
+    if row["type"] == "slack":
+        # A workspace supplied by code is a reader option. Otherwise retain Slack's discovered binding.
+        for binding_key in ("channel_id", "team_id"):
+            if binding_key in config and binding_key not in declared["config"]:
+                bindings[binding_key] = config.pop(binding_key)
     saved = {**row, "config": config}
     prior = previous.get("fields", {})
     # A channel can be represented by its name in storage and its bound ID in code.
@@ -65,6 +82,8 @@ def _sync_source(sess, table, goal, key, declaration, previous):
     options = declared["config"]
     old_options = prior.get("config", {})
     keys = options.keys() | old_options.keys()
+    if declared["type"] == "slack" and "team_id" not in options:
+        keys.discard("team_id")
     option_changes, option_conflicts = _merge_declaration(
         config, {k: old_options.get(k) for k in keys} if prior else {}, {k: options.get(k) for k in keys}
     )
@@ -78,7 +97,7 @@ def _sync_source(sess, table, goal, key, declaration, previous):
         except ValueError:
             # Separately valid code and operator edits can describe an invalid reader together.
             return entry, [*conflicts, *changes]
-        retargeted = bool({"type", "reference", "credential_ref"} & changes.keys())
+        retargeted = bool({"type", "reference", "credential_ref"} & changes.keys()) or "team_id" in option_changes
         if retargeted and reader["type"] == "slack":
             peers = select(table).where(
                 table.c.goal_id == goal["id"],
@@ -86,8 +105,13 @@ def _sync_source(sess, table, goal, key, declaration, previous):
                 table.c.id != row["id"],
                 table.c.deleted_at.is_(None),
             )
-            if any(declares_slack_source(r, reader["reference"]) for r in sess.execute(peers).mappings()):
-                return entry, [*conflicts, *changes]
+            if any(
+                same_channel(r, reader["reference"], reader["config"].get("team_id") or bindings.get("team_id"))
+                for r in sess.execute(peers).mappings()
+            ):
+                # Another declared Source may vacate the destination later in this bootstrap.
+                # None of these changes were applied, so retry them against the same baseline.
+                return {"id": row["id"], "fields": prior}, [*conflicts, *changes]
         revision = str(uuid4())
         metadata = {**metadata, "revision": revision}
         if retargeted:
@@ -136,19 +160,29 @@ def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous):
     binding = stored_binding(schedule)
     account = bound_account(schedule)
     work_fields = changes.keys() & {"instructions", "template", "executor"}
-    if "executor" in changes and runs is not None:
+    if "executor" in changes:
         from agno.scheduler.executor import run_deadline
 
-        last_start = sess.execute(
-            select(func.max(runs.c.triggered_at)).where(runs.c.schedule_id == schedule_id, runs.c.status == "running")
-        ).scalar()
+        # Dispatch owns the claim before the executor inserts a running history row.
+        last_start = schedule.locked_at if schedule.locked_by else None
+        if runs is not None:
+            running = sess.execute(
+                select(func.max(runs.c.triggered_at)).where(
+                    runs.c.schedule_id == schedule_id, runs.c.status == "running"
+                )
+            ).scalar()
+            if running is not None:
+                last_start = max(last_start or 0, running)
         if last_start is not None and (
             not schedule.timeout_seconds or run_deadline(last_start, schedule.timeout_seconds) >= time.time()
         ):
-            changes.pop("executor")
-            work_fields.discard("executor")
-            declared["executor"] = previous["executor"]
-            conflicts.append("executor (run in progress, retry on next deploy)")
+            # An account approval covers the complete work. Retry it as one change after the run.
+            deferred = work_fields.copy() if account else {"executor"}
+            for key in sorted(deferred):
+                changes.pop(key)
+                declared[key] = previous[key]
+                conflicts.append(f"{key} (run in progress, retry on next deploy)")
+            work_fields -= deferred
     if work_fields:
         # A person's grant covers the work they approved. Only the deployment may renew its own binding.
         grant = payload.get("_agno_company_acceptance")
@@ -191,13 +225,17 @@ def sync_routine_declarations(sess, table, runs, declarations, goal_id, routines
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+    match = declarations.c.goal_id == goal_id
+    if not routines:
+        existing = sess.execute(select(declarations.c.baseline).where(match)).scalar_one_or_none()
+        if not (existing or {}).get("routines"):
+            return []
     insert = pg_insert if sess.bind.dialect.name == "postgresql" else sqlite_insert
     sess.execute(
         insert(declarations)
         .values(goal_id=goal_id, baseline={})
         .on_conflict_do_nothing(index_elements=[declarations.c.goal_id])
     )
-    match = declarations.c.goal_id == goal_id
     baseline = sess.execute(select(declarations.c.baseline).where(match).with_for_update()).scalar_one()
     previous = baseline.get("routines", {})
     managed = {}

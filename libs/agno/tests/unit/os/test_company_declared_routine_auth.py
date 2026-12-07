@@ -1010,3 +1010,30 @@ async def test_sync_renews_deployment_work_but_preserves_an_api_grant(tmp_path):
         assert row["cron_expr"] == "30 * * * *"
         assert row["payload"] == authorized
         assert (await fire(system, row))["user_id"] == "sa:research-worker"
+
+
+@pytest.mark.asyncio
+async def test_inflight_executor_change_retries_all_deployment_approved_work(tmp_path):
+    import time
+
+    from agno.company.routine_binding import bound_account
+    from agno.db.schemas.scheduler import ScheduleRun
+
+    system = system_at(tmp_path, account="research-worker")
+    goal = system.os.company.goals[0]
+    goal.sync_on_deploy = True
+    assert await _start_company(system.os)
+    row = routine(system)[0]
+    run = ScheduleRun(id="in-flight", schedule_id=row["id"], triggered_at=int(time.time()))
+    system.db.create_schedule_run(run.to_dict())
+    goal.routines[0] = goal.routines[0].model_copy(
+        update={"executor_id": "research", "instructions": "Check citations."}
+    )
+    assert await _start_company(system.os)
+    waiting = routine(system)[0]
+    assert (waiting["endpoint"], waiting["payload"]) == (row["endpoint"], row["payload"])
+    system.db.update_schedule_run(run.id, status="success")
+    assert await _start_company(system.os)
+    updated = routine(system)[0]
+    assert updated["endpoint"] == "/agents/research/runs" and updated["payload"]["message"].endswith("Check citations.")
+    assert bound_account(Schedule.from_dict(updated)) == "research-worker"

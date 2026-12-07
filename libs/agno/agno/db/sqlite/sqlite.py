@@ -8473,6 +8473,8 @@ class SqliteDb(BaseDb):
             # an on-demand schedule using the executor's older schedule snapshot.
             updates["next_run_at"] = case(
                 (table.c.cron_expr == "", None),
+                # The claim took a due row. A later deadline was set after the claim, e.g. by a cadence edit.
+                (table.c.next_run_at > table.c.locked_at, table.c.next_run_at),
                 else_=next_run_at if next_run_at is not None else table.c.next_run_at,
             )
             statement = table.update().where(table.c.id == schedule_id)
@@ -9514,7 +9516,13 @@ class SqliteDb(BaseDb):
 
         table = self._get_table_on_first_use("schedules", self.schedules_table_name) if routines else None
         runs = self._get_table(table_type="schedule_runs") if routines else None
-        declarations = self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+        declarations = (
+            self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+            if routines
+            else self._get_table(table_type="goal_declarations")
+        )
+        if declarations is None:
+            return []
         with self.Session() as sess, sess.begin():
             return sync_routine_declarations(sess, table, runs, declarations, goal_id, routines)
 
