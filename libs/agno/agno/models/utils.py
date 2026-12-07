@@ -43,6 +43,7 @@ _PROVIDERS: Dict[str, Tuple[str, str, str, str]] = {
     "huggingface": ("agno.models.huggingface", "HuggingFace", "HuggingFace", "huggingface"),
     "ibm": ("agno.models.ibm", "WatsonX", "WatsonX", "ibm"),
     "inception": ("agno.models.inception", "Inception", "Inception", "inceptionlabs"),
+    "inference-net": ("agno.models.inference_net", "InferenceNet", "InferenceNet", "inference.net"),
     "internlm": ("agno.models.internlm", "InternLM", "InternLM", "internlm"),
     "langdb": ("agno.models.langdb", "LangDB", "LangDB", "langdb"),
     "litellm": ("agno.models.litellm", "LiteLLM", "LiteLLM", "litellm"),
