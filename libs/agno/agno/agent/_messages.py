@@ -1969,7 +1969,7 @@ def get_messages_for_output_model(agent: Agent, messages: List[Message]) -> List
     if agent.output_model_prompt is not None:
         system_message_exists = False
         for message in messages:
-            if message.role == "system":
+            if message.role in ("system", "developer"):
                 system_message_exists = True
                 message.content = agent.output_model_prompt
                 break
