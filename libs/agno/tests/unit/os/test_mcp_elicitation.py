@@ -469,6 +469,46 @@ async def test_late_legacy_answer_does_not_consume_a_newer_pause(monkeypatch, tm
     assert result.structured_content["status"] == "COMPLETED"
 
 
+@pytest.mark.asyncio
+async def test_legacy_question_and_claim_come_from_the_same_stored_pause(monkeypatch, tmp_path):
+    from agno.db.sqlite import SqliteDb
+
+    script = [("tool", "delete_file", {"path": "a.txt"}), ("tool", "delete_file", {"path": "b.txt"}), ("text", None)]
+    agent = _agent(monkeypatch, script, [delete_file])
+    agent.db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    os = AgentOS(agents=[agent], mcp_server=True, telemetry=False)
+    read_paused_run = mcp_mod._read_paused_run
+    advanced = []
+
+    async def read_after_a_manual_continue(component, run_id, session_id, user_id):
+        # Before the first stored read, continue_run approves a.txt and the run pauses on b.txt
+        if not advanced:
+            advanced.append(run_id)
+            stored, _ = await read_paused_run(component, run_id, session_id, user_id)
+            requirements = [{**stored.active_requirements[0].to_dict(), "confirmation": True}]
+            async with Client(build_mcp_server(os)) as other:
+                arguments = {"run_id": run_id, "session_id": session_id, "agent_id": "demo-agent"}
+                await other.call_tool("continue_run", {**arguments, "requirements": requirements})
+        return await read_paused_run(component, run_id, session_id, user_id)
+
+    monkeypatch.setattr(mcp_mod, "_read_paused_run", read_after_a_manual_continue)
+    asked = []
+
+    async def handler(message, response_type, params, context):
+        asked.append(message)
+        return {"confirm": True}
+
+    async with Client(build_mcp_server(os), mode="legacy", elicitation_handler=handler) as client:
+        result = await client.call_tool(
+            "run_agent", {"agent_id": "demo-agent", "message": "go", "session_id": "s1"}, raise_on_error=False
+        )
+
+    # The user is asked about the pause that is stored now (b.txt), and that answer resolves it
+    assert asked == ['Allow delete_file to run with {"path": "b.txt"}?']
+    assert DELETED == ["a.txt", "b.txt"]
+    assert result.structured_content["status"] == "COMPLETED"
+
+
 def test_admin_approval_pause_is_not_asked():
     requirement = RunRequirement(
         tool_execution=ToolExecution(

@@ -1579,8 +1579,14 @@ async def _finish_agent_run(
         if not mcp_elicitation.can_ask_now(ctx):
             break
         await _enforce_run_continuation_allowed(os.db, run_output.run_id)
-        # The pause as stored when the question goes out; the answer can only claim this pause
-        _, asked_pause = await _read_paused_run(agent, run_output.run_id, run_output.session_id, user_id)
+        # Ask about the pause as stored, and claim only that pause: both come from this one read, so
+        # a continue_run that moved the run on cannot leave the question and the claim apart
+        stored, asked_pause = await _read_paused_run(agent, run_output.run_id, run_output.session_id, user_id)
+        if asked_pause is not None:
+            run_output = stored
+            asked = mcp_elicitation.questions(stored)
+            if asked is None:
+                break
         try:
             if not await mcp_elicitation.ask_now(ctx, asked):
                 break
