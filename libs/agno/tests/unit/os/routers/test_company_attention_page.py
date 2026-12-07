@@ -90,6 +90,22 @@ def test_queue_and_board(client_db):
     assert queue(reader, limit=2, page=2)["data"] == team["data"][2:4]
     assert [r["record_id"] for r in queue(reader, goal_id="release")["data"]] == ["routine"]
     assert [r["record_id"] for r in queue(reader, kind="needs_input")["data"]] == ["legacy"]
+    assert queue(reader, view="shared") == team
+    admin = headers("admin", "agent_os:admin")
+    all_rows = queue(admin, view="all")["data"]
+    assert {r["record_id"] for r in all_rows} == {r["record_id"] for r in team["data"]} | {"personal"}
+    assert queue(admin, view="all", limit=2, page=2)["data"] == all_rows[2:4]
+    filtered = queue(admin, view="all", creator_type="routine", creator_id="intake", goal_id="release")["data"]
+    assert [(r["record_id"], r["created_by"], r["waiting_on_user_id"]) for r in filtered] == [
+        ("routine", {"type": "routine", "id": "intake"}, None)
+    ]
+    assert not queue(headers("bob", "projects:read"), view="all", creator_id="intake")["data"]
+    unknown = queue(admin, view="all", creator_type="unknown")["data"]
+    assert [r["record_id"] for r in unknown] == ["launch"]
+    others = queue(headers("bob", "tasks:read"), view="all", creator_type="user", kind="needs_input")["data"]
+    assert [(r["record_id"], r["waiting_on_user_id"]) for r in others] == [("legacy", None), ("personal", "alice")]
+    assert others[1]["created_by"] == {"type": "user", "id": "creator"}
+    assert [action["name"] for action in others[1]["actions"]] == ["open"]
     personal = queue(reader, view="me")["data"]
     assert [(r["record_id"], r["question"]) for r in personal] == [("personal", "Which branch?")]
     assert personal[0]["actions"] == [{"name": "open", "label": "Open Task", "attempt": None}]
@@ -191,6 +207,12 @@ def test_routine_outcome_and_manual_retry(client_db, automatic):
     retry = db.start_task_run("routine", 2, failed["transitions"], user_id="bob", automatic_dispatch=False)
     db.complete_task_run("routine", retry["job_id"], {"status": "ERROR", "content": "Retry failed"})
     check_view("bob", "me", ["routine"])
+    filtered = client.get(
+        ROOT + "/items", params={"view": "all", "creator_id": "intake"}, headers=headers("alice", "tasks:read")
+    ).json()["data"]
+    assert [(r["created_by"], r["waiting_on_user_id"]) for r in filtered] == [
+        ({"type": "routine", "id": "intake"}, "bob")
+    ]
     check_view("alice", "me", [])
     check_view("bob", "team", [])
 

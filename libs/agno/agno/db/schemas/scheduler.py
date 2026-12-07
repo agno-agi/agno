@@ -13,6 +13,7 @@ from agno.utils.dttm import now_epoch_s, to_epoch_s
 # Header the executor stamps with the schedule's owner, so routes scope the call to the owner
 # instead of the caller. Only honoured once the internal service token has authenticated the caller.
 SCHEDULE_OWNER_HEADER: str = "X-Schedule-Owner"
+SCHEDULE_ID_HEADER = "X-Agno-Schedule-Id"
 
 # The user_id the internal scheduler token authenticates as. Reserved: a JWT may never claim it
 # (see ``is_reserved_principal``) and it may not own a schedule.
