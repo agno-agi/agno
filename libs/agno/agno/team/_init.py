@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from agno.compaction.compaction import Compaction
     from agno.learn.machine import LearningMachine
     from agno.offload.store import ResultStore
     from agno.team.mode import TeamMode
@@ -30,6 +31,7 @@ from pydantic import BaseModel
 
 from agno.agent import Agent
 from agno.agent.followup import FollowupConfig, resolve_followup_settings
+from agno.compaction._setup import disable_compaction_without_records, set_compaction
 from agno.compression.manager import CompressionManager
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.eval.base import BaseEval
@@ -122,6 +124,7 @@ def __init__(
     search_knowledge: bool = True,
     add_search_knowledge_instructions: bool = True,
     read_chat_history: bool = False,
+    search_chat_history: bool = False,
     store_media: bool = True,
     media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
     store_tool_messages: bool = True,
@@ -159,6 +162,7 @@ def __init__(
     add_learnings_to_context: bool = True,
     compress_tool_results: bool = False,
     compression_manager: Optional["CompressionManager"] = None,
+    compaction: Optional[Union[bool, "Compaction"]] = None,
     offload_tool_results: Optional[Union[bool, "ResultStore"]] = None,
     metadata: Optional[Dict[str, Any]] = None,
     reasoning_model: Optional[Union[Model, str]] = None,
@@ -290,6 +294,7 @@ def __init__(
     team.search_knowledge = search_knowledge
     team.add_search_knowledge_instructions = add_search_knowledge_instructions
     team.read_chat_history = read_chat_history
+    team.search_chat_history = search_chat_history
 
     team.store_media = store_media
     team.media_storage = media_storage
@@ -349,6 +354,9 @@ def __init__(
     # Context compression settings
     team.compress_tool_results = compress_tool_results
     team.compression_manager = compression_manager
+
+    # Compaction settings
+    team.compaction = compaction
 
     # Result offloading settings
     team.offload_tool_results = offload_tool_results
@@ -436,6 +444,7 @@ def __init__(
     _resolve_models(
         team,
     )
+    disable_compaction_without_records(team)
 
 
 def background_executor(team: "Team") -> Any:
@@ -849,6 +858,11 @@ def _resolve_models(team: "Team") -> None:
     if team.fallback_config is not None:
         team.fallback_config.resolve_models()
 
+    from agno.compaction.compaction import Compaction as _Compaction
+
+    if isinstance(team.compaction, _Compaction) and team.compaction.model is None:
+        team.compaction.model = team.model
+
 
 def set_checkpoint(team: "Team") -> None:
     """Resolve the team's checkpoint setting. Mirrors agent.set_checkpoint.
@@ -903,6 +917,8 @@ def initialize_team(team: "Team", debug_mode: Optional[bool] = None) -> None:
         _set_session_summary_manager(team)
     if team.compress_tool_results or team.compression_manager is not None:
         _set_compression_manager(team)
+    if team.compaction is not None:
+        set_compaction(team)
     # Offloading and tool-result compression cannot run together: compression
     # rewrites the tool messages that hold stored-result envelopes. Refuse the
     # combination loudly instead of silently favouring one of them.

@@ -25,7 +25,7 @@ from agno.media import Audio
 from agno.models.base import Model
 from agno.models.fallback import acall_model_stream_with_fallback, call_model_stream_with_fallback
 from agno.models.message import Message
-from agno.models.response import ModelResponse, ModelResponseEvent
+from agno.models.response import ModelResponse, ModelResponseEvent, merge_tool_executions
 from agno.reasoning.step import NextAction, ReasoningStep, ReasoningSteps
 from agno.run import RunContext
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, RunOutput, RunOutputEvent
@@ -936,26 +936,9 @@ def _update_run_response(
     if model_response.citations is not None:
         run_response.citations = model_response.citations
 
-    # Update the run_response tools with the model response tool_executions.
-    # Dedupe by tool_call_id: with checkpoint="tool-batch" the per-batch callback
-    # already wrote tools into run_response, so a naive extend would duplicate
-    # every execution. Replace existing entries in place (preserving order) and
-    # append only genuinely new ones. Carry over child_run_id (the delegation ->
-    # member-run link) when the incoming entry lacks it, since model_response
-    # tool_executions do not carry it.
+    # A mid-run checkpoint may already have written these executions onto the run.
     if model_response.tool_executions is not None:
-        if run_response.tools is None:
-            run_response.tools = list(model_response.tool_executions)
-        else:
-            existing_by_id = {t.tool_call_id: i for i, t in enumerate(run_response.tools) if t.tool_call_id}
-            for tool in model_response.tool_executions:
-                if tool.tool_call_id and tool.tool_call_id in existing_by_id:
-                    index = existing_by_id[tool.tool_call_id]
-                    if tool.child_run_id is None and run_response.tools[index].child_run_id is not None:
-                        tool.child_run_id = run_response.tools[index].child_run_id
-                    run_response.tools[index] = tool
-                else:
-                    run_response.tools.append(tool)
+        run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
 
     # Update the run_response audio with the model response audio
     if model_response.audio is not None:
@@ -1011,6 +994,8 @@ def _handle_model_response_stream(
         log_debug("Response model set, model response is not streamed.")
         stream_model_response = False
 
+    from agno.team import _compaction
+
     # Lazy import — _run imports _response, so we can't import at module top.
     from agno.team._run import build_team_after_tool_results_callback
 
@@ -1018,6 +1003,9 @@ def _handle_model_response_stream(
     for model_response_event in call_model_stream_with_fallback(
         team.model,
         team.fallback_config,
+        recover_from_overflow=lambda: _compaction.recompact_after_overflow(
+            team, session, run_messages, run_response, tools
+        ),
         messages=run_messages.messages,
         response_format=response_format,
         tools=tools,
@@ -1172,6 +1160,8 @@ async def _ahandle_model_response_stream(
         log_debug("Response model set, model response is not streamed.")
         stream_model_response = False
 
+    from agno.team import _compaction
+
     # Lazy import — _run imports _response, so we can't import at module top.
     from agno.team._run import abuild_team_after_tool_results_callback
 
@@ -1179,6 +1169,9 @@ async def _ahandle_model_response_stream(
     model_stream = acall_model_stream_with_fallback(
         team.model,
         team.fallback_config,
+        recover_from_overflow=lambda: _compaction.arecompact_after_overflow(
+            team, session, run_messages, run_response, tools
+        ),
         messages=run_messages.messages,
         response_format=response_format,
         tools=tools,

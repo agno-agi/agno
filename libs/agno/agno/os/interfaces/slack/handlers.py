@@ -1,7 +1,13 @@
 from typing import Any, Dict
 
 from agno.os.interfaces.slack import executor
-from agno.os.interfaces.slack.context import EventContext, SlackContext, new_event_context, resolve_context
+from agno.os.interfaces.slack.context import (
+    EventContext,
+    SlackContext,
+    new_event_context,
+    resolve_context,
+    resolve_proactive_thread,
+)
 from agno.os.interfaces.slack.helpers import (
     DEFAULT_SUGGESTED_PROMPTS,
     extract_event_context,
@@ -9,7 +15,7 @@ from agno.os.interfaces.slack.helpers import (
     set_suggested_prompts,
     should_respond,
 )
-from agno.os.interfaces.slack.security import authorize_run
+from agno.os.interfaces.slack.security import authorize_run, authorize_sender, authorize_unmapped
 from agno.utils.log import log_debug, log_warning
 
 _NOT_LINKED_MESSAGE = "Your Slack account is not linked to an account on this AgentOS."
@@ -55,13 +61,19 @@ def should_process(event: Dict[str, Any], ctx: SlackContext) -> bool:
 
 
 async def _authorize_event(event_context: EventContext, client: Any, ctx: SlackContext) -> bool:
-    """Run a mapped user's message under their platform authority; an unmapped or refused user gets an ephemeral."""
+    """Run the message under the sender's authority, mapped, default or none; a refused user gets an ephemeral."""
     from agno.os.auth import _authorization_enforced
 
-    # Super Agent under authorization needs a mapped user; the middleware may be added after get_app()
-    if ctx.users is None and (ctx.company is None or not _authorization_enforced(ctx.app)):
-        return True
-    principal = ctx.users.get(event_context.owner) if ctx.users is not None else None
+    # Under authorize_senders a sender users= does not list runs as their own user in the user directory
+    if ctx.authorize_senders and (ctx.users is None or ctx.users.get(event_context.owner) is None):
+        return await authorize_sender(ctx, event_context, client)
+    # Without users=, the message runs and its permission checks use the default role, or no roles
+    if ctx.users is None:
+        return await authorize_unmapped(ctx, event_context, client, event_context.owner, event_context.thread_ts)
+    principal = ctx.users.get(event_context.owner)
+    # Under authorization, a member users= leaves out runs with the default role's access when one is set
+    if principal is None and ctx.default_role is not None and _authorization_enforced(ctx.app):
+        return await authorize_unmapped(ctx, event_context, client, event_context.owner, event_context.thread_ts)
     if principal is None:
         await post_ephemeral(
             client, event_context.channel, event_context.owner, _NOT_LINKED_MESSAGE, event_context.thread_ts
@@ -87,6 +99,8 @@ async def handle_message(payload: Dict[str, Any], client: Any, ctx: SlackContext
     try:
         await resolve_context(event_context, payload, client, ctx)
         authorized = await _authorize_event(event_context, client, ctx)
+        if authorized:
+            await resolve_proactive_thread(event_context, ctx)
     except BaseException:
         ctx.runs.unregister(event_context.run_id)
         raise

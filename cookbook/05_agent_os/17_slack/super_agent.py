@@ -4,7 +4,7 @@ Serve Super Agent in Slack
 
 Serve AgentOS's built-in Super Agent in Slack. Start an accepted Company Task
 and its result is posted back into the same thread. Sandbox only as written:
-without authorization, every member of the Slack workspace drives Super Agent.
+without users=, every member of the Slack workspace drives Super Agent.
 
 Prerequisites: SLACK_TOKEN, SLACK_SIGNING_SECRET, OPENAI_API_KEY, PostgreSQL (./cookbook/scripts/run_pgvector.sh) for the durable queue
 Run: .venvs/demo/bin/python cookbook/05_agent_os/17_slack/super_agent.py
@@ -77,10 +77,10 @@ app = agent_os.get_app()
 # A Task a person has already accepted
 # ---------------------------------------------------------------------------
 def create_accepted_task(client: Any) -> Dict[str, Any]:
-    product = client.post("/company/products", json={"name": "Billing"}).json()
+    goal = client.post("/company/goals", json={"name": "Billing"}).json()
     project = client.post(
         "/company/projects",
-        json={"product_id": product["id"], "name": "Export failures"},
+        json={"goal_id": goal["id"], "name": "Export failures"},
     ).json()
     client.post(
         f"/company/projects/{project['id']}/transitions",
@@ -89,7 +89,7 @@ def create_accepted_task(client: Any) -> Dict[str, Any]:
     task = client.post(
         "/company/tasks",
         json={
-            "product_id": product["id"],
+            "goal_id": goal["id"],
             "project_id": project["id"],
             "title": "Investigate the nightly export failure",
             "brief": "Find why the nightly billing export to S3 fails with access denied.",

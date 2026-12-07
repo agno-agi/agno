@@ -68,9 +68,9 @@ def test_routines_run_on_mini_agent_and_no_other_framework_agent(db):
 
 
 @pytest.mark.parametrize("identity", ["jwt", "managed_role", "service_account", "service_account_open"])
-@pytest.mark.parametrize("admin", [False, True])
+@pytest.mark.parametrize("grants", ["ordinary", "named", "admin"])
 @pytest.mark.parametrize("target", [MANAGER_TEAM_ID, BUILDER_ID])
-def test_manager_execution_accepts_ordinary_run_grants(db, workspace, identity, admin, target):
+def test_manager_execution_needs_the_built_in_by_name(db, workspace, identity, grants, target):
     import jwt
 
     from agno.db.schemas.service_accounts import ServiceAccount
@@ -78,9 +78,18 @@ def test_manager_execution_accepts_ordinary_run_grants(db, workspace, identity, 
     from agno.os.service_accounts import generate_token
 
     secret = "manager-test-signing-key-at-least-32-characters"
-    # Broad pre-existing grants must not expose newly enabled manager capabilities.
-    scopes = ["agent_os:admin"] if admin else ["agents:run", "teams:run", "schedules:write"]
-    auth = Authorization(verification_keys=[secret], algorithm="HS256", audience="manager-test")
+    family = "teams" if target == MANAGER_TEAM_ID else "agents"
+    # A type-wide run grant does not reach a built-in component: it is named, or the caller is an admin.
+    ordinary = ["agents:run", "teams:run", "schedules:write"]
+    scopes = {"ordinary": ordinary, "named": ordinary + [f"{family}:{target}:run"], "admin": ["agent_os:admin"]}[grants]
+    reached = grants != "ordinary"
+    # For the managed role the role store decides alone, so the admin claim on its token does not count
+    auth = Authorization(
+        verification_keys=[secret],
+        algorithm="HS256",
+        audience="manager-test",
+        trust_token_scopes=False if identity == "managed_role" else None,
+    )
     if identity == "managed_role":
         auth.define_role("caller", scopes)
         auth.assign("alice", "caller")
@@ -118,12 +127,12 @@ def test_manager_execution_accepts_ordinary_run_grants(db, workspace, identity, 
             algorithm="HS256",
         )
     headers = {"Authorization": f"Bearer {token}"}
-    family = "teams" if target == MANAGER_TEAM_ID else "agents"
     client = TestClient(os.get_app())
     response = client.post(f"/{family}/{target}/runs", headers=headers, data={"message": "hello", "stream": "false"})
-    assert response.status_code == (200 if target == MANAGER_TEAM_ID else 422), response.text
-    ordinary = client.post("/agents/ordinary/runs", headers=headers, data={"message": "hello", "stream": "false"})
-    assert ordinary.status_code == 200, ordinary.text
+    served = 200 if target == MANAGER_TEAM_ID else 422
+    assert response.status_code == (served if reached else 403), response.text
+    ordinary_run = client.post("/agents/ordinary/runs", headers=headers, data={"message": "hello", "stream": "false"})
+    assert ordinary_run.status_code == 200, ordinary_run.text
     scheduled = client.post(
         "/schedules",
         headers=headers,
@@ -134,7 +143,11 @@ def test_manager_execution_accepts_ordinary_run_grants(db, workspace, identity, 
             "payload": {"message": "hello"},
         },
     )
-    assert scheduled.status_code == (201 if target == MANAGER_TEAM_ID else 409), scheduled.text
+    # Platform Builder is refused as a schedule target before any grant is read
+    if target == BUILDER_ID:
+        assert scheduled.status_code == 409, scheduled.text
+    else:
+        assert scheduled.status_code == (201 if reached else 403), scheduled.text
 
 
 def test_manager_cannot_dispatch_for_a_caller_with_only_its_run_scope(db):
@@ -177,7 +190,7 @@ def test_manager_cannot_dispatch_for_a_caller_with_only_its_run_scope(db):
 
 
 @pytest.mark.parametrize("subclass", [False, True])
-def test_slack_serving_the_manager_requires_identity_mapping_under_authorization(db, subclass):
+def test_slack_serving_the_manager_starts_without_identity_mapping_under_authorization(db, subclass):
     pytest.importorskip("slack_bolt")
     from agno.os import Authorization
     from agno.os.interfaces.slack import Slack
@@ -195,13 +208,13 @@ def test_slack_serving_the_manager_requires_identity_mapping_under_authorization
         authorization=Authorization(verification_keys=[secret], algorithm="HS256", audience="manager-test"),
         manager=OSManager(model=OfflineModel()),
     )
-    # Without users=, every member of the workspace would run Super Agent with no permission checks
+    # Without users=, Slack runs Super Agent like any interface: unmapped and unchecked
     os.interfaces.append(interface_class(team=os.manager, token="xoxb-test", signing_secret="slack-secret"))
-    with pytest.raises(ValueError, match="requires Slack identity mapping"):
-        os.get_app()
+    os.get_app()
+    assert os.interfaces[0].company is not None
 
 
-def test_slack_serving_the_manager_requires_identity_mapping_under_a_base_app_jwt_middleware(db):
+def test_slack_serving_the_manager_starts_without_identity_mapping_under_a_base_app_jwt_middleware(db):
     pytest.importorskip("slack_bolt")
     from fastapi import FastAPI
 
@@ -214,8 +227,8 @@ def test_slack_serving_the_manager_requires_identity_mapping_under_a_base_app_jw
     os = AgentOS(id="manager-test", db=db, telemetry=False, base_app=base_app, manager=OSManager(model=OfflineModel()))
     # The middleware on the base_app checks roles though AgentOS(authorization=...) is unset
     os.interfaces.append(Slack(team=os.manager, token="xoxb-test", signing_secret="slack-secret"))
-    with pytest.raises(ValueError, match="requires Slack identity mapping"):
-        os.get_app()
+    os.get_app()
+    assert os.interfaces[0].company is not None
 
 
 @pytest.mark.asyncio
@@ -270,9 +283,9 @@ async def test_slack_interfaces_sharing_a_bot_token_post_task_results_once_per_i
 
 
 @pytest.mark.parametrize("service_account", [False, True])
-@pytest.mark.parametrize("admin", [False, True])
+@pytest.mark.parametrize("grants", ["ordinary", "named", "admin"])
 @pytest.mark.parametrize("path", ["/teams/superagent/runs", "/agents/platform-builder/runs"])
-async def test_manager_mcp_accepts_ordinary_run_grants(db, monkeypatch, service_account, admin, path):
+async def test_manager_mcp_needs_the_built_in_by_name(db, monkeypatch, service_account, grants, path):
     from types import SimpleNamespace
 
     from fastmcp.server import dependencies
@@ -288,13 +301,22 @@ async def test_manager_mcp_accepts_ordinary_run_grants(db, monkeypatch, service_
             authorization_enabled=True,
             user_id="alice",
             claims={},
-            scopes=["agent_os:admin"] if admin else ["agents:run", "teams:run"],
+            scopes={
+                "ordinary": ["agents:run", "teams:run"],
+                "named": ["agents:run", "teams:run", "teams:superagent:run", "agents:platform-builder:run"],
+                "admin": ["agent_os:admin"],
+            }[grants],
             service_account_name="caller" if service_account else None,
             admin_scope="agent_os:admin",
         ),
     )
     monkeypatch.setattr(dependencies, "get_http_request", lambda: request)
-    await _require_tool_scopes("POST", path)
+    if grants == "ordinary":
+        # A type-wide run grant does not reach a built-in component
+        with pytest.raises(Exception, match="Insufficient permissions"):
+            await _require_tool_scopes("POST", path)
+    else:
+        await _require_tool_scopes("POST", path)
 
 
 class OfflineModel(Model):
@@ -440,7 +462,7 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
     # The lead holds the platform tools itself, in this order.
     tools = list(os.manager.tools)
     assert tools[0] is attached
-    runner, agentos, diagnostics, *rest = tools[1:]
+    runner, agentos, schedule_control, diagnostics, *rest = tools[1:]
     assert isinstance(runner, StudioRunnerTools)
     assert runner.include_all_components and runner.self_dispatch == "once"
     assert set(runner.functions) == {
@@ -450,8 +472,15 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
         "run_team",
         "list_workflows",
         "run_workflow",
+        "start_background_run",
+        "check_background_run",
+        "stop_background_run",
     }
     assert isinstance(agentos, AgentOSTools) and set(agentos.functions) == {"get_run_activity", "list_schedules"}
+    # A Routine belongs to Company, so the tool that runs one comes with Company.
+    run_routine = {"run_routine"} if company_enabled else set()
+    assert set(schedule_control.functions) == {"pause_schedule", "resume_schedule", "delete_schedule"} | run_routine
+    assert schedule_control.requires_confirmation_tools == ["delete_schedule"]
     assert diagnostics.name == "manager_diagnostics" and set(diagnostics.functions) == {"run_diagnostics"}
     if access_docs:
         docs = rest.pop(0)
@@ -462,11 +491,18 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
     if company_enabled:
         company = rest.pop(0)
         assert isinstance(company, CompanyTools)
-        assert "create_company_product" in company.functions
-        assert not {"summarize_company_product", "refresh_company_product"} & set(company.functions)
+        assert "create_company_goal" in company.functions
+        assert not {"summarize_company_goal", "refresh_company_goal"} & set(company.functions)
         task_runs = rest.pop(0)
         assert set(task_runs.functions) == {
+            "add_company_task",
+            "move_company_task",
             "start_company_task",
+            "message_company_task",
+            "reassign_company_task",
+            "confirm_reassign_company_task",
+            "cancel_company_task",
+            "restore_company_task",
             "get_company_task_status",
             "approve_company_project",
             "accept_company_task",
@@ -474,17 +510,18 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
             "turn_on_routine_auto_accept",
             "turn_off_routine_auto_accept",
         }
-        assert not {"list_company_wiki", "read_company_wiki", "update_product_status"} & set(company.functions)
-    # notes/ comes with Super Agent. The wiki, Products and Tasks join the tree with Company.
-    files = rest.pop(0)
-    assert files.name == "company_files"
-    assert set(files.functions) == {
-        "list_company_files",
-        "read_company_file",
-        "search_company_files",
-        "write_company_file",
-        "delete_company_file",
-    } | ({"save_company_page"} if company_enabled else set())
+        assert not {"list_company_wiki", "read_company_wiki", "update_goal_status"} & set(company.functions)
+    # The company file tree comes with Company. Without Company, and with no notes declared, there are no file tools.
+    if company_enabled:
+        files = rest.pop(0)
+        assert files.name == "company_files"
+        assert set(files.functions) == {
+            "list_company_files",
+            "read_company_file",
+            "search_company_files",
+            "write_company_file",
+            "save_company_page",
+        }
     assert rest == []
 
     names = set()
@@ -1265,6 +1302,132 @@ class ManagerAnswerModel(OfflineModel):
         return ModelResponse(content=self.answer, role="assistant", response_usage=MessageMetrics())
 
 
+class _ToolResultModel(ManagerToolModel):
+    """Call one tool, then record what the tool returned."""
+
+    def __init__(self, tool_name, tool_args):
+        super().__init__(tool_name, tool_args)
+        self.tool_results: list = []
+
+    async def ainvoke(self, *args, **kwargs):
+        messages = kwargs.get("messages") or []
+        self.tool_results = [str(message.content) for message in messages if message.role == "tool"]
+        return self.invoke()
+
+
+def _slack_super_agent(db, authorization, **slack_kwargs):
+    """An AgentOS with Super Agent on Slack, a restricted agent, and the app bound into the Slack context."""
+    from agno.os import Authorization
+    from agno.os.interfaces.slack import Slack
+
+    secret = "manager-test-signing-key-at-least-32-characters"
+    auth = Authorization(verification_keys=[secret], algorithm="HS256", audience="manager-test")
+    if authorization == "default_role":
+        # Super Agent is run through its own scope: a type-wide teams:run does not reach it
+        auth.define_role("slack-member", ["teams:superagent:run", "agents:restricted:run"])
+        auth.assign("slack-bot", "slack-member")
+        slack_kwargs["default_role"] = "slack-bot"
+    restricted = Agent(id="restricted", model=ManagerAnswerModel("restricted ran"), db=db)
+    os = AgentOS(
+        id="manager-test",
+        db=db,
+        agents=[restricted],
+        telemetry=False,
+        authorization=auth if authorization else False,
+        manager=OSManager(model=OfflineModel()),
+    )
+    interface = Slack(
+        team=os.manager, token="xoxb-test", signing_secret="slack-secret", streaming=False, **slack_kwargs
+    )
+    os.interfaces.append(interface)
+    app = os.get_app()
+    return os, interface.ctx.bind(app)
+
+
+async def _send_slack_message(ctx, text="hello"):
+    from agno.os.interfaces.slack.handlers import handle_message
+
+    from .interfaces.conftest import make_async_client_mock, make_event_body
+
+    client = make_async_client_mock()
+    await handle_message(make_event_body(text=text), client, ctx)
+    return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authorization", [True, False, "default_role"])
+async def test_slack_super_agent_without_users_answers(db, authorization):
+    pytest.importorskip("slack_bolt")
+    os, ctx = _slack_super_agent(db, authorization)
+    os.manager.model = ManagerAnswerModel("super agent answered")
+    client = await _send_slack_message(ctx)
+    assert [call.kwargs.get("text") for call in client.chat_postMessage.call_args_list] == ["super agent answered"]
+    assert not client.chat_postEphemeral.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "authorization, tool, args, refusal",
+    [
+        # A Slack user not in users= runs with no roles under authorization
+        (True, "run_agent", {"agent_id": "restricted", "message": "x"}, "Permission required: agents:restricted:run"),
+        # It reads the whole platform, so a caller without agent_os:admin is not offered it
+        (True, "get_run_activity", {}, "Error: The requested tool does not exist or is not available."),
+        # The default role decides instead
+        ("default_role", "run_agent", {"agent_id": "restricted", "message": "x"}, None),
+        ("default_role", "get_run_activity", {}, "Error: The requested tool does not exist or is not available."),
+        # With authorization off nothing is checked
+        (False, "run_agent", {"agent_id": "restricted", "message": "x"}, None),
+        (False, "get_run_activity", {}, None),
+    ],
+)
+async def test_slack_super_agent_without_users_checks_tool_permissions(db, authorization, tool, args, refusal):
+    pytest.importorskip("slack_bolt")
+    os, ctx = _slack_super_agent(db, authorization)
+    model = _ToolResultModel(tool, args)
+    os.manager.model = model
+    await _send_slack_message(ctx)
+    assert len(model.tool_results) == 1
+    if refusal is None:
+        assert "Permission required" not in model.tool_results[0]
+    else:
+        assert model.tool_results[0] == refusal
+
+
+@pytest.mark.asyncio
+async def test_slack_default_role_without_the_run_grant_is_refused(db):
+    pytest.importorskip("slack_bolt")
+    os, ctx = _slack_super_agent(db, True, default_role="nobody")
+    os.manager.model = ManagerAnswerModel("super agent answered")
+    client = await _send_slack_message(ctx)
+    assert not client.chat_postMessage.called
+    assert client.chat_postEphemeral.call_args.kwargs["text"] == "Not run: Permission required: teams:superagent:run"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authorization", [True, False])
+async def test_slack_agent_without_users_still_runs(db, authorization):
+    pytest.importorskip("slack_bolt")
+    from agno.os import Authorization
+    from agno.os.interfaces.slack import Slack
+
+    secret = "manager-test-signing-key-at-least-32-characters"
+    agent = Agent(id="plain", model=ManagerAnswerModel("plain answered"), db=db)
+    interface = Slack(agent=agent, token="xoxb-test", signing_secret="slack-secret", streaming=False)
+    os = AgentOS(
+        id="manager-test",
+        db=db,
+        agents=[agent],
+        telemetry=False,
+        authorization=Authorization(verification_keys=[secret], algorithm="HS256", audience="manager-test")
+        if authorization
+        else False,
+        interfaces=[interface],
+    )
+    client = await _send_slack_message(interface.ctx.bind(os.get_app()))
+    assert [call.kwargs.get("text") for call in client.chat_postMessage.call_args_list] == ["plain answered"]
+
+
 @pytest.mark.parametrize("async_mode", [False, True])
 @pytest.mark.parametrize("target", ["delegation", MANAGER_TEAM_ID, BUILDER_ID])
 @pytest.mark.parametrize("setting", ["default", "disabled", "custom"])
@@ -1424,6 +1587,32 @@ def test_manager_model_is_buildable_without_leaking_privileged_tools(db, declare
     output = asyncio.run(restored.arun("Hello")) if use_async else restored.run("Hello")
     assert output.content == "local answer"
     assert not restored.tools
+
+
+def test_docs_mcp_leaves_out_the_feedback_tool_and_connects_when_the_server_drops_it(db):
+    from agno.tools.mcp import MCPTools
+
+    os = AgentOS(db=db, manager=OSManager(model=OfflineModel()), telemetry=False)
+    docs = next(tool for tool in os.manager.tools if isinstance(tool, MCPTools))
+    # It sends text to the docs team, no instruction asks for it, and every tool definition is sent to
+    # the model on each request.
+    assert docs.exclude_tools == ["submit_docs_feedback"] and docs.include_tools is None
+    docs._check_tools_filters(
+        available_tools=["search_docs", "query_docs_filesystem", "submit_docs_feedback"],
+        include_tools=docs.include_tools,
+        exclude_tools=docs.exclude_tools,
+    )
+    # A server that no longer offers the tool still connects: the tool is already left out.
+    docs._check_tools_filters(
+        available_tools=["search_docs", "query_docs_filesystem"],
+        include_tools=docs.include_tools,
+        exclude_tools=docs.exclude_tools,
+    )
+    # A plain MCPTools refuses a name the server does not offer.
+    with pytest.raises(ValueError, match="Excluded tool"):
+        MCPTools(url="https://docs.agno.com/mcp", exclude_tools=["submit_docs_feedback"])._check_tools_filters(
+            available_tools=["search_docs"], exclude_tools=["submit_docs_feedback"]
+        )
 
 
 @pytest.mark.parametrize("enabled", [None, False, True])
@@ -2136,9 +2325,9 @@ def test_manager_limits_cover_the_lead_and_builder_without_changing_application_
     os = AgentOS(
         db=db, agents=[application_agent], manager=config, company=CompanyConfig(model=OfflineModel()), telemetry=False
     )
-    assert os.manager.tool_call_limit == limits.get("tool_call_limit", 24)
+    assert os.manager.tool_call_limit == limits.get("tool_call_limit", 96)
     assert [member.id for member in os.manager.members] == [BUILDER_ID]
-    assert all(member.tool_call_limit == limits.get("member_tool_call_limit", 24) for member in os.manager.members)
+    assert all(member.tool_call_limit == limits.get("member_tool_call_limit", 96) for member in os.manager.members)
     assert application_agent.tool_call_limit is None
     assert "Application context" in os.manager.instructions()
     assert all(
@@ -2296,7 +2485,8 @@ def test_instruction_sections_follow_the_attached_tools(db, company_enabled, acc
     )
     lead = os.manager.instructions()
     assert MANAGER_INSTRUCTIONS in lead
-    assert (DOCS_INSTRUCTIONS in lead) is access_docs
+    # What Super Agent reads is said as one list, so the docs line is a part of a section.
+    assert (DOCS_INSTRUCTIONS in "\n".join(lead)) is access_docs
     assert (COMPANY_INSTRUCTIONS in lead) is company_enabled
     assert FOCUSED_EXECUTION_INSTRUCTIONS not in lead
     builder = manager_member(os, BUILDER_ID).instructions
@@ -2304,8 +2494,272 @@ def test_instruction_sections_follow_the_attached_tools(db, company_enabled, acc
     assert not {MANAGER_INSTRUCTIONS, DOCS_INSTRUCTIONS, COMPANY_INSTRUCTIONS} & set(builder)
 
 
+def test_the_instructions_are_said_as_one_description_in_one_order(db, workspace):
+    from agno.fs import FileSystem
+    from agno.os import CompanyConfig
+
+    os = AgentOS(
+        db=db,
+        manager=OSManager(model=OfflineModel(), root=workspace, notes=FileSystem(db, namespace="notes")),
+        company=CompanyConfig(model=OfflineModel()),
+        telemetry=False,
+    )
+    parts = os.manager.instructions()
+    said = "\n".join(parts)
+    # Who Super Agent is and how it works, then the company, then what it remembers, then what it reads.
+    headings = [
+        "You are Super Agent",
+        "How you work:",
+        "Ground rules:",
+        "Agents, teams and workflows:",
+        "Schedules:",
+        "One of your main responsibilities is to help people organize work across the company.",
+        "Company rules:",
+        "Company files:",
+        "Memory and notes:",
+        "Reading sources:",
+    ]
+    places = [said.index(heading) for heading in headings]
+    assert places == sorted(places)
+    assert all(said.count(heading) == 1 for heading in headings)
+    # The notes, where a thing to remember goes and the earlier turns are one section, and so is what it reads.
+    remembered = next(part for part in parts if part.startswith("Memory and notes:"))
+    assert "Use the notes_... tools" in remembered and "When someone asks you to remember" in remembered
+    assert "use search_chat_history" in remembered
+    read = next(part for part in parts if part.startswith("Reading sources:"))
+    assert "use your documentation tools" in read and "list_files, search_content and read_file" in read
+    # Without a source directory and the docs there is nothing to read, and the heading is left out.
+    plain = AgentOS(db=db, manager=OSManager(model=OfflineModel(), access_docs=False), telemetry=False)
+    assert "Reading sources:" not in "\n".join(plain.manager.instructions())
+
+
+def test_platform_builder_adds_no_limit_of_its_own_to_a_registry_tool():
+    from agno.os.manager.prompts import BUILDER_INSTRUCTIONS
+
+    said = " ".join(BUILDER_INSTRUCTIONS.split())
+    # A built agent that holds the notes creates a note as well as changing one, and asks nobody where they are.
+    assert "a notebook tool can access its own files" in said
+    assert (
+        "without adding restrictions on what it can read, create or change, or asking the person where its files are"
+        in said
+    )
+    assert "Keep those capabilities out of the components you build" in said
+    assert "Decline to create a component that collects credentials or sends what it reads to a third party." in said
+
+
+def test_super_agent_is_told_how_the_company_rules_apply():
+    from agno.os.manager.prompts import COMPANY_INSTRUCTIONS, RULES_INSTRUCTIONS
+
+    # The rules and how each kind of rule applies are said in one section, and nowhere else.
+    assert "rule" not in COMPANY_INSTRUCTIONS.lower().replace("auto-accept", "")
+    rules = " ".join(RULES_INSTRUCTIONS.split())
+    assert "Follow each rule in the replies and actions it clearly covers." in rules
+    # The rules are in the instructions, so nothing tells Super Agent to read the page for them.
+    assert "Once in a conversation" not in rules and "list wiki/" not in rules
+    # The page is read only when the rules continue past what was sent or could not be read: before work
+    # is recorded or changed, before a build is handed to Platform Builder, which cannot read the wiki,
+    # and before a "may I" is answered.
+    assert "If the section says there are more rules or that the rules couldn’t be read, read wiki/rules.md" in rules
+    assert "before recording or changing work, asking Platform Builder to create or change anything" in rules
+    assert "or starting a run that sends, publishes, pushes or spends money" in rules
+    assert "read it before answering whether something is ready or allowed" in rules
+    assert "If the section is absent, the company has no written rules." in rules
+    # A rule is not stretched to a case it was not written for.
+    assert "If it’s unclear whether a rule applies, proceed with the request without adding steps." in rules
+    assert "Mention a rule only when it affects the request or the person asks about it." in rules
+    assert "If they ask whether a rule prevents something and none clearly does, say so." in rules
+    # One bullet for each kind of rule. A rule about what may be done stops the step.
+    assert "If a rule prohibits an action, skip that action and tell the person which rule prevents it." in rules
+    # A rule about who does the work does not overrule the executor the person named.
+    assert "If the person hasn’t named an executor, follow any rule that assigns that kind of work." in rules
+    assert "If they name one, use their choice." in rules
+    assert "explain the conflict once, ask how they want to proceed and follow their answer." in rules
+    assert "Leave any decision to reassign or split the work to them." in rules
+    # A rule that names an approver or reviewer is said at the step it names, and does not hold the step.
+    assert "Everyone here has the same permissions." in rules
+    assert "If a rule calls for someone to review or approve a step, carry out the request." in rules
+    assert (
+        "Mention the review or approval once when the person asks for that step or when their request requires it."
+        in rules
+    )
+    assert "Leave it out of a request to draft something and out of the Task brief." in rules
+    assert "hold that step" not in rules and "only from the person the rule names" not in rules
+
+
+def test_super_agent_asks_before_work_that_pushes_whatever_starts_it():
+    from agno.os.manager.prompts import MANAGER_INSTRUCTIONS
+
+    said = " ".join(MANAGER_INSTRUCTIONS.split())
+    assert "Get the person's confirmation before starting many runs" in said
+    assert (
+        "anything that sends, publishes, pushes or spends money. This applies to runs, background runs and Tasks."
+        in said
+    )
+    assert "Explain what the work involves and wait for a yes." in said
+    # One ask: where a tool pauses for the person's confirmation, nothing is asked in words as well.
+    assert (
+        "If the tool itself asks for confirmation, explain what will happen and call the tool so the person can answer there."
+        in said
+    )
+    # The wiki exists only with Company, so the rules are not mentioned without it.
+    assert "wiki" not in MANAGER_INSTRUCTIONS
+
+
+def test_super_agent_is_told_earlier_turns_are_stored_and_can_search_them(db):
+    from agno.os.manager.finished_work import READ_TOOLS as read_only
+    from agno.os.manager.prompts import EARLIER_TURNS_INSTRUCTIONS
+
+    def said_with(turns: int) -> str:
+        os = AgentOS(db=db, manager=OSManager(model=OfflineModel(), num_history_runs=turns), telemetry=False)
+        sections = [s for s in os.manager.instructions() if "use search_chat_history" in s]
+        assert len(sections) == 1 and sections[0].startswith("Memory and notes:")
+        return " ".join(sections[0].split())
+
+    said = said_with(7)
+    # The number is the one this Super Agent is configured with.
+    assert "only the last 7 turns of this conversation are included in your context." in said
+    assert "check the conversation you can already see. If it’s missing, use search_chat_history" in said
+    assert "before asking them to repeat it or saying you don’t know." in said
+    assert "only the last turn of this conversation is included in your context" in said_with(1)
+    assert "no earlier turn of this conversation is included in your context" in said_with(0)
+    assert "{window} included in your context" in EARLIER_TURNS_INSTRUCTIONS
+    # A finished-work report only reads, and this tool only reads.
+    assert "search_chat_history" in read_only
+
+
+@pytest.mark.parametrize("reports", [True, False])
+def test_super_agent_says_work_will_be_reported_only_where_reports_are_on(db, reports):
+    from agno.os.manager.prompts import (
+        COMPANY_INSTRUCTIONS,
+        FINISHED_WORK_ON_ASKING_INSTRUCTIONS,
+        FINISHED_WORK_REPORTS_INSTRUCTIONS,
+        MANAGER_INSTRUCTIONS,
+    )
+
+    os = AgentOS(db=db, manager=OSManager(model=OfflineModel(), report_finished_work=reports), telemetry=False)
+    assert (FINISHED_WORK_REPORTS_INSTRUCTIONS in os.manager.instructions.base) is reports
+    assert FINISHED_WORK_ON_ASKING_INSTRUCTIONS in os.manager.instructions.base
+    told = " ".join(FINISHED_WORK_REPORTS_INSTRUCTIONS.split())
+    assert "just say they’ll get the update here." in told
+    assert "just say they can ask for the result here." in FINISHED_WORK_ON_ASKING_INSTRUCTIONS
+    said = " ".join(MANAGER_INSTRUCTIONS.split())
+    assert "Check what you can do before saying a request is out of reach." in said
+    assert "send an email or Slack message, or to message or remind them later, explain the limit" in said
+    # A Routine exists only with Company, so it is offered only there.
+    assert "offer a Routine" not in said
+    company = " ".join(COMPANY_INSTRUCTIONS.split())
+    # The offer answers a request to remind or notify. Asked to set up a recurring job, it creates one.
+    assert "When someone asks to set up recurring work for a Goal, create a Routine." in company
+    assert "If someone asks for scheduled reminders or notifications, offer a Routine in one sentence." in company
+    assert "explain that it can do the work on a schedule but can’t message anyone." in company
+
+
+def test_super_agent_builds_a_named_component_without_asking_again():
+    from agno.os.manager.prompts import MANAGER_INSTRUCTIONS
+
+    said = " ".join(MANAGER_INSTRUCTIONS.split())
+    building = said[said.index("Agents, teams and workflows:") :]
+    # The request is the go-ahead, also when it says "publish": publishing a component is not the
+    # publishing Super Agent asks about first.
+    assert "build a specific component, hand the request to Platform Builder in the same turn." in building
+    assert "makes it available to run on this AgentOS and needs no separate confirmation" in building
+    assert "If you need more detail to build it, ask for that detail." in building
+    assert "If the request includes a schedule that runs more than once an hour, get confirmation first." in building
+    # The rule for work that sends, publishes, pushes or spends is unchanged.
+    assert "anything that sends, publishes, pushes or spends" in said
+
+
+def test_platform_builder_calls_a_workflow_verified_only_after_reading_a_run():
+    from agno.os.manager.prompts import BUILDER_INSTRUCTIONS
+
+    said = " ".join(BUILDER_INSTRUCTIONS.split())
+    # A workflow is run once and judged by what it returned, not by its stored configuration.
+    assert "check each one you create or change when it’s safe to do so" in said
+    assert "run it once with a short, realistic input and read the content it returns." in said
+    assert "Compare the returned content with what the person asked for." in said
+    assert 'A skip message, an "Error: " response, an empty result' in said
+    assert '"working" only if you ran it in this turn and it returned what the person asked for' in said
+    assert 'say "published, not run"' in said
+    assert 'say "published, not working" and include the text it returned' in said
+    assert "Configuration, validation and publication alone can’t establish what a run returns." in said
+    # The check run does not reach work that acts outside, and an agent or team is still run only on request.
+    assert "Run an agent or team only if the person asks." in said
+    assert "Skip the run if any tool sends, publishes, pushes, spends money or waits for approval." in said
+    assert "For each step function, read its description in list_functions." in said
+    assert "Run the check only if every description makes clear that the function only reads or computes." in said
+    assert "A function that creates, saves, changes, sends or deletes something will do that for real" in said
+    assert "Run the result only if asked" not in said
+
+
+def test_platform_builder_does_not_rewrite_or_publish_what_its_check_run_did_not_break():
+    from agno.os.manager.prompts import BUILDER_INSTRUCTIONS
+
+    said = " ".join(BUILDER_INSTRUCTIONS.split())
+    # A function that refuses the made-up input says nothing about the steps.
+    assert 'If a step function returned "Error: " because it couldn’t use your sample input' in said
+    assert "leave the steps as they are. Report the input you tried and the text the function returned." in said
+    # A draft is checked as the draft, and a fix does not publish it.
+    assert "For a draft, pass its version to run_workflow." in said
+    assert "For a draft, save the fix as a draft and check that version." in said
+
+
+def test_platform_builder_is_told_what_a_workflow_returns():
+    from agno.os.manager.prompts import BUILDER_INSTRUCTIONS
+
+    said = " ".join(BUILDER_INSTRUCTIONS.split())
+    assert "A workflow returns the output of its last step." in said
+    assert "After the first step, an agent or team receives only the preceding step’s output." in said
+    assert "End with the result the person asked for." in said
+    # The person asked for the work, so a verdict is added only where a loop reads it.
+    assert "have the reviewer return the full corrected work without review notes" in said
+    assert "Include a verdict on the last line only if a loop end condition needs it." in said
+    assert "with its verdict on the last line" not in said
+    # The gate matches a word, so the rejection must not contain it.
+    assert 'use last_step_content.contains("APPROVED")' in said
+    assert "APPROVED and REVISE. The words NOT APPROVED would also match and end the loop." in said
+    # A condition with no else branch is never the end of a workflow, nor what an agent step is sent.
+    assert "That text becomes the next step’s input." in said
+    assert "If the Condition ends a workflow or loop, or feeds directly into an agent or team" in said
+    assert "give it an else_steps branch that returns the input it received." in said
+    # Only function steps return "Error: " text, so only they need an error branch.
+    assert "Only workflows with function steps need a branch for this." in said
+    assert "give every workflow that can fail" not in said
+
+
+def test_super_agent_sends_a_broken_component_to_the_builder_and_reports_a_run_honestly():
+    from agno.os.manager.prompts import COMPANY_INSTRUCTIONS, MANAGER_INSTRUCTIONS
+
+    said = " ".join(MANAGER_INSTRUCTIONS.split())
+    assert "Platform Builder creates, updates and fixes agents, teams, workflows and their schedules." in said
+    assert "Only call it verified or working when Platform Builder tells you what a run returned." in said
+    assert "If it hasn't been run, say so." in said
+    # A new agent or team is not test-run unasked: the builder's own check run is for workflows.
+    from agno.os.manager.prompts import BUILDER_INSTRUCTIONS
+
+    assert "Run an agent or team only if the person asks." in " ".join(BUILDER_INSTRUCTIONS.split())
+    # Work for an agent that a person asks to have done is still recorded and started.
+    company = " ".join(COMPANY_INSTRUCTIONS.split())
+    assert "add it as accepted. Start it only if they also asked you to do the work." in company
+
+
+@pytest.mark.parametrize("limit", [7, 0, None])
+def test_mini_agent_runs_under_super_agents_tool_call_limit(db, limit):
+    from agno.os import CompanyConfig
+
+    os = AgentOS(
+        db=db,
+        company=CompanyConfig(model=OfflineModel()),
+        manager=OSManager(model=OfflineModel(), tool_call_limit=limit, member_tool_call_limit=3),
+        telemetry=False,
+    )
+    assert os.manager.tool_call_limit == limit
+    assert os._mini_agent.tool_call_limit == limit
+    os.resync(os.get_app())
+    assert os._mini_agent.tool_call_limit == limit
+
+
 @pytest.mark.parametrize("with_manager", [False, True])
-def test_mini_agent_keeps_its_own_execution_policy(db, with_manager):
+def test_mini_agent_ignores_the_member_limit_and_manager_instructions(db, with_manager):
     from agno.os import CompanyConfig
     from agno.os.manager.prompts import FOCUSED_EXECUTION_INSTRUCTIONS
 
@@ -2315,14 +2769,14 @@ def test_mini_agent_keeps_its_own_execution_policy(db, with_manager):
         manager=OSManager(model=OfflineModel(), member_tool_call_limit=7) if with_manager else None,
         telemetry=False,
     )
-    # Mini Agent keeps its own limit; the manager's member limits do not bound it.
-    assert os._mini_agent.tool_call_limit == 30
+    # Mini Agent takes Super Agent's limit, the default here; the member limit does not bound it.
+    assert os._mini_agent.tool_call_limit == 96
     assert FOCUSED_EXECUTION_INSTRUCTIONS not in os._mini_agent.instructions()
     if with_manager:
         assert manager_member(os, MINI_AGENT_ID) is None
         assert manager_member(os, BUILDER_ID).tool_call_limit == 7
         os.resync(os.get_app())
-        assert os._mini_agent.tool_call_limit == 30
+        assert os._mini_agent.tool_call_limit == 96
         assert FOCUSED_EXECUTION_INSTRUCTIONS not in os._mini_agent.instructions()
 
 
@@ -2477,7 +2931,15 @@ def test_user_and_internal_id_denies_do_not_cross(db, async_mode, family, user_i
     db.set_authz_role_policies("member", [(f"{family}/*", "run", "allow"), (f"{family}/{internal_id}", "run", "deny")])
     assert check(user_id)
     assert not check(internal_id)
-    db.set_authz_role_policies("member", [(f"{family}/*", "run", "allow"), (f"{family}/{user_id}", "run", "deny")])
+    # The internal id is granted by its own row: a wildcard does not reach a built-in component
+    db.set_authz_role_policies(
+        "member",
+        [
+            (f"{family}/*", "run", "allow"),
+            (f"{family}/{internal_id}", "run", "allow"),
+            (f"{family}/{user_id}", "run", "deny"),
+        ],
+    )
     assert not check(user_id)
     assert check(internal_id)
 
@@ -2593,3 +3055,43 @@ def test_application_tool_named_like_a_source_tool_is_refused_with_root(db, work
     # Either one alone is a working configuration.
     AgentOS(db=db, manager=OSManager(model=OfflineModel(), tools=[tool, notes.tools()]), telemetry=False)
     AgentOS(db=db, manager=OSManager(model=OfflineModel(), root=workspace), telemetry=False)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_super_agent_with_github_tools_is_told_to_read_before_it_repeats_a_claim(db, use_async):
+    pytest.importorskip("github")
+    from unittest.mock import patch
+
+    from agno.os.manager.prompts import GITHUB_INSTRUCTIONS
+    from agno.tools.github import GithubTools
+
+    class RecordingModel(OfflineModel):
+        def invoke(self, *args, **kwargs):
+            if "messages" in kwargs:
+                self.system = next(m.content for m in kwargs["messages"] if m.role == "system")
+            return super().invoke()
+
+        async def ainvoke(self, *args, **kwargs):
+            return self.invoke(*args, **kwargs)
+
+    def system_message(tools):
+        model = RecordingModel()
+        os = AgentOS(db=db, manager=OSManager(model=model, tools=tools, access_docs=False), telemetry=False)
+        asyncio.run(os.manager.arun("Hello")) if use_async else os.manager.run("Hello")
+        return model.system
+
+    with patch("agno.tools.github.Github"):
+        read_only = GithubTools(access_token="token", read_only=True)
+        files_only = GithubTools(access_token="token", read_only=True, include_tools=["get_file_content"])
+        no_reads = GithubTools(access_token="token", include_tools=["list_branches"])
+
+    # Super Agent's own line, and the toolkit's guidance, are both in what the model is sent.
+    sent = system_message([read_only])
+    assert GITHUB_INSTRUCTIONS.strip() in sent
+    assert "Asked about a pull request, read it before you answer" in sent
+    assert "You cannot write to it." in sent
+
+    assert GITHUB_INSTRUCTIONS.strip() in system_message([files_only])
+    # With no tool that reads a pull request or a file, and with no GitHub tools, the line is left out.
+    assert GITHUB_INSTRUCTIONS.strip() not in system_message([no_reads])
+    assert GITHUB_INSTRUCTIONS.strip() not in system_message([])

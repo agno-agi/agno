@@ -103,13 +103,13 @@ async def test_handle_message_registers_resolves_and_runs():
     ctx = make_ctx()
     client = make_async_client_mock()
     body = make_event_body(
-        text="hi &amp; bye <@U_SELF>", thread_ts="1699999999.000100", event_type="app_mention", channel_type="channel"
+        text="hi <@U_SELF> &amp; bye", thread_ts="1699999999.000100", event_type="app_mention", channel_type="channel"
     )
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
         await handle_message(body, client, ctx)
     event_context, run_client, run_ctx = run_event.call_args.args
     assert (run_client, run_ctx) == (client, ctx)
-    assert event_context.text == "hi & bye Test User"
+    assert event_context.text == "hi Test User & bye"
     assert event_context.session_id == "agent-1:C123:1699999999.000100"
     assert event_context.user_id == event_context.owner == "U123"
     assert event_context.channel_name == "general"
@@ -269,6 +269,82 @@ async def test_handle_message_refused_principal_gets_ephemeral():
     assert client.chat_postEphemeral.call_args.kwargs["text"] == "Not run: User is disabled"
 
 
+# -- a reply under a proactive post --
+
+POST_TS = "1796492745.000100"
+PROACTIVE_THREAD = {
+    "original post": "Upgrade to Agno 3.3.2 is proposed.",
+    "item": 'Task "Upgrade to Agno 3.3.2" (ID task-1) under Goal "AgentOS maintenance"',
+    "state now": "still waiting, as in the original post",
+}
+
+
+def _proactive_ctx(thread):
+    ctx = make_ctx()
+    ctx.bot_id, ctx.bot_user_id = BOT_ID, BOT_USER_ID
+    ctx.company = SimpleNamespace(
+        proactive_thread=AsyncMock(return_value=thread), authorize=AsyncMock(return_value=None)
+    )
+    return ctx
+
+
+async def _reply(ctx, **event):
+    body = make_event_body(
+        text="<@U_SELF> start it", thread_ts=POST_TS, event_type="app_mention", channel_type="channel", **event
+    )
+    client = make_async_client_mock()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
+        await handle_message(body, client, ctx)
+    return run_event.call_args.args[0], client
+
+
+@pytest.mark.asyncio
+async def test_a_reply_under_a_proactive_post_is_given_its_proactive_thread_from_the_receipt():
+    from agno.os.interfaces.slack.executor import PROACTIVE_THREAD_DEPENDENCY, _slack_dependencies
+
+    ctx = _proactive_ctx(PROACTIVE_THREAD)
+    event_context, client = await _reply(ctx)
+    ctx.company.proactive_thread.assert_awaited_once_with("C123", POST_TS)
+    assert _slack_dependencies(event_context)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
+    # The thread keeps Slack's own conversation, and Slack's history is not read for it.
+    assert event_context.session_id == f"agent-1:C123:{POST_TS}"
+    assert not client.conversations_replies.called and not client.conversations_history.called
+    # Every reply is given the item as it is now, so the receipt is read each time.
+    await _reply(ctx, ts="1796492900.000200", event_id="Ev2")
+    assert ctx.company.proactive_thread.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_thread_with_no_proactive_post_yet_is_looked_up_again_at_the_next_reply():
+    from agno.os.interfaces.slack.executor import PROACTIVE_THREAD_DEPENDENCY, _slack_dependencies
+
+    ctx = _proactive_ctx(None)
+    # The post is in Slack, and its receipt does not say so yet. A check confirms it between the two replies.
+    ctx.company.proactive_thread = AsyncMock(side_effect=[None, PROACTIVE_THREAD])
+    first, _ = await _reply(ctx)
+    second, _ = await _reply(ctx, ts="1796492900.000200", event_id="Ev2")
+    assert first.proactive_thread is None and PROACTIVE_THREAD_DEPENDENCY not in _slack_dependencies(first)
+    # No answer of "none" is kept: the second reply is given the post without waiting for anything to expire.
+    assert _slack_dependencies(second)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
+    assert ctx.company.proactive_thread.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_top_level_message_an_interface_without_company_and_a_failed_read_get_no_proactive_thread():
+    ctx = _proactive_ctx(PROACTIVE_THREAD)
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
+        await handle_message(make_event_body(text="hello"), make_async_client_mock(), ctx)
+    assert run_event.call_args.args[0].proactive_thread is None
+    ctx.company.proactive_thread.assert_not_awaited()
+    # An interface that serves another agent has no Company to ask.
+    plain = make_ctx()
+    assert (await _reply(plain))[0].proactive_thread is None
+    # The receipt cannot be read: the reply still runs.
+    broken = _proactive_ctx(PROACTIVE_THREAD)
+    broken.company.proactive_thread = AsyncMock(side_effect=RuntimeError("database is down"))
+    assert (await _reply(broken))[0].proactive_thread is None
+
+
 @pytest.mark.asyncio
 async def test_handle_message_super_agent_authorizes_through_company():
     company = AsyncMock()
@@ -277,13 +353,14 @@ async def test_handle_message_super_agent_authorizes_through_company():
     ctx.company = company
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
         await handle_message(make_event_body(), make_async_client_mock(), ctx)
-    company.authorize.assert_awaited_once_with(None, "alice", "agent-1")
+    # A mapped user runs as their own principal, with its own roles
+    company.authorize.assert_awaited_once_with(None, "alice", "agent-1", None)
     # With AgentOS authorization off there is no authority, and the message still runs as the principal
     assert run_event.call_args.args[0].user_id == "alice"
 
 
 @pytest.mark.asyncio
-async def test_handle_message_super_agent_without_users_is_refused_under_a_jwt_middleware():
+async def test_handle_message_super_agent_without_users_runs_under_a_jwt_middleware():
     from agno.agent import Agent
     from agno.os import AgentOS
     from agno.os.middleware.jwt import JWTMiddleware
@@ -296,8 +373,91 @@ async def test_handle_message_super_agent_without_users_is_refused_under_a_jwt_m
     client = make_async_client_mock()
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
         await handle_message(make_event_body(), client, ctx)
-    assert not run_event.called
-    assert client.chat_postEphemeral.call_args.kwargs["text"] == _NOT_LINKED_MESSAGE
+    assert not client.chat_postEphemeral.called
+    # Permission checks see a caller with no roles, not authorization turned off
+    authority = run_event.call_args.args[0].authority
+    assert authority is not None and authority.context.principal_id == "slack:U123"
+
+
+@pytest.mark.asyncio
+async def test_handle_message_agent_without_users_runs_unchecked_under_a_jwt_middleware():
+    from agno.agent import Agent
+    from agno.os import AgentOS
+    from agno.os.middleware.jwt import JWTMiddleware
+
+    app = AgentOS(id="slack-handlers", agents=[Agent(id="agent-1")], telemetry=False).get_app()
+    app.add_middleware(JWTMiddleware, verification_keys=[JWT_KEY], algorithm="HS256", authorization=True)
+    ctx = make_ctx().bind(app)
+    client = make_async_client_mock()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
+        await handle_message(make_event_body(), client, ctx)
+    assert not client.chat_postEphemeral.called
+    # An agent other than Super Agent runs unchecked without users=
+    assert run_event.call_args.args[0].authority is None
+
+
+@pytest.mark.parametrize("super_agent", [True, False], ids=["super-agent", "agent"])
+@pytest.mark.asyncio
+async def test_handle_message_without_users_runs_as_the_slack_user_with_the_default_roles_access(super_agent):
+    ctx = make_ctx(default_role="slack-bot")
+    authority = object()
+    authorize = AsyncMock(return_value=authority)
+    if super_agent:
+        ctx.company = AsyncMock()
+        ctx.company.authorize = authorize
+    with (
+        patch("agno.os.interfaces.slack.security.resolve_principal_authorization", authorize),
+        patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event,
+    ):
+        await handle_message(make_event_body(), make_async_client_mock(), ctx)
+    # The member acts as themselves; the default role only supplies the permissions
+    if super_agent:
+        authorize.assert_awaited_once_with(ctx.app, "U123", "agent-1", ["slack-bot"])
+    else:
+        authorize.assert_awaited_once_with(ctx.app, "U123", "agents", "agent-1", ["slack-bot"])
+    event_context = run_event.call_args.args[0]
+    assert (event_context.user_id, event_context.authority) == ("U123", authority)
+
+
+@pytest.mark.parametrize(
+    "super_agent, authorization",
+    [(True, True), (True, False), (False, True), (False, False)],
+    ids=[
+        "super-agent-authorization-on",
+        "super-agent-authorization-off",
+        "agent-authorization-on",
+        "agent-authorization-off",
+    ],
+)
+@pytest.mark.asyncio
+async def test_handle_message_member_not_in_users_runs_with_the_default_roles_access(super_agent, authorization):
+    from agno.agent import Agent
+    from agno.os import AgentOS
+    from agno.os.middleware.jwt import JWTMiddleware
+
+    app = AgentOS(id="slack-handlers", agents=[Agent(id="agent-1")], telemetry=False).get_app()
+    if authorization:
+        app.add_middleware(JWTMiddleware, verification_keys=[JWT_KEY], algorithm="HS256", authorization=True)
+    ctx = make_ctx(users={"U999": "alice"}, default_role="slack-bot").bind(app)
+    authority = object()
+    authorize = AsyncMock(return_value=authority)
+    if super_agent:
+        ctx.company = AsyncMock()
+        ctx.company.authorize = authorize
+    client = make_async_client_mock()
+    with (
+        patch("agno.os.interfaces.slack.security.resolve_principal_authorization", authorize),
+        patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event,
+    ):
+        await handle_message(make_event_body(), client, ctx)
+    if authorization:
+        authorize.assert_awaited_once()
+        event_context = run_event.call_args.args[0]
+        assert (event_context.user_id, event_context.authority) == ("U123", authority)
+    else:
+        # Without authorization the default role grants nothing, so users= still refuses the member
+        assert not run_event.called
+        assert client.chat_postEphemeral.call_args.kwargs["text"] == _NOT_LINKED_MESSAGE
 
 
 @pytest.mark.asyncio

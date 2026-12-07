@@ -644,6 +644,41 @@ async def test_cancelled_stop_records_the_executing_stage(store, stored):
     assert (await rows(store))[0]["run_data"]["cancellation_stage"] == (stored or "EXECUTING")
 
 
+@pytest.mark.parametrize("executing", [False, True])
+async def test_queue_termination_for_a_lost_worker_records_the_cause_and_the_reply(store, executing):
+    await seed(store, attempt=1)
+    lost = dict(agent_id="agent", session_id="session", user_id="user", run_id="run", queue_attempt=1)
+    if executing:
+        await claim(store, queue_attempt=1)
+    outcome = await store._aclaim_stop(
+        **lost, status="ERROR", reason="operator detail", error_cause="worker_lost", content="plain reply"
+    )
+    if executing:
+        # A run that was executing is written once its compute is confirmed gone.
+        assert "error_cause" not in (await rows(store))[0]["run_data"]
+        await store.afinish_stop(outcome.lease)
+    run = (await rows(store))[0]["run_data"]
+    assert (run["status"], run["error_cause"], run["content"]) == ("ERROR", "worker_lost", "plain reply")
+    if executing:
+        assert run["metadata"]["sandbox"]["stop_reason"] == "operator detail"
+
+
+async def test_queue_cancellation_records_no_error_cause(store):
+    await seed(store, attempt=1)
+    await claim(store, queue_attempt=1)
+    stopping = await store._aclaim_stop(
+        agent_id="agent",
+        session_id="session",
+        user_id="user",
+        run_id="run",
+        queue_attempt=1,
+        status="CANCELLED",
+        reason="cancelled",
+        error_cause="worker_lost",
+    )
+    assert "error_cause" not in await store.afinish_stop(stopping.lease)
+
+
 async def test_errored_stop_records_no_cancellation_stage(store):
     await seed(store)
     state = await claim(store)
@@ -1619,7 +1654,7 @@ async def test_queue_termination_racing_a_claim_does_not_deadlock(store):
 
 
 @pytest.mark.parametrize("override_kind", [None, "commit", "branch"])
-async def test_repository_marker_pin_published_at_commit(store, tmp_path, monkeypatch, override_kind):
+async def test_the_commit_a_ready_repository_was_cloned_at_is_published(store, tmp_path, monkeypatch, override_kind):
     import json
     import subprocess
 
@@ -1645,19 +1680,20 @@ async def test_repository_marker_pin_published_at_commit(store, tmp_path, monkey
         (source / "file.txt").write_text("advanced default")
         git("commit", "-am", "advance default")
 
+    configured = {"url": "https://github.com/example/application", "branch": "main"}
+
     def local_run(args, **kwargs):
-        if "fetch" in args or "ls-remote" in args:
-            args = [str(source) if value == "origin" else value for value in args]
-        return real_run(args, **kwargs)
+        # GitHub is this local repository.
+        return real_run(["file://" + str(source) if value == configured["url"] else value for value in args], **kwargs)
 
     monkeypatch.setattr(subprocess, "run", local_run)
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    for name in ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_READ_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
     root = tmp_path / "computer"
     directory = root / "jobs/first"
     directory.mkdir(parents=True)
     workspace, native = root / "workspace", root / "native"
     monkeypatch.setenv("AGNO_SANDBOX_WORKSPACE", str(workspace))
-    configured = {"url": "https://github.com/example/application", "branch": "main"}
     request = {
         "sdk": "fixture",
         "input": "inspect",
@@ -1670,14 +1706,14 @@ async def test_repository_marker_pin_published_at_commit(store, tmp_path, monkey
     if override_kind is not None:
         request["metadata"] = {"repository": {override_kind: sha if override_kind == "commit" else "chosen"}}
     runtime_result = await runtime._execute(directory, request)
-    raw_marker = json.loads((native / "repository.json").read_text())
-    marker = {key: raw_marker[key] for key in ("url", "branch", "commit")}
+    (entry,) = json.loads((native / "repositories.json").read_text())["repositories"]
+    marker = {key: entry[key] for key in ("url", "branch", "commit")}
     assert (
         marker
         == {**configured, "branch": "chosen" if override_kind == "branch" else "main", "commit": sha}
         == runtime_result["repository"]
     )
-    (workspace / "repository/file.txt").write_text("engineer edit")
+    (workspace / "application/file.txt").write_text("agent edit")
     checkpoint = tmp_path / "checkpoint.tar"
     archive = CheckpointArchive()
     archive.capture({"workspace": workspace, "native": native}, checkpoint, state={})
@@ -1688,7 +1724,7 @@ async def test_repository_marker_pin_published_at_commit(store, tmp_path, monkey
     second.mkdir(parents=True)
     request["native_session_id"] = runtime_result["session"]["session_data"]["fixture_session_id"]
     runtime_result = await runtime._execute(second, request)
-    assert (replacement / "workspace/repository/file.txt").read_text() == "engineer edit"
+    assert (replacement / "workspace/application/file.txt").read_text() == "agent edit"
     assert runtime_result["repository"] == marker
     await seed(store)
     state = await claim(store)
@@ -1736,3 +1772,44 @@ async def test_a_native_permission_request_of_a_closed_day_reopens_the_day(store
         assert [tuple(row) for row in reopened] == [(False, 2)]
     finally:
         await store._transaction(lambda c: totals.drop(c))
+
+
+async def test_a_completed_turn_whose_files_were_not_saved_keeps_its_answer(store):
+    lease = await staged(store)
+    await store.abegin_stop(lease, status="ERROR", reason="the sandbox's files are over the limit", unsaved=True)
+    await store.aconfirm_stopped(lease, "ref")
+    run = await store.afinish_stop(lease)
+    assert run["status"] == "COMPLETED"
+    assert run["content"].startswith(
+        "done\n\nThis turn's files were not saved: the sandbox's files are over the limit."
+    )
+    assert run["metadata"]["sandbox"]["workspace_rolled_back"] is True
+    _, _, binding = await rows(store)
+    assert binding["record"]["phase"] == "idle" and binding["record"]["checkpoint"] is None
+    assert binding["record"]["stop_unsaved"] is False
+
+
+async def test_a_turn_cancelled_after_an_unsaved_turn_is_stored_as_cancelled(store):
+    # Turn one completed and its files could not be saved.
+    lease = await staged(store)
+    await store.abegin_stop(lease, status="ERROR", reason="the sandbox's files are over the limit", unsaved=True)
+    await store.aconfirm_stopped(lease, "ref")
+    assert (await store.afinish_stop(lease))["status"] == "COMPLETED"
+    # Turn two is cancelled by the queue after its own result was staged.
+    await seed(store, run_id="second", attempt=1)
+    state = await claim(store, run_id="second", queue_attempt=1)
+    await store.aset_computer(state.lease, computer(state))
+    await store.astage_result(state.lease, result(state.lease))
+    stopping = await store._aclaim_stop(
+        agent_id="agent",
+        session_id="session",
+        user_id="user",
+        run_id="second",
+        queue_attempt=1,
+        status="CANCELLED",
+        reason="cancelled",
+    )
+    await store.aconfirm_stopped(stopping.lease, "ref")
+    run = await store.afinish_stop(stopping.lease)
+    assert run["status"] == "CANCELLED"
+    assert "This turn's files were not saved" not in (run.get("content") or "")
