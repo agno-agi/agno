@@ -1398,15 +1398,8 @@ async def _resolve_paused_run_component(
     # A run paused on an admin-required approval must be resolved by an admin, not
     # self-continued by its initiator; same gate the REST /continue route enforces.
     await _enforce_run_continuation_allowed(os.db, run_id)
-    # Version-stable continuation: a run started with an explicitly pinned
-    # version (draft preview) recorded it in its run metadata; continue on
-    # THAT version, not whatever is published/current now - same rule as the
-    # REST /continue routes. The resolver re-applies the draft-preview gate
-    # for the stamped version, so a forged stamp cannot reach a draft this
-    # caller may not preview. No stamp (legacy or unpinned runs) keeps
-    # today's resolution. Factories build per-request and remote components
-    # resolve remotely, so both are exempt; the stamp lives on the run,
-    # which is only readable with its session.
+    # Continue on the version the run was pinned to, as the REST /continue routes do. The resolver
+    # re-checks draft access for it, so a forged stamp cannot reach a draft; factories and remotes are exempt.
     roster = {"agents": os.agents, "teams": os.teams, "workflows": os.workflows}[component_type]
     if session_id and not isinstance(component, BaseRemote) and find_factory_by_id(component_id, roster) is None:
         stamped_run = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
