@@ -827,7 +827,7 @@ class OpenAIResponses(Model):
             elif message.role == "assistant":
                 # Handle null content by converting to empty string
                 content = message.content if message.content is not None else ""
-                formatted_messages.append({"role": self.role_map[message.role], "content": content})
+                formatted_messages.append({"role": self.role_map.get(message.role, message.role), "content": content})
 
         return formatted_messages
 

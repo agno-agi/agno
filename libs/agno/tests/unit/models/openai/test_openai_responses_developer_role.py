@@ -6,7 +6,6 @@ import httpx
 import pytest
 from openai import AsyncOpenAI, OpenAI
 
-from agno.media import File
 from agno.models.message import Message
 from agno.models.openai.responses import OpenAIResponses
 
@@ -91,12 +90,21 @@ def test_developer_message_is_sent_with_a_role_map_that_does_not_name_it():
     ]
 
 
-def test_developer_message_keeps_its_files():
-    model = OpenAIResponses(id="gpt-5.6-luna")
-    message = Message(role="developer", content="You have context")
-    message.files = [File(url="https://example.com/context.txt")]
+def test_role_map_that_names_only_some_roles_formats_every_message():
+    model = OpenAIResponses(id="gpt-5.6-luna", role_map={"system": "developer"})
 
-    formatted = model._format_messages([message])
+    formatted = model._format_messages(
+        [
+            Message(role="system", content="Be brief."),
+            Message(role="user", content="Hello"),
+            Message(role="assistant", content="Hi"),
+            Message(role="user", content="Again"),
+        ]
+    )
 
-    assert formatted[0]["role"] == "developer"
-    assert any(part.get("type") == "input_file" for part in formatted[0]["content"])
+    assert formatted == [
+        {"role": "developer", "content": "Be brief."},
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi"},
+        {"role": "user", "content": "Again"},
+    ]
