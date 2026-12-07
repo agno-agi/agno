@@ -131,6 +131,159 @@ async def execute(worker):
 
 
 @pytest.mark.asyncio
+async def test_attention_automation_creators(system):
+    from agno.company.execution import _call
+    from agno.company.manager import AsyncCompanyManager, CompanyManager
+    from agno.company.routines import _manager_call, _RoutineAuthorization
+    from agno.run.authorization import authorization_scope
+    from agno.run.schedule import schedule_dispatch
+
+    client, db, _, _, _ = system
+    manager = AsyncCompanyManager(db) if isinstance(db, AsyncBaseDb) else CompanyManager(db)
+    goal = (await client.post("/company/goals", json={"name": "Release"})).json()
+    with schedule_dispatch(lambda: "nightly"):
+        project = await _manager_call(manager, "create_project", name="Scheduled project", user_id="alice")
+        task = await _manager_call(manager, "create_task", title="Scheduled task", user_id="alice")
+    with authorization_scope(lambda: _RoutineAuthorization(None, routine_id="intake", goal_id=goal["id"])):
+        routine_project = await _manager_call(manager, "create_project", name="Routine project", user_id="alice")
+    for creator_type, creator_id, ids in (
+        ("schedule", "nightly", {project["id"], task["id"]}),
+        ("routine", "intake", {routine_project["id"]}),
+    ):
+        params = {"view": "shared", "creator_type": creator_type, "creator_id": creator_id}
+        items = (await client.get("/company/attention/items", params=params)).json()["data"]
+        assert {row["record_id"] for row in items} == ids
+        assert all(row["created_by"] == {"type": creator_type, "id": creator_id} for row in items)
+        assert (await client.get("/company/attention/counts", params=params)).json()["total_count"] == len(ids)
+
+    for path, row in (("tasks", task), ("projects", project), ("projects", routine_project)):
+        record = (await client.get(f"/company/{path}/{row['id']}")).json()
+        entry = record["transitions"][0]
+        assert entry["reason"] and entry["target"] == record["status"]
+        assert "from" not in entry
+
+    # A deployment without a personal identity retains the old Team behavior.
+    await _call(
+        db,
+        "transition_task",
+        task["id"],
+        "ready",
+        "Approved",
+        accepted_by="alice",
+        executor_type="agent",
+        executor_id="writer",
+        expected_updated_at=task["updated_at"],
+    )
+    ready = await _call(db, "get_task", task["id"])
+    run = await _call(db, "start_task_run", task["id"], 1, ready["transitions"], user_id="bob")
+    await _call(db, "complete_task_run", task["id"], run["job_id"], {"status": "ERROR", "content": "Failed"})
+    for view, expected in (
+        ("team", {project["id"], task["id"]}),
+        ("all", {project["id"], task["id"]}),
+        ("shared", {project["id"]}),
+    ):
+        params = {"view": view, "creator_id": "nightly"}
+        items = (await client.get("/company/attention/items", params=params)).json()["data"]
+        assert {row["record_id"] for row in items} == expected
+    assert (await client.get("/company/attention/items", params={"view": "me"})).status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True], ids=["task-route", "queued-workflow"])
+async def test_schedule_without_authorization_creates_filterable_work(system, queued):
+    from unittest.mock import AsyncMock
+
+    from agno.company.execution import _call
+    from agno.company.manager import AsyncCompanyManager, CompanyManager
+    from agno.company.routines import _manager_call
+    from agno.scheduler.executor import ScheduleExecutor
+
+    client, db, worker, _, components = system
+
+    async def propose(step_input):
+        manager = AsyncCompanyManager(db) if isinstance(db, AsyncBaseDb) else CompanyManager(db)
+        await _manager_call(manager, "create_task", title="Scheduled proposal")
+        return StepOutput(content="Created")
+
+    components["draft"].steps = [Step(name="Propose", executor=propose)]
+    created = await client.post(
+        "/schedules",
+        json={
+            "name": "Nightly",
+            "method": "POST",
+            "endpoint": "/workflows/draft/runs" if queued else "/company/tasks",
+            "payload": {"message": "Propose a Task"} if queued else {"title": "Scheduled proposal"},
+        },
+    )
+    assert created.status_code == 201, created.text
+    schedule_id = created.json()["id"]
+    worker.authorization_app.state.internal_service_token = "test-scheduler"
+    executor = ScheduleExecutor(base_url="http://test", internal_service_token="test-scheduler", poll_interval=0)
+
+    async def request_and_work(method, url, **kwargs):
+        response = await client.request(method, url, **kwargs)
+        if method == "POST" and response.status_code == 202:
+            assert (await execute(worker))["status"] == "completed"
+        return response
+
+    executor._get_client = AsyncMock(return_value=SimpleClient(request_and_work))
+    saved = await _call(db, "get_schedule", schedule_id)
+    assert (saved["payload"] or {}).get("_agno_authorization") is None
+    dispatched = await executor.execute(saved, db, release_schedule=False)
+    assert dispatched["status"] == "success", dispatched
+    params = {"view": "all", "creator_type": "schedule", "creator_id": schedule_id}
+    matches = (await client.get("/company/attention/items", params=params)).json()
+    assert [(row["title"], row["created_by"]) for row in matches["data"]] == [
+        ("Scheduled proposal", {"type": "schedule", "id": schedule_id})
+    ]
+    assert (await client.get("/company/attention/counts", params=params)).json()["total_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_answered_attempt_stays_closed_when_task_returns_to_review(system):
+    from agno.company.execution import _call
+
+    client, db, _, _, _ = system
+    task = await accepted(client)
+    path = f"/company/tasks/{task['id']}"
+    params = {"goal_id": task["goal_id"]}
+    for number in (1, 2):
+        stored = await _call(db, "get_task", task["id"])
+        run = await _call(db, "start_task_run", task["id"], number, stored["transitions"])
+        await _call(
+            db,
+            "complete_task_run",
+            task["id"],
+            run["job_id"],
+            {"status": "COMPLETED", "run_id": run["job_id"], "needs_input": "Which guide?"},
+        )
+        pending = await client.get("/company/tasks", params={**params, "needs_input": True})
+        assert pending.json()["meta"]["total_count"] == 1
+        reply = await client.post(
+            path + "/transitions", json={"target": "ready", "reason": "Use main", "attempt": number}
+        )
+        assert reply.status_code == 200, reply.text
+        reopened = await client.post(path + "/transitions", json={"target": "in_review", "reason": "Review it"})
+        assert reopened.status_code == 200, reopened.text
+        assert reopened.json()["needs_input"] is None
+        tasks = await client.get("/company/tasks", params={**params, "needs_input": True})
+        assert tasks.json()["meta"]["total_count"] == 0
+        ordinary_reviews = await client.get(
+            "/company/tasks", params={**params, "status": "in_review", "needs_input": False}
+        )
+        assert [row["id"] for row in ordinary_reviews.json()["data"]] == [task["id"]]
+        attention = (await client.get("/company/attention/items", params=params)).json()["data"]
+        assert [(row["kind"], row["question"]) for row in attention] == [("in_review", None)]
+        assert [action["name"] for action in attention[0]["actions"]] == ["open"]
+        counts = (await client.get("/company/attention/counts", params=params)).json()["by_kind"]
+        assert (counts["in_review"], counts["needs_input"]) == (1, 0)
+        late = await client.post(
+            path + "/transitions", json={"target": "ready", "reason": "Late reply", "attempt": number}
+        )
+        assert late.status_code == 409, late.text
+
+
+@pytest.mark.asyncio
 async def test_run_without_attempt_starts_the_next_one(system):
     client, _, worker, _, _ = system
     task = await accepted(client)
@@ -376,6 +529,7 @@ async def test_execution_duplicate_context_history_and_attention(system, kind, i
         "proposals": 0,
         "in_review": 1,
         "failed": 0,
+        "needs_input": 0,
     }
     assert (await client.post(path + "/runs", json={"attempt": 3})).status_code == 409
     assert (
@@ -1030,7 +1184,7 @@ async def test_attention_clears_acted_on_failures_and_preserves_results(system, 
         response = await client.post(path + "/transitions", json=body)
         assert response.status_code == 200, response.text
         attention = (await client.get("/company/attention", params=goal_filter)).json()
-        assert attention == {"proposals": int(step == "backlog"), "in_review": 0, "failed": 0}
+        assert attention == {"proposals": int(step == "backlog"), "in_review": 0, "failed": 0, "needs_input": 0}
     assert (await client.get(path)).json()["result"] == {"status": result_status, "content": "Failure"}
     assert (await client.get("/company/attention")).json()["failed"] == 1
     failed = (await client.get("/company/tasks", params={"failed": "true", "limit": 1})).json()
@@ -1311,7 +1465,12 @@ async def test_cancellation_during_execution_projects_task_result(system, monkey
     assert saved["status"] == "in_review" and saved["result"]["status"] == "CANCELLED"
     assert (await client.get("/company/attention")).json()["failed"] == 1
     assert (await client.post(path + "/transitions", json={"target": "backlog", "reason": "Replan"})).status_code == 200
-    assert (await client.get("/company/attention")).json() == {"proposals": 1, "in_review": 0, "failed": 0}
+    assert (await client.get("/company/attention")).json() == {
+        "proposals": 1,
+        "in_review": 0,
+        "failed": 0,
+        "needs_input": 0,
+    }
     assert (await client.get(path)).json()["result"]["status"] == "CANCELLED"
 
 
@@ -1377,7 +1536,12 @@ async def test_changed_acceptance_during_enqueue_returns_conflict(system, monkey
     job = await worker.store.get_job(run_id)
     assert job["status"] == ("failed" if claimed else "cancelled")
     assert (await client.get(path)).json() == saved
-    assert (await client.get("/company/attention")).json() == {"proposals": 1, "in_review": 0, "failed": 0}
+    assert (await client.get("/company/attention")).json() == {
+        "proposals": 1,
+        "in_review": 0,
+        "failed": 0,
+        "needs_input": 0,
+    }
 
 
 @pytest.mark.asyncio
@@ -2133,22 +2297,25 @@ async def test_runtime_automation_schedule_rejects_public_mutation(system, tmp_p
         await client.patch(path, json={"enabled": False}),
         await client.patch(path, json={"cron_expr": "0 0 * * *"}),
         await client.delete(path),
-        await client.post(path + "/enable"),
-        await client.post(path + "/disable"),
         await client.post(path + "/trigger"),
     ]:
         assert response.status_code == 409, response.text
-        assert response.json()["detail"] == "Company-managed schedules must be changed through /company/routines"
+        assert response.json()["detail"].startswith("Company automation can only be paused and resumed.")
+    # It is paused and resumed, and nothing else. This AgentOS checks no permissions, so every caller may.
+    paused = await client.post(path + "/disable")
+    assert paused.status_code == 200 and paused.json()["enabled"] is False, paused.text
+    resumed = await client.post(path + "/enable")
+    assert resumed.status_code == 200 and resumed.json()["enabled"] is True, resumed.text
     manager = ScheduleManager(db)
     for method in ("update", "delete", "enable", "disable", "aupdate", "adelete", "aenable", "adisable"):
-        with pytest.raises(ValueError, match="runtime-managed"):
+        with pytest.raises(ValueError, match="It cannot be changed here"):
             if method.startswith("a"):
                 await getattr(manager, method)(schedule["id"])
             else:
                 getattr(manager, method)(schedule["id"])
     tools = SchedulerTools(db=db)
-    assert "runtime-managed" in json.loads(tools.disable_schedule(schedule["id"]))["error"]
-    assert "runtime-managed" in json.loads(await tools.adisable_schedule(schedule["id"]))["error"]
+    assert "It cannot be changed here" in json.loads(tools.disable_schedule(schedule["id"]))["error"]
+    assert "It cannot be changed here" in json.loads(await tools.adisable_schedule(schedule["id"]))["error"]
     # User Routines still support the existing pause/resume domain.
     assert (await client.post("/company/routines/" + routine["id"] + "/pause")).status_code == 200
     assert (await client.post("/company/routines/" + routine["id"] + "/resume")).status_code == 200
@@ -2213,7 +2380,7 @@ async def test_automation_filters_candidates_before_paging(system, monkeypatch):
             **{
                 key: value
                 for key, value in ready.items()
-                if key not in {"sandboxed", "last_run", "allowed_transitions"}
+                if key not in {"sandboxed", "last_run", "allowed_transitions", "waiting_since", "needs_input"}
             },
             "id": "completed-" + str(index),
             "status": "done",
@@ -2634,7 +2801,7 @@ async def test_same_second_timestamp_keeps_status_guard(system, monkeypatch, aut
     accepted = await _call(db, "transition_task", task["id"], "ready", "Accept", **options)
     assert accepted["title"] == "Edited in the same second"
     assert accepted["updated_at"] == observed["updated_at"]
-    with pytest.raises(ValueError, match="Invalid task transition"):
+    with pytest.raises(ValueError, match="already Ready for that executor"):
         await _call(db, "transition_task", task["id"], "ready", "Duplicate", **options)
     assert (
         len([entry for entry in (await _call(db, "get_task", task["id"]))["transitions"] if entry["target"] == "ready"])
@@ -3300,7 +3467,7 @@ async def test_runtime_automation_schedule_rejects_upsert_and_tool_creation(syst
     before = await _call(db, "get_schedule", schedule["id"])
     try:
         for asynchronous in (False, True):
-            with pytest.raises(ValueError, match="runtime-managed"):
+            with pytest.raises(ValueError, match="It cannot be changed here"):
                 if asynchronous:
                     await manager.acreate(**arguments, if_exists="update")
                 else:
@@ -3311,7 +3478,7 @@ async def test_runtime_automation_schedule_rejects_upsert_and_tool_creation(syst
                 if asynchronous
                 else tools.create_schedule(**tool_arguments)
             )
-            assert "runtime-managed" in json.loads(result)["error"]
+            assert "It cannot be changed here" in json.loads(result)["error"]
             assert await _call(db, "get_schedule", schedule["id"]) == before
         # Read-only create-or-skip remains idempotent; reconciliation still works.
         assert (await manager.acreate(**arguments, if_exists="skip")).id == schedule["id"]
@@ -3566,6 +3733,11 @@ async def test_automatic_acceptance_requires_wiki_read(system, tmp_path, isolati
             saved = await _call(db, "get_task", task["id"])
             assert saved["status"] == "in_review"
             assert saved["transitions"][-2]["started_by"] == "alice"
+            assert saved["transitions"][-2]["automatic_dispatch"] is True
+            for view, expected in (("team", [task["id"]]), ("me", [])):
+                listed = await client.get("/company/attention/items", params={"goal_id": goal["id"], "view": view})
+                assert listed.status_code == 200, listed.text
+                assert [row["record_id"] for row in listed.json()["data"]] == expected
             assert await _call(db, "count_company_acceptances", routine["id"], fingerprint, "") == 1
     finally:
         auth_db.close()

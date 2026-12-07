@@ -139,13 +139,23 @@ def _namespace_filesystem_toolkit(toolkit: FileSystemTools, index: int) -> FileS
     are not qualified.
     """
     import re
+
+    namespace = toolkit.fs.namespace
+    label = re.sub(r"[^a-zA-Z0-9_]", "_", namespace)[:24]
+    return _prefixed_filesystem_toolkit(toolkit, f"fs_{index}_{label}", f"Filesystem namespace: {namespace!r}.")
+
+
+def _prefixed_filesystem_toolkit(toolkit: FileSystemTools, prefix: str, header: str) -> FileSystemTools:
+    """A copy of a store's toolkit with every tool named ``<prefix>_<tool>``.
+
+    ``header`` opens each tool's description and the toolkit's instructions, followed by the
+    store's description. The supplied toolkit is not changed.
+    """
+    import re
     from copy import copy
 
     from agno.tools.function import get_entrypoint_docstring
 
-    namespace = toolkit.fs.namespace
-    label = re.sub(r"[^a-zA-Z0-9_]", "_", namespace)[:24]
-    prefix = f"fs_{index}_{label}"
     renamed = copy(toolkit)
     renamed.name = prefix
     renamed.id = prefix
@@ -155,10 +165,8 @@ def _namespace_filesystem_toolkit(toolkit: FileSystemTools, index: int) -> FileS
     def qualify(text: str) -> str:
         return pattern.sub(lambda match: names[match.group(0)], text)
 
-    header = f"Filesystem namespace: {namespace!r}."
     described = toolkit.description_line
-    if described:
-        header = f"{header} {described}"
+    tool_header = f"{header} {described}" if described else header
 
     def rename_functions(functions: Dict[str, Function]) -> Dict[str, Function]:
         result: Dict[str, Function] = {}
@@ -168,7 +176,7 @@ def _namespace_filesystem_toolkit(toolkit: FileSystemTools, index: int) -> FileS
             description = function.description or (
                 get_entrypoint_docstring(function.entrypoint) if function.entrypoint else ""
             )
-            renamed_function.description = f"{header}\n{qualify(description)}"
+            renamed_function.description = f"{tool_header}\n{qualify(description)}"
             renamed_function.source_toolkit = renamed
             result[renamed_function.name] = renamed_function
         return result
@@ -182,7 +190,7 @@ def _namespace_filesystem_toolkit(toolkit: FileSystemTools, index: int) -> FileS
             # The description leads the toolkit's instructions and is not qualified.
             lead = f"{described}\n"
             guidance = guidance[len(lead) :]
-        renamed.instructions = f"Filesystem namespace: {namespace!r}.\n{lead}{qualify(guidance)}"
+        renamed.instructions = f"{header}\n{lead}{qualify(guidance)}"
     return renamed
 
 
@@ -251,20 +259,19 @@ def get_tools(
         agent_tools.extend(resolved_tools)
 
     # Read-only search over history this session compacted away. Scoped to
-    # this session's archive namespace, so one session can never read another's.
-    from agno.agent._messages import agent_compaction
+    # this session's archive namespace, so one session can never read another's,
+    # and for a team member to its own folds, never the leader's.
+    from agno.agent._messages import search_tools
 
-    compaction = agent_compaction(agent)
-    if compaction is not None and compaction.search_compacted_messages:
-        archive_tools = compaction.tools_for(session.session_id, agent.db)
-        if archive_tools:
-            agent_tools.extend(archive_tools)
+    agent_tools.extend(search_tools(agent, session, run_response))
 
     _append_filesystem_tools(agent, agent_tools)
 
     # Add tools for accessing memory
     if agent.read_chat_history:
         agent_tools.append(_default_tools.get_chat_history_function(agent, session=session))
+    if agent.search_chat_history:
+        agent_tools.append(_default_tools.search_chat_history_function(agent, session=session))
     if agent.read_tool_call_history:
         agent_tools.append(_default_tools.get_tool_call_history_function(agent, session=session))
     if agent.search_past_sessions:
@@ -403,20 +410,19 @@ async def aget_tools(
             agent_tools.append(tool)
 
     # Read-only search over history this session compacted away. Scoped to
-    # this session's archive namespace, so one session can never read another's.
-    from agno.agent._messages import agent_compaction
+    # this session's archive namespace, so one session can never read another's,
+    # and for a team member to its own folds, never the leader's.
+    from agno.agent._messages import search_tools
 
-    compaction = agent_compaction(agent)
-    if compaction is not None and compaction.search_compacted_messages:
-        archive_tools = compaction.tools_for(session.session_id, agent.db)
-        if archive_tools:
-            agent_tools.extend(archive_tools)
+    agent_tools.extend(search_tools(agent, session, run_response))
 
     _append_filesystem_tools(agent, agent_tools)
 
     # Add tools for accessing memory
     if agent.read_chat_history:
         agent_tools.append(_default_tools.get_chat_history_function(agent, session=session))
+    if agent.search_chat_history:
+        agent_tools.append(_default_tools.search_chat_history_function(agent, session=session))
     if agent.read_tool_call_history:
         agent_tools.append(_default_tools.get_tool_call_history_function(agent, session=session))
     if agent.search_past_sessions:

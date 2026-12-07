@@ -300,6 +300,7 @@ class StudioTools(Toolkit):
             keeping discovery. Bounds depth, not fan-out. The cycle guard --
             no component runs again while it is already running in the same
             dispatch tree -- is always on regardless.
+        user_isolation: Keep another user's schedules private in the schedule tools.
         self_dispatch: "never" (default) refuses a component dispatching
             itself outright. "once" allows a self-run one nested level deep
             (a clean-context self-consult on its own derived session); the
@@ -328,6 +329,7 @@ class StudioTools(Toolkit):
         denied_tools: Optional[List[str]] = None,
         max_dispatch_depth: int = 2,
         self_dispatch: Literal["never", "once"] = "never",
+        user_isolation: Union[bool, Callable[[], bool]] = True,
         **kwargs: Any,
     ):
         self.registry = registry
@@ -416,6 +418,7 @@ class StudioTools(Toolkit):
                 # as atomic but rebinds methods through its memo, so a
                 # deep-copied toolkit's scheduler resolves through the COPY.
                 db_resolver=self._registry_db,
+                user_isolation=user_isolation,
                 # Live views, not the raw lists: the embedded toolkit's own
                 # refusals build a code-defined probe from these, and that
                 # probe must see the same set the run tools resolve from
@@ -2143,7 +2146,9 @@ class StudioTools(Toolkit):
     @staticmethod
     def _external_agent_view(external: Any) -> Dict[str, Any]:
         """What a builder is shown of a code-defined external agent."""
-        repository = getattr(external, "repository", None)
+        from agno.sandbox.repository import ready_repositories
+
+        ready = ready_repositories(getattr(external, "repository", None), getattr(external, "repositories", None))
         return {
             "id": external.get_id(),
             "name": getattr(external, "name", None),
@@ -2153,7 +2158,8 @@ class StudioTools(Toolkit):
             "sdk": external.sdk,
             "model_id": getattr(external, "model", None) if isinstance(getattr(external, "model", None), str) else None,
             "sandboxed": getattr(external, "sandbox", None) is not None,
-            "repository": getattr(repository, "url", None),
+            "repository": ready[0].url if ready else None,
+            "repositories": [item.url for item in ready],
             "use": _EXTERNAL_AGENT_USE,
         }
 
@@ -4863,7 +4869,7 @@ class StudioTools(Toolkit):
                 "created",
                 id=schedule.id,
                 name=schedule.name,
-                cron=schedule.cron_expr,
+                cron=schedule.cron,
                 target_type=target_type,
                 target_id=component_id,
                 endpoint=schedule.endpoint,
@@ -4952,7 +4958,7 @@ class StudioTools(Toolkit):
             if cron is not None or timezone is not None:
                 from agno.scheduler.cron import next_run_for, validate_cron_expr, validate_timezone
 
-                new_cron = cron if cron is not None else existing.cron_expr
+                new_cron = cron if cron is not None else existing.cron
                 new_tz = timezone if timezone is not None else (existing.timezone or "UTC")
                 if not validate_cron_expr(new_cron):
                     return error_result(
@@ -5001,7 +5007,7 @@ class StudioTools(Toolkit):
                 warnings=warnings,
                 id=schedule.id,
                 name=schedule.name,
-                cron=schedule.cron_expr,
+                cron=schedule.cron,
                 timezone=schedule.timezone,
                 enabled=schedule.enabled,
                 next_run_at=schedule.next_run_at,

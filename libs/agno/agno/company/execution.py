@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.tasks import task_run_id
+from agno.db.schemas.tasks import NEEDS_INPUT_KEY, task_run_id, task_worker
 from agno.exceptions import ComponentRehydrationError, InputCheckError
 from agno.registry._reserved import MINI_AGENT_ID, RESERVED_MANAGER_IDS
 from agno.run.authorization import RunAuthorization
@@ -41,6 +41,10 @@ class _TaskRunConflict(ValueError):
 
 class _TaskRunUnavailable(ValueError):
     """The original execution store or component is unavailable for recovery."""
+
+
+class _TaskRunEnded(ValueError):
+    """The run has already ended, so there is nothing to cancel."""
 
 
 class _TaskRunRefused(InputCheckError):
@@ -135,6 +139,7 @@ async def _reserve_task(db: Any, job: Dict[str, Any]) -> Optional[Dict[str, Any]
             user_id=payload.get("company_started_by", job.get("user_id")),
             run_db_id=payload["company_run_db_id"],
             session_user_id=job.get("user_id"),
+            automatic_dispatch=payload.get("company_automatic_dispatch"),
             **({"requested_from": payload["company_requested_from"]} if payload.get("company_requested_from") else {}),
             **({"context_sent": payload["company_context_sent"]} if payload.get("company_context_sent") else {}),
         )
@@ -175,6 +180,19 @@ def _task_run_database(os: Any, task: Dict[str, Any]) -> Any:
             return stores[0]
         raise _TaskRunUnavailable("Task session database is unavailable or ambiguous")
     return getattr(_executor(os.registry, task["executor_type"], task["executor_id"]), "db", None)
+
+
+def _check_run_database(
+    task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str], component: Any
+) -> None:
+    """Check that a change of executor keeps the Task's runs in the database of its first run."""
+    if task_worker(task) in (None, (executor_type, executor_id)):
+        return
+    store_ids = [entry.get("run_db_id") for entry in task.get("transitions") or [] if entry.get("attempt")]
+    # The stored history names the database by id only.
+    run_db = getattr(component, "db", None)
+    if store_ids and store_ids[0] and (run_db is None or run_db.id != store_ids[0]):
+        raise ValueError("A Task's runs must stay in the database of its first run")
 
 
 def _reservation_owner(task: Dict[str, Any], run: Dict[str, Any]) -> Optional[str]:
@@ -374,21 +392,9 @@ async def _reconcile_task_run(
     invoked = _invoked_components(data)
     if invoked:
         result["invoked"] = invoked
-    checkout = None
-    if run["status"] == "COMPLETED":
-        from agno.company.sandbox import _is_sandboxed, _project_checkout
-
-        kind = run["run_type"]
-        component = (
-            await worker._aresolve_job_component({"component_type": kind, "component_id": run.get(kind + "_id")})
-            if worker is not None
-            else None
-        )
-        if not _is_sandboxed(component) and (
-            (data.get("metadata") or {}).get("sandbox") or (task.get("metadata") or {}).get("checkout")
-        ):
-            raise _TaskRunUnavailable("Sandboxed Task executor is unavailable while recovering its checkout")
-        checkout, result = await _project_checkout(db, task, component, data, result)
+    question = _needs_input(task, data, invoked) if run["status"] == "COMPLETED" else None
+    if question:
+        result[NEEDS_INPUT_KEY] = question
     updated = await _call(
         db,
         "complete_task_run",
@@ -396,17 +402,16 @@ async def _reconcile_task_run(
         run["run_id"],
         result,
         expected_transitions=task["transitions"],
-        **({"checkout": checkout} if checkout is not None else {}),
     )
     return updated is not None
 
 
 async def _another_executor_ran(run_db: Any, task: Dict[str, Any]) -> bool:
-    """Whether the Task's session holds an attempt by a component other than its current executor.
+    """Whether the Task's current session holds an attempt by a component other than its current executor.
 
-    Every attempt of a Task runs in the Task's one session, and an agent or team reads the session's
-    earlier runs as its own conversation. After a change of executor those runs are another
-    component's answers.
+    An agent or team reads the earlier runs of its session as its own conversation. A new executor
+    gets a session of its own on the Task. A session still holds another component's runs when the
+    Task changed executor while its attempts did not yet record who ran them.
     """
     kind, key = task["executor_type"], task["executor_type"] + "_id"
     page = 1
@@ -452,6 +457,7 @@ async def _enqueue_ticket(worker: Any, job: Dict[str, Any]) -> Dict[str, Any]:
             "company_task_attempt": submission["attempt"],
             "company_run_db_id": submission["run_db_id"],
             "company_started_by": submission.get("started_by"),
+            "company_automatic_dispatch": submission["automatic_dispatch"],
             **({"company_requested_from": submission["requested_from"]} if submission.get("requested_from") else {}),
             **({"company_context_sent": submission["context_sent"]} if submission.get("context_sent") else {}),
         },
@@ -535,7 +541,7 @@ async def _check_task(worker: Any, job: Dict[str, Any]) -> None:
         acceptance = acceptances[-1] if acceptances else {}
         snapshot = acceptance.get(AUTHORIZATION_KEY)
         if snapshot is not None:
-            authority.acceptance = restore_authorization(worker.authorization_app, snapshot)
+            authority.acceptance = restore_authorization(worker.authorization_app, snapshot, saved=True)
         elif AUTHORIZATION_KEY not in acceptance or authority.original is not None:
             # Legacy or unscoped acceptance is not a grant to an authenticated starter.
             authority.run_components = []
@@ -561,7 +567,6 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         "status": "CANCELLED" if status == "cancelled" else "ERROR",
         "content": error or ("Run cancelled" if status == "cancelled" else None),
     }
-    checkout = None
     if status != "completed":
         # A run that failed or was cancelled may already have started components.
         invoked = _invoked_components(await _unfinished_run(worker, job))
@@ -579,9 +584,9 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         invoked = _invoked_components(data)
         if invoked:
             result["invoked"] = invoked
-        from agno.company.sandbox import _project_checkout
-
-        checkout, result = await _project_checkout(db, task, component, data, result)
+        question = _needs_input(task, data, invoked)
+        if question:
+            result[NEEDS_INPUT_KEY] = question
     await _call(
         db,
         "complete_task_run",
@@ -589,7 +594,6 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         job["id"],
         result,
         expected_transitions=task["transitions"],
-        **({"checkout": checkout} if checkout is not None else {}),
     )
 
 
@@ -671,6 +675,15 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
                 "status": previous.get("status"),
                 "content": content[:4000] if isinstance(content, str) else content,
             }
+            if previous.get(NEEDS_INPUT_KEY):
+                payload["previous_result"][NEEDS_INPUT_KEY] = previous[NEEDS_INPUT_KEY]
+        answered = [entry for entry in _review_replies(task) if entry.get("answers")]
+        if answered:
+            # The question an earlier attempt asked, with the answer a person gave to that attempt.
+            payload["answered_question"] = {
+                "question": answered[-1]["answers"]["question"],
+                "answer": answered[-1]["reason"],
+            }
     # Only the authorized execution route supplies this flag; a Task dictionary
     # or its brief alone does not establish acceptance.
     if accepted_execution:
@@ -680,6 +693,7 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
             "instructions": (
                 "Execute this accepted Task and return its deliverable with verification evidence. "
                 "This is execution, not a request to acknowledge or propose the Task. "
+                "This Task has been started: any line about waiting until someone starts the Task is met. "
                 "Preserve the brief's scope and restrictions; acceptance grants no additional permissions. "
                 "If instructions conflict or the work cannot be completed within those bounds, "
                 "report the precise blocker and what remains undone. "
@@ -688,6 +702,11 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
                 + (
                     " This continues the same Task: act on review_feedback, a person's reply to "
                     + ("previous_result." if "previous_result" in payload else "its last attempt.")
+                    + (
+                        " answered_question holds the question an earlier attempt asked and the person's answer."
+                        if "answered_question" in payload
+                        else ""
+                    )
                     if feedback
                     else ""
                 )
@@ -706,16 +725,28 @@ def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
     acceptance, and the work that is accepted next starts without the earlier replies. A run that failed
     or was cancelled also moves the Task to review, with ended_run on that entry: it acted on no reply,
     so the replies are kept for the next attempt.
+
+    A change of executor starts the work again from the brief. The replies before it answered
+    another executor's results, and the reason recorded with the change says why the work changed
+    hands: it is a note for people who read the Task's history, never an instruction to the new
+    executor.
     """
-    replies: List[str] = []
+    return "\n\n".join(entry["reason"] for entry in _review_replies(task)) or None
+
+
+def _review_replies(task: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The history entries whose reasons are the review feedback of the Task's next attempt, oldest first."""
+    replies: List[Dict[str, Any]] = []
     for entry in task.get("transitions") or []:
         origin, target = entry.get("from"), entry.get("target")
-        if target == "backlog" or (target == "in_review" and not entry.get("ended_run")):
+        # Returning Ready work to review on the board leaves its reply for the next attempt.
+        finished_attempt = origin == "in_progress" and target == "in_review" and not entry.get("ended_run")
+        if target == "backlog" or entry.get("worker_changed") or finished_attempt:
             replies = []
         elif target == "ready" and (origin == "in_review" or (origin == "in_progress" and entry.get("ended_run"))):
             if entry.get("reason"):
-                replies.append(entry["reason"])
-    return "\n\n".join(replies) or None
+                replies.append(entry)
+    return replies
 
 
 _RUN_TOOLS = {"run_agent": "agent", "run_team": "team", "run_workflow": "workflow"}
@@ -757,6 +788,34 @@ def _invoked_components(run: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
             entry["status"] = result.get("status")
         invoked.append(entry)
     return invoked
+
+
+# The tool Mini Agent calls in a Task run to ask a person a question and end the attempt.
+ASK_A_PERSON_TOOL = "ask_a_person"
+_QUESTION_LENGTH = 1000
+
+
+def _needs_input(task: Dict[str, Any], run: Optional[Dict[str, Any]], invoked: List[Dict[str, Any]]) -> Optional[str]:
+    """The question a completed Mini Agent Task run left for a person, or None when it left none.
+
+    It is the question the run asked with its tool. A run that asked none and started a component that
+    paused is waiting on a person too, and says so. Runs of every other executor are not read.
+    """
+    if (task.get("executor_type"), task.get("executor_id")) != ("agent", MINI_AGENT_ID):
+        return None
+    for call in reversed((run or {}).get("tools") or []):
+        # A call that failed, such as one with an argument missing, ended the run too: its question is kept.
+        if call.get("tool_name") == ASK_A_PERSON_TOOL:
+            question = str((call.get("tool_args") or {}).get("question") or "").strip()
+            if question:
+                return question[:_QUESTION_LENGTH]
+    paused = [entry for entry in invoked if entry.get("status") == "PAUSED"]
+    if paused:
+        return (
+            f"The {paused[-1]['type']} {paused[-1]['id']} paused for a person's confirmation, which it cannot "
+            "get inside a Task run. How should this work go on?"
+        )
+    return None
 
 
 def _validate_executor_tools(component: Any) -> None:
@@ -809,6 +868,7 @@ class _ExecutorAuthorization(RunAuthorization):
             original.context if original else AuthorizationContext(),
             service_account=original.service_account if original else False,
             enforce_tools=True,
+            saved=original.saved if original else False,
         )
 
     def require(self, resource: str, action: str, resource_id: Optional[str] = None) -> None:

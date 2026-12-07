@@ -52,7 +52,11 @@ async def test_playbook_persistence_scope_and_decisions(db):
     from agno.context.wiki.provider import WikiContextProvider
 
     assert isinstance(provider, WikiContextProvider)
-    assert (await call(m.list_wiki, pid))[1] == 2
+    # A new Goal holds no page. Its objective is on its record, and version 0 creates its status page.
+    assert (await call(m.list_wiki, pid))[1] == 0
+    assert (await call(m.get, pid))["objective"] == "Build well"
+    await call(m.write_wiki, goal_id=pid, path="status.md", content="drafting", expected_version=0, user_id="alice")
+    assert [page.path for page in (await call(m.list_wiki, pid))[0]] == ["status.md"]
     original = await call(m.read_wiki, pid, "status.md")
     # Wiki pages are shared, so a member who did not create the Goal may write them.
     await call(
