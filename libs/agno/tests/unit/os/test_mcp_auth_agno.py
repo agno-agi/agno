@@ -5,7 +5,7 @@ do: DCR -> /authorize -> consent -> sign-in on Agno -> the callback -> approve -
 token exchange -> an MCP call. Agno is a stand-in that serves key sets over real HTTP and
 signs assertions with real RSA keys, to the contract the control plane implements.
 
-  1. The happy path: the connection is the verified email, lower-cased.
+  1. The happy path: the connection is the verified email, with its case preserved.
   2. The approve step: it names the client, the redirect target, the scopes and the
      email; Deny returns access_denied; approving without signing in is refused; a typed
      email or secret is ignored.
@@ -34,6 +34,7 @@ import re  # noqa: E402
 import secrets  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
+import uuid  # noqa: E402
 from contextlib import asynccontextmanager  # noqa: E402
 from functools import lru_cache  # noqa: E402
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
@@ -43,14 +44,14 @@ from urllib.parse import parse_qs, urlparse  # noqa: E402
 import httpx  # noqa: E402
 import jwt  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 
 from agno.agent import Agent  # noqa: E402
 from agno.os import AgentOS, MCPServerConfig  # noqa: E402
-from agno.os.mcp_auth_agno import CALLBACK_PATH, AgentOSAuth  # noqa: E402
-from agno.os.mcp_auth_builtin import CONSENT_PATH, DEFAULT_GRANT_SCOPES  # noqa: E402
+from agno.os.mcp_auth_agno import CALLBACK_PATH, AgentOSAuth, _state_cookie  # noqa: E402
+from agno.os.mcp_auth_builtin import CONSENT_PATH, DEFAULT_GRANT_SCOPES, _csrf_cookie  # noqa: E402
 
 _OS_ID = "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
 _OTHER_OS_ID = "0b6d1e8f-7a2c-4d3e-9f10-2a3b4c5d6e7f"
@@ -144,7 +145,7 @@ class _Agno:
             self._server.shutdown()
             self._server.server_close()
 
-    def claims(self, state: str, email: str = "Ada@Example.com", iat_offset: int = 0, lifetime: int = 60, **overrides):
+    def claims(self, state: str, email: str = "ada@example.com", iat_offset: int = 0, lifetime: int = 60, **overrides):
         now = int(time.time()) + iat_offset
         claims = {
             "iss": "agent-os-api",
@@ -324,6 +325,11 @@ async def _leave_for_sign_in(client, client_id=None):
     return client_id, verifier, location, state
 
 
+def _cookie_for(state: str) -> str:
+    """The name of the cookie the browser keeps ``state`` in."""
+    return _state_cookie(state.split(".", 1)[0])
+
+
 async def _come_back(client, assertion: str, state: str):
     """The browser's return from Agno to the callback."""
     return await client.get(CALLBACK_PATH, params={"assertion": assertion, "state": state})
@@ -340,9 +346,9 @@ async def _submit(client, page, action="approve", **extra):
     return await client.post(CONSENT_PATH, data={**_form_fields(page), "action": action, **extra})
 
 
-async def _exchange(client, client_id, approved, verifier):
+async def _exchange_response(client, client_id, approved, verifier):
     query = parse_qs(urlparse(approved.headers["location"]).query)
-    response = await client.post(
+    return await client.post(
         "/token",
         data={
             "grant_type": "authorization_code",
@@ -352,11 +358,15 @@ async def _exchange(client, client_id, approved, verifier):
             "code_verifier": verifier,
         },
     )
+
+
+async def _exchange(client, client_id, approved, verifier):
+    response = await _exchange_response(client, client_id, approved, verifier)
     assert response.status_code == 200, response.text
     return response.json()
 
 
-async def _connect(client, agno: _Agno, email="Ada@Example.com", client_id=None, typed=None, **assertion):
+async def _connect(client, agno: _Agno, email="ada@example.com", client_id=None, typed=None, **assertion):
     """The whole connector flow, signing in on Agno as ``email``. ``typed`` adds fields to
     the approve form; ``assertion`` changes how Agno signs. Returns (tokens, client_id)."""
     client_id, verifier, _, state = await _leave_for_sign_in(client, client_id)
@@ -367,23 +377,32 @@ async def _connect(client, agno: _Agno, email="Ada@Example.com", client_id=None,
     return await _exchange(client, client_id, approved, verifier), client_id
 
 
-async def _whoami(client, access_token) -> str:
+async def _call_tool(client, access_token, name, arguments):
     headers = {**_MCP_HEADERS, "Authorization": f"Bearer {access_token}"}
     opened = await client.post("/mcp", json=_MCP_INIT_BODY, headers=headers)
     assert opened.status_code == 200, opened.text
     if opened.headers.get("mcp-session-id"):
         headers["mcp-session-id"] = opened.headers["mcp-session-id"]
-    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "_whoami_tool", "arguments": {}}}
+    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
     response = await client.post("/mcp", json=call, headers=headers)
     assert response.status_code == 200, response.text
     data = next(line[len("data:") :] for line in response.text.splitlines() if line.startswith("data:"))
-    return json.loads(data)["result"]["structuredContent"]["result"]
+    return json.loads(data)["result"]
+
+
+async def _whoami(client, access_token) -> str:
+    result = await _call_tool(client, access_token, "_whoami_tool", {})
+    return result["structuredContent"]["result"]
+
+
+async def _refresh_response(client, client_id, refresh_token):
+    return await client.post(
+        "/token", data={"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": client_id}
+    )
 
 
 async def _refresh(client, client_id, refresh_token):
-    response = await client.post(
-        "/token", data={"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": client_id}
-    )
+    response = await _refresh_response(client, client_id, refresh_token)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -398,7 +417,7 @@ def _is_approve_page(response) -> bool:
 async def test_sign_in_on_agno_connects_as_the_verified_email(tmp_path, agno):
     async with _connected(tmp_path, agno) as client:
         tokens, _ = await _connect(client, agno, email="Ada@Example.com")
-        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+        assert await _whoami(client, tokens["access_token"]) == "Ada@Example.com"
         unauthenticated = await client.post("/mcp", json=_MCP_INIT_BODY, headers=_MCP_HEADERS)
 
     # JWT auth off: the key set Agno publishes for the assertion's os_id, read once.
@@ -424,7 +443,8 @@ async def test_consent_sends_the_browser_to_agno_with_a_state_it_keeps(tmp_path,
     state = query["state"][0]
     assert 0 < len(state) <= 512
     cookie = response.headers["set-cookie"]
-    assert f"agno_mcp_sign_in={state}" in cookie
+    assert cookie.startswith(f"{_cookie_for(state)}={state};")
+    assert re.fullmatch(r"agno_mcp_sign_in_[0-9a-f]{16}", _cookie_for(state))
     assert f"Path={CALLBACK_PATH}" in cookie
     assert "HttpOnly" in cookie
     assert "Secure" not in cookie  # http://localhost: a Secure cookie would not come back
@@ -456,14 +476,14 @@ async def test_approve_page_names_the_client_target_scopes_and_email(tmp_path, a
     assert _REDIRECT_URI in page.text
     for scope in DEFAULT_GRANT_SCOPES:
         assert f"<code>{scope}</code>" in page.text
-    assert "Signed in as <strong>ada@example.com</strong>" in page.text
+    assert "Signed in as <strong>Ada@Example.com</strong>" in page.text
     # Nothing to type: no secret and no email field.
     assert 'type="password"' not in page.text
     assert 'name="email"' not in page.text
     assert page.headers["x-frame-options"] == "DENY"
     assert page.headers["cache-control"] == "no-store"
     # The state cookie is spent.
-    assert 'agno_mcp_sign_in=""' in page.headers.get("set-cookie", "")
+    assert f'{_cookie_for(state)}=""' in page.headers.get("set-cookie", "")
 
 
 async def test_deny_returns_access_denied_to_the_client(tmp_path, agno):
@@ -471,6 +491,7 @@ async def test_deny_returns_access_denied_to_the_client(tmp_path, agno):
         _, _, _, state = await _leave_for_sign_in(client)
         page = await _come_back(client, agno.assertion(state), state)
         denied = await _submit(client, page, action="deny")
+        assert (await _submit(client, page)).status_code == 404
 
     query = parse_qs(urlparse(denied.headers["location"]).query)
     assert denied.status_code == 302
@@ -481,28 +502,31 @@ async def test_deny_returns_access_denied_to_the_client(tmp_path, agno):
 
 
 async def test_approve_without_signing_in_is_refused(tmp_path, agno):
-    """A pending authorization that did not go through sign-in cannot be approved, even
-    with a valid CSRF pair from another approve page and a typed email and secret."""
+    """A pending authorization that did not go through sign-in cannot be approved: not
+    with the CSRF token of another approve page, and not with a CSRF pair the caller made
+    up for it, whatever email and secret are typed."""
     async with _connected(tmp_path, agno) as client:
         client_id, _, _, state = await _leave_for_sign_in(client)
         signed_in_page = await _come_back(client, agno.assertion(state, email="mallory@example.com"), state)
-        csrf = _form_fields(signed_in_page)["csrf"]
         consent_url, _ = await _authorize(client, client_id)
         not_signed_in = parse_qs(urlparse(consent_url).query)["txn"][0]
-        response = await client.post(
+        typed = {"action": "approve", "email": "root@example.com", "secret": "a-connect-secret-1234"}
+        borrowed = await client.post(
             CONSENT_PATH,
-            data={
-                "txn": not_signed_in,
-                "csrf": csrf,
-                "action": "approve",
-                "email": "root@example.com",
-                "secret": "a-connect-secret-1234",
-            },
+            data={"txn": not_signed_in, "csrf": _form_fields(signed_in_page)["csrf"], **typed},
+        )
+        # A browser can set its own cookies, so the CSRF check alone must not be the gate.
+        made_up = await client.post(
+            CONSENT_PATH,
+            data={"txn": not_signed_in, "csrf": "made-up", **typed},
+            headers={"Cookie": f"{_csrf_cookie(not_signed_in)}=made-up"},
         )
 
     assert signed_in_page.status_code == 200
-    assert response.status_code == 404
-    assert "location" not in response.headers
+    assert borrowed.status_code == 400
+    assert "location" not in borrowed.headers
+    assert made_up.status_code == 404
+    assert "location" not in made_up.headers
 
 
 async def test_the_consent_url_id_cannot_approve_after_sign_in(tmp_path, agno):
@@ -563,12 +587,42 @@ async def test_state_that_does_not_match_the_cookie_is_refused(tmp_path, agno):
         client_id = await _register(client)
         consent_url, _ = await _authorize(client, client_id)
         other_state = f"{parse_qs(urlparse(consent_url).query)['txn'][0]}.made-up"
-        # The cookie holds first_state; Agno answers for another state.
+        # The browser holds first_state; Agno answers for a pending authorization it has
+        # no state for, then for the right one with another random part.
         response = await _come_back(client, agno.assertion(other_state), other_state)
+        altered_state = f"{first_state.split('.', 1)[0]}.made-up"
+        altered = await _come_back(client, agno.assertion(altered_state), altered_state)
 
     assert first_state != other_state
     assert response.status_code == 400
     assert not _is_approve_page(response)
+    assert altered.status_code == 400
+    assert not _is_approve_page(altered)
+
+
+async def test_two_sign_ins_in_one_browser_both_finish(tmp_path, agno):
+    """Each pending authorization keeps its own state cookie, so a second sign-in started
+    in the same browser does not strand the first."""
+    async with _connected(tmp_path, agno) as client:
+        first_client, first_verifier, _, first_state = await _leave_for_sign_in(client)
+        second_client, second_verifier, _, second_state = await _leave_for_sign_in(client)
+        first = await _come_back(client, agno.assertion(first_state), first_state)
+        second = await _come_back(client, agno.assertion(second_state, email="grace@example.com"), second_state)
+        # Both approve pages are open. The first is approved after the second was served,
+        # so each needs its own CSRF token too.
+        first_approved = await _submit(client, first)
+        second_approved = await _submit(client, second)
+        assert first_approved.status_code == 302, first_approved.text
+        assert second_approved.status_code == 302, second_approved.text
+        first_tokens = await _exchange(client, first_client, first_approved, first_verifier)
+        second_tokens = await _exchange(client, second_client, second_approved, second_verifier)
+        assert await _whoami(client, first_tokens["access_token"]) == "ada@example.com"
+        assert await _whoami(client, second_tokens["access_token"]) == "grace@example.com"
+
+    assert first.status_code == 200
+    assert "Signed in as <strong>ada@example.com</strong>" in first.text
+    assert second.status_code == 200
+    assert "Signed in as <strong>grace@example.com</strong>" in second.text
 
 
 async def test_an_assertion_is_used_once(tmp_path, agno):
@@ -580,7 +634,7 @@ async def test_an_assertion_is_used_once(tmp_path, agno):
         second = await client.get(
             CALLBACK_PATH,
             params={"assertion": assertion, "state": state},
-            headers={"Cookie": f"agno_mcp_sign_in={state}"},
+            headers={"Cookie": f"{_cookie_for(state)}={state}"},
         )
 
     assert first.status_code == 200
@@ -597,14 +651,46 @@ async def test_concurrent_returns_with_one_assertion_give_one_approve_page(tmp_p
     assert sorted(r.status_code for r in responses) == [200, 404, 404, 404]
 
 
-async def test_agno_error_answer_shows_a_refusal(tmp_path, agno):
+async def test_agno_error_answer_returns_access_denied_to_the_client(tmp_path, agno, caplog):
+    caplog.set_level(logging.INFO)
     async with _connected(tmp_path, agno) as client:
         _, _, _, state = await _leave_for_sign_in(client)
         response = await client.get(CALLBACK_PATH, params={"error": "access_denied", "state": state})
+        # The pending authorization is closed: the same state cannot sign in afterwards.
+        late = await client.get(
+            CALLBACK_PATH,
+            params={"assertion": agno.assertion(state), "state": state},
+            headers={"Cookie": f"{_cookie_for(state)}={state}"},
+        )
 
-    assert response.status_code == 400
-    assert "access_denied" in response.text
-    assert not _is_approve_page(response)
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert response.status_code == 302
+    assert response.headers["location"].startswith(_REDIRECT_URI)
+    assert query["error"] == ["access_denied"]
+    assert query["state"] == ["client-state"]
+    assert "code" not in query
+    assert f'{_cookie_for(state)}=""' in response.headers.get("set-cookie", "")
+    assert [(r.levelname, r.message) for r in caplog.records if "cancelled" in r.message] == [
+        ("INFO", "MCP sign-in cancelled")
+    ]
+    assert late.status_code == 404
+    assert not _is_approve_page(late)
+
+
+async def test_agno_error_answer_in_another_browser_is_refused(tmp_path, agno):
+    """Only the browser that left for sign-in can end the pending authorization, and the
+    error text is not shown back."""
+    db = _db(tmp_path)
+    async with _two_browsers(_os(_provider(db, agno), db)) as (client, other_browser):
+        _, _, _, state = await _leave_for_sign_in(client)
+        elsewhere = await other_browser.get(CALLBACK_PATH, params={"error": "made-up-error", "state": state})
+        # The pending authorization is untouched: the browser that left can still finish.
+        page = await _come_back(client, agno.assertion(state), state)
+
+    assert elsewhere.status_code == 400
+    assert "made-up-error" not in elsewhere.text
+    assert "location" not in elsewhere.headers
+    assert page.status_code == 200
 
 
 _BAD_ASSERTIONS = {
@@ -632,6 +718,10 @@ _BAD_ASSERTIONS = {
     "with iat that is not a number": lambda a, s: a.assertion(s, iat=[1]),
     "with no email": lambda a, s: a.assertion(s, email=_DROP),
     "with an email that is not an address": lambda a, s: a.assertion(s, email="not-an-email"),
+    "with a control character in the address": lambda a, s: a.assertion(s, email="reader\x00@example.org"),
+    "with a path separator in the address": lambda a, s: a.assertion(s, email="reader/admin@example.org"),
+    "with a service account prefix": lambda a, s: a.assertion(s, email="sa:robot@example.org"),
+    "with a connector principal prefix": lambda a, s: a.assertion(s, email="__oauth__:robot@example.org"),
     "with a reserved id for an email": lambda a, s: a.assertion(s, email="sa:admin"),
     "HS256 keyed with the public key": _hs256_with_public_key,
     "with alg none": _alg_none,
@@ -698,6 +788,86 @@ async def test_key_sets_held_are_bounded(tmp_path, agno, monkeypatch):
     # The first OS's key set was dropped for the third, so it was read again; the third's
     # was still held.
     assert agno.reads == {_OS_ID: 2, second: 1, third: 1}
+
+
+async def test_cold_sign_in_after_an_unrelated_key_lookup(tmp_path, agno, monkeypatch):
+    monkeypatch.setattr("agno.os.mcp_auth_agno.KEY_DISCOVERY_BURST", 1)
+    monkeypatch.setattr("agno.os.mcp_auth_agno.KEY_DISCOVERY_INTERVAL", 0.5)
+    async with _connected(tmp_path, agno) as client:
+        _, _, _, state = await _leave_for_sign_in(client)
+        missing = agno.assertion(state, os_id=_OTHER_OS_ID)
+        assert (await _come_back(client, missing, state)).status_code == 400
+        assert (await _come_back(client, missing, state)).status_code == 404
+        assert agno.requests == 1
+        tokens, _ = await _connect(client, agno)
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+        assert agno.requests == 2
+
+
+async def test_key_discovery_paces_reads_after_the_initial_burst(tmp_path, agno, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agno.os import mcp_auth_agno
+
+    provider = _provider(_db(tmp_path), agno)
+    wait = AsyncMock()
+    monkeypatch.setattr(mcp_auth_agno, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    monkeypatch.setattr(mcp_auth_agno, "asyncio", SimpleNamespace(sleep=wait))
+    for _ in range(mcp_auth_agno.KEY_DISCOVERY_BURST):
+        await provider._admit_discovery("office")
+    wait.assert_not_awaited()
+    await provider._admit_discovery("office")
+    wait.assert_awaited_once_with(mcp_auth_agno.KEY_DISCOVERY_INTERVAL)
+
+
+async def test_key_discovery_reserves_space_for_another_peer(tmp_path, agno):
+    from agno.os.mcp_auth_agno import _DiscoveryBusy
+
+    provider = _provider(_db(tmp_path), agno)
+    async with provider._discovery_lock:
+        first = asyncio.create_task(provider._admit_discovery("office"))
+        second = asyncio.create_task(provider._admit_discovery("office"))
+        await asyncio.sleep(0)
+        with pytest.raises(_DiscoveryBusy):
+            await provider._admit_discovery("office")
+        other = asyncio.create_task(provider._admit_discovery("other-office"))
+        await asyncio.sleep(0)
+        assert not other.done()
+    await asyncio.gather(first, second, other)
+    assert not provider._waiting_peers
+
+
+async def test_callbacks_behind_one_unread_key_set_are_bounded(tmp_path, agno, monkeypatch):
+    """Callbacks that name one os id wait behind its key set while it waits for a discovery
+    slot. Only a few may queue there, however many arrive for one pending authorization."""
+    from agno.os import mcp_auth_agno
+
+    monkeypatch.setattr(mcp_auth_agno, "KEY_DISCOVERY_INTERVAL", 0.5)
+    burst = mcp_auth_agno.KEY_DISCOVERY_BURST
+    async with _connected(tmp_path, agno) as client:
+        for _ in range(burst):
+            _, _, _, state = await _leave_for_sign_in(client)
+            await _come_back(client, agno.assertion(state, key=_rsa_key(2), os_id=str(uuid.uuid4())), state)
+        _, _, _, state = await _leave_for_sign_in(client)
+        forged = agno.assertion(state, key=_rsa_key(2), os_id=str(uuid.uuid4()))
+        requests_before = agno.requests
+        responses = await asyncio.gather(*(_come_back(client, forged, state) for _ in range(30)))
+
+    busy = [response for response in responses if response.status_code == 429]
+    assert sorted(response.status_code for response in responses) == [400] * burst + [429] * (30 - burst)
+    assert all(response.headers["retry-after"] for response in busy)
+    assert agno.requests == requests_before + 1
+
+
+async def test_missing_registration_keeps_cached_sign_in_keys(tmp_path, agno, monkeypatch):
+    monkeypatch.setattr("agno.os.mcp_auth_agno.KEY_SETS_HELD", 1)
+    async with _connected(tmp_path, agno) as client:
+        await _connect(client, agno)
+        _, _, _, state = await _leave_for_sign_in(client)
+        assert (await _come_back(client, agno.assertion(state, os_id=_OTHER_OS_ID), state)).status_code == 400
+        await _connect(client, agno)
+    assert agno.requests == 2
 
 
 async def test_key_set_is_reused_then_read_again_for_a_new_key(tmp_path, agno, monkeypatch):
@@ -774,6 +944,33 @@ async def test_agno_down_gives_a_clear_refusal(tmp_path, agno, outage):
     assert any("could not read Agno's key set" in message for message in records.messages)
 
 
+async def test_a_failed_key_set_read_is_not_repeated_for_every_sign_in(tmp_path, agno, monkeypatch):
+    async with _connected(tmp_path, agno) as client:
+        _, _, _, state = await _leave_for_sign_in(client)
+        assertion = agno.assertion(state)
+        agno.key_set_status = 500
+        refused = [await _come_back(client, assertion, state) for _ in range(3)]
+        reads_while_down = agno.key_set_reads
+
+        # Agno is back. Once the wait is over, the same sign-in goes through.
+        agno.key_set_status = 200
+        monkeypatch.setattr("agno.os.mcp_auth_agno.KEY_SET_MIN_REFETCH", 0.0)
+        page = await _come_back(client, assertion, state)
+
+    assert [response.status_code for response in refused] == [503, 503, 503]
+    assert reads_while_down == 1
+    assert page.status_code == 200
+
+
+async def test_concurrent_first_sign_ins_read_the_key_set_once(tmp_path, agno):
+    async with _connected(tmp_path, agno) as client:
+        _, _, _, state = await _leave_for_sign_in(client)
+        assertion = agno.assertion(state)
+        await asyncio.gather(*(_come_back(client, assertion, state) for _ in range(4)))
+
+    assert agno.key_set_reads == 1
+
+
 async def test_issued_tokens_keep_working_while_agno_is_down(tmp_path, agno):
     async with _connected(tmp_path, agno) as client:
         tokens, client_id = await _connect(client, agno)
@@ -781,6 +978,81 @@ async def test_issued_tokens_keep_working_while_agno_is_down(tmp_path, agno):
         assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
         renewed = await _refresh(client, client_id, tokens["refresh_token"])
         assert await _whoami(client, renewed["access_token"]) == "ada@example.com"
+
+
+# ==================== Tokens from the connect-secret server ====================
+
+
+@pytest.mark.parametrize("signing_key", [None, "k" * 48], ids=["persisted key", "env key"])
+async def test_tokens_from_the_connect_secret_server_do_not_carry_over(tmp_path, agno, signing_key):
+    """A deployment that moves from the connect secret to sign-in on Agno keeps its database
+    and signing key. A token issued for a typed email must not survive the move."""
+    from agno.os.mcp_auth_builtin import AgentOSBuiltinAuth
+
+    db = _db(tmp_path)
+    connect_secret = "a-connect-secret-1234"
+    builtin = AgentOSBuiltinAuth(url="http://localhost", secret=connect_secret, db=db, signing_key_material=signing_key)
+    async with _browser(_os(builtin, db)) as client:
+        client_id = await _register(client)
+        consent_url, verifier = await _authorize(client, client_id)
+        page = await client.get(consent_url)
+        approved = await _submit(client, page, secret=connect_secret, email="ceo@example.com")
+        typed = await _exchange(client, client_id, approved, verifier)
+        assert await _whoami(client, typed["access_token"]) == "ceo@example.com"
+
+    async with _browser(_os(_provider(db, agno, signing_key_material=signing_key), db)) as client:
+        headers = {**_MCP_HEADERS, "Authorization": f"Bearer {typed['access_token']}"}
+        opened = await client.post("/mcp", json=_MCP_INIT_BODY, headers=headers)
+        renewed = await client.post(
+            "/token",
+            data={"grant_type": "refresh_token", "refresh_token": typed["refresh_token"], "client_id": client_id},
+        )
+        # The same client still connects once the person signs in on Agno.
+        tokens, _ = await _connect(client, agno, client_id=client_id)
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+    assert opened.status_code == 401
+    # fastmcp answers a refused refresh token with 401, as the MCP spec asks.
+    assert renewed.status_code == 401
+    assert renewed.json()["error"] == "invalid_grant"
+
+
+@pytest.mark.parametrize("signing_key", [None, "k" * 48], ids=["persisted key", "env key"])
+@pytest.mark.parametrize("turned", ["on", "off"])
+async def test_tokens_do_not_survive_turning_jwt_auth_on_or_off(tmp_path, agno, signing_key, turned):
+    """With JWT auth off, any registration of this address can sign in. Turning it on limits
+    sign-in to the organization that owns the AgentOS, so a token issued before must stop
+    working, on the same database and signing key. The same holds the other way."""
+    agno.others[_OTHER_OS_ID] = _rsa_key(2)
+    db = _db(tmp_path)
+    keys = {"verification_keys": [_pem(agno.key)]}
+    before, after = ({}, keys) if turned == "on" else (keys, {})
+
+    async with _browser(_os(_provider(db, agno, signing_key_material=signing_key, **before), db)) as client:
+        if turned == "on":
+            # An account outside the organization, through its own registration of the address.
+            earlier, client_id = await _connect(
+                client, agno, email="outsider@example.com", key=_rsa_key(2), os_id=_OTHER_OS_ID
+            )
+            assert await _whoami(client, earlier["access_token"]) == "outsider@example.com"
+        else:
+            earlier, client_id = await _connect(client, agno)
+            assert await _whoami(client, earlier["access_token"]) == "ada@example.com"
+
+    async with _browser(_os(_provider(db, agno, signing_key_material=signing_key, **after), db)) as client:
+        headers = {**_MCP_HEADERS, "Authorization": f"Bearer {earlier['access_token']}"}
+        opened = await client.post("/mcp", json=_MCP_INIT_BODY, headers=headers)
+        renewed = await client.post(
+            "/token",
+            data={"grant_type": "refresh_token", "refresh_token": earlier["refresh_token"], "client_id": client_id},
+        )
+        # Signing in again under the new setting still works, with the same client.
+        tokens, _ = await _connect(client, agno, client_id=client_id)
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+    assert opened.status_code == 401
+    assert renewed.status_code == 401
+    assert renewed.json()["error"] == "invalid_grant"
 
 
 # ==================== JWT auth on: the AgentOS's own keys ====================
@@ -841,7 +1113,7 @@ async def test_with_keys_sign_in_verifies_with_them_and_never_calls_agno(tmp_pat
     Agno serves, is not read."""
     async with _connected_with_keys(tmp_path, agno, monkeypatch, source) as client:
         tokens, _ = await _connect(client, agno, email="Ada@Example.com", os_id=os_id)
-        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+        assert await _whoami(client, tokens["access_token"]) == "Ada@Example.com"
 
     assert agno.requests == 0
 
@@ -897,26 +1169,48 @@ async def test_with_keys_bad_assertion_is_refused(tmp_path, agno, monkeypatch, m
     assert agno.requests == 0
 
 
-def test_keys_that_are_not_rsa_are_refused(tmp_path):
-    with pytest.raises(ValueError, match="RSA"):
-        AgentOSAuth(url="http://localhost", db=_db(tmp_path), verification_keys=["an-hmac-secret-of-at-least-32-bytes"])
+async def _assert_unavailable(agent_os, message):
+    from unittest.mock import patch
+
+    with patch("agno.os.app.log_error") as log:
+        async with _browser(agent_os) as client:
+            assert (await client.get("/health")).status_code == 200
+            for method, path in (
+                ("POST", "/mcp"),
+                ("POST", "/register"),
+                ("GET", "/authorize"),
+                ("POST", "/token"),
+                ("GET", CALLBACK_PATH),
+            ):
+                refused = await client.request(method, path)
+                assert refused.status_code == 503, refused.text
+                assert "MCP sign-in unavailable" in refused.text
+                assert message not in refused.text
+                assert "www-authenticate" not in refused.headers
+        log.assert_called_once()
+        assert message in log.call_args.args[0]
 
 
-def test_more_keys_than_the_sign_in_page_takes_are_refused(tmp_path):
-    small = [rsa.generate_private_key(public_exponent=65537, key_size=1024) for _ in range(9)]
-    with pytest.raises(ValueError, match="at most 8"):
-        AgentOSAuth(url="http://localhost", db=_db(tmp_path), verification_keys=[_pem(key) for key in small])
-
-
-# ==================== Startup ====================
-
-
-def test_security_key_without_verification_keys_is_refused(tmp_path, agno, monkeypatch):
-    monkeypatch.setenv("OS_SECURITY_KEY", "a-shared-security-key")
+@pytest.mark.parametrize("reason", ["shared key", "HMAC", "too many keys", "path prefix", "short signing key"])
+async def test_invalid_sign_in_configuration_leaves_agentos_running(tmp_path, agno, monkeypatch, reason):
+    options = {}
+    if reason == "shared key":
+        monkeypatch.setenv("OS_SECURITY_KEY", "a-shared-security-key")
+        message = "RSA"
+    elif reason == "HMAC":
+        options["verification_keys"] = ["an-hmac-secret-of-at-least-32-bytes"]
+        message = "RSA"
+    elif reason == "too many keys":
+        options["verification_keys"] = [_pem(_rsa_key(i)) for i in range(9)]
+        message = "at most 8"
+    elif reason == "path prefix":
+        options["url"] = "https://deployment.example.com/prefix"
+        message = "without a path"
+    else:
+        options["signing_key_material"] = "short"
+        message = "32 characters"
     db = _db(tmp_path)
-    os = _os(_provider(db, agno), db)
-    with pytest.raises(ValueError, match="turn on JWT auth|Turn on JWT auth"):
-        os.get_app()
+    await _assert_unavailable(_os(_provider(db, agno, **options), db), message)
 
 
 async def test_security_key_with_verification_keys_starts(tmp_path, agno, monkeypatch):
@@ -925,6 +1219,84 @@ async def test_security_key_with_verification_keys_starts(tmp_path, agno, monkey
         _, _, location, _ = await _leave_for_sign_in(client)
 
     assert parse_qs(urlparse(location).query)["key"] == [_contract_thumbprint(agno.key)]
+
+
+# ==================== JWT auth installed by hand ====================
+
+
+def _jwt_middleware_kwargs(agent_os: AgentOS, **kwargs: Any) -> Dict[str, Any]:
+    """The arguments for a JWTMiddleware added by hand, with the OAuth routes left open."""
+    return {"excluded_route_paths": ["/health", *agent_os.mcp_auth_exempt_paths()], **kwargs}
+
+
+async def test_jwt_middleware_on_a_base_app_limits_sign_in_to_its_keys(tmp_path, agno):
+    """A JWTMiddleware added by hand keeps its keys in its own arguments. Sign-in follows
+    them as it follows AgentOS's own JWT auth: the REST API asks for a token, so sign-in
+    must not stay open to any Agno account."""
+    from fastapi import FastAPI
+
+    from agno.os.middleware import JWTMiddleware
+
+    agno.others[_OTHER_OS_ID] = _rsa_key(2)
+    db = _db(tmp_path)
+    base_app = FastAPI()
+    agent_os = _os(_provider(db, agno), db, base_app=base_app)
+    base_app.add_middleware(
+        JWTMiddleware, **_jwt_middleware_kwargs(agent_os, verification_keys=[_pem(agno.key)], algorithm="RS256")
+    )
+    async with _browser(agent_os) as client:
+        rest = await client.get("/agents")
+        _, _, location, state = await _leave_for_sign_in(client)
+        # Another registration of this address, signed with the key Agno publishes for it.
+        outsider = await _come_back(client, agno.assertion(state, key=_rsa_key(2), os_id=_OTHER_OS_ID), state)
+        tokens, _ = await _connect(client, agno)
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+    assert rest.status_code == 401
+    assert parse_qs(urlparse(location).query)["key"] == [_contract_thumbprint(agno.key)]
+    assert outsider.status_code == 400
+    assert not _is_approve_page(outsider)
+    assert agno.requests == 0
+
+
+@pytest.mark.parametrize("positional", [True, False])
+async def test_jwt_middleware_added_after_get_app_is_seen_when_the_app_starts(tmp_path, agno, positional):
+    from agno.os.middleware import JWTMiddleware
+
+    db = _db(tmp_path)
+    agent_os = _os(_provider(db, agno), db)
+    app = agent_os.get_app()
+    keys = [_pem(agno.key)]
+    kwargs = _jwt_middleware_kwargs(agent_os, algorithm="RS256")
+    if positional:
+        app.add_middleware(JWTMiddleware, keys, **kwargs)
+    else:
+        app.add_middleware(JWTMiddleware, verification_keys=keys, **kwargs)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            _, _, location, _ = await _leave_for_sign_in(client)
+
+    assert parse_qs(urlparse(location).query)["key"] == [_contract_thumbprint(agno.key)]
+
+
+async def test_jwt_middleware_by_hand_with_no_rsa_key_is_refused(tmp_path, agno):
+    """With only an HMAC secret no sign-in could be verified, and falling back to the open
+    mode would let any Agno account past a REST API that asks for a token."""
+    from fastapi import FastAPI
+
+    from agno.os.middleware import JWTMiddleware
+
+    db = _db(tmp_path)
+    base_app = FastAPI()
+    agent_os = _os(_provider(db, agno), db, base_app=base_app)
+    base_app.add_middleware(
+        JWTMiddleware,
+        **_jwt_middleware_kwargs(
+            agent_os, verification_keys=["an-hmac-secret-of-at-least-32-bytes"], algorithm="HS256"
+        ),
+    )
+    await _assert_unavailable(agent_os, "RSA")
 
 
 # ==================== Configuration ====================
@@ -949,6 +1321,30 @@ def test_there_is_no_os_id(tmp_path):
         AgentOSAuth(url="http://localhost", db=_db(tmp_path), os_id=_OS_ID)  # type: ignore[call-arg]
 
 
+async def test_url_comes_from_the_environment(tmp_path, agno, monkeypatch):
+    monkeypatch.setenv("AGENTOS_URL", "http://localhost")
+    db = _db(tmp_path)
+    provider = AgentOSAuth(sign_in_url=_SIGN_IN_URL, api_url=agno.api_url, db=db)
+    async with _browser(_os(provider, db)) as client:
+        _, _, location, _ = await _leave_for_sign_in(client)
+        tokens, _ = await _connect(client, agno)
+        assert await _whoami(client, tokens["access_token"]) == "ada@example.com"
+
+    assert parse_qs(urlparse(location).query)["redirect_uri"] == [_CALLBACK_URL]
+
+
+def test_url_argument_wins_over_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTOS_URL", "https://from-the-environment.example.com")
+    provider = AgentOSAuth(url="https://my-os.example.com", db=_db(tmp_path))
+    assert str(provider.base_url).rstrip("/") == "https://my-os.example.com"
+
+
+async def test_url_is_required(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENTOS_URL", raising=False)
+    db = _db(tmp_path)
+    await _assert_unavailable(_os(AgentOSAuth(db=db), db), "AGENTOS_URL")
+
+
 async def test_default_sign_in_page_is_agno(tmp_path):
     db = _db(tmp_path)
     async with _browser(_os(AgentOSAuth(url="http://localhost", db=db), db)) as client:
@@ -958,9 +1354,10 @@ async def test_default_sign_in_page_is_agno(tmp_path):
 
 
 @pytest.mark.parametrize("argument", ["sign_in_url", "api_url"])
-def test_plaintext_agno_url_is_refused(tmp_path, argument):
-    with pytest.raises(ValueError, match=argument):
-        AgentOSAuth(url="http://localhost", db=_db(tmp_path), **{argument: "http://agno.example.com/x"})
+async def test_plaintext_agno_url_is_refused(tmp_path, argument):
+    db = _db(tmp_path)
+    provider = AgentOSAuth(url="http://localhost", db=db, **{argument: "http://agno.example.com/x"})
+    await _assert_unavailable(_os(provider, db), argument)
 
 
 def test_there_is_no_connect_secret(tmp_path):
@@ -982,23 +1379,474 @@ async def test_from_env_binds_the_agentos_db_and_connects(tmp_path, agno, monkey
     assert provider.is_db_bound() is True
 
 
-def test_from_env_requires_agentos_url(monkeypatch):
+async def test_from_env_requires_agentos_url(monkeypatch, tmp_path):
     monkeypatch.delenv("AGENTOS_URL", raising=False)
-    with pytest.raises(ValueError, match="AGENTOS_URL"):
-        AgentOSAuth.from_env()
+    db = _db(tmp_path)
+    await _assert_unavailable(_os(AgentOSAuth.from_env(), db), "AGENTOS_URL")
 
 
-def test_agentos_without_a_db_is_refused(monkeypatch):
+async def test_agentos_without_a_db_is_refused(monkeypatch):
     os = AgentOS(
         agents=[Agent(id="demo-agent", name="Demo Agent")],
         mcp_server=True,
         mcp_auth=AgentOSAuth(url="https://my-os.example.com"),
     )
-    with pytest.raises(ValueError, match="AgentOSAuth needs a database"):
-        os.get_app()
+    await _assert_unavailable(os, "AgentOSAuth needs a database")
 
 
 def test_exported_from_agno_os():
     from agno.os import AgentOSAuth as Exported
 
     assert Exported is AgentOSAuth
+
+
+async def test_manual_shared_key_keeps_rest_protected_and_disables_sign_in(tmp_path, agno):
+    from fastapi import FastAPI
+
+    from agno.os.middleware import JWTMiddleware
+
+    db = _db(tmp_path)
+    base = FastAPI()
+    service = _os(_provider(db, agno), db, base_app=base)
+    base.add_middleware(JWTMiddleware, **_jwt_middleware_kwargs(service, security_key="test-shared-key"))
+    async with _browser(service) as client:
+        assert (await client.get("/agents")).status_code == 401
+        assert (await client.get("/agents", headers={"Authorization": "Bearer test-shared-key"})).status_code == 200
+        assert (await client.post("/register")).status_code == 503
+
+
+async def test_explicit_jwks_file_wins_over_the_environment(tmp_path, agno, monkeypatch):
+    from agno.os.authz import Authorization
+
+    for name in ("env", "configured"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("JWT_JWKS_FILE", _jwks_file(tmp_path / "env", [_rsa_key(42)]))
+    configured = _jwks_file(tmp_path / "configured", [agno.key])
+    db = _db(tmp_path)
+    service = _os(_provider(db, agno), db, authorization=Authorization(jwks_file=configured))
+    async with _browser(service) as client:
+        _, _, location, state = await _leave_for_sign_in(client)
+        assert parse_qs(urlparse(location).query)["key"] == [_contract_thumbprint(agno.key)]
+        assert (await _come_back(client, agno.assertion(state, key=_rsa_key(42)), state)).status_code == 400
+        email = "Zoë.Lovelace@Exämple.com"
+        token = jwt.encode(
+            {"sub": email, "exp": int(time.time()) + 60}, agno.key, algorithm="RS256", headers={"kid": "agentos-0"}
+        )
+        pair, _ = await _connect(client, agno, email=email)
+        assert await _whoami(client, pair["access_token"]) == await _whoami(client, token) == email
+
+
+@pytest.mark.parametrize("email", ["o'connor@example.org", "_accounts@example.org", "O'Connor+MCP@Example.org"])
+async def test_verified_email_matches_the_api_identity_after_refresh(tmp_path, agno, email):
+    from fastapi import FastAPI, Request
+
+    from agno.os.authz import Authorization
+
+    db = _db(tmp_path)
+    base = FastAPI()
+
+    @base.get("/current-user")
+    async def current_user(request: Request):
+        return request.state.user_id
+
+    service = _os(
+        _provider(db, agno), db, base_app=base, authorization=Authorization(verification_keys=[_pem(agno.key)])
+    )
+    async with _browser(service) as client:
+        bearer = jwt.encode({"sub": email, "exp": int(time.time()) + 60}, agno.key, algorithm="RS256")
+        pair, client_id = await _connect(client, agno, email=email)
+        rest = await client.get("/current-user", headers={"Authorization": f"Bearer {bearer}"})
+        assert rest.status_code == 200, rest.text
+        assert rest.json() == await _whoami(client, pair["access_token"]) == email
+        renewed = await _refresh(client, client_id, pair["refresh_token"])
+        assert await _whoami(client, renewed["access_token"]) == email
+
+
+@pytest.mark.parametrize("access_ttl, refresh_ttl", [(3600, 300), (120, 300)])
+async def test_access_lifetime_on_initial_issue_and_rotation(tmp_path, agno, monkeypatch, access_ttl, refresh_ttl):
+    now = int(time.time())
+    monkeypatch.setattr(time, "time", lambda: now)
+    async with _connected(tmp_path, agno, access_token_ttl=access_ttl, refresh_token_ttl=refresh_ttl) as client:
+        initial, client_id = await _connect(client, agno)
+        now += 60
+        renewed = await _refresh(client, client_id, initial["refresh_token"])
+        lifetime = min(access_ttl, refresh_ttl)
+        for pair in (initial, renewed):
+            assert pair["expires_in"] == lifetime
+            claims = jwt.decode(pair["access_token"], options={"verify_signature": False})
+            assert claims["exp"] - claims["iat"] == lifetime
+        now += lifetime - 1
+        assert await _whoami(client, renewed["access_token"]) == "ada@example.com"
+        now += 2
+        refused = await client.post(
+            "/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, "Authorization": f"Bearer {renewed['access_token']}"}
+        )
+        assert refused.status_code == 401
+
+
+async def test_connect_secret_code_cannot_cross_upgrade(tmp_path, agno):
+    from agno.os import AgentOSBuiltinAuth
+
+    db = _db(tmp_path)
+    secret = "local-connect-secret"
+    before = AgentOSBuiltinAuth(url="http://localhost", db=db, secret=secret)
+    async with _browser(_os(before, db)) as client:
+        client_id = await _register(client)
+        consent_url, verifier = await _authorize(client, client_id)
+        approved = await _submit(client, await client.get(consent_url), secret=secret, email="old@example.com")
+    async with _browser(_os(_provider(db, agno), db)) as client:
+        refused = await _exchange_response(client, client_id, approved, verifier)
+        assert refused.json()["error"] == "invalid_grant"
+    async with _browser(_os(AgentOSBuiltinAuth(url="http://localhost", db=db, secret=secret), db)) as client:
+        pair = await _exchange(client, client_id, approved, verifier)
+        assert await _whoami(client, pair["access_token"]) == "old@example.com"
+
+
+async def test_open_mode_approval_and_code_do_not_cross_restricted_restart(tmp_path, agno):
+    db = _db(tmp_path)
+    async with _browser(_os(_provider(db, agno), db)) as client:
+        client_id, verifier, _, state = await _leave_for_sign_in(client)
+        approved = await _submit(client, await _come_back(client, agno.assertion(state), state))
+        _, _, _, state = await _leave_for_sign_in(client, client_id)
+        page = await _come_back(client, agno.assertion(state), state)
+        cookies = httpx.Cookies(client.cookies)
+    async with _browser(_os(_provider(db, agno, verification_keys=[_pem(agno.key)]), db)) as client:
+        client.cookies.update(cookies)
+        assert (await _submit(client, page)).status_code == 404
+        refused = await _exchange_response(client, client_id, approved, verifier)
+        assert refused.json()["error"] == "invalid_grant"
+
+
+@pytest.mark.parametrize("ttl_days", [30, 7], ids=["default", "configured"])
+async def test_refresh_renews_the_idle_window_without_agno(tmp_path, agno, monkeypatch, ttl_days):
+    day = 24 * 60 * 60
+    now = int(time.time())
+    monkeypatch.setattr(time, "time", lambda: now)
+    options = {} if ttl_days == 30 else {"refresh_token_ttl": ttl_days * day}
+    async with _connected(tmp_path, agno, **options) as client:
+        active, client_id = await _connect(client, agno)
+        idle, idle_client_id = await _connect(client, agno)
+        agno.stop()
+        after_two_months = now + 65 * day
+        while now < after_two_months:
+            now += (ttl_days - 1) * day
+            active = await _refresh(client, client_id, active["refresh_token"])
+            assert await _whoami(client, active["access_token"]) == "ada@example.com"
+
+        refused = await _refresh_response(client, idle_client_id, idle["refresh_token"])
+        assert refused.is_client_error and refused.json()["error"] == "invalid_grant", refused.text
+        now += ttl_days * day + 1
+        refused = await _refresh_response(client, client_id, active["refresh_token"])
+        assert refused.is_client_error and refused.json()["error"] == "invalid_grant", refused.text
+
+
+async def test_directory_disable_blocks_a_renewed_connection(tmp_path, agno):
+    from agno.os.authz import UserDirectory
+
+    db = _db(tmp_path)
+    directory = UserDirectory(db=db)
+    async with _browser(_os(_provider(db, agno), db, user_directory=directory)) as client:
+        pair, client_id = await _connect(client, agno)
+        agno.stop()
+        renewed = await _refresh(client, client_id, pair["refresh_token"])
+        email = await _whoami(client, renewed["access_token"])
+        await directory.aset_disabled(email, True)
+        refused = await client.post(
+            "/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, "Authorization": f"Bearer {renewed['access_token']}"}
+        )
+        assert refused.status_code == 403
+
+
+@pytest.mark.parametrize("configured_scopes", [None, ["sessions:read"]])
+async def test_sign_in_cannot_give_a_read_only_user_run_permission(tmp_path, agno, configured_scopes):
+    from agno.os.authz import Authorization
+
+    db = _db(tmp_path)
+    os = AgentOS(
+        agents=[Agent(id="demo-agent", name="Demo Agent")],
+        db=db,
+        mcp=True,
+        authorization=Authorization(verification_keys=[_pem(agno.key)]),
+        mcp_auth=_provider(db, agno, scopes=configured_scopes),
+    )
+    email = "reader@example.com"
+    api_token = jwt.encode(
+        {"sub": email, "scopes": ["sessions:read"], "exp": int(time.time()) + 60}, agno.key, algorithm="RS256"
+    )
+    async with _browser(os) as client:
+        denied = await client.post(
+            "/agents/demo-agent/runs", data={"message": "hello"}, headers={"Authorization": f"Bearer {api_token}"}
+        )
+        assert denied.status_code == 403
+        pair, client_id = await _connect(client, agno, email=email)
+        assert pair.get("scope", "").split() == (configured_scopes or [])
+        renewed = await _refresh(client, client_id, pair["refresh_token"])
+        result = await _call_tool(
+            client, renewed["access_token"], "run_agent", {"agent_id": "demo-agent", "message": "hello"}
+        )
+        assert result["isError"] and "agents:run" in str(result["content"])
+
+
+@pytest.mark.parametrize("change", ["origin", "key source", "scopes"])
+async def test_pending_and_completed_grants_stay_with_the_issuing_policy(tmp_path, agno, change):
+    db = _db(tmp_path)
+    async with _browser(_os(_provider(db, agno), db)) as client:
+        pair, client_id = await _connect(client, agno)
+        _, verifier, _, state = await _leave_for_sign_in(client, client_id)
+        approved = await _submit(client, await _come_back(client, agno.assertion(state), state))
+        _, _, _, state = await _leave_for_sign_in(client, client_id)
+        page = await _come_back(client, agno.assertion(state), state)
+        cookies = httpx.Cookies(client.cookies)
+    changed = {
+        "origin": {"url": "http://localhost:9001"},
+        "key source": {"api_url": agno.api_url + "/production"},
+        "scopes": {"scopes": ["sessions:read"]},
+    }[change]
+    async with _browser(_os(_provider(db, agno, **changed), db)) as client:
+        client.cookies.update(cookies)
+        assert (await _submit(client, page)).status_code == 404
+        assert (await _exchange_response(client, client_id, approved, verifier)).json()["error"] == "invalid_grant"
+        assert (await _refresh_response(client, client_id, pair["refresh_token"])).json()["error"] == "invalid_grant"
+        denied = await client.post(
+            "/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, "Authorization": f"Bearer {pair['access_token']}"}
+        )
+        assert denied.status_code == 401
+
+
+async def test_missing_sign_in_origin_leaves_existing_api_bearers_working(tmp_path, agno, monkeypatch):
+    from agno.os.authz import Authorization
+
+    monkeypatch.delenv("AGENTOS_URL", raising=False)
+    db = _db(tmp_path)
+    service = _os(AgentOSAuth(db=db), db, authorization=Authorization(verification_keys=[_pem(agno.key)]))
+    email = "reader@example.com"
+    token = jwt.encode({"sub": email, "exp": int(time.time()) + 60}, agno.key, algorithm="RS256")
+    async with _browser(service) as client:
+        assert (await client.post("/mcp", json=_MCP_INIT_BODY, headers=_MCP_HEADERS)).status_code == 503
+        assert await _whoami(client, token) == email
+
+
+async def test_local_role_controls_tools_after_sign_in(tmp_path, agno):
+    from agno.os.authz import Authorization, Role
+
+    db = _db(tmp_path)
+    auth = Authorization(db=db, verification_keys=[_pem(agno.key)], roles=[Role("observer", scopes=["config:read"])])
+    os = AgentOS(
+        agents=[Agent(id="demo-agent", name="Demo Agent")],
+        db=db,
+        mcp=True,
+        authorization=auth,
+        mcp_auth=_provider(db, agno),
+    )
+    async with _browser(os) as client:
+        email = "observer@example.com"
+        pair, _ = await _connect(client, agno, email=email)
+        assert not pair.get("scope")
+        token = pair["access_token"]
+        denied = await _call_tool(client, token, "get_agentos_config", {})
+        assert denied["isError"]
+        await auth.aassign(email, "observer")
+        allowed = await _call_tool(client, token, "get_agentos_config", {})
+        assert not allowed.get("isError"), allowed
+        await auth.aunassign(email, "observer")
+        assert (await _call_tool(client, token, "get_agentos_config", {}))["isError"]
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_installed_jwt_bearer_keeps_rest_identity_and_permissions(tmp_path, agno, late):
+    from fastapi import FastAPI, Request
+    from fastmcp.server.dependencies import get_http_request
+
+    from agno.os.middleware import JWTMiddleware
+
+    def identity(request):
+        state = request.state
+        return [
+            state.user_id,
+            state.session_id,
+            state.scopes,
+            state.authorization_enabled,
+            state.admin_scope,
+            state.user_isolation_enabled,
+        ]
+
+    async def current_identity() -> str:
+        return json.dumps(identity(get_http_request()))
+
+    base = FastAPI()
+
+    @base.get("/identity")
+    async def rest_identity(request: Request):
+        return identity(request)
+
+    db = _db(tmp_path)
+    service = AgentOS(
+        agents=[Agent(id="demo-agent", name="Demo Agent")],
+        db=db,
+        base_app=base,
+        mcp_server=MCPServerConfig(tools=[current_identity], default_tools=True),
+        mcp_auth=_provider(db, agno),
+    )
+    target = service.get_app() if late else base
+    target.add_middleware(
+        JWTMiddleware,
+        **_jwt_middleware_kwargs(
+            service,
+            verification_keys=[_pem(agno.key)],
+            authorization=True,
+            issuer="local",
+            verify_audience=True,
+            audience="this-os",
+            user_id_claim="account",
+            scopes_claim="permissions",
+            session_id_claim="session",
+            admin_scope="local:admin",
+            user_isolation=True,
+        ),
+    )
+    claims = {
+        "sub": "other-subject",
+        "account": "reader@example.org",
+        "permissions": ["sessions:read"],
+        "session": "client-session",
+        "iss": "local",
+        "aud": "this-os",
+        "exp": int(time.time()) + 120,
+    }
+
+    def sign(changes):
+        return jwt.encode({**claims, **changes}, agno.key, algorithm="RS256")
+
+    async with _browser(service) as client:
+        bearer = sign({})
+        rest = await client.get("/identity", headers={"Authorization": f"Bearer {bearer}"})
+        assert rest.status_code == 200, rest.text
+        expected = ["reader@example.org", "client-session", ["sessions:read"], True, "local:admin", True]
+        assert rest.json() == expected
+        result = await _call_tool(client, bearer, "current_identity", {})
+        assert not result.get("isError"), result
+        assert json.loads(result["structuredContent"]["result"]) == expected
+        denied = await _call_tool(client, bearer, "run_agent", {"agent_id": "demo-agent", "message": "hello"})
+        assert denied["isError"] and "agents:run" in str(denied["content"])
+        connector, _ = await _connect(client, agno)
+        signed_in = await _call_tool(client, connector["access_token"], "current_identity", {})
+        assert json.loads(signed_in["structuredContent"]["result"]) == [
+            "ada@example.com",
+            None,
+            [],
+            True,
+            "local:admin",
+            True,
+        ]
+        for change in ({"iss": "other"}, {"aud": "other"}, {"account": "sa:service"}):
+            headers = {"Authorization": f"Bearer {sign(change)}"}
+            assert (await client.get("/identity", headers=headers)).status_code == 401
+            assert (
+                await client.post("/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, **headers})
+            ).status_code == 401
+
+
+async def test_agentos_user_isolation_holds_with_jwt_middleware_added_by_hand(tmp_path, agno):
+    """A JWTMiddleware added by hand does not carry AgentOS(user_isolation=True). People who
+    sign in through MCP are still kept apart: one cannot read another's sessions."""
+    from fastapi import FastAPI
+
+    from agno.os.middleware import JWTMiddleware
+    from agno.session import AgentSession
+
+    db = _db(tmp_path)
+    now = int(time.time())
+    db.upsert_session(
+        AgentSession(
+            session_id="adas-session",
+            agent_id="demo-agent",
+            user_id="ada@example.com",
+            session_data={"session_name": "Ada"},
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    base = FastAPI()
+    service = AgentOS(
+        agents=[Agent(id="demo-agent", name="Demo Agent", db=db)],
+        db=db,
+        base_app=base,
+        mcp_server=MCPServerConfig(default_tools=True),
+        mcp_auth=_provider(db, agno),
+        user_isolation=True,
+    )
+    base.add_middleware(JWTMiddleware, **_jwt_middleware_kwargs(service, verification_keys=[_pem(agno.key)]))
+    async with _browser(service) as client:
+        ada, _ = await _connect(client, agno)
+        grace, _ = await _connect(client, agno, email="grace@example.com")
+        own = await _call_tool(client, ada["access_token"], "get_sessions", {"session_type": "agent"})
+        listed = await _call_tool(client, grace["access_token"], "get_sessions", {"session_type": "agent"})
+        asked = await _call_tool(
+            client, grace["access_token"], "get_sessions", {"session_type": "agent", "user_id": "ada@example.com"}
+        )
+
+    assert "adas-session" in json.dumps(own)
+    assert "adas-session" not in json.dumps(listed)
+    assert "adas-session" not in json.dumps(asked)
+
+
+async def test_parent_jwt_middleware_uses_explicit_child_sign_in_keys(tmp_path, agno):
+    from fastapi import FastAPI
+
+    from agno.os.middleware import JWTMiddleware
+
+    db = _db(tmp_path)
+    service = _os(_provider(db, agno, verification_keys=[_pem(agno.key)], scopes=[]), db)
+    child = service.get_app()
+    parent = FastAPI()
+    parent.add_middleware(JWTMiddleware, **_jwt_middleware_kwargs(service, verification_keys=[_pem(agno.key)]))
+    parent.mount("/", child)
+    async with child.router.lifespan_context(child):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=parent), base_url="http://localhost") as client:
+            assert (await client.get("/agents")).status_code == 401
+            _, _, location, state = await _leave_for_sign_in(client)
+            assert parse_qs(urlparse(location).query)["key"] == [_contract_thumbprint(agno.key)]
+            assert (await _come_back(client, agno.assertion(state, key=_rsa_key(2)), state)).status_code == 400
+            pair, _ = await _connect(client, agno)
+            assert not pair.get("scope")
+            assert await _whoami(client, pair["access_token"]) == "ada@example.com"
+            assert agno.requests == 0
+
+
+async def test_explicit_keys_must_intersect_rest_keys(tmp_path, agno):
+    from agno.os.authz import Authorization
+
+    db = _db(tmp_path)
+    service = _os(
+        _provider(db, agno, verification_keys=[_pem(_rsa_key(3))]),
+        db,
+        authorization=Authorization(verification_keys=[_pem(agno.key)]),
+    )
+    await _assert_unavailable(service, "trusted by the AgentOS")
+
+
+@pytest.mark.parametrize("obscured", [False, True], ids=["oauth routes protected", "opaque middleware"])
+async def test_sign_in_refuses_unusable_middleware(tmp_path, agno, obscured, caplog):
+    from fastapi import FastAPI
+
+    from agno.os.middleware import JWTMiddleware
+
+    class Wrapper:
+        def __init__(self, app):
+            self.inner = app
+
+        async def __call__(self, scope, receive, send):
+            await self.inner(scope, receive, send)
+
+    db = _db(tmp_path)
+    base = FastAPI()
+    service = _os(_provider(db, agno), db, base_app=base)
+    paths = service.mcp_auth_exempt_paths() if obscured else []
+    base.add_middleware(JWTMiddleware, verification_keys=[_pem(agno.key)], excluded_route_paths=["/health", *paths])
+    if obscured:
+        base.add_middleware(Wrapper)
+    async with _browser(service) as client:
+        assert (await client.get("/health")).status_code == 200
+        assert (await client.get("/authorize")).status_code in (401, 503)
+    reason = "Cannot determine" if obscured else "Exempt the MCP OAuth routes"
+    assert any(record.levelname == "ERROR" and reason in record.message for record in caplog.records)

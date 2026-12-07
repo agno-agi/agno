@@ -45,6 +45,10 @@ def test_optional_schema_describes_null_and_hides_identity(tmp_path, use_async, 
         for argument, parameter in signature.parameters.items():
             if parameter.default is inspect.Parameter.empty or argument.startswith("_agno_"):
                 continue
+            if argument in getattr(function.entrypoint, "_agno_hidden_params", ()):
+                # An earlier name is still taken from a caller and is not shown to the model.
+                assert argument not in properties, (name, argument)
+                continue
             schema = properties[argument]
             assert schema["description"], (name, argument)
             assert len(schema["anyOf"]) == 2, (name, argument)

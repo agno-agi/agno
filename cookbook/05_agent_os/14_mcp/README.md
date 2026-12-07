@@ -399,14 +399,15 @@ is needed. The consent page sends the person to `https://os.agno.com/connect/mcp
 to sign in. Agno sends the browser back to `/mcp-auth/agno/callback` with a
 one-minute assertion for that callback URL, signed with the key of the AgentOS
 Agno matched. AgentOS checks it, then shows an approve page that names the
-verified email. Approve connects the client as that email, lower-cased. There
+verified email. Approve connects the client with the same case-sensitive user ID as their API token. There
 is no connect secret.
 
 Who can sign in follows the AgentOS's JWT auth:
 
-- With JWT verification keys (`JWT_VERIFICATION_KEY`, `JWT_JWKS_FILE`, or the
-  keys in `AgentOS(authorization=Authorization(verification_keys=...))`), the
-  sign-in page gets their thumbprints. Agno signs only for the AgentOS
+- With JWT verification keys (`JWT_VERIFICATION_KEY`, `JWT_JWKS_FILE`, the
+  keys in `AgentOS(authorization=Authorization(verification_keys=...))`, or the
+  keys of a `JWTMiddleware` you add to the app yourself), the sign-in page gets
+  their thumbprints. Agno signs only for the AgentOS
   registered with one of those keys, in an organization the person belongs to.
   AgentOS verifies the assertion with its own keys and makes no call to Agno.
 - Without them, Agno signs for the AgentOS registered at this address in one of
@@ -414,15 +415,61 @@ Who can sign in follows the AgentOS's JWT auth:
   `https://os-api.agno.com/api/v1/operating-systems/<os_id>/jwks.json`, where
   `os_id` comes from the assertion. Any Agno account that has this address
   registered can connect under its own email. With `OS_SECURITY_KEY` set and no
-  JWT keys, AgentOS refuses to start and asks you to turn on JWT auth.
+  JWT keys, the AgentOS still starts and MCP sign-in returns 503. Sign-in also needs
+  an RSA key when REST uses JWT authentication. An explicit REST JWKS file takes
+  precedence over the environment file.
+
+If a reverse proxy or third-party middleware protects REST, pass the organization's RSA
+public keys with `AgentOSAuth(verification_keys=[...])`. AgentOS can only discover keys
+from Agno's own JWT middleware. If the proxy enforces permissions, configure the
+shared connector scopes explicitly as well.
+
+When you mount AgentOS inside a parent FastAPI app, run the AgentOS lifespan
+from the parent lifespan. The child can inspect only its own middleware. Pass
+the parent's trusted RSA keys to the child and select the connector grant:
+
+```python
+mcp_auth = AgentOSAuth(verification_keys=[organization_public_key], scopes=[])
+```
+
+To accept existing API bearer tokens on the child MCP endpoint, configure the child
+with the same JWT validator and claim settings as REST.
+
+Agno verifies the user's email. When AgentOS enforces authorization, the connector
+receives no token scopes by default. AgentOS still checks the user's local roles.
+For a permission every connector user should have, set an explicit shared grant, for
+example `AgentOSAuth.from_env(scopes=["sessions:read"])`. On a deployment that uses
+only token scopes, users need an explicit grant to call scope-protected tools.
+
+Use a root origin such as `https://agentos.example.com` for `AGENTOS_URL`.
+Path-prefixed deployments cannot use Agno sign-in yet.
+
+Reconnect after changing the public origin, sign-in method, trusted RSA keys, or
+shared scope grant. Without pinned keys, changing the Agno API URL also requires
+a fresh sign-in.
+Pending approvals, codes, and tokens are scoped to the policy that issued them.
 
 `AGNO_SIGN_IN_URL` and `AGNO_OS_API_URL` point the sign-in page and the key sets at
 another Agno environment; both must be https, or http on localhost.
+`AgentOSAuth()` with no arguments reads the same variables. Only `from_env()`
+also reads `AGENTOS_MCP_SIGNING_KEY`.
 
 The database, signing key, routes and tokens work as they do for the built-in
 server. Tokens already issued keep working while os.agno.com is down. Only new
-sign-ins need it. A person removed from the Agno organization keeps access
-until their refresh token expires or the signing key is rotated.
+sign-ins need it. Each successful refresh gives the client a new refresh token
+valid for `refresh_token_ttl` (30 days by default). A client that renews in time
+can stay connected. Each access token is valid for the shorter of `access_token_ttl`
+and `refresh_token_ttl`. After the refresh window passes, sign in again.
+
+AgentOS checks its local user directory on MCP requests and applies local roles
+when authorizing tools. To end a user's access, disable them in the AgentOS user
+directory. Removing them from the Agno organization alone does not end an
+existing connection.
+
+Tokens the built-in server issued do not work with `AgentOSAuth`, even on the
+same database and signing key, because their email was typed and not proven.
+After a move from `oauth_builtin.py` to `oauth_agno.py`, each person connects
+again and signs in.
 
 ### WorkOS AuthKit
 

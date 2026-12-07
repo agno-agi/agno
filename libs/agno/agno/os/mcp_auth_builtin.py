@@ -218,6 +218,15 @@ def _constant_time_equals(a: str, b: str) -> bool:
     return hmac.compare_digest(_hash(a), _hash(b))
 
 
+def _csrf_cookie(txn_id: str) -> str:
+    """The name of the CSRF cookie for one pending authorization's page.
+
+    Each pending authorization has its own, so two pages open in the same browser do not
+    overwrite each other's token, and a token for one does not approve another.
+    """
+    return f"{_CSRF_COOKIE}_{_hash(txn_id)[:16]}"
+
+
 def _is_loopback_host(host: Optional[str]) -> bool:
     return host is not None and host.lower() in {"localhost", "127.0.0.1", "::1"}
 
@@ -455,12 +464,19 @@ class _AgentOSAuthorizationServer(OAuthProvider):
             self._issuers = self._load_issuers()
             self._issuers_ready = True
 
+    def _key_namespace(self) -> str:
+        """Mixed into the signing-key derivation, so a token issued one way never verifies
+        under a server that identifies people another way and shares its database and key
+        material. Empty for the connect-secret server, whose tokens predate the namespace
+        and must keep working."""
+        return ""
+
     def _build_issuer(self, material: str, kid: str) -> Tuple[str, "JWTIssuer"]:
         salt = str(self.base_url).rstrip("/")
         issuer = JWTIssuer(
             issuer=salt,
             audience=str(self._get_resource_url(self._mcp_path or "/mcp")),
-            signing_key=derive_jwt_key(high_entropy_material=material, salt=salt),
+            signing_key=derive_jwt_key(high_entropy_material=material, salt=salt + self._key_namespace()),
         )
         return kid, issuer
 
@@ -592,10 +608,14 @@ class _AgentOSAuthorizationServer(OAuthProvider):
         await self._run(self._store_transaction_sync, txn_id, client.client_id, payload)
         return f"{str(self.base_url).rstrip('/')}{CONSENT_PATH}?txn={txn_id}"
 
+    def _grant_key(self, key: str) -> str:
+        """Keep pending grants in their issuing policy. The historical built-in prefix is empty."""
+        return self._key_namespace() + key
+
     def _store_transaction_sync(self, txn_id: str, client_id: str, payload: Dict[str, Any]) -> None:
         now = int(time.time())
         self._require_db().store_mcp_oauth_transaction(
-            txn_id=txn_id,
+            txn_id=self._grant_key(txn_id),
             client_id=client_id,
             params=json.dumps(payload),
             expires_at=now + DEFAULT_TRANSACTION_TTL,
@@ -604,14 +624,14 @@ class _AgentOSAuthorizationServer(OAuthProvider):
         )
 
     def _load_transaction_sync(self, txn_id: str) -> Optional[Dict[str, Any]]:
-        row = self._require_db().get_mcp_oauth_transaction(txn_id)
+        row = self._require_db().get_mcp_oauth_transaction(self._grant_key(txn_id))
         if row is None or row[1] < int(time.time()):
             return None
         return json.loads(row[0])
 
     def _consume_transaction_sync(self, txn_id: str) -> Optional[Dict[str, Any]]:
         """Atomically claim the transaction: the DELETE succeeds on exactly one replica."""
-        row = self._require_db().consume_mcp_oauth_transaction(txn_id, int(time.time()))
+        row = self._require_db().consume_mcp_oauth_transaction(self._grant_key(txn_id), int(time.time()))
         if row is None:
             return None
         return json.loads(row[0])
@@ -819,6 +839,8 @@ class _AgentOSAuthorizationServer(OAuthProvider):
 
         csrf_token = secrets.token_urlsafe(24)
         scopes_html = "".join(f"<li><code>{html.escape(s)}</code></li>" for s in self._grant_scopes)
+        if not scopes_html:
+            scopes_html = "<li>No token scopes. AgentOS checks permissions assigned to your user.</li>"
         error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
         server_name = html.escape(self._server_name or "AgentOS")
         body = f"""<!doctype html>
@@ -864,7 +886,7 @@ button:hover {{ opacity: .8; }} button:focus-visible, input:focus-visible {{ out
 </div></form></main></body></html>"""
         response = HTMLResponse(body, headers=self._consent_headers())
         response.set_cookie(
-            _CSRF_COOKIE,
+            _csrf_cookie(txn_id),
             csrf_token,
             max_age=DEFAULT_TRANSACTION_TTL,
             httponly=True,
@@ -902,14 +924,18 @@ button:hover {{ opacity: .8; }} button:focus-visible, input:focus-visible {{ out
         if payload is None:
             return self._message_page(_NOT_FOUND_HTML, 404)
 
-        # CSRF double-submit: the form field must match the cookie set with the page.
+        # CSRF double-submit: the form field must match the cookie set with this pending
+        # authorization's page.
         csrf_form = str(form.get("csrf", ""))
-        csrf_cookie = request.cookies.get(_CSRF_COOKIE, "")
+        csrf_cookie = request.cookies.get(_csrf_cookie(txn_id), "")
         if not csrf_form or not csrf_cookie or not _constant_time_equals(csrf_form, csrf_cookie):
             log_warning("MCP consent POST rejected: CSRF token mismatch")
             return self._message_page("<h1>Invalid request.</h1>", 400)
 
         if str(form.get("action", "")) != "approve":
+            if await self._run(self._consume_transaction_sync, txn_id) is None:
+                return self._message_page(_NOT_FOUND_HTML, 404)
+            log_info("MCP consent declined")
             return RedirectResponse(
                 construct_redirect_uri(payload["redirect_uri"], error="access_denied", state=payload.get("state")),
                 status_code=302,
@@ -961,7 +987,10 @@ button:hover {{ opacity: .8; }} button:focus-visible, input:focus-visible {{ out
             # Who approved: the tokens exchanged for this code are this user's.
             payload[_EMAIL_CLAIM] = email
         self._require_db().store_mcp_oauth_code(
-            code_hash=_hash(code), payload=json.dumps(payload), expires_at=now + self._auth_code_ttl, now=now
+            code_hash=self._grant_key(_hash(code)),
+            payload=json.dumps(payload),
+            expires_at=now + self._auth_code_ttl,
+            now=now,
         )
 
     async def load_authorization_code(
@@ -986,7 +1015,7 @@ button:hover {{ opacity: .8; }} button:focus-visible, input:focus-visible {{ out
         )
 
     def _load_code_sync(self, code: str) -> Optional[Any]:
-        row = self._require_db().get_mcp_oauth_code(_hash(code))
+        row = self._require_db().get_mcp_oauth_code(self._grant_key(_hash(code)))
         if row is None or row[1] < time.time():
             return None
         return json.loads(row[0]), row[1]
@@ -1007,7 +1036,7 @@ button:hover {{ opacity: .8; }} button:focus-visible, input:focus-visible {{ out
         return await self._issue_tokens(str(client.client_id), authorization_code.scopes, email=email)
 
     def _delete_code_sync(self, code: str) -> bool:
-        return self._require_db().delete_mcp_oauth_code(_hash(code))
+        return self._require_db().delete_mcp_oauth_code(self._grant_key(_hash(code)))
 
     # ==================== Tokens ====================
 
@@ -1119,6 +1148,8 @@ button:hover {{ opacity: .8; }} button:focus-visible, input:focus-visible {{ out
             raise TokenError("invalid_scope", "Requested scopes exceed those authorized by the refresh token.")
         # Carry the rotation family forward so the new token stays in the same chain.
         payload = self._verify_any(refresh_token.token, "refresh")
+        if payload is None:
+            raise TokenError("invalid_grant", "Refresh token is invalid or expired.")
         family_id = self._family_id_of(payload)
         # Rotation on every use: deleting the old row is atomic, so a replayed refresh
         # token fails on every replica after its first use.
@@ -1205,7 +1236,7 @@ class AgentOSBuiltinAuth(_AgentOSAuthorizationServer):
         secret: The deployer secret typed on the consent page (``MCP_CONNECT_SECRET``).
             Use a dedicated secret, not a root credential.
         db: The AgentOS database (``PostgresDb`` in production; ``SqliteDb`` is accepted
-            for development with a warning). Optional -- when omitted, AgentOS binds its
+            for development). Optional -- when omitted, AgentOS binds its
             own db. Stores clients, pending authorizations, single-use code hashes, and
             refresh-token state.
         scopes: The server-decided grant every connection's token carries (default: the

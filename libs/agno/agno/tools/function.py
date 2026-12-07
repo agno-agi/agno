@@ -633,6 +633,8 @@ def _derive_entrypoint_schema(
         # Filter out return type and only process parameters
         excluded_params = ["return", "self", *FRAMEWORK_INJECTED_PARAMS]
         excluded_params.extend(name for name in sig.parameters if name in AGNO_INJECTED_PARAMS)
+        # Names in _agno_hidden_params stay out of the schema; a caller can still pass them.
+        excluded_params.extend(getattr(entrypoint, "_agno_hidden_params", ()))
 
         # Also exclude parameters whose types are framework-injected,
         # even if the parameter name differs (e.g. my_agent: Agent). See issue #6344.
@@ -1628,6 +1630,7 @@ class Function(BaseModel):
                 and name not in FRAMEWORK_INJECTED_PARAMS
                 and name not in AGNO_INJECTED_PARAMS
                 and name not in framework_typed_params
+                and name not in getattr(c, "_agno_hidden_params", ())
             }
 
             # Parse docstring for parameters

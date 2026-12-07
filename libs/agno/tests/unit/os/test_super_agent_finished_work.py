@@ -246,9 +246,26 @@ class System:
             before = now
 
     async def finish(self, *names):
-        for name in names or ("writer",):
+        names = names or ("writer",)
+        for name in names:
             GATES[name].set()
-        await self.settle()
+        # settle() does not see a row being written on a thread: wait until each run is stored as ended.
+        for _ in range(3000):
+            if not self.going(names):
+                return await self.settle()
+            await self.work()
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"a run of {names} was let through its gate and did not end")
+
+    def going(self, names):
+        """The runs of these components that are stored as queued or running."""
+        rows, _ = self.db.get_runs(deserialize=False)
+        return [
+            row
+            for row in rows
+            if (row.get("agent_id") or row.get("workflow_id")) in names
+            and finished_work._status(row) in ("PENDING", "RUNNING")
+        ]
 
     def turns(self, session=CHAT):
         """The conversation's stored turns, oldest first."""
@@ -875,10 +892,11 @@ REFUSED = {
     "review_company_task",
     "turn_on_routine_auto_accept",
     "turn_off_routine_auto_accept",
-    # Schedules a person stops, restarts or removes
+    # Schedules a person stops, restarts or removes, and a Routine a person runs
     "pause_schedule",
     "resume_schedule",
     "delete_schedule",
+    "run_routine",
     # File writes
     "write_company_file",
     "save_company_page",
@@ -1106,8 +1124,12 @@ def test_the_gate_refuses_what_the_boundary_would_have_hidden(tmp_path, monkeypa
 def test_the_prompt_says_what_a_finished_work_report_is():
     from agno.os.manager.prompts import MANAGER_INSTRUCTIONS
 
-    assert f'A message that starts "{FINISHED_WORK_LABEL}"' in MANAGER_INSTRUCTIONS
-    assert "report what ended and what waits on the\n  person, and change nothing" in MANAGER_INSTRUCTIONS
+    said = " ".join(MANAGER_INSTRUCTIONS.split())
+    assert f'When a message starts with "{FINISHED_WORK_LABEL}", AgentOS is telling you' in said
+    assert (
+        "Tell the person what ended and whether anything needs their attention. Take no further action on the report."
+        in said
+    )
 
 
 def test_the_note_carries_no_result_text(system):
@@ -1817,8 +1839,11 @@ def test_a_finished_work_report_is_told_what_to_do_about_a_github_claim_it_canno
     # tool an application adds, so the line that asks it to read first also says what to do without one.
     assert "get_pull_request" in turn["offered"]
     assert not report["offered"] & set(GithubTools.tool_access)
-    assert "before you repeat it as true" in report["system"]
-    assert 'as in a "Finished work report from AgentOS", say whose claim it is' in report["system"]
+    # The sentence may wrap anywhere in the instructions, so it is compared with the line breaks removed.
+    said = " ".join(report["system"].split())
+    assert "read the pull request or file yourself before presenting the claim as fact" in said
+    assert "If you have no tool to check the claim, say who reported it and that you haven’t verified it." in said
+    assert 'This also applies to a "Finished work report from AgentOS".' in said
 
 
 def test_a_confirmation_the_person_talked_past_does_not_silence_the_conversation(tmp_path):
