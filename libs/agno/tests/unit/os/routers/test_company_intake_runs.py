@@ -76,6 +76,13 @@ async def scan(system, steps, outcome, *, list_first=True, final_message="Review
     return agent_run
 
 
+def run_output(system, run):
+    """A scanned run's output as the runs API returns it."""
+    schedule = system.db.get_schedule_by_name("triage.intake")
+    response = system.client.get(f"/company/routines/{schedule['id']}/runs", headers=system.caller("admin", "role"))
+    return next(row["output"] for row in response.json()["data"] if row["output"]["content"] == run.content)
+
+
 @pytest.mark.parametrize("indexed", [False, True], ids=["unrelated-later-read", "corrected-id"])
 async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, indexed):  # noqa: F811
     calls = []
@@ -112,6 +119,30 @@ async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, i
     assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
     assert "1 Task proposed from GitHub." in run.content
     assert ("Source not found" in run.content and "issues/12039" in run.content) == (not indexed)
+    output = run_output(intake, run)
+    assert output["tasks"] == [
+        {
+            "task_id": task["id"],
+            "title": task["title"],
+            "project_id": task["project_id"],
+            "source_id": "repo",
+            "created": True,
+        }
+    ]
+    mistyped = [source for source in output["sources"] if source["source_id"] == "mistyped"]
+    assert mistyped == (
+        []
+        if indexed
+        else [
+            {
+                "source_id": "mistyped",
+                "type": None,
+                "reference": None,
+                "read": False,
+                "skipped": [{"path": "issues/12039", "reason": "Source not found"}],
+            }
+        ]
+    )
     assert len(github.requests) == 1
     typo = next(i for i, call in enumerate(calls) if call[:2] == ("read", "mistyped"))
     assert calls[typo + 1] == ("list", "triage")
@@ -137,8 +168,20 @@ async def test_github_proposals_and_disconnected_slack(intake, github):  # noqa:
         task["status"] == "backlog" and f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
         for task in tasks
     )
+    output = run_output(intake, run)
+    disconnected = [{"path": None, "reason": "Slack isn’t connected"}]
+    assert sorted(output["sources"], key=lambda source: source["source_id"]) == [
+        {"source_id": "bugs", "type": "slack", "reference": "#bugs", "read": False, "skipped": disconnected},
+        {"source_id": "feedback", "type": "slack", "reference": "#feedback", "read": False, "skipped": disconnected},
+        {"source_id": "repo", "type": "github", "reference": REPOSITORY, "read": True, "skipped": []},
+    ]
+    assert sorted((task["task_id"], task["title"]) for task in output["tasks"]) == sorted(
+        (task["id"], task["title"]) for task in tasks
+    )
+    assert all(task["source_id"] == "repo" and task["created"] for task in output["tasks"])
     repeated = await scan(intake, steps[:5], "partial")
     assert "0 new Tasks proposed. 1 proposal matched an existing Task from GitHub." in repeated.content
+    assert [task["created"] for task in run_output(intake, repeated)["tasks"]] == [False]
     assert intake.db.get_tasks(goal_id="triage")[1] == 22
 
 
@@ -688,3 +731,79 @@ async def test_mini_agent_reports_ignored_instruction_with_saved_task(intake, gi
     assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
     assert "99 Tasks" not in run.content and "All Sources checked" not in run.content
     assert run.content.count(disclosure) == 1
+
+
+async def test_goal_counts_its_routines_and_sources(intake):
+    from agno.company.manager import _with_routine_count
+
+    response = intake.client.get("/company/goals/triage", headers=intake.caller("admin", "role"))
+    assert response.status_code == 200, response.text
+    counts = response.json()["counts"]
+    assert (counts["routines"], counts["sources"]) == (1, 3)
+    # An archived Goal counts no Routines, like its other children.
+    archived = {"metadata": {"routine_ids": ["a", "b"]}, "deleted_at": 1}
+    assert _with_routine_count(archived, {})["routines"] == 0
+
+
+async def test_routine_archived_under_an_archived_goal_leaves_the_count_on_restore(intake):
+    admin = intake.caller("admin", "role")
+    routine_id = intake.db.get_schedule_by_name("triage.intake")["id"]
+    assert intake.client.delete("/company/goals/triage", headers=admin).status_code == 204
+    assert intake.client.post(f"/company/routines/{routine_id}/archive", headers=admin).status_code == 200
+    restored = intake.client.post("/company/goals/triage/restore", headers=admin)
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["counts"]["routines"] == 0
+    listed = intake.client.get("/company/routines", params={"goal_id": "triage"}, headers=admin)
+    assert listed.json()["data"] == []
+    # Restoring the Routine links it again.
+    assert intake.client.post(f"/company/routines/{routine_id}/restore", headers=admin).status_code == 200
+    counts = intake.client.get("/company/goals/triage", headers=admin).json()["counts"]
+    assert counts["routines"] == 1
+
+
+def test_report_names_refused_reads_and_lists_each_skipped_path_once():
+    from agno.company.intake import intake_report
+
+    def tool(name, args, result, error=False):
+        result = result if isinstance(result, str) else json.dumps(result)
+        return {"tool_name": name, "tool_args": args, "result": result, "tool_call_error": error}
+
+    rows = [
+        {"id": "a", "type": "markdown", "reference": "/a", "readable": True},
+        {"id": "b", "type": "markdown", "reference": "/b", "readable": True},
+    ]
+    report = intake_report(
+        {
+            "metadata": {"template": "intake", "goal_id": "g"},
+            "run_id": "r",
+            "tools": [
+                tool("list_goal_sources", {"goal_id": "g"}, {"data": rows, "meta": {"total_count": 2}}),
+                tool("read_goal_source", {"source_id": "a"}, "permission denied", error=True),
+                tool("read_goal_source", {"source_id": "a"}, "permission denied", error=True),
+                tool("read_goal_source", {"source_id": "b", "path": "x.md"}, {"skipped": "too big"}),
+                tool(
+                    "read_goal_source",
+                    {"source_id": "b", "path": "x.md", "content_offset": 8000},
+                    {"skipped": "too big"},
+                ),
+            ],
+        }
+    )
+    assert report["outcome"] == "failed"
+    assert "permission denied" not in report["content"]
+    assert report["sources"] == [
+        {
+            "source_id": "a",
+            "type": "markdown",
+            "reference": "/a",
+            "read": False,
+            "skipped": [{"path": None, "reason": "permission denied"}],
+        },
+        {
+            "source_id": "b",
+            "type": "markdown",
+            "reference": "/b",
+            "read": False,
+            "skipped": [{"path": "x.md", "reason": "too big"}],
+        },
+    ]
