@@ -51,7 +51,7 @@ This example connects to the published Peer Cash MCP server to discover fiat pay
 
 12. Protocol Mode (`protocol_mode.py`)
 
-This example shows how to choose which MCP protocol era `MCPTools` negotiates. The default `"legacy"` keeps the session-based era, where the connection is long-lived and `is_alive()` pings it. `"auto"` negotiates the newest era both sides support; the 2026-07-28 era is sessionless, so requests are self-contained and there is no connection to keep alive. Keep `"legacy"` for a server that gates access on initialize, holds per-session state, or elicits input mid-tool.
+This example shows how to choose which MCP protocol era `MCPTools` negotiates. The default `"legacy"` keeps the session-based era, where the connection is long-lived and `is_alive()` pings it. `"auto"` negotiates the newest era both sides support; the 2026-07-28 era is sessionless, so requests are self-contained and there is no connection to keep alive. Keep `"legacy"` for a server that gates access on initialize, holds per-session state, or pushes `elicitation/create` during an open call. Elicitation through `InputRequiredResult` works on `"auto"`.
 
 13. Magic Hour Agent (`magic_hour.py`)
 
@@ -60,6 +60,14 @@ This example connects to Magic Hour's hosted MCP server to create images and vid
 14. GetYouTubeTranscript Agent (`getyoutubetranscript.py`)
 
 This example connects to GetYouTubeTranscript's hosted MCP server to read and research YouTube videos: transcripts in any caption language a video has, YouTube search, and channel and playlist data. It shows bearer authentication and quoting with timestamps.
+
+15. Elicitation (`elicitation/`)
+
+This example shows how to answer an MCP server's request for user input mid tool call. A local server's `book_table` tool asks for a party size and time, and the `elicitation_handler` passed to `MCPTools` answers on the console, or declines.
+
+16. Tasks (`tasks/`)
+
+This example shows how to wait for a slow MCP tool that the server runs as a task. With `enable_tasks=True`, `MCPTools` polls the task for up to `task_timeout_seconds` and cancels it on the server if the wait runs out or the run is cancelled. `task_with_input.py` shows a task that stops to ask the user a question through `elicitation_handler`, then carries on. Requires `pip install 'agno[mcp-tasks]'` and `protocol_mode="auto"`.
 
 ## Getting Started
 

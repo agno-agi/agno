@@ -507,7 +507,11 @@ def test_a_task_run_never_changes_a_context_whatever_tools_it_holds(system, use_
 
 def test_mini_agents_task_run_holds_no_tool_that_changes_a_context(system):
     assert "update_company_task_context" not in TASK_COMPANY_TOOLS
-    held = {name for toolkit in system.mini.tools.task for name in toolkit.get_functions()}
+    # A Task run holds toolkits and one bare tool, the question for a person.
+    held = set()
+    for tool in system.mini.tools.task:
+        held |= set(tool.get_functions()) if hasattr(tool, "get_functions") else {tool.name}
+    assert "ask_a_person" in held and "list_company_tasks" in held
     assert not {"update_company_task_context", "propose_company_task", "intake_goal_source"} & held
     routine = {name for toolkit in system.mini.tools.routine for name in toolkit.get_functions()}
     assert {"update_company_task_context", "intake_goal_source"} <= routine

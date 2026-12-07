@@ -33,13 +33,23 @@ def _schedule_payload(payload: Optional[Dict[str, Any]]) -> Optional[Dict[str, A
     return stamp_authorization(payload)
 
 
+def _use_cron_name(updates: Dict[str, Any]) -> None:
+    """Move an update's cron to cron_expr, the name the stored row uses."""
+    if "cron" in updates:
+        from agno.scheduler.cron import CRON_NAMES_DIFFER
+
+        cron = updates.pop("cron")
+        if updates.setdefault("cron_expr", cron) != cron:
+            raise ValueError(CRON_NAMES_DIFFER)
+
+
 def _schedule_timing_updates(existing: Schedule, updates: Dict[str, Any]) -> None:
     """Validate cadence edits and replace the deadline derived from the old cadence."""
     if not {"cron_expr", "timezone"}.intersection(updates) and updates.get("enabled") is not True:
         return
     from agno.scheduler.cron import next_run_for, validate_cron_expr, validate_timezone
 
-    cron = updates.get("cron_expr", existing.cron_expr)
+    cron = updates.get("cron_expr", existing.cron)
     timezone = updates.get("timezone", existing.timezone)
     if not isinstance(cron, str) or not validate_cron_expr(cron):
         raise ValueError(f"Invalid cron expression: {cron}")
@@ -250,7 +260,7 @@ class ScheduleManager:
             method=method.upper(),
             endpoint=endpoint,
             payload=_schedule_payload(payload),
-            cron_expr=cron,
+            cron=cron,
             timezone=timezone,
             timeout_seconds=timeout_seconds,
             max_retries=max_retries,
@@ -333,6 +343,7 @@ class ScheduleManager:
     def update(self, schedule_id: str, user_id: Optional[str] = None, **kwargs: Any) -> Optional[Schedule]:
         """Update a schedule. ``user_id`` filters the row, it does not reassign the owner."""
         _require_mutable_schedule(schedule_id)
+        _use_cron_name(kwargs)
         if current_authorization() is None and not {
             "payload",
             "endpoint",
@@ -371,7 +382,7 @@ class ScheduleManager:
             return None
         from agno.scheduler.cron import next_run_for
 
-        next_run_at = next_run_for(schedule.cron_expr, schedule.timezone)
+        next_run_at = next_run_for(schedule.cron, schedule.timezone)
         return self._to_schedule(
             self._call("update_schedule", schedule_id, user_id=user_id, enabled=True, next_run_at=next_run_at)
         )
@@ -500,7 +511,7 @@ class ScheduleManager:
             method=method.upper(),
             endpoint=endpoint,
             payload=_schedule_payload(payload),
-            cron_expr=cron,
+            cron=cron,
             timezone=timezone,
             timeout_seconds=timeout_seconds,
             max_retries=max_retries,
@@ -583,6 +594,7 @@ class ScheduleManager:
     async def aupdate(self, schedule_id: str, user_id: Optional[str] = None, **kwargs: Any) -> Optional[Schedule]:
         """Async update a schedule. ``user_id`` filters the row, it does not reassign the owner."""
         _require_mutable_schedule(schedule_id)
+        _use_cron_name(kwargs)
         if current_authorization() is None and not {
             "payload",
             "endpoint",
@@ -623,7 +635,7 @@ class ScheduleManager:
             return None
         from agno.scheduler.cron import next_run_for
 
-        next_run_at = next_run_for(schedule.cron_expr, schedule.timezone)
+        next_run_at = next_run_for(schedule.cron, schedule.timezone)
         return self._to_schedule(
             await self._acall("update_schedule", schedule_id, user_id=user_id, enabled=True, next_run_at=next_run_at)
         )

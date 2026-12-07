@@ -660,6 +660,9 @@ def _register_custom_tool(
         else:
             advice = "Rename one of them so each tool name is unique."
         raise ValueError(f'MCP custom tool name "{tool_obj.name}" collides with {claimant}. {advice}')
+    # A name the tool keeps out of a model's schema is not listed; a call that sends it is still taken.
+    for hidden_name in getattr(entrypoint if callable(entrypoint) else tool, "_agno_hidden_params", ()):
+        tool_obj.parameters.get("properties", {}).pop(hidden_name, None)
     mcp.add_tool(tool_obj)
     return tool_obj.name
 
@@ -3531,8 +3534,12 @@ def get_mcp_server(
         from starlette.middleware import Middleware as StarletteMiddleware
 
         from agno.os.mcp_auth import MCPIdentityBridgeMiddleware
+        from agno.os.mcp_auth_agno import AgentOSAuth
 
-        inner_middleware: List[Any] = [StarletteMiddleware(MCPIdentityBridgeMiddleware, **_identity_bridge_kwargs(os))]
+        bridge_kwargs = _identity_bridge_kwargs(os)
+        if isinstance(os.mcp_auth, AgentOSAuth):
+            bridge_kwargs["agno_sign_in"] = os.mcp_auth
+        inner_middleware: List[Any] = [StarletteMiddleware(MCPIdentityBridgeMiddleware, **bridge_kwargs)]
         if mcp_config is not None and mcp_config.authorize is not None:
             inner_middleware.append(
                 StarletteMiddleware(

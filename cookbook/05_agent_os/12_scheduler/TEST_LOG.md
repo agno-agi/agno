@@ -1,5 +1,13 @@
 # Test Log: 12_scheduler
 
+Run again on 2026-12-05 on branch `feat/cron-name`, after the examples moved from
+`cron_expr` to `cron`, against live pgvector Postgres with this branch's `agno` on the path.
+`03_manage_with_python.py` passed: `ScheduleManager.update()` and `aupdate()` took `cron`,
+and the stored row changed. `01_run_in_agentos.py` + `02_rest_api.py` passed: POST and
+PATCH `/schedules` took `cron`, and the response carried `cron` (2 runs recorded).
+`04_scheduler_tools_agent.py --demo` passed: the live agent created the schedule and
+`GET /schedules` returned its `cron`. `03_manage_with_python.py` reads `schedule.cron`.
+
 Re-verified LIVE on 2026-08-18 against worktree commit `9ea0b121a`
 (branch `feat/studio-3.0`) after the schedules table gained Studio 3.0
 provenance columns (`managed_by`, `target_type`/`target_id`, actor stamps,
