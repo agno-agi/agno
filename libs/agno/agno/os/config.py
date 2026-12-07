@@ -269,6 +269,16 @@ class MCPConfig(BaseModel):
     # FastMCP settings (including FASTMCP_STATELESS_HTTP) in control.
     stateless: bool = False
 
+    # Ask the client's user to resolve a paused agent run through MCP elicitation, when the
+    # client supports it: a yes or no for a tool call, or a form for user input. False returns
+    # the paused result for continue_run, as before.
+    elicit_paused_runs: bool = True
+
+    # Keys that seal the state a 2026-07-28 client echoes back after answering. Each worker
+    # seals with a per-process key by default, so set shared keys when several workers serve
+    # /mcp. The first key seals and every key unseals, for rotation.
+    request_state_keys: Optional[List[str]] = None
+
     @model_validator(mode="before")
     @classmethod
     def _map_deprecated_enable_builtin_tools(cls, data: Any) -> Any:

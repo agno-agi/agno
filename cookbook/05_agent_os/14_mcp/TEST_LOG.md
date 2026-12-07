@@ -430,3 +430,13 @@ of finishing unobserved -- and the run was persisted as `CANCELLED`. The custom
 the budget governs every published tool, not just the built-in ones.
 
 ---
+
+### elicitation.py + elicitation_client.py
+
+**Status:** PASS
+
+**Description:** AgentOS with `mcp=True` serves an agent (`gpt-5.6-luna`) with a `requires_confirmation` tool (`restart_service`) and a `requires_user_input` tool (`scale_service`). The FastMCP client calls `run_agent` with a console `elicitation_handler`, typed in a pseudo-terminal, on `legacy` and `auto` (2026-07-28). Run on 2026-12-07.
+
+**Result:** `legacy`: answering `y` restarted the service and `3` scaled it to 3 replicas, both COMPLETED in the same call. `auto`: the same answers gave the same results through `InputRequiredResult` and the client's retry. `auto` with `n` rejected the restart (COMPLETED, "the operation was rejected"); `five` for replicas printed "Please enter a whole number." and `4` scaled to 4. A FastMCP client without an elicitation handler still got PAUSED with the continue_run notice. No errors in the server log.
+
+---

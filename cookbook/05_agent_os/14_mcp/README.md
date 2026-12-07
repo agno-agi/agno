@@ -19,6 +19,7 @@ an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
 | `toolkit_tools.py` | Serve a whole toolkit, flattened into one MCP tool per method. |
 | `secure_mcp.py` | Mint a PAT, authorize its principal, restrict hosts and tool tags, and return full results. |
 | `stateless.py` | Serve `/mcp` with no session between requests, so any replica can answer any request. |
+| `elicitation.py` + `elicitation_client.py` | Ask the MCP client's user to confirm a tool call or supply input when a run pauses. |
 | `oauth_builtin.py` | Run AgentOS's database-backed OAuth authorization server. |
 | `oauth_agno.py` | Run the same server with sign-in on os.agno.com instead of a connect secret. |
 | `oauth_authkit.py` | Use WorkOS AuthKit as an external authorization server. |
@@ -283,6 +284,35 @@ the `authorize` callback sees. This uses a synchronous OS-level `SqliteDb`
 because service accounts live on `AgentOS(db=...)`, not merely on an
 agent-attached database. See `../07_security/service_accounts.py` for mint,
 scope, and revocation details.
+
+## Paused runs and elicitation
+
+When an agent run pauses for a tool confirmation or user input, and the MCP client
+supports elicitation, AgentOS asks the client's user and continues the run in the same
+tool call. Clients without elicitation still get the PAUSED result and `continue_run`.
+
+| Paused on | Asked as | Answer |
+|---|---|---|
+| A tool that needs confirmation | A yes or no (`confirm`) and an optional `note` | Yes runs the tool. No or decline rejects it. Cancel leaves the run paused. |
+| A tool that needs user input | A form with one field per input (text, number, yes/no) | Accept fills the fields. Decline or cancel leaves the run paused. |
+| External execution, user feedback, an admin approval | Not asked | The PAUSED result, as before |
+
+Both protocols work. On `2025-11-25` and earlier AgentOS asks over the open call. On
+`2026-07-28` it returns `InputRequiredResult`, and the client's retry continues the run.
+
+- Agents only for now; teams and workflows return the PAUSED result.
+- `MCPConfig(elicit_paused_runs=False)` always returns the PAUSED result.
+- On `2026-07-28` the state the client echoes back is sealed with a per-process key, so a
+  retry must reach the same worker. With several workers, set shared keys:
+  `MCPConfig(request_state_keys=["<secret>"])`.
+- Legacy clients need the server-to-client channel, so `stateless=True` turns asking off
+  for them; modern clients still get asked.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation.py
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py          # legacy
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py auto     # 2026-07-28
+```
 
 ## Stateless transport
 
