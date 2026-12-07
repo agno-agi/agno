@@ -57,7 +57,8 @@ def test_resolve_project_override():
     assert tools._resolve_project("Other") == "Other"
 
 
-def test_resolve_project_missing_raises():
+def test_resolve_project_missing_raises(monkeypatch):
+    monkeypatch.delenv("AZURE_DEVOPS_PROJECT", raising=False)
     tools = AzureDevOpsBaseTools(organization_url="https://dev.azure.com/org", personal_access_token="pat")
     with pytest.raises(ValueError):
         tools._resolve_project()
