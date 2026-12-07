@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from os import getenv
 from typing import (
     TYPE_CHECKING,
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
     from agno.agent.agent import Agent
     from agno.fs import FileSystem
 
+from agno.agent.followup import FollowupConfig
+from agno.compaction._setup import set_compaction
 from agno.compression.manager import CompressionManager
 from agno.db.base import AsyncBaseDb
 from agno.memory import MemoryManager
@@ -386,11 +389,25 @@ def get_models(agent: Agent) -> None:
         if agent.output_model is not None:
             agent.output_model.model_type = ModelType.OUTPUT_MODEL
 
+    # Follow-up slots resolve strings like the siblings but keep the instance's
+    # model_type: follow-up metrics are attributed explicitly at the call site, and
+    # the same instance may also serve as the main model.
+    if agent.followup_model is not None:
+        agent.followup_model = get_model(agent.followup_model)
+    if isinstance(agent.followups, FollowupConfig) and isinstance(agent.followups.model, str):
+        # Resolve on a copy: one config object may be shared across components.
+        agent.followups = replace(agent.followups, model=get_model(agent.followups.model))
+
     if agent.fallback_config is not None:
         agent.fallback_config.resolve_models()
 
     if agent.compression_manager is not None and agent.compression_manager.model is None:
         agent.compression_manager.model = agent.model
+
+    from agno.compaction.compaction import Compaction as _Compaction
+
+    if isinstance(agent.compaction, _Compaction) and agent.compaction.model is None:
+        agent.compaction.model = agent.model
 
 
 def initialize_agent(agent: Agent, debug_mode: Optional[bool] = None) -> None:
@@ -407,6 +424,8 @@ def initialize_agent(agent: Agent, debug_mode: Optional[bool] = None) -> None:
         set_session_summary_manager(agent)
     if agent.compress_tool_results or agent.compression_manager is not None:
         set_compression_manager(agent)
+    if agent.compaction is not None:
+        set_compaction(agent)
     # Resolved when a setting is present or when a store exists.
     if agent.offload_tool_results or agent._result_store is not None:
         set_result_store(agent)

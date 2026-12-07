@@ -68,8 +68,14 @@ from agno.run.team import (
     TeamRunOutputEvent,
 )
 from agno.session import TeamSession
+from agno.team._members import member_knowledge_filters, member_storage
 from agno.tools.function import Function
-from agno.utils.knowledge import get_agentic_or_user_search_filters, get_user_id_kwarg
+from agno.utils.agent import get_chat_history_json, search_chat_history_text
+from agno.utils.knowledge import (
+    get_agentic_or_user_search_filters,
+    get_run_response_kwarg,
+    get_user_id_kwarg,
+)
 from agno.utils.log import (
     log_debug,
     log_info,
@@ -84,6 +90,7 @@ from agno.utils.response import (
 from agno.utils.team import (
     add_interaction_to_team_run_context,
     format_member_agent_task,
+    get_member_session_id,
 )
 from agno.utils.timer import Timer
 
@@ -96,6 +103,18 @@ _MEMBER_TERMINAL_EVENT_TYPES = (
     TeamMemberRunCompletedEvent,
     TeamMemberRunErrorEvent,
 )
+
+
+def _member_run_kwargs(team: "Team", member: Any, parent_run_id: Optional[str]) -> Dict[str, Any]:
+    """Identify this delegation before the member runs its hooks or stores its result."""
+    from agno.agents.base import BaseExternalAgent
+    from agno.team.team import Team
+
+    if isinstance(member, BaseExternalAgent):
+        return {"_team_id": team.id}
+    if isinstance(member, (Agent, Team)):
+        return {"_parent_run_id": parent_run_id}
+    return {}
 
 
 def _cascading_cancel_run(run_id: str) -> bool:
@@ -115,7 +134,9 @@ async def _acascading_cancel_run(run_id: str) -> bool:
     return await _team_acancel_run(run_id)
 
 
-def _get_update_user_memory_function(team: "Team", user_id: Optional[str] = None, async_mode: bool = False) -> Function:
+def _get_update_user_memory_function(
+    team: "Team", user_id: Optional[str] = None, run_response: Optional[TeamRunOutput] = None, async_mode: bool = False
+) -> Function:
     def update_user_memory(task: str) -> str:
         """
         Use this function to submit a task to modify the Agent's memory.
@@ -129,7 +150,9 @@ def _get_update_user_memory_function(team: "Team", user_id: Optional[str] = None
             str: A string indicating the status of the update.
         """
         team.memory_manager = cast(MemoryManager, team.memory_manager)
-        response = team.memory_manager.update_memory_task(task=task, user_id=user_id)
+        response = team.memory_manager.update_memory_task(
+            task=task, user_id=user_id, run_metrics=run_response.metrics if run_response else None
+        )
         return response
 
     async def aupdate_user_memory(task: str) -> str:
@@ -145,7 +168,9 @@ def _get_update_user_memory_function(team: "Team", user_id: Optional[str] = None
             str: A string indicating the status of the update.
         """
         team.memory_manager = cast(MemoryManager, team.memory_manager)
-        response = await team.memory_manager.aupdate_memory_task(task=task, user_id=user_id)
+        response = await team.memory_manager.aupdate_memory_task(
+            task=task, user_id=user_id, run_metrics=run_response.metrics if run_response else None
+        )
         return response
 
     if async_mode:
@@ -159,7 +184,7 @@ def _get_update_user_memory_function(team: "Team", user_id: Optional[str] = None
 def _get_chat_history_function(team: "Team", session: TeamSession, async_mode: bool = False):
     def get_chat_history(num_chats: Optional[int] = None) -> str:
         """
-        Use this function to get the team chat history in reverse chronological order.
+        Use this function to get the team chat history, oldest first.
         Leave the num_chats parameter blank to get the entire chat history.
         Example:
             - To get the last chat, use num_chats=1
@@ -168,29 +193,17 @@ def _get_chat_history_function(team: "Team", session: TeamSession, async_mode: b
 
         Args:
             num_chats: The number of chats to return.
-                Each chat contains 2 messages. One from the team and one from the user.
+                Each chat contains 2 messages. One from the user and one from the team.
                 Default: None
 
         Returns:
             str: A JSON string containing a list of dictionaries representing the team chat history.
         """
-        import json
-
-        all_chats = session.get_messages(team_id=team.id)
-
-        if len(all_chats) == 0:
-            return ""
-
-        history: List[Dict[str, Any]] = [chat.to_dict() for chat in all_chats]  # type: ignore
-
-        if num_chats is not None:
-            history = history[-num_chats:]
-
-        return json.dumps(history, ensure_ascii=False)
+        return get_chat_history_json(session, num_chats=num_chats, team_id=team.id)
 
     async def aget_chat_history(num_chats: Optional[int] = None) -> str:
         """
-        Use this function to get the team chat history in reverse chronological order.
+        Use this function to get the team chat history, oldest first.
         Leave the num_chats parameter blank to get the entire chat history.
         Example:
             - To get the last chat, use num_chats=1
@@ -199,31 +212,57 @@ def _get_chat_history_function(team: "Team", session: TeamSession, async_mode: b
 
         Args:
             num_chats: The number of chats to return.
-                Each chat contains 2 messages. One from the team and one from the user.
+                Each chat contains 2 messages. One from the user and one from the team.
                 Default: None
 
         Returns:
             str: A JSON string containing a list of dictionaries representing the team chat history.
         """
-        import json
-
-        all_chats = session.get_messages(team_id=team.id)
-
-        if len(all_chats) == 0:
-            return ""
-
-        history: List[Dict[str, Any]] = [chat.to_dict() for chat in all_chats]  # type: ignore
-
-        if num_chats is not None:
-            history = history[-num_chats:]
-
-        return json.dumps(history, ensure_ascii=False)
+        return get_chat_history_json(session, num_chats=num_chats, team_id=team.id)
 
     if async_mode:
         get_chat_history_func = aget_chat_history
     else:
         get_chat_history_func = get_chat_history  # type: ignore
     return Function.from_callable(get_chat_history_func, name="get_chat_history")
+
+
+def _search_chat_history_function(team: "Team", session: TeamSession, async_mode: bool = False):
+    def search_chat_history(pattern: str, context_lines: int = 2) -> str:
+        """Search the earlier turns of this conversation, including turns that are no longer in context.
+
+        Use this to recover something said earlier: a name, number, path, decision or instruction.
+
+        Args:
+            pattern: Text to find, matched case-insensitively line by line against the user's
+                messages and the replies. Separate alternatives with "|" to find any of them,
+                e.g. "budget|deadline".
+            context_lines: Lines of surrounding context to show around each match (at most 10).
+
+        Returns:
+            str: The matching lines, each labelled with its turn number and who said it.
+        """
+        return search_chat_history_text(session, pattern, context_lines, team_id=team.id)
+
+    async def asearch_chat_history(pattern: str, context_lines: int = 2) -> str:
+        """Search the earlier turns of this conversation, including turns that are no longer in context.
+
+        Use this to recover something said earlier: a name, number, path, decision or instruction.
+
+        Args:
+            pattern: Text to find, matched case-insensitively line by line against the user's
+                messages and the replies. Separate alternatives with "|" to find any of them,
+                e.g. "budget|deadline".
+            context_lines: Lines of surrounding context to show around each match (at most 10).
+
+        Returns:
+            str: The matching lines, each labelled with its turn number and who said it.
+        """
+        return search_chat_history_text(session, pattern, context_lines, team_id=team.id)
+
+    if async_mode:
+        return Function.from_callable(asearch_chat_history, name="search_chat_history")
+    return Function.from_callable(search_chat_history, name="search_chat_history")
 
 
 def _update_session_state_tool(team: "Team", run_context: RunContext, session_state_updates: dict) -> str:
@@ -458,6 +497,7 @@ def _get_delegate_task_function(
     add_session_state_to_context: Optional[bool] = None,
     debug_mode: Optional[bool] = None,
 ) -> Function:
+    from agno.team import _compaction
     from agno.team._init import _initialize_member
     from agno.team._run import _record_opted_out_media, _update_team_media
     from agno.team._tools import (
@@ -483,7 +523,7 @@ def _get_delegate_task_function(
 
         # If team has send_media_to_model=False, ensure member agent also has it set to False
         # This allows tools to access files while preventing models from receiving them
-        if not team.send_media_to_model:
+        if not team.send_media_to_model and hasattr(member_agent, "send_media_to_model"):
             member_agent.send_media_to_model = False
 
         # 2. Handle respond_directly nuances
@@ -498,8 +538,13 @@ def _get_delegate_task_function(
             if member_agent.output_schema is not None:
                 team._member_response_model = member_agent.output_schema
 
-        # 3. Handle enable_agentic_knowledge_filters on the member agent
-        if team.enable_agentic_knowledge_filters and not member_agent.enable_agentic_knowledge_filters:
+        # 3. Handle enable_agentic_knowledge_filters on the member agent. Only a native member has
+        # this setting; a harness member (Claude Code, Codex) has no knowledge base.
+        if (
+            team.enable_agentic_knowledge_filters
+            and hasattr(member_agent, "enable_agentic_knowledge_filters")
+            and not member_agent.enable_agentic_knowledge_filters
+        ):
             member_agent.enable_agentic_knowledge_filters = team.enable_agentic_knowledge_filters
 
         # 4. Determine team context to send
@@ -583,15 +628,11 @@ def _get_delegate_task_function(
 
         # Scrub the member run based on that member's storage flags before storing
         if member_agent_run_response:
-            if (
-                not member_agent.store_media
-                or not member_agent.store_tool_messages
-                or not member_agent.store_history_messages
-            ):
+            if not member_storage(member_agent).keeps_all:
                 from agno.agent._run import scrub_run_output_for_storage
 
                 # Recorded before the scrub: by here the ids exist nowhere else.
-                if not member_agent.store_media:
+                if not member_storage(member_agent).media:
                     _record_opted_out_media(run_response, member_agent_run_response)
                 scrub_run_output_for_storage(member_agent, run_response=member_agent_run_response)  # type: ignore[arg-type]
 
@@ -660,15 +701,11 @@ def _get_delegate_task_function(
 
         # Scrub the member run based on that member's storage flags before storing
         if member_agent_run_response:
-            if (
-                not member_agent.store_media
-                or not member_agent.store_tool_messages
-                or not member_agent.store_history_messages
-            ):
+            if not member_storage(member_agent).keeps_all:
                 from agno.agent._run import scrub_run_output_for_storage
 
                 # Recorded before the scrub: by here the ids exist nowhere else.
-                if not member_agent.store_media:
+                if not member_storage(member_agent).media:
                     _record_opted_out_media(run_response, member_agent_run_response)
                 scrub_run_output_for_storage(member_agent, run_response=member_agent_run_response)  # type: ignore[arg-type]
 
@@ -704,6 +741,8 @@ def _get_delegate_task_function(
             return
 
         _, member_agent = result
+        # Fold the member's history first when it has grown past the member's own threshold
+        _compaction.compact_member_history(team, session, member_agent, run_response)
         member_agent_task, history = _setup_delegate_task_to_member(member_agent=member_agent, task=task)
 
         # Make sure for the member agent, we are using the agent logger
@@ -720,8 +759,8 @@ def _get_delegate_task_function(
                 member_agent_run_response_stream = member_agent.run(
                     input=member_agent_task if not history else history,
                     user_id=user_id,
-                    # All members have the same session_id
-                    session_id=session.session_id,
+                    # Local members share the team's session_id; a remote member keeps its own
+                    session_id=get_member_session_id(member_agent, session.session_id),
                     session_state=member_session_state_copy,  # Send a copy to the agent
                     images=images,
                     videos=videos,
@@ -734,11 +773,10 @@ def _get_delegate_task_function(
                     add_dependencies_to_context=add_dependencies_to_context,
                     metadata=run_context.metadata,
                     add_session_state_to_context=add_session_state_to_context,
-                    knowledge_filters=run_context.knowledge_filters
-                    if not member_agent.knowledge_filters and member_agent.knowledge
-                    else None,
+                    knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 for member_agent_run_output_event in member_agent_run_response_stream:
@@ -781,8 +819,8 @@ def _get_delegate_task_function(
                 member_agent_run_response = member_agent.run(  # type: ignore
                     input=member_agent_task if not history else history,  # type: ignore
                     user_id=user_id,
-                    # All members have the same session_id
-                    session_id=session.session_id,
+                    # Local members share the team's session_id; a remote member keeps its own
+                    session_id=get_member_session_id(member_agent, session.session_id),
                     session_state=member_session_state_copy,  # Send a copy to the agent
                     images=images,
                     videos=videos,
@@ -794,10 +832,9 @@ def _get_delegate_task_function(
                     add_dependencies_to_context=add_dependencies_to_context,
                     add_session_state_to_context=add_session_state_to_context,
                     metadata=run_context.metadata,
-                    knowledge_filters=run_context.knowledge_filters
-                    if not member_agent.knowledge_filters and member_agent.knowledge
-                    else None,
+                    knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
 
                 check_if_run_cancelled(member_agent_run_response)  # type: ignore
@@ -890,6 +927,8 @@ def _get_delegate_task_function(
             return
 
         _, member_agent = result
+        # Fold the member's history first when it has grown past the member's own threshold
+        await _compaction.acompact_member_history(team, session, member_agent, run_response)
         member_agent_task, history = _setup_delegate_task_to_member(member_agent=member_agent, task=task)
 
         # Make sure for the member agent, we are using the agent logger
@@ -906,8 +945,8 @@ def _get_delegate_task_function(
                 member_agent_run_response_stream = member_agent.arun(  # type: ignore
                     input=member_agent_task if not history else history,
                     user_id=user_id,
-                    # All members have the same session_id
-                    session_id=session.session_id,
+                    # Local members share the team's session_id; a remote member keeps its own
+                    session_id=get_member_session_id(member_agent, session.session_id),
                     session_state=member_session_state_copy,  # Send a copy to the agent
                     images=images,
                     videos=videos,
@@ -920,11 +959,10 @@ def _get_delegate_task_function(
                     add_dependencies_to_context=add_dependencies_to_context,
                     add_session_state_to_context=add_session_state_to_context,
                     metadata=run_context.metadata,
-                    knowledge_filters=run_context.knowledge_filters
-                    if not member_agent.knowledge_filters and member_agent.knowledge
-                    else None,
+                    knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 async for member_agent_run_response_event in member_agent_run_response_stream:
@@ -967,8 +1005,8 @@ def _get_delegate_task_function(
                 member_agent_run_response = await member_agent.arun(  # type: ignore
                     input=member_agent_task if not history else history,
                     user_id=user_id,
-                    # All members have the same session_id
-                    session_id=session.session_id,
+                    # Local members share the team's session_id; a remote member keeps its own
+                    session_id=get_member_session_id(member_agent, session.session_id),
                     session_state=member_session_state_copy,  # Send a copy to the agent
                     images=images,
                     videos=videos,
@@ -980,10 +1018,9 @@ def _get_delegate_task_function(
                     add_dependencies_to_context=add_dependencies_to_context,
                     add_session_state_to_context=add_session_state_to_context,
                     metadata=run_context.metadata,
-                    knowledge_filters=run_context.knowledge_filters
-                    if not member_agent.knowledge_filters and member_agent.knowledge
-                    else None,
+                    knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 check_if_run_cancelled(member_agent_run_response)  # type: ignore
                 # Also check if the parent team's run was cancelled while the member was executing
@@ -1064,6 +1101,8 @@ def _get_delegate_task_function(
 
         # Run all the members sequentially
         for _, member_agent in enumerate(resolved_members):
+            # Fold the member's history first when it has grown past the member's own threshold
+            _compaction.compact_member_history(team, session, member_agent, run_response)
             member_agent_task, history = _setup_delegate_task_to_member(member_agent=member_agent, task=task)
 
             member_session_state_copy = copy(run_context.session_state)
@@ -1076,8 +1115,8 @@ def _get_delegate_task_function(
                     member_agent_run_response_stream = member_agent.run(
                         input=member_agent_task if not history else history,
                         user_id=user_id,
-                        # All members have the same session_id
-                        session_id=session.session_id,
+                        # Local members share the team's session_id; a remote member keeps its own
+                        session_id=get_member_session_id(member_agent, session.session_id),
                         session_state=member_session_state_copy,  # Send a copy to the agent
                         images=images,
                         videos=videos,
@@ -1085,9 +1124,7 @@ def _get_delegate_task_function(
                         files=files,
                         stream=True,
                         stream_events=stream_events or team.stream_member_events,
-                        knowledge_filters=run_context.knowledge_filters
-                        if not member_agent.knowledge_filters and member_agent.knowledge
-                        else None,
+                        knowledge_filters=member_knowledge_filters(member_agent, run_context),
                         debug_mode=debug_mode,
                         dependencies=run_context.dependencies,
                         add_dependencies_to_context=add_dependencies_to_context,
@@ -1095,6 +1132,7 @@ def _get_delegate_task_function(
                         metadata=run_context.metadata,
                         run_id=member_run_id,
                         yield_run_output=True,
+                        **_member_run_kwargs(team, member_agent, run_response.run_id),
                     )
                     draining_after_cancel = False
                     for member_agent_run_response_chunk in member_agent_run_response_stream:
@@ -1140,23 +1178,22 @@ def _get_delegate_task_function(
                     member_agent_run_response = member_agent.run(  # type: ignore
                         input=member_agent_task if not history else history,
                         user_id=user_id,
-                        # All members have the same session_id
-                        session_id=session.session_id,
+                        # Local members share the team's session_id; a remote member keeps its own
+                        session_id=get_member_session_id(member_agent, session.session_id),
                         session_state=member_session_state_copy,  # Send a copy to the agent
                         images=images,
                         videos=videos,
                         audio=audio,
                         files=files,
                         stream=False,
-                        knowledge_filters=run_context.knowledge_filters
-                        if not member_agent.knowledge_filters and member_agent.knowledge
-                        else None,
+                        knowledge_filters=member_knowledge_filters(member_agent, run_context),
                         debug_mode=debug_mode,
                         dependencies=run_context.dependencies,
                         add_dependencies_to_context=add_dependencies_to_context,
                         add_session_state_to_context=add_session_state_to_context,
                         metadata=run_context.metadata,
                         run_id=member_run_id,
+                        **_member_run_kwargs(team, member_agent, run_response.run_id),
                     )
 
                     check_if_run_cancelled(member_agent_run_response)  # type: ignore
@@ -1242,6 +1279,8 @@ def _get_delegate_task_function(
             queue: "asyncio.Queue[Union[RunOutputEvent, TeamRunOutputEvent, str, object]]" = asyncio.Queue()
 
             async def stream_member(agent: Union[Agent, "Team"]) -> None:
+                # Fold the member's history first when it has grown past the member's own threshold
+                await _compaction.acompact_member_history(team, session, agent, run_response)
                 member_agent_task, history = _setup_delegate_task_to_member(member_agent=agent, task=task)  # type: ignore
                 member_session_state_copy = copy(run_context.session_state)
 
@@ -1251,7 +1290,7 @@ def _get_delegate_task_function(
                 member_stream = agent.arun(  # type: ignore
                     input=member_agent_task if not history else history,
                     user_id=user_id,
-                    session_id=session.session_id,
+                    session_id=get_member_session_id(agent, session.session_id),
                     session_state=member_session_state_copy,  # Send a copy to the agent
                     images=images,
                     videos=videos,
@@ -1260,15 +1299,14 @@ def _get_delegate_task_function(
                     stream=True,
                     stream_events=stream_events or team.stream_member_events,
                     debug_mode=debug_mode,
-                    knowledge_filters=run_context.knowledge_filters
-                    if not agent.knowledge_filters and agent.knowledge
-                    else None,
+                    knowledge_filters=member_knowledge_filters(agent, run_context),
                     dependencies=run_context.dependencies,
                     add_dependencies_to_context=add_dependencies_to_context,
                     add_session_state_to_context=add_session_state_to_context,
                     metadata=run_context.metadata,
                     run_id=member_run_id,
                     yield_run_output=True,
+                    **_member_run_kwargs(team, agent, run_response.run_id),
                 )
                 member_agent_run_response = None
                 try:
@@ -1368,6 +1406,8 @@ def _get_delegate_task_function(
             tasks = []
             for member_agent_index, member_agent in enumerate(resolved_members):
                 current_agent = member_agent
+                # Fold the member's history first when it has grown past the member's own threshold
+                await _compaction.acompact_member_history(team, session, current_agent, run_response)
                 member_agent_task, history = _setup_delegate_task_to_member(member_agent=current_agent, task=task)
 
                 async def run_member_agent(
@@ -1385,8 +1425,8 @@ def _get_delegate_task_function(
                         member_agent_run_response = await member_agent.arun(
                             input=member_agent_task if not history else history,
                             user_id=user_id,
-                            # All members have the same session_id
-                            session_id=session.session_id,
+                            # Local members share the team's session_id; a remote member keeps its own
+                            session_id=get_member_session_id(member_agent, session.session_id),
                             session_state=member_session_state_copy,  # Send a copy to the agent
                             images=images,
                             videos=videos,
@@ -1395,14 +1435,13 @@ def _get_delegate_task_function(
                             stream=False,
                             stream_events=stream_events,
                             debug_mode=debug_mode,
-                            knowledge_filters=run_context.knowledge_filters
-                            if not member_agent.knowledge_filters and member_agent.knowledge
-                            else None,
+                            knowledge_filters=member_knowledge_filters(member_agent, run_context),
                             dependencies=run_context.dependencies,
                             add_dependencies_to_context=add_dependencies_to_context,
                             add_session_state_to_context=add_session_state_to_context,
                             metadata=run_context.metadata,
                             run_id=member_run_id,
+                            **_member_run_kwargs(team, member_agent, run_response.run_id),
                         )
                         check_if_run_cancelled(member_agent_run_response)
                         if run_response.run_id is not None:
@@ -1650,6 +1689,7 @@ def create_knowledge_search_tool(
                     filters=_resolve_filters(filters),
                     validate_filters=True,
                     run_context=run_context,
+                    run_response=run_response,
                 )
             except Exception as e:
                 log_warning(f"Knowledge search failed: {str(e)}")
@@ -1680,6 +1720,7 @@ def create_knowledge_search_tool(
                     filters=_resolve_filters(filters),
                     validate_filters=True,
                     run_context=run_context,
+                    run_response=run_response,
                 )
             except Exception as e:
                 log_warning(f"Knowledge search failed: {str(e)}")
@@ -1712,6 +1753,7 @@ def create_knowledge_search_tool(
                     query=query,
                     filters=knowledge_filters,
                     run_context=run_context,
+                    run_response=run_response,
                 )
             except Exception as e:
                 log_warning(f"Knowledge search failed: {str(e)}")
@@ -1738,6 +1780,7 @@ def create_knowledge_search_tool(
                     query=query,
                     filters=knowledge_filters,
                     run_context=run_context,
+                    run_response=run_response,
                 )
             except Exception as e:
                 log_warning(f"Knowledge search failed: {str(e)}")
@@ -1759,6 +1802,7 @@ def get_relevant_docs_from_knowledge(
     filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     validate_filters: bool = False,
     run_context: Optional[RunContext] = None,
+    run_response: Optional[TeamRunOutput] = None,
     **kwargs,
 ) -> Optional[List[Union[Dict[str, Any], str]]]:
     """Return a list of references from the knowledge base"""
@@ -1840,6 +1884,8 @@ def get_relevant_docs_from_knowledge(
             "filters": filters,
         }
         retrieve_kwargs.update(get_user_id_kwarg(retrieve_fn, run_context.user_id if run_context else team.user_id))
+        # Bills an LLM call a query transformer makes to this run.
+        retrieve_kwargs.update(get_run_response_kwarg(retrieve_fn, run_response))
         relevant_docs: List[Document] = retrieve_fn(**retrieve_kwargs)
 
         if not relevant_docs or len(relevant_docs) == 0:
@@ -1859,6 +1905,7 @@ async def aget_relevant_docs_from_knowledge(
     filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     validate_filters: bool = False,
     run_context: Optional[RunContext] = None,
+    run_response: Optional[TeamRunOutput] = None,
     **kwargs,
 ) -> Optional[List[Union[Dict[str, Any], str]]]:
     """Get relevant documents from knowledge base asynchronously."""
@@ -1951,11 +1998,14 @@ async def aget_relevant_docs_from_knowledge(
             "filters": filters,
         }
 
+        # Bills an LLM call a query transformer makes to this run.
         if callable(aretrieve_fn):
             retrieve_kwargs.update(get_user_id_kwarg(aretrieve_fn, scope_user_id))
+            retrieve_kwargs.update(get_run_response_kwarg(aretrieve_fn, run_response))
             relevant_docs: List[Document] = await aretrieve_fn(**retrieve_kwargs)
         elif callable(retrieve_fn):
             retrieve_kwargs.update(get_user_id_kwarg(retrieve_fn, scope_user_id))
+            retrieve_kwargs.update(get_run_response_kwarg(retrieve_fn, run_response))
             relevant_docs = retrieve_fn(**retrieve_kwargs)
         else:
             return None

@@ -34,6 +34,9 @@ class ToolExecution:
     result: Optional[str] = None
     metrics: Optional[ToolCallMetrics] = None
 
+    # Name of the Toolkit the called function came from, if any
+    toolkit: Optional[str] = None
+
     # In the case where a tool call creates a run of an agent/team/workflow
     child_run_id: Optional[str] = None
 
@@ -62,6 +65,9 @@ class ToolExecution:
     # ID of the approval record created for this tool (set when the run pauses).
     approval_id: Optional[str] = None
 
+    # Enclosing tool invocation, when an external harness delegates work to a subagent.
+    parent_tool_call_id: Optional[str] = None
+
     @property
     def is_paused(self) -> bool:
         return bool(self.requires_confirmation or self.requires_user_input or self.external_execution_required)
@@ -83,8 +89,10 @@ class ToolExecution:
     def from_dict(cls, data: Dict[str, Any]) -> "ToolExecution":
         return cls(
             tool_call_id=data.get("tool_call_id"),
+            parent_tool_call_id=data.get("parent_tool_call_id"),
             tool_name=data.get("tool_name"),
             tool_args=data.get("tool_args"),
+            toolkit=data.get("toolkit"),
             tool_call_error=data.get("tool_call_error"),
             result=data.get("result"),
             child_run_id=data.get("child_run_id"),
@@ -107,6 +115,43 @@ class ToolExecution:
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )
+
+
+def merge_tool_executions(current: Optional[List[ToolExecution]], incoming: List[ToolExecution]) -> List[ToolExecution]:
+    """Merge tool executions into a run's list.
+
+    An incoming entry replaces the stored one in place and a new one is appended. Entries the
+    incoming list does not carry stay: a streamed run and a continued run hold executions the
+    model response never saw. A stored child_run_id is kept when the incoming entry has none.
+
+    Matched on the call, not on tool_call_id alone: ids can repeat across turns (some providers
+    send none and a fallback like call_{i} is used), and each stored entry is matched at most once.
+    """
+    if current is None:
+        return list(incoming)
+    unmatched = list(range(len(current)))
+    for tool in incoming:
+        index = next((i for i in unmatched if _is_same_call(current[i], tool)), None)
+        if index is None:
+            current.append(tool)
+            continue
+        unmatched.remove(index)
+        if tool.child_run_id is None:
+            tool.child_run_id = current[index].child_run_id
+        current[index] = tool
+    return current
+
+
+def _is_same_call(stored: ToolExecution, incoming: ToolExecution) -> bool:
+    """Whether two tool executions are the same call."""
+    if stored is incoming:
+        return True
+    return (
+        bool(incoming.tool_call_id)
+        and stored.tool_call_id == incoming.tool_call_id
+        and stored.tool_name == incoming.tool_name
+        and stored.tool_args == incoming.tool_args
+    )
 
 
 @dataclass
