@@ -46,6 +46,7 @@ _PROVIDERS: Dict[str, Tuple[str, str, str, str]] = {
     "internlm": ("agno.models.internlm", "InternLM", "InternLM", "internlm"),
     "langdb": ("agno.models.langdb", "LangDB", "LangDB", "langdb"),
     "litellm": ("agno.models.litellm", "LiteLLM", "LiteLLM", "litellm"),
+    "lunomi": ("agno.models.lunomi", "Lunomi", "Lunomi", "lunomi"),
     "litellm-openai": ("agno.models.litellm", "LiteLLMOpenAI", "LiteLLMOpenAI", "litellm"),
     "llama-cpp": ("agno.models.llama_cpp", "LlamaCpp", "LlamaCpp", "llamacpp"),
     "llama-openai": ("agno.models.meta", "LlamaOpenAI", "LlamaOpenAI", "llamaopenai"),
