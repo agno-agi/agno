@@ -87,16 +87,14 @@ The manifest subscribes to these bot events:
 |---|---|
 | `app_mention` | Receive channel mentions |
 | `message.im` | Receive direct messages and agent view messages |
-| `message.channels`, `message.groups`, `message.mpim` | Receive ordinary messages and thread replies in public channels, private channels, and group DMs |
 | `app_home_opened` | Set suggested prompts when the Messages tab opens |
 | `agent_session_stopped` | Stop the run when the user presses Stop |
 
-Existing apps can add the message events for the conversation types they use under **Event Subscriptions → Subscribe to bot events**. Invite the bot to the channel.
-
-Older assistant view apps can also subscribe to this event:
+Add these only when you need them:
 
 | Event | Purpose |
 |---|---|
+| `message.channels`, `message.groups`, `message.mpim` | Answer channel and group-DM messages without a mention (`reply_to_mentions_only=False`, or `peer_agents.py`) |
 | `assistant_thread_started` | Suggested prompts on new threads of an assistant view app |
 
 The events URL is `https://YOUR-PUBLIC-HOST/slack/events`. Slack sends a signed
@@ -188,12 +186,6 @@ With `reply_to_mentions_only=True`, the interface answers `app_mention` events
 in channels and ignores other channel messages. Direct messages are always
 answered. With the flag off, ordinary channel messages are answered and the
 duplicate `app_mention` is ignored.
-
-Set `reply_to_thread_after_mention=True` to mention the bot once at the start
-of a thread. For example, after “@Super Agent what's open for me?” you can
-reply “Tell me about the second task” in the same thread. Each reply uses
-its sender's permissions. The bot checks the opening message, so a mention
-halfway through another conversation answers just that mention.
 
 Each Slack thread becomes one AgentOS session:
 

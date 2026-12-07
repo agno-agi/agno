@@ -152,6 +152,28 @@ async def test_thread_reply_requires_a_readable_matching_opener(messages):
         await handle_message(make_event_body(channel_type="channel", thread_ts="100.0"), client, ctx)
     run.assert_not_awaited()
     client.conversations_history.assert_awaited_once_with(channel="C123", latest="100.0", inclusive=True, limit=1)
+    assert ctx.runs.find("C123", "100.0") == []
+
+
+@pytest.mark.asyncio
+async def test_stop_during_thread_opener_lookup_prevents_the_followup_run():
+    ctx = make_ctx(reply_to_thread_after_mention=True)
+    ctx.bot_user_id = BOT_USER_ID
+    client = make_async_client_mock()
+    body = make_event_body(channel_type="channel", thread_ts="100.0")
+
+    async def history(**kwargs):
+        await handle_session_stopped(make_stop_body(thread_ts="100.0"), client, ctx)
+        return {"messages": [{"ts": "100.0", "text": f"<@{BOT_USER_ID}> help"}]}
+
+    client.conversations_history.side_effect = history
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(body, client, ctx)
+        await handle_message(body, client, ctx)
+
+    run.assert_not_awaited()
+    client.conversations_history.assert_awaited_once()
+    assert ctx.runs.find("C123", "100.0") == []
 
 
 @pytest.mark.asyncio

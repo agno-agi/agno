@@ -1,15 +1,5 @@
 # Test Log: 17_slack
 
-### super_agent.py — mention once in a channel thread (2026-12-07)
-
-**Status:** PASS (local)
-
-**Description:** Loaded `cookbook/05_agent_os/17_slack/super_agent.py` against development PostgreSQL with placeholder Slack credentials and verified that it mounted the events route with thread follow-ups enabled.
-
-**Result:** A separate signed-webhook test delivered a channel mention and an untagged reply to the same AgentOS session using a mocked Slack API. Live Slack delivery was not tested in this run.
-
----
-
 Tested on 2026-11-12 against a real Slack workspace, with a development Slack app
 reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 

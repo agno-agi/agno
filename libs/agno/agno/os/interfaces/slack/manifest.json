@@ -43,10 +43,7 @@
                 "agent_session_stopped",
                 "app_home_opened",
                 "app_mention",
-                "message.channels",
-                "message.groups",
-                "message.im",
-                "message.mpim"
+                "message.im"
             ]
         },
         "interactivity": {

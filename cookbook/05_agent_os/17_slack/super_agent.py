@@ -8,7 +8,7 @@ without users=, every member of the Slack workspace drives Super Agent.
 
 Prerequisites: SLACK_TOKEN, SLACK_SIGNING_SECRET, OPENAI_API_KEY, PostgreSQL (./cookbook/scripts/run_pgvector.sh) for the durable queue
 Run: .venvs/demo/bin/python cookbook/05_agent_os/17_slack/super_agent.py
-Try in Slack: "@Super Agent start the task <seeded id>" (printed at startup), then reply in the thread "What is its status?"
+Try in Slack: "Start the task <seeded id>" (printed once the server is up), then in the thread "What is its status?"
 Slack scopes: app_mentions:read, assistant:write, chat:write, im:history, mpim:history, channels:history, groups:history
 """
 
@@ -69,9 +69,7 @@ agent_os = AgentOS(
     queue=QueueConfig(durable=True, db=db),
 )
 # The manager exists only once AgentOS is constructed.
-agent_os.interfaces.append(
-    Slack(team=agent_os.manager, reply_to_thread_after_mention=True)
-)
+agent_os.interfaces.append(Slack(team=agent_os.manager))
 app = agent_os.get_app()
 
 

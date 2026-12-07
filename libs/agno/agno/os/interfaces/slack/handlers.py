@@ -89,43 +89,55 @@ async def _authorize_event(event_context: EventContext, client: Any, ctx: SlackC
     return True
 
 
-async def _should_answer_message(event: Dict[str, Any], client: Any, ctx: SlackContext) -> bool:
-    if should_respond(event, ctx.reply_to_mentions_only):
-        return True
-    if not ctx.reply_to_thread_after_mention or event.get("type") != "message" or not ctx.bot_user_id:
+def _is_thread_followup(event: Dict[str, Any], ctx: SlackContext) -> bool:
+    if not ctx.reply_to_thread_after_mention or not ctx.reply_to_mentions_only or not ctx.bot_user_id:
+        return False
+    if event.get("type") != "message" or event.get("channel_type") == "im":
         return False
 
     channel = event.get("channel")
     thread_ts = event.get("thread_ts")
     if not channel or not thread_ts or thread_ts == event.get("ts") or not event.get("user") or _is_bot_message(event):
         return False
-    mention = f"<@{ctx.bot_user_id}>"
-    if mention in (event.get("text") or ""):
-        # The app_mention delivery handles a tagged reply.
-        return False
+    # The app_mention delivery handles a tagged reply.
+    return f"<@{ctx.bot_user_id}>" not in (event.get("text") or "")
 
+
+async def _thread_opener_mentions_bot(event_context: EventContext, client: Any, ctx: SlackContext) -> bool:
+    thread_ts = event_context.thread_ts
     try:
-        history = await client.conversations_history(channel=channel, latest=thread_ts, inclusive=True, limit=1)
+        history = await client.conversations_history(
+            channel=event_context.channel, latest=thread_ts, inclusive=True, limit=1
+        )
     except Exception as exc:
         log_warning(f"Slack thread opener lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")
         return False
     messages = history.get("messages") or []
     # If the opener was deleted, history can return the preceding channel message.
+    mention = f"<@{ctx.bot_user_id}>"
     return bool(messages and messages[0].get("ts") == thread_ts and mention in (messages[0].get("text") or ""))
 
 
 async def handle_message(payload: Dict[str, Any], client: Any, ctx: SlackContext) -> None:
     event = payload.get("event") or {}
-    if not should_process(event, ctx) or not await _should_answer_message(event, client, ctx):
+    if not should_process(event, ctx):
+        return
+    responds = should_respond(event, ctx.reply_to_mentions_only)
+    if not responds and not _is_thread_followup(event, ctx):
         return
     event_context = new_event_context(payload, ctx)
     # The same message is already being answered (app_mention + message, or a redelivery),
     # or was stopped before its other delivery arrived
     if ctx.runs.find_run(event_context.run_id) is not None or ctx.runs.was_stopped(event_context.run_id):
         return
-    # Register before resolving the sender or session, so an early Stop finds the run
+    # Register before the first await, so an early Stop finds the run
     ctx.runs.register(event_context)
     try:
+        if not responds and (
+            not await _thread_opener_mentions_bot(event_context, client, ctx) or event_context.stopped
+        ):
+            ctx.runs.unregister(event_context.run_id)
+            return
         await resolve_context(event_context, payload, client, ctx)
         authorized = await _authorize_event(event_context, client, ctx)
         if authorized:
