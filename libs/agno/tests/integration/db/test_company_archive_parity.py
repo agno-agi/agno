@@ -439,6 +439,9 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
     await call(m.transition_project, project_id=archived_project["id"], target="active", reason="Approved")
     await call(m.create_task, goal_id=goal["id"], title="Hidden by Project", project_id=archived_project["id"])
     await call(m.delete_project, archived_project["id"])
+    for name in ("one", "two", "archived"):
+        source = await call(m.create_source, goal_id=goal["id"], type="markdown", reference="/notes/" + name)
+    await call(m.delete_source, source["id"])
     statuses = ["backlog", "ready", "in_progress", "in_review", "done", "cancelled"]
     archived_active = []
     for status in statuses:
@@ -487,6 +490,7 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
                 assert detail["counts"]["tasks"][status] == filtered.json()["meta"]["total_count"] == expected
             if resource == "goals":
                 assert detail["counts"]["projects"] == 2
+                assert detail["counts"]["sources"] == 2
         archived = (
             await client.get("/company/projects/" + archived_project["id"], params={"include_deleted": True})
         ).json()
@@ -505,9 +509,10 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
         await call(m.delete_task, archived["id"])
     await call(m.delete, goal["id"])
     archived_counts = (await call(m.get, goal["id"], include_deleted=True))["counts"]
-    assert archived_counts == {"projects": 0, "tasks": dict.fromkeys(statuses, 0)}
+    assert archived_counts == {"projects": 0, "routines": 0, "sources": 0, "tasks": dict.fromkeys(statuses, 0)}
     await call(m.restore, goal["id"])
     assert (await call(m.get, goal["id"]))["counts"]["projects"] == 2
+    assert (await call(m.get, goal["id"]))["counts"]["sources"] == 2
     assert (await call(m.get, goal["id"]))["counts"]["tasks"]["cancelled"] == 8
 
 
@@ -545,6 +550,7 @@ async def test_counts_page_query_bound_and_5000_task_performance(db):
             sess.execute(table.insert(), task_rows)
         engine = db.db_engine
     # Table resolution and SQL compilation are warmed before measuring page cost.
+    await call(db._get_table, table_type="sources", create_table_if_not_found=True)
     await call(m.list, limit=25)
     await call(m.list_projects, limit=25)
     await call(m.list_tasks, limit=25)
@@ -561,6 +567,8 @@ async def test_counts_page_query_bound_and_5000_task_performance(db):
             row["counts"]
             == {
                 "projects": 1,
+                "routines": 0,
+                "sources": 0,
                 "tasks": {
                     "backlog": 200,
                     "ready": 0,

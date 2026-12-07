@@ -731,3 +731,15 @@ async def test_mini_agent_reports_ignored_instruction_with_saved_task(intake, gi
     assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
     assert "99 Tasks" not in run.content and "All Sources checked" not in run.content
     assert run.content.count(disclosure) == 1
+
+
+async def test_goal_counts_its_routines_and_sources(intake):
+    from agno.company.manager import _with_routine_count
+
+    response = intake.client.get("/company/goals/triage", headers=intake.caller("admin", "role"))
+    assert response.status_code == 200, response.text
+    counts = response.json()["counts"]
+    assert (counts["routines"], counts["sources"]) == (1, 3)
+    # An archived Goal counts no Routines, like its other children.
+    archived = {"metadata": {"routine_ids": ["a", "b"]}, "deleted_at": 1}
+    assert _with_routine_count(archived, {})["routines"] == 0

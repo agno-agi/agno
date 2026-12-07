@@ -57,6 +57,12 @@ def _without_routine_links(fields: Dict[str, Any]) -> Dict[str, Any]:
     return {**fields, "metadata": {key: value for key, value in metadata.items() if key != "routine_ids"}}
 
 
+def _with_routine_count(goal: Dict[str, Any], counts: Dict[str, Any]) -> Dict[str, Any]:
+    """Routines are schedules linked through the Goal's routine_ids; an archived Goal counts none, like its other children."""
+    routine_ids = (goal.get("metadata") or {}).get("routine_ids") or []
+    return {**counts, "routines": 0 if goal.get("deleted_at") else len(routine_ids)}
+
+
 _AUTOMATIC_DECISIONS = {"active": "approved", "ready": "accepted", "done": "completed"}
 
 
@@ -357,7 +363,7 @@ class CompanyManager:
         """Get a visible Goal, optionally including deleted records."""
         record = self.db.get_goal(goal_id, user_id=user_id, include_deleted=include_deleted)
         if record is not None:
-            record["counts"] = (self.db.get_goal_counts([goal_id]))[goal_id]
+            record["counts"] = _with_routine_count(record, self.db.get_goal_counts([goal_id])[goal_id])
         return record
 
     def list(
@@ -381,7 +387,7 @@ class CompanyManager:
             sort_order=sort_order,
         )
         counts = self.db.get_goal_counts([row["id"] for row in rows])
-        return [{**row, "counts": counts[row["id"]]} for row in rows], total
+        return [{**row, "counts": _with_routine_count(row, counts[row["id"]])} for row in rows], total
 
     def update(
         self,
@@ -1572,7 +1578,7 @@ class AsyncCompanyManager:
         """Get a visible Goal, optionally including deleted records."""
         record = await self.db.get_goal(goal_id, user_id=user_id, include_deleted=include_deleted)
         if record is not None:
-            record["counts"] = (await self.db.get_goal_counts([goal_id]))[goal_id]
+            record["counts"] = _with_routine_count(record, (await self.db.get_goal_counts([goal_id]))[goal_id])
         return record
 
     async def list(
@@ -1596,7 +1602,7 @@ class AsyncCompanyManager:
             sort_order=sort_order,
         )
         counts = await self.db.get_goal_counts([row["id"] for row in rows])
-        return [{**row, "counts": counts[row["id"]]} for row in rows], total
+        return [{**row, "counts": _with_routine_count(row, counts[row["id"]])} for row in rows], total
 
     async def update(
         self,
