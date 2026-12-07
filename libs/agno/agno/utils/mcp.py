@@ -306,10 +306,26 @@ def get_entrypoint_for_tool(
             # branch below: a failing tool is ordinary model-loop traffic, and routing it
             # through the generic handler drops the result's meta/structured_content and
             # logs a stack trace for it. Only fastmcp's Client takes the kwarg.
-            elif _is_fastmcp_client(active_session):
-                result = await active_session.call_tool(tool_name, kwargs, raise_on_error=False)
             else:
-                result = await active_session.call_tool(tool_name, kwargs)
+                async def _invoke_call_tool() -> Any:
+                    if _is_fastmcp_client(active_session):
+                        return await active_session.call_tool(tool_name, kwargs, raise_on_error=False)
+                    return await active_session.call_tool(tool_name, kwargs)
+
+                call_task = asyncio.create_task(_invoke_call_tool())
+                try:
+                    result: CallToolResult = await call_task
+                except (asyncio.CancelledError, BaseException) as exc:
+                    if not call_task.done():
+                        call_task.cancel()
+                        try:
+                            import anyio
+
+                            with anyio.CancelScope(shield=True):
+                                await asyncio.gather(call_task, return_exceptions=True)
+                        except Exception:
+                            pass
+                    raise exc
 
             # Return an error if the tool call failed
             if result.is_error:
