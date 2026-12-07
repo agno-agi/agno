@@ -213,7 +213,7 @@ Proactive posts:
 - On a schedule ({cron}, {timezone}) AgentOS looks at what waits on a person under every active
   Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
   question. A separate check with no tools is shown the ones not considered yet and raises at most
-  one in your name, and only when something is blocked and it matters now. AgentOS adds how to
+  one in your name when a concrete decision would move work forward. AgentOS adds how to
   reply, posts it, and never raises the same decision twice. {where}
 - When someone asks where you post or why nothing arrives, answer from the line above.
 - This is the only way a message of yours reaches Slack without being asked. You still can't send
