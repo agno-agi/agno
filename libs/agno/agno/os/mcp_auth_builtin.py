@@ -883,7 +883,7 @@ class _AgentOSAuthorizationServer(OAuthProvider):
 @media (prefers-color-scheme: dark) {{ :root {{ --bg: #111113; --primary: #fafafa; --on-primary: #18181b; --muted: #a1a1aa; --secondary: #27272a; --border: rgba(255,255,255,.2); --dots: #cecece; --dots-opacity: .04; }} }}
 * {{ box-sizing: border-box; }}
 html {{ overflow: auto; }}
-body {{ overflow: hidden; margin: 0; min-height: 100vh; padding: 4rem 1.5rem; display: flex; justify-content: center; align-items: flex-start; background: radial-gradient(2324px 440px at 50% 100%, rgba(229,57,53,.1), transparent) no-repeat bottom / 100% 472px, var(--bg); color: var(--primary); font-family: Inter, -apple-system, system-ui, sans-serif; font-size: .875rem; line-height: 1.5; letter-spacing: -.02em; text-align: center; }}
+body {{ overflow: hidden; margin: 0; min-height: 100vh; padding: 4rem 1.5rem; display: flex; justify-content: center; align-items: flex-start; background: var(--bg); color: var(--primary); font-family: Inter, -apple-system, system-ui, sans-serif; font-size: .875rem; line-height: 1.5; letter-spacing: -.02em; text-align: center; }}
 .bg {{ position: absolute; z-index: -1; top: max(100% + 8.75rem, 100vh - 556px); left: 50%; width: 1230px; transform: translateX(-50%); color: var(--dots); opacity: var(--dots-opacity); pointer-events: none; }}
 main {{ position: relative; }}
 main, form {{ width: 100%; max-width: 22.5rem; display: flex; flex-direction: column; align-items: center; gap: 1.5rem; }}
