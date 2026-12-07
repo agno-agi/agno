@@ -5,6 +5,10 @@ from typing import Any, Dict
 from urllib.parse import urlsplit
 
 
+def same_github_repository(left: str, right: str) -> bool:
+    return left.lower() == right.lower()
+
+
 def validate_source_fields(fields: Dict[str, Any]) -> None:
     unknown = set(fields) - {"goal_id", "type", "reference", "credential_ref", "config"}
     if unknown:
@@ -58,3 +62,12 @@ def validate_source_fields(fields: Dict[str, Any]) -> None:
             Repository(reference, branch)
         elif config is not None and "branch" in config:
             Repository("https://github.com/validation/repository", branch)
+
+
+class SourceChanged(ValueError):
+    """A concurrent edit or a duplicate Source prevents the requested edit."""
+
+
+def source_revision(source: Dict[str, Any]) -> str:
+    """Sources saved before editing was supported have the original evidence hashes."""
+    return ((source.get("config") or {}).get("metadata") or {}).get("revision", "")

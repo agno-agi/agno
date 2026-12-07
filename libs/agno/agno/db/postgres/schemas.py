@@ -796,6 +796,10 @@ def get_table_schema_definition(
         "learnings": LEARNINGS_TABLE_SCHEMA,
         "schedules": SCHEDULE_TABLE_SCHEMA,
         "company": COMPANY_TABLE_SCHEMA,
+        "goal_declarations": {
+            "goal_id": {"type": String, "primary_key": True},
+            "baseline": {"type": JSONB, "nullable": False},
+        },
         "goals": GOALS_TABLE_SCHEMA,
         "sources": SOURCES_TABLE_SCHEMA,
         "projects": PROJECTS_TABLE_SCHEMA,

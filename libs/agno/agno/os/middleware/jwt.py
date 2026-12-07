@@ -16,9 +16,10 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from agno.os.auth import (
     INTERNAL_SCHEDULER_USER_ID,
-    INTERNAL_SERVICE_SCOPES,
     aprovision_user_with_default_role,
     build_insufficient_permissions_detail,
+    internal_http_scopes,
+    scheduler_http_scopes,
 )
 from agno.os.middleware.cors import OriginPolicy
 from agno.os.scopes import (
@@ -61,6 +62,10 @@ _CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # constant (agno.os.mcp_auth_builtin imports it), so the minting and the reserved-guard
 # below cannot drift.
 MCP_OAUTH_PRINCIPAL_PREFIX = "__oauth__:"
+
+# Where Agno sends the browser back after MCP sign-in, on the AgentOS's public origin.
+# A sign-in assertion names that full URL as its ``aud``, and no API token does.
+MCP_SIGN_IN_CALLBACK_PATH = "/mcp-auth/agno/callback"
 
 # Server-assigned identity namespaces a human JWT must never claim as its subject.
 # Service accounts live in ``sa:``, the scheduler is ``__scheduler__``, and the built-in
@@ -117,6 +122,21 @@ def verification_keys_from_env(algorithm: str) -> List[str]:
     if (algorithm or "").upper().startswith("HS"):
         return [value]
     return [key.strip() for key in value.split(",") if key.strip()]
+
+
+def _refuse_mcp_sign_in_assertion(payload: Dict[str, Any]) -> None:
+    """Raise ``InvalidAudienceError`` for an MCP sign-in assertion.
+
+    Agno signs a sign-in assertion with the same OS key that verifies this AgentOS's API
+    tokens, so for its minute of life it would pass as an API token for its email. Its
+    ``aud`` ends with the sign-in callback path, which no API token's does. The check
+    holds whether or not audience verification is on.
+    """
+    import jwt
+
+    audience = payload.get("aud")
+    if isinstance(audience, str) and audience.endswith(MCP_SIGN_IN_CALLBACK_PATH):
+        raise jwt.InvalidAudienceError("An MCP sign-in assertion is not an API token")
 
 
 def _route_action(required_scopes: List[str]) -> Optional[str]:
@@ -327,7 +347,9 @@ class JWTValidator:
         if not self.validate:
             decode_options["verify_signature"] = False
             decode_kwargs["options"] = decode_options
-            return jwt.decode(token, **decode_kwargs)
+            unverified = jwt.decode(token, **decode_kwargs)
+            _refuse_mcp_sign_in_assertion(unverified)
+            return unverified
 
         if decode_options:
             decode_kwargs["options"] = decode_options
@@ -374,6 +396,8 @@ class JWTValidator:
             if last_exception:
                 raise last_exception
             raise jwt.InvalidTokenError("No verification keys configured")
+
+        _refuse_mcp_sign_in_assertion(payload)
 
         # Manually verify audience if expected_audience was provided
         if expected_audience:
@@ -1553,6 +1577,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if method == "OPTIONS":
             return await call_next(request)
 
+        # A scheduler request must satisfy its workspace account even on a route excluded
+        # from JWT sign-in. The internal credential used by other platform callers is separate.
+        scheduler_token = getattr(request.app.state, "scheduler_token", None)
+        if scheduler_token:
+            scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+            if scheme.lower() == "bearer" and hmac.compare_digest(bearer.encode(), scheduler_token.encode()):
+                if len(request.headers.getlist("authorization")) != 1:
+                    return self._create_error_response(401, "Ambiguous Authorization header")
+                return await self._dispatch_scheduler(request, method, path, call_next)
+
         # Skip excluded routes
         if self._is_route_excluded(path) and not (
             mixed_public
@@ -1615,16 +1649,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             setattr(request.state, _AUTH_COMPLETE_ATTR, True)
             request.state.user_id = INTERNAL_SCHEDULER_USER_ID
             request.state.session_id = None
-            internal_scopes = list(INTERNAL_SERVICE_SCOPES)
-            if method == "POST" and path.startswith("/company/tasks/"):
-                from agno.company.execution import _automatic_task
-
-                task = _automatic_task.get()
-                # Only the in-process Company tick can enter this path. The
-                # saved accepting identity is checked below as for every schedule.
-                # A network caller cannot supply this request-local observation.
-                if task is not None and path == f"/company/tasks/{task['id']}/runs":
-                    internal_scopes.extend(["tasks:write", "wiki:read"])
+            internal_scopes = internal_http_scopes(method, path)
             request.state.scopes = internal_scopes
             # Trusted internal caller: mark AFTER the constant-time hmac match above so the
             # provider-backed per-resource gate (check_resource_access) short-circuits — the
@@ -1856,6 +1881,75 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     return error_response
 
         return await call_next(request)
+
+    async def _dispatch_scheduler(self, request, method, path, call_next):
+        account = request.app.state.scheduler_account
+        required = self._get_required_scopes(method, path)
+        resource_type, resource_id = get_resource_context_from_path(path)
+        try:
+            required = scheduler_http_scopes(request.app, method, path, required)
+            if not required:
+                raise PermissionError("Endpoint is outside the scheduler's HTTP permissions")
+            await account._require_dispatch(
+                request.app.state.scheduler_account_db,
+                request.app.state.role_store.provider,
+                required,
+                resource_type,
+                resource_id,
+            )
+        except Exception as exc:
+            unavailable = not isinstance(exc, PermissionError)
+            if unavailable:
+                log_warning(f"Scheduler authorization unavailable: {exc}")
+            await self._arecord_decision(
+                request,
+                allowed=False,
+                method=method,
+                path=path,
+                principal=f"sa:{account.name}",
+                required_scopes=required,
+                scopes=[],
+                reason="provider_error" if unavailable else "scheduler_account_denied",
+            )
+            response = (
+                self._create_error_response(503, "Scheduler authorization unavailable")
+                if unavailable
+                else self._create_error_response(403, str(exc))
+            )
+            if not unavailable:
+                response.headers["X-Agno-Scheduler-Denied"] = "1"
+            return response
+
+        await self._arecord_decision(
+            request,
+            allowed=True,
+            method=method,
+            path=path,
+            principal=f"sa:{account.name}",
+            required_scopes=required,
+            scopes=[],
+            reason="scheduler_account_allowed",
+        )
+
+        # Run routes use this sentinel to attribute the work to the forwarded owner.
+        # Per-resource checks use the scheduler's live role. Its grants never flow into tools.
+        request.state._agno_scheduler_account = account
+        request.state.authenticated = True
+        setattr(request.state, _AUTH_COMPLETE_ATTR, True)
+        request.state.user_id = INTERNAL_SCHEDULER_USER_ID
+        request.state.scopes = []
+        request.state.is_internal_service = True
+        request.state.authorization_enabled = True
+        request.state.admin_scope = self.admin_scope
+        request.state.user_isolation_enabled = self.user_isolation
+        denied = await self._deny_for_schedule_owner(
+            request,
+            method,
+            path,
+            request.headers.get("origin"),
+            getattr(request.app.state, "cors_allowed_origins", None),
+        )
+        return denied if denied is not None else await call_next(request)
 
     async def _deny_for_schedule_owner(
         self,

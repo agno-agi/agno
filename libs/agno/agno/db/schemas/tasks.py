@@ -321,6 +321,16 @@ def task_attempt(task: Dict[str, Any]) -> Optional[int]:
     return attempts[-1] if attempts else None
 
 
+def task_attempt_answered(task: Dict[str, Any]) -> bool:
+    """Whether a person already answered the latest attempt's question."""
+    for entry in reversed(task.get("transitions") or []):
+        if entry.get("answers"):
+            return True
+        if entry.get("attempt"):
+            break
+    return False
+
+
 # What a Task that needs input is called where a status is put in words.
 NEEDS_INPUT_MEANING = "its run asked a person a question, waiting for the answer"
 # What a person does with a Task that needs input, as a name for code and a label for a page.
@@ -336,7 +346,7 @@ def task_needs_input(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     attempt of the Task. A component that paused inside the attempt is not continued by it.
     """
     result = task.get("result") or {}
-    if task.get("status") != "in_review" or not result.get(NEEDS_INPUT_KEY):
+    if task.get("status") != "in_review" or not result.get(NEEDS_INPUT_KEY) or task_attempt_answered(task):
         return None
     effect = "The answer is given to a new attempt of the Task, with the question."
     paused = [entry for entry in result.get("invoked") or [] if entry.get("status") == "PAUSED"]
@@ -401,6 +411,7 @@ def task_run_fields(
     session_user_id: Optional[str] = None,
     requested_from: Optional[Dict[str, Any]] = None,
     context_sent: Optional[List[Dict[str, Any]]] = None,
+    automatic_dispatch: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Reserve execution in the Task lifecycle, retaining the session across attempts.
 
@@ -433,6 +444,7 @@ def task_run_fields(
                 "reason": "Task execution requested",
                 "user_id": user_id,
                 "started_by": user_id,
+                **({"automatic_dispatch": automatic_dispatch} if automatic_dispatch is not None else {}),
                 "session_user_id": session_user_id if session_user_id is not None else existing.get("user_id"),
                 "created_at": now,
                 "attempt": attempt,

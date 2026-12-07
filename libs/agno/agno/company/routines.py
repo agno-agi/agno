@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from agno.company.declarations import Routine
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
+from agno.company.intake import intake_report, legacy_read_skip
 from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
 from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
@@ -88,18 +89,26 @@ def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
     )
 
 
-def _routine_failure(output: Any) -> Optional[str]:
+def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
     """Read structured execution results, never infer success from model prose."""
     if hasattr(output, "to_dict"):
         output = output.to_dict()
     if isinstance(output, list):
         for child in output:
-            error = _routine_failure(child)
+            error = _operation_failure(child, intake=intake)
             if error:
                 return error
     elif isinstance(output, dict):
         tools = output.get("tools") or []
         for index, tool in enumerate(tools):
+            if intake and legacy_read_skip(tool):
+                continue
+            if (
+                intake
+                and tool.get("tool_call_error")
+                and tool.get("tool_name") in {"list_goal_sources", "propose_company_project"}
+            ):
+                return tool["tool_name"] + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_call_error") and tool.get("tool_name") in {
                 "create_company_goal",
                 "create_goal_routine",
@@ -152,8 +161,8 @@ def _routine_failure(output: Any) -> Optional[str]:
             )
         if output.get("success") is False:
             return str(output.get("error") or "Routine step failed")
-        for key in ("member_responses", "step_results", "steps"):
-            error = _routine_failure(output.get(key))
+        for key in ("member_responses", "step_results", "steps", "step_executor_runs"):
+            error = _operation_failure(output.get(key), intake=intake)
             if error:
                 return error
         # Native delegation can return a failed child as a successful tool call.
@@ -164,21 +173,49 @@ def _routine_failure(output: Any) -> Optional[str]:
     return None
 
 
+def _routine_result(output, *, child_run=False):
+    if hasattr(output, "to_dict"):
+        output = output.to_dict()
+    # A Team member or Workflow step can list Sources for another component to read.
+    # Its guardrail checks refusals. The enclosing run checks coverage.
+    if child_run and isinstance(output, dict) and (output.get("metadata") or {}).get("template") == "intake":
+        return _operation_failure(output, intake=True), None
+    report = intake_report(output) if isinstance(output, dict) else None
+    error = _operation_failure(output, intake=report is not None)
+    if report is not None:
+        if error:
+            report["outcome"] = "failed"
+            if error != report["content"]:
+                report["content"] = error + "\n\n" + report["content"]
+        if report["outcome"] == "failed":
+            error = report["content"]
+    return error, report
+
+
+def _routine_failure(output: Any) -> Optional[str]:
+    return _routine_result(output)[0]
+
+
 class _RoutineResultGuardrail(BaseGuardrail):
     """Use the runtime's blocking output-check path for failed Company operations."""
 
-    def check(self, run_input: Any = None, run_output: Any = None) -> None:
+    def check(self, run_input: Any = None, run_output: Any = None, run_context: Any = None) -> None:
         from agno.exceptions import OutputCheckError
         from agno.run.authorization import current_authorization
 
         if isinstance(current_authorization(), _RoutineAuthorization):
-            error = _routine_failure(run_output)
+            error, report = _routine_result(
+                run_output,
+                child_run=bool(getattr(run_context, "workflow_id", None) or getattr(run_output, "parent_run_id", None)),
+            )
             if error:
                 run_output.content = error
                 raise OutputCheckError(error)
+            if report:
+                run_output.content = report["content"]
 
-    async def async_check(self, run_input: Any = None, run_output: Any = None) -> None:
-        self.check(run_input, run_output)
+    async def async_check(self, run_input: Any = None, run_output: Any = None, run_context: Any = None) -> None:
+        self.check(run_input, run_output, run_context)
 
 
 def _run_kind(run_context: Any = None) -> Optional[str]:
@@ -481,7 +518,14 @@ def _only_turns_auto_accept_off(stored, payload):
     def rest(value):
         value = {key: item for key, item in (value or {}).items() if key != "_agno_company_acceptance"}
         metadata = value.get("metadata") or {}
-        return {**value, "metadata": {key: item for key, item in metadata.items() if key != "auto_accept"}}
+        return {
+            **value,
+            "metadata": {
+                key: item
+                for key, item in metadata.items()
+                if key not in {"auto_accept", "approved_source_destinations"}
+            },
+        }
 
     return not ((payload or {}).get("metadata") or {}).get("auto_accept") and rest(stored) == rest(payload)
 
@@ -681,8 +725,21 @@ async def _project_active(task, manager):
     return bool(project and project["goal_id"] == task["goal_id"] and project["status"] == "active")
 
 
-async def _has_source_evidence(task, manager):
+def _evidence_for_check(task):
     evidence = task.get("evidence") or []
+    verified = (task.get("metadata") or {}).get("revalidated_hashes") or {}
+    if not verified:
+        return evidence
+    return [
+        {**item, "content_hash": verified[item["content_hash"]]}
+        if isinstance(item, dict) and isinstance(item.get("content_hash"), str) and item["content_hash"] in verified
+        else item
+        for item in evidence
+    ]
+
+
+async def _has_source_evidence(task, manager):
+    evidence = _evidence_for_check(task)
     if not evidence:
         return False
     for item in evidence:
@@ -709,8 +766,27 @@ async def _has_source_evidence(task, manager):
 _OPEN_SOURCES = {"github": "a GitHub repository", "slack": "a Slack channel"}
 
 
-async def _open_source_hold(task, manager, named):
-    """Why a Task waits for a person, or None. named is the policy's source_ids."""
+def _destination_revision(source):
+    return ((source.get("config") or {}).get("metadata") or {}).get("destination_revision")
+
+
+async def _approve_source_destinations(db, metadata):
+    """Record retargeted Sources when the policy is explicitly granted. Older grants cover the original destinations."""
+    metadata.pop("approved_source_destinations", None)
+    policy = metadata.get("auto_accept") or {}
+    approved = {}
+    for source_id in set(policy.get("source_ids") or []):
+        source = await _call(db, "get_source", source_id, include_deleted=True)
+        if source and source["goal_id"] == metadata["goal_id"] and (revision := _destination_revision(source)):
+            approved[source_id] = revision
+    if approved:
+        metadata["approved_source_destinations"] = approved
+
+
+async def _open_source_hold(task, manager, metadata):
+    """Why a Task waits for a person under the Routine's Source policy, or None."""
+    named = metadata["auto_accept"].get("source_ids")
+    approved = metadata.get("approved_source_destinations") or {}
     for item in (task.get("evidence") or []) if named is None else []:
         source_id = item.get("source_id") if isinstance(item, dict) else None
         # A Source that was deleted since still decides what its proposals wait for.
@@ -724,12 +800,19 @@ async def _open_source_hold(task, manager, named):
     while task.get("goal_id"):
         rows, total = await _manager_call(manager, "list_sources", goal_id=task["goal_id"], limit=100, page=page)
         for source in rows:
-            if source["type"] in _OPEN_SOURCES and source["id"] not in (named or []):
+            if source["type"] not in _OPEN_SOURCES:
+                continue
+            if source["id"] not in (named or []):
                 # A Routine acts on what it reads, so an issue can shape a Task that cites another Source.
                 return (
                     f"This Task's Goal reads {_OPEN_SOURCES[source['type']]} that the policy does not name, so its "
                     "proposals wait for a person. A policy accepts with no person only when its source_ids names "
                     "every such Source of the Goal"
+                )
+            if _destination_revision(source) != approved.get(source["id"]):
+                return (
+                    f"Source {source['id']} now reads {source['reference']}. "
+                    "Review the Source and save this Routine's auto-accept policy again."
                 )
         if not rows or page * 100 >= total:
             break
@@ -982,6 +1065,14 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
 
         from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
 
+        account = getattr(self.agent_os, "_scheduler_account", None)
+        if account and schedule.id in (PROACTIVE_SCHEDULE_ID, _AUTOMATION_SCHEDULE_ID):
+            scopes = ["goals:read", "tasks:read", "projects:read"]
+            if schedule.id == _AUTOMATION_SCHEDULE_ID:
+                scopes.extend(["tasks:write", "projects:write"])
+            await account._require_dispatch(
+                self.agent_os._service_account_db, self.agent_os._authz_role_store.provider, scopes
+            )
         if schedule.id == PROACTIVE_SCHEDULE_ID:
             # Super Agent's proactive check runs in this process.
             from agno.os.manager.proactive import _run_proactive_check
@@ -997,7 +1088,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                     accounts = getattr(self.agent_os._authz_role_store, "service_accounts", {})
                     if name not in accounts:
                         raise PermissionError(f"Routine {schedule.name!r} references unknown service account {name!r}")
-                    await accounts[name]._require_active(self.agent_os.db)
+                    await accounts[name]._require_active(self.agent_os._service_account_db)
                 elif (payload.get("metadata") or {}).get("service_account") or (
                     payload.get(AUTHORIZATION_KEY) or {}
                 ).get("routine_binding", {}).get("account"):
@@ -1167,7 +1258,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             **project,
             "project_id": project["id"],
             "routine_id": routine_id,
-            "evidence": [item for task in tasks for item in (task.get("evidence") or [])],
+            "evidence": [item for task in tasks for item in _evidence_for_check(task)],
         }
 
     async def _accept(self, task, *, completing=False):
@@ -1275,7 +1366,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             if isinstance(os._company_db, AsyncBaseDb)
             else CompanyManager(os._company_db, os.registry, slack=slack_access(os))
         )
-        held = None if completing else await _open_source_hold(task, manager, policy.source_ids)
+        held = None if completing else await _open_source_hold(task, manager, metadata)
         if held is not None:
             # Anyone can write an issue or a message, so a person accepts unless the policy names such Sources.
             raise _AutomationSkip(held)
@@ -1454,6 +1545,19 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
         if task.get("executor_type") == "engineering":
             raise _AutomationSkip("Engineering executors cannot be started yet")
         _executor(os.registry, task.get("executor_type"), task.get("executor_id"))
+        scheduler = getattr(os, "_scheduler_account", None)
+        if scheduler:
+            family = task["executor_type"] + "s"
+            try:
+                await scheduler._require_dispatch(
+                    os._service_account_db,
+                    os._authz_role_store.provider,
+                    [f"{family}:run"],
+                    family,
+                    task["executor_id"],
+                )
+            except PermissionError as exc:
+                raise _AutomationSkip(str(exc)) from exc
         if authority is not None:
             await authority.arequire(task["executor_type"] + "s", "run", task["executor_id"])
             await authority.arequire("tasks", "write")
@@ -1511,6 +1615,8 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                     detail = response.json().get("detail", response.text)
                 except ValueError:
                     detail = response.text
+                if response.headers.get("X-Agno-Scheduler-Denied"):
+                    raise _AutomationSkip(detail)
                 if response.status_code == 409 and detail in {
                     "The previous Task run is still active",
                     "Cannot start Task work in a cancelled Project",

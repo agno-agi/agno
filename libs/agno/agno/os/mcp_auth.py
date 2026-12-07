@@ -57,6 +57,8 @@ except ImportError as e:  # pragma: no cover - exercised only without the extra 
 
 if TYPE_CHECKING:
     from agno.os.app import AgentOS
+    from agno.os.mcp_auth_agno import AgentOSAuth
+    from agno.os.middleware.jwt import AuthMiddleware
 
 # Claim stamped on PAT-verified tokens so the identity bridge can restore the
 # service-account fields (request.state.service_account_name) the tool gates read.
@@ -137,11 +139,59 @@ class JWTBearerTokenVerifier(TokenVerifier):
         # jwt.resolve_expected_audience, so REST and /mcp cannot disagree on it.
         self._expected_audience = expected_audience
         self._authorization = authorization
+        self._other_validators: List[Any] = []
+        self._middleware: Optional["AuthMiddleware"] = None
+
+    def _bind_middleware(self, layers: List["AuthMiddleware"], os_id: Optional[str]) -> None:
+        from agno.os.middleware.jwt import TokenSource, resolve_expected_audience
+
+        self._validator = None
+        self._middleware = None
+        self._other_validators = []
+        credentials = [layer for layer in layers if layer.validator is not None or layer.security_key]
+        if not credentials:
+            return
+        primary = credentials[0]
+        for layer in credentials:
+            if (
+                layer.validator is None
+                or not layer.validator.validate
+                or layer.token_source == TokenSource.COOKIE
+                or layer.token_header_key.lower() != "authorization"
+            ):
+                return
+            # A bearer cannot acquire different permissions or identities by choosing a verifier.
+            if any(
+                getattr(layer, name) != getattr(primary, name)
+                for name in (
+                    "user_id_claim",
+                    "session_id_claim",
+                    "scopes_claim",
+                    "authorization",
+                    "admin_scope",
+                    "user_isolation",
+                )
+            ):
+                return
+            audience = resolve_expected_audience(
+                verify_audience=layer.verify_audience, audience=layer.audience, os_id=os_id
+            )
+            if layer is primary:
+                self._expected_audience = audience
+            else:
+                self._other_validators.append((layer.validator, audience))
+        self._validator = primary.validator
+        self._middleware = primary
+        self._authorization = bool(primary.authorization)
 
     async def verify_token(self, token: str) -> Optional[AccessToken]:
         from agno.os.middleware.jwt import is_reserved_principal
 
+        if self._validator is None:
+            return None
         try:
+            for validator, audience in self._other_validators:
+                validator.validate_token(token, audience)
             payload = self._validator.validate_token(token, self._expected_audience)
         except Exception:
             return None
@@ -158,6 +208,8 @@ class JWTBearerTokenVerifier(TokenVerifier):
         # user_id here and client_id below falls back to "agno-jwt" only as the pydantic-
         # required client_id string -- the bridge keys identity off ``sub``.
         safe_claims = {k: v for k, v in payload.items() if k not in RESERVED_MARKER_CLAIMS}
+        if self._middleware is not None:
+            safe_claims["session_id"] = claims.get("session_id")
         return AccessToken(
             token=token,
             client_id=str(user_id) if user_id is not None else "agno-jwt",
@@ -188,8 +240,10 @@ class MCPIdentityBridgeMiddleware:
         user_name_claim: str = "name",
         user_directory_fail_closed: bool = False,
         role_store: Any = None,
+        agno_sign_in: Optional["AgentOSAuth"] = None,
     ) -> None:
         self.app = app
+        self.agno_sign_in = agno_sign_in
         self.admin_scope = admin_scope
         self.user_isolation = user_isolation
         # User directory (no-IdP). mcp_auth exempts /mcp from the parent AuthMiddleware,
@@ -207,6 +261,12 @@ class MCPIdentityBridgeMiddleware:
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] == "http":
             access_token = getattr(scope.get("user"), "access_token", None)
+            if access_token is None and self.agno_sign_in is not None and self.agno_sign_in._unavailable:
+                from starlette._utils import get_route_path
+
+                if get_route_path(scope).rstrip("/") == "/mcp":
+                    await self.agno_sign_in._unavailable_response()(scope, receive, send)
+                    return
             if access_token is not None:
                 claims = getattr(access_token, "claims", None) or {}
                 # Fall back to client_id only when the token has no ``sub`` KEY at all
@@ -273,9 +333,13 @@ class MCPIdentityBridgeMiddleware:
                 state["session_id"] = claims.get("session_id")
                 state["scopes"] = list(getattr(access_token, "scopes", None) or [])
                 state["authorization_enabled"] = bool(claims.get(AUTHORIZATION_ENABLED_CLAIM, True))
-                if self.admin_scope:
-                    state["admin_scope"] = self.admin_scope
-                state["user_isolation_enabled"] = self.user_isolation
+                jwt_layer = self.agno_sign_in._jwt_bearer._middleware if self.agno_sign_in is not None else None
+                admin_scope = jwt_layer.admin_scope if jwt_layer else self.admin_scope
+                if admin_scope:
+                    state["admin_scope"] = admin_scope
+                # Isolation holds when either AgentOS or the installed JWT layer asks for it. A
+                # JWTMiddleware added by hand does not carry AgentOS(user_isolation=True).
+                state["user_isolation_enabled"] = bool(self.user_isolation or (jwt_layer and jwt_layer.user_isolation))
                 if service_account_name is not None:
                     state["service_account_name"] = service_account_name
                 else:
@@ -399,41 +463,45 @@ def resolve_mcp_auth(os: "AgentOS") -> Optional[AuthProvider]:
         return None
     if isinstance(raw, str):
         raise TypeError(
-            "mcp_auth takes an AuthProvider object, not a string. For the built-in authorization server "
-            "use mcp_auth=AgentOSBuiltinAuth.from_env() (from agno.os), or pass an external provider "
-            "(e.g. AuthKitProvider)."
+            "mcp_auth takes an AuthProvider object, not a string. For the AgentOS's own authorization server "
+            "use mcp_auth=AgentOSAuth.from_env() (sign-in with Agno) or AgentOSBuiltinAuth.from_env() (a connect "
+            "secret), both from agno.os, or pass an external provider (e.g. AuthKitProvider)."
         )
     if not isinstance(raw, AuthProvider):
         raise TypeError(
             f"mcp_auth must be a fastmcp AuthProvider, got {type(raw).__name__!r}. "
-            "See fastmcp.server.auth for the available providers, or AgentOSBuiltinAuth for the built-in one."
+            "See fastmcp.server.auth for the available providers, or AgentOSAuth and AgentOSBuiltinAuth in agno.os."
         )
-    # The built-in AS may be constructed without a db (AgentOSBuiltinAuth.from_env());
-    # bind the AgentOS-level db so a template can hand it straight to AgentOS. Only the
-    # AgentOS db (os.db) is used -- never an agent-attached db, which is that agent's
-    # data store, not the platform's OAuth state.
-    from agno.os.mcp_auth_builtin import AgentOSBuiltinAuth
+    # The first-party authorization servers (AgentOSBuiltinAuth, AgentOSAuth) may be
+    # constructed without a db (``.from_env()``); bind the AgentOS-level db so a template
+    # can hand one straight to AgentOS. Only the AgentOS db (os.db) is used -- never an
+    # agent-attached db, which is that agent's data store, not the platform's OAuth state.
+    from agno.os.mcp_auth_agno import AgentOSAuth
+    from agno.os.mcp_auth_builtin import _AgentOSAuthorizationServer
 
-    is_builtin = isinstance(raw, AgentOSBuiltinAuth)
-    if isinstance(raw, AgentOSBuiltinAuth) and not raw.is_db_bound():
+    is_first_party = isinstance(raw, _AgentOSAuthorizationServer)
+    if isinstance(raw, AgentOSAuth):
+        raw._bind_store(getattr(os, "db", None))
+    elif isinstance(raw, _AgentOSAuthorizationServer) and not raw.is_db_bound():
         db = getattr(os, "db", None)
         if db is None:
+            name = type(raw).__name__
             raise ValueError(
-                "AgentOSBuiltinAuth needs a database: give AgentOS a Postgres db "
-                "(AgentOS(db=PostgresDb(...), mcp_auth=AgentOSBuiltinAuth.from_env())), or pass db= to "
-                "AgentOSBuiltinAuth directly. It stores clients, codes, and refresh-token state there."
+                f"{name} needs a database: give AgentOS a Postgres db "
+                f"(AgentOS(db=PostgresDb(...), mcp_auth={name}.from_env())), or pass db= to "
+                f"{name} directly. It stores clients, codes, and refresh-token state there."
             )
         raw.bind_db(db)
     # An external (Tier-2) provider copies the full decoded IdP payload into
-    # AccessToken.claims, so wrap it to strip agno's trust markers -- the built-in AS is
-    # first-party and sets them itself, so it is used unwrapped. This holds whether or not
+    # AccessToken.claims, so wrap it to strip agno's trust markers -- the first-party
+    # servers set them themselves, so they are used unwrapped. This holds whether or not
     # the deployment adds first-party verifiers below (the MultiAuth-less return path too).
-    server: AuthProvider = raw if is_builtin else _MarkerScrubbingProvider(raw)
+    server: AuthProvider = raw if is_first_party else _MarkerScrubbingProvider(raw)
     verifiers: List[TokenVerifier] = []
     service_account_verifier = os._get_service_account_verifier()
     if service_account_verifier is not None:
         verifiers.append(ServiceAccountTokenVerifier(service_account_verifier))
-    jwt_verifier = _build_jwt_token_verifier(os)
+    jwt_verifier = raw._jwt_bearer if isinstance(raw, AgentOSAuth) else _build_jwt_token_verifier(os)
     if jwt_verifier is not None:
         verifiers.append(jwt_verifier)
     if not verifiers:

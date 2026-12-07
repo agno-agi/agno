@@ -24,6 +24,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
+from agno.company.attention import decision_kind as _kind
 from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
 from agno.os.manager.config import Proactive
 from agno.utils.log import log_warning
@@ -382,24 +383,6 @@ def _waiting_since(row: Dict[str, Any]) -> Optional[int]:
         if entry.get("target") and entry.get("created_at") is not None:
             return entry["created_at"]
     return row.get("created_at")
-
-
-def _kind(row: Dict[str, Any], project: bool = False) -> Optional[str]:
-    """What the item waits on a person for, or None when it waits on nobody."""
-    from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
-
-    status = row.get("status")
-    if project:
-        return "project_proposed" if status == "proposed" else None
-    result = row.get("result") or {}
-    if status in FAILED_RUN_TASK_STATUSES and result.get("status") == "CANCELLED":
-        # A run a person cancelled is not finished work and is not raised for a retry.
-        return None
-    if status in FAILED_RUN_TASK_STATUSES and result.get("status") == "ERROR":
-        return "failed"
-    if status == "in_review":
-        return "needs_input" if result.get("needs_input") else "in_review"
-    return "proposed" if status == "backlog" else None
 
 
 def _decision(kind: str, row: Dict[str, Any], goal: Dict[str, Any]) -> Dict[str, Any]:

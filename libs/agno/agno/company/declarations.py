@@ -252,6 +252,7 @@ class Goal(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
     sources: List[Source] = Field(default_factory=list)
     routines: List[Routine] = Field(default_factory=list)
+    sync_on_deploy: bool = False
 
     @model_validator(mode="before")
     @classmethod
