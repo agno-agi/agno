@@ -5,6 +5,25 @@ server, so claude.ai / ChatGPT / Claude Code connect by pasting the ``/mcp`` URL
 zero external accounts -- and the endpoint is never open: every authorization requires
 the deployer's connect secret on a login+consent page, over HTTPS.
 
+The page asks two things. The connect secret says the person is allowed in. Their email
+says who they are: it becomes the connection's user id, so each person who connects is
+their own user, with their own sessions, memory and role, and the same user as anyone
+whose user id elsewhere on this AgentOS is that email.
+
+The email is typed, not proven. Nothing checks that the person owns the address, so
+anyone who holds the connect secret can connect as any email, including the email of a
+user with a broader role. Give the secret only to people who are trusted to be any user
+of this AgentOS. ``AgentOSAuth`` (``agno.os.mcp_auth_agno``) proves the email through
+sign-in on Agno, and an external provider (``AgentOS(mcp_auth=<provider>)``) is the
+other way to proven identity.
+
+``require_email=False`` turns the email off: the page asks for the secret only, and every
+connection from one client is one shared user, ``__oauth__:<client_id>``.
+
+Everything except the sign-in step lives in ``_AgentOSAuthorizationServer``, which both
+``AgentOSBuiltinAuth`` and ``AgentOSAuth`` extend. A pending authorization is approved
+only once the subclass has identified the person it is for.
+
 What the SDK/fastmcp provide vs what lives here:
 
 - The protocol layer is SDK-provided through ``OAuthProvider``: the HTTP endpoints
@@ -17,7 +36,7 @@ What the SDK/fastmcp provide vs what lives here:
   page (the single deployer-secret gate -- fastmcp has no login building block), and the
   server-decided scope grant. The persistence itself lives on the db behind the
   ``BaseDb.*_mcp_oauth_*`` contract (schemas in ``agno.db.schemas.mcp_oauth``, shared SQL
-  in ``agno.db.mcp_oauth_store``, implemented by the sync SQLAlchemy backends), so the
+  in ``agno.db.sql.mcp_oauth``, implemented by the sync SQLAlchemy backends), so the
   namespaced tables are created on first use by the same schema-aware path as every other
   agno table -- this module holds only OAuth protocol logic, not DDL.
 
@@ -40,7 +59,15 @@ Security properties, deliberate and load-bearing:
   cannot be stood up. It renders only for a valid pending authorization transaction,
   compares the secret in constant time, double-submits a CSRF cookie (marked ``Secure``
   on an HTTPS deployment), denies framing, and rate-limits failures per-IP and globally
-  (verify-first, so a wrong-secret flood never blocks a correct login).
+  (verify-first, so a wrong-secret flood never blocks a correct login). The email is read
+  only after the secret is right, so a right secret with a bad email is not a failed login.
+- **The user id** is the typed email, trimmed and lower-cased. It is kept with the
+  authorization code and then inside the signed access and refresh tokens, so every
+  renewal is the same person and no table holds it. A token with no email in it (one
+  issued with ``require_email=False``, or before the page asked for an email) is the
+  ``__oauth__:<client_id>`` user. ``require_email`` decides what a new sign-in gives. A
+  token already issued keeps the user it was issued for, through its renewals, until that
+  person connects again; rotating the signing key makes everyone connect again.
 - **Revocation levers:** rotating the signing key invalidates every token it signed --
   access *and* refresh (both are JWTs under the same key) -- forcing re-consent; deleting
   a refresh-token row stops renewal for that client. Rotating the connect secret gates
@@ -62,10 +89,12 @@ import hashlib
 import hmac
 import html
 import json
+import re
 import secrets
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 from agno.utils.log import log_debug, log_info, log_warning
 
@@ -90,9 +119,10 @@ except ImportError as e:  # pragma: no cover - exercised only without the extra 
 
 if TYPE_CHECKING:
     from starlette.requests import Request
+    from starlette.responses import Response
     from starlette.routing import Route
 
-# Server-decided grant for the single deployer principal: run + read, mirroring the
+# Server-decided grant carried by every connection's token: run + read, mirroring the
 # default service-account scopes. Anything broader (admin) requires explicit config.
 DEFAULT_GRANT_SCOPES: List[str] = [
     "agents:run",
@@ -125,11 +155,46 @@ CONSENT_PATH = "/mcp-auth/consent"
 
 _CSRF_COOKIE = "agno_mcp_consent"
 
-# user_id namespace for OAuth-connected clients; distinct from sa:<name> and JWT subs.
-# Single source of truth in middleware.jwt so this minting and the reserved-principal
-# guard can never drift (a drift would let a human JWT impersonate a connected client).
+_NOT_FOUND_HTML = "<h1>Authorization request not found or expired.</h1>"
+_RESTART_HTML = "Restart the connection from your client."
+
+# user_id namespace for a connection whose token carries no email (the page did not ask
+# for one when it was made); distinct from sa:<name> and JWT subs. Single source of truth in
+# middleware.jwt so this minting and the reserved-principal guard can never drift (a
+# drift would let a human JWT impersonate a connected client).
 from agno.os.mcp_auth import INTERNAL_ISSUER_CLAIM  # noqa: E402
 from agno.os.middleware.jwt import MCP_OAUTH_PRINCIPAL_PREFIX as _PRINCIPAL_PREFIX  # noqa: E402
+from agno.os.middleware.jwt import is_reserved_principal as _is_reserved_principal  # noqa: E402
+
+# The claim the email rides in: inside the stored authorization-code payload, and inside
+# the access and refresh tokens' ``upstream_claims``.
+_EMAIL_CLAIM = "email"
+# The longest address a mailbox can have (RFC 5321).
+MAX_EMAIL_LENGTH = 254
+# A plain address only: letters, digits, dot, underscore, plus and hyphen before the @,
+# then a domain with at least one dot. Stricter than the RFC on purpose, because the
+# value becomes a user id: no spaces, quotes, slashes or colons can get in.
+_EMAIL_PATTERN = re.compile(
+    r"[a-z0-9][a-z0-9._+-]*@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+"
+)
+_BAD_EMAIL_MESSAGE = "Enter your email address, for example name@example.com."
+
+
+def _normalize_email(value: Any) -> Optional[str]:
+    """The typed email as a user id: trimmed and lower-cased, or None when it is refused.
+
+    Refused: anything that is not plainly an email address, anything longer than a mailbox
+    can be, and anything in a namespace the server assigns (``sa:``, ``__oauth__:``, the
+    scheduler's id).
+    """
+    if not isinstance(value, str):
+        return None
+    email = value.strip().lower()
+    # The pattern already refuses a reserved id (it allows no colon and no leading
+    # underscore). The explicit check keeps that so if the pattern is ever widened.
+    if not email or len(email) > MAX_EMAIL_LENGTH or _is_reserved_principal(email):
+        return None
+    return email if _EMAIL_PATTERN.fullmatch(email) else None
 
 
 def _hash(value: str) -> str:
@@ -139,6 +204,15 @@ def _hash(value: str) -> str:
 def _constant_time_equals(a: str, b: str) -> bool:
     # Compare digests, not the raw strings, so length is not observable.
     return hmac.compare_digest(_hash(a), _hash(b))
+
+
+def _csrf_cookie(txn_id: str) -> str:
+    """The name of the CSRF cookie for one pending authorization's page.
+
+    Each pending authorization has its own, so two pages open in the same browser do not
+    overwrite each other's token, and a token for one does not approve another.
+    """
+    return f"{_CSRF_COOKIE}_{_hash(txn_id)[:16]}"
 
 
 def _is_loopback_host(host: Optional[str]) -> bool:
@@ -193,35 +267,47 @@ class _LoopbackTolerantClient(OAuthClientInformationFull):
         return super().validate_redirect_uri(redirect_uri)
 
 
-class AgentOSBuiltinAuth(OAuthProvider):
-    """A self-hosted OAuth 2.1 authorization server backed by the AgentOS database.
+class _AuthorizationCodeWithEmail(AuthorizationCode):
+    """An authorization code that also carries the email given on the sign-in page.
 
-    Args:
-        url: The deployment's public origin (e.g. ``https://my-os.up.railway.app``), the
-            value of ``AGENTOS_URL``. Every advertised OAuth metadata URL derives from it
-            -- it must be exact.
-        secret: The deployer secret typed on the consent page (``MCP_CONNECT_SECRET``).
-            Use a dedicated secret, not a root credential.
-        db: The AgentOS database (``PostgresDb`` in production; ``SqliteDb`` is accepted
-            for development with a warning). Optional -- when omitted, AgentOS binds its
-            own db. Stores clients, pending authorizations, single-use code hashes, and
-            refresh-token state.
-        scopes: The server-decided grant for every connected client (default: the
-            run+read connector set). Client-requested scopes can never expand this.
-        access_token_ttl / refresh_token_ttl / auth_code_ttl: Token lifetimes in
-            seconds. Refresh tokens rotate on every use.
-        signing_key_material: High-entropy material for the HS256 signing key
-            (``AGENTOS_MCP_SIGNING_KEY``). When omitted, a key is generated once and
-            persisted in the database so it survives redeploys and is shared across
-            replicas. Rotating the key invalidates all outstanding access tokens.
-        server_name: Display name on the consent page (defaults to the AgentOS name).
+    The SDK's token handler loads the code and passes the same object to the exchange, so
+    the email reaches the tokens without a second read of the stored code. None for a code
+    stored without an email.
+    """
+
+    email: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class _Identified:
+    """A pending authorization and the person it is for: the only kind that can be approved.
+
+    ``email`` becomes the connection's user id. None is the shared ``__oauth__:<client_id>``
+    user, which only the built-in page gives (with ``require_email=False``).
+    """
+
+    txn_id: str
+    email: Optional[str]
+
+
+class _AgentOSAuthorizationServer(OAuthProvider):
+    """The OAuth 2.1 authorization server behind both AgentOS sign-in pages.
+
+    It owns everything except how a person is identified: client registration, pending
+    authorizations, the approve step (CSRF, Approve and Deny, page headers), single-use
+    codes, signed tokens, refresh rotation and the signing keys, all on the AgentOS
+    database. A subclass decides who is connecting. ``_begin_identification`` answers the
+    consent page for a pending authorization, and ``_identify`` turns an approval into an
+    ``_Identified`` one or a page that says why not. ``AgentOSBuiltinAuth`` identifies a
+    person by the connect secret and a typed email; ``AgentOSAuth`` by sign-in on Agno.
+
+    The arguments are documented on ``AgentOSBuiltinAuth``.
     """
 
     def __init__(
         self,
         *,
         url: str,
-        secret: str,
         db: Any = None,
         scopes: Optional[List[str]] = None,
         access_token_ttl: int = DEFAULT_ACCESS_TOKEN_TTL,
@@ -230,8 +316,6 @@ class AgentOSBuiltinAuth(OAuthProvider):
         signing_key_material: Optional[str] = None,
         server_name: Optional[str] = None,
         max_clients: int = DEFAULT_MAX_CLIENTS,
-        max_login_failures_per_ip: int = 10,
-        max_login_failures_global: int = 100,
         enable_cimd: bool = True,
     ):
         super().__init__(
@@ -239,18 +323,6 @@ class AgentOSBuiltinAuth(OAuthProvider):
             client_registration_options=ClientRegistrationOptions(enabled=True),
             revocation_options=RevocationOptions(enabled=True),
         )
-        if not secret:
-            raise ValueError(
-                "AgentOSBuiltinAuth requires a secret: set MCP_CONNECT_SECRET (or pass secret=). "
-                "It is the login credential on the consent page -- use a dedicated secret, not a "
-                "root credential."
-            )
-        if len(secret) < MIN_CONNECT_SECRET_LENGTH:
-            raise ValueError(
-                f"AgentOSBuiltinAuth secret is too short ({len(secret)} chars): it is the only gate on "
-                f"the consent page, so it must be at least {MIN_CONNECT_SECRET_LENGTH} characters. "
-                "Generate a strong one, e.g. `openssl rand -base64 32`."
-            )
         # AGENTOS_MCP_SIGNING_KEY is fed to fastmcp's derive_jwt_key as high-entropy
         # material (a single HKDF pass, no stretching), so a low-entropy value is
         # offline-brute-forceable from any token a client holds. Require real length --
@@ -272,7 +344,6 @@ class AgentOSBuiltinAuth(OAuthProvider):
         if db is not None:
             self._validate_db(db)
         self._db = db
-        self._secret = secret
         self._grant_scopes = list(scopes) if scopes is not None else list(DEFAULT_GRANT_SCOPES)
         self._access_token_ttl = access_token_ttl
         self._refresh_token_ttl = refresh_token_ttl
@@ -289,11 +360,6 @@ class AgentOSBuiltinAuth(OAuthProvider):
         # Guards the one-time signing-key load against concurrent first requests.
         self._ready_lock = threading.Lock()
 
-        from agno.os.service_accounts import _FailedLookupLimiter
-
-        self._ip_limiter = _FailedLookupLimiter(max_failures=max_login_failures_per_ip, window_seconds=60)
-        self._global_limiter = _FailedLookupLimiter(max_failures=max_login_failures_global, window_seconds=60)
-
         # CIMD (Client ID Metadata Documents): URL client ids resolved by fetching the
         # client's published metadata -- ChatGPT's preferred registration mechanism and
         # the recommended one since the 2025-11-25 MCP revision. DCR stays on for
@@ -303,38 +369,6 @@ class AgentOSBuiltinAuth(OAuthProvider):
             from fastmcp.server.auth.cimd import CIMDClientManager
 
             self._cimd_manager = CIMDClientManager(enable_cimd=True, default_scope=" ".join(self._grant_scopes))
-
-    @classmethod
-    def from_env(cls, db: Any = None, server_name: Optional[str] = None) -> "AgentOSBuiltinAuth":
-        """Build from the deployment environment: ``AGENTOS_URL`` (the public
-        origin), ``MCP_CONNECT_SECRET`` (the login secret), and optionally
-        ``AGENTOS_MCP_SIGNING_KEY`` (env-primary signing key material).
-
-        The Postgres db is optional here: pass ``AgentOSBuiltinAuth.from_env()`` straight
-        to ``AgentOS(db=..., mcp_auth=...)`` and it binds to the AgentOS db.
-        """
-        from os import getenv
-
-        url = getenv("AGENTOS_URL")
-        if not url:
-            raise ValueError(
-                "AgentOSBuiltinAuth.from_env() requires AGENTOS_URL: the deployment's public "
-                "origin (e.g. https://my-os.up.railway.app). Every advertised OAuth metadata URL derives "
-                "from it. (Pass url=... to construct it directly instead.)"
-            )
-        secret = getenv("MCP_CONNECT_SECRET")
-        if not secret:
-            raise ValueError(
-                "AgentOSBuiltinAuth.from_env() requires MCP_CONNECT_SECRET: the deployer secret typed on "
-                "the consent page when a client connects. Generate a strong one, e.g. `openssl rand -base64 32`."
-            )
-        return cls(
-            url=url,
-            db=db,
-            secret=secret,
-            signing_key_material=getenv("AGENTOS_MCP_SIGNING_KEY"),
-            server_name=server_name,
-        )
 
     def is_db_bound(self) -> bool:
         """Whether a database is attached (either passed to the constructor or bound
@@ -355,8 +389,7 @@ class AgentOSBuiltinAuth(OAuthProvider):
 
     # ==================== Storage ====================
 
-    @staticmethod
-    def _validate_db(db: Any) -> None:
+    def _validate_db(self, db: Any) -> None:
         """Fail fast (at construction/bind) unless the db can back the OAuth store.
 
         The store is served through the ``BaseDb.*_mcp_oauth_*`` methods, which only the
@@ -365,23 +398,18 @@ class AgentOSBuiltinAuth(OAuthProvider):
         (AsyncPostgresDb / AsyncSqliteDb, whose AsyncEngine the sync store cannot drive)
         is rejected here rather than with an opaque error mid-OAuth-flow.
         """
+        name = type(self).__name__
         engine = getattr(db, "db_engine", None)
         if engine is None:
             raise ValueError(
-                f"AgentOSBuiltinAuth requires a SQLAlchemy-backed database (PostgresDb in production); "
-                f"got {type(db).__name__}."
+                f"{name} requires a SQLAlchemy-backed database (PostgresDb in production); got {type(db).__name__}."
             )
         from sqlalchemy.ext.asyncio import AsyncEngine
 
         if isinstance(engine, AsyncEngine):
             raise ValueError(
-                f"AgentOSBuiltinAuth does not support async databases yet ({type(db).__name__}); "
+                f"{name} does not support async databases yet ({type(db).__name__}); "
                 "pass a synchronous PostgresDb (production) or SqliteDb (development)."
-            )
-        if engine.dialect.name == "sqlite":
-            log_warning(
-                "AgentOSBuiltinAuth is running on SQLite -- fine for development, but production "
-                "deployments should use PostgresDb (restart-safe and shared across replicas)."
             )
         # A sync db_engine is necessary but not sufficient: other SQLAlchemy backends
         # (MySQLDb, SingleStoreDb, ...) expose one but do NOT override the BaseDb OAuth
@@ -394,14 +422,14 @@ class AgentOSBuiltinAuth(OAuthProvider):
             raise ValueError(
                 f"{type(db).__name__} does not implement the built-in MCP OAuth store (the "
                 "BaseDb.*_mcp_oauth_* methods). It is currently provided only by PostgresDb and SqliteDb; "
-                "use one of those for AgentOSBuiltinAuth."
+                f"use one of those for {name}."
             )
 
     def _require_db(self) -> Any:
         """The bound db, or a clear error. The store methods route through this."""
         if self._db is None:
             raise ValueError(
-                "AgentOSBuiltinAuth has no database bound: pass db= when constructing it, or attach it "
+                f"{type(self).__name__} has no database bound: pass db= when constructing it, or attach it "
                 "to an AgentOS with a Postgres db (AgentOS(db=PostgresDb(...), mcp_auth=...)). It stores "
                 "clients, authorization codes, and refresh-token state there."
             )
@@ -424,12 +452,19 @@ class AgentOSBuiltinAuth(OAuthProvider):
             self._issuers = self._load_issuers()
             self._issuers_ready = True
 
+    def _key_namespace(self) -> str:
+        """Mixed into the signing-key derivation, so a token issued one way never verifies
+        under a server that identifies people another way and shares its database and key
+        material. Empty for the connect-secret server, whose tokens predate the namespace
+        and must keep working."""
+        return ""
+
     def _build_issuer(self, material: str, kid: str) -> Tuple[str, "JWTIssuer"]:
         salt = str(self.base_url).rstrip("/")
         issuer = JWTIssuer(
             issuer=salt,
             audience=str(self._get_resource_url(self._mcp_path or "/mcp")),
-            signing_key=derive_jwt_key(high_entropy_material=material, salt=salt),
+            signing_key=derive_jwt_key(high_entropy_material=material, salt=salt + self._key_namespace()),
         )
         return kid, issuer
 
@@ -561,10 +596,14 @@ class AgentOSBuiltinAuth(OAuthProvider):
         await self._run(self._store_transaction_sync, txn_id, client.client_id, payload)
         return f"{str(self.base_url).rstrip('/')}{CONSENT_PATH}?txn={txn_id}"
 
+    def _grant_key(self, key: str) -> str:
+        """Keep pending grants in their issuing policy. The historical built-in prefix is empty."""
+        return self._key_namespace() + key
+
     def _store_transaction_sync(self, txn_id: str, client_id: str, payload: Dict[str, Any]) -> None:
         now = int(time.time())
         self._require_db().store_mcp_oauth_transaction(
-            txn_id=txn_id,
+            txn_id=self._grant_key(txn_id),
             client_id=client_id,
             params=json.dumps(payload),
             expires_at=now + DEFAULT_TRANSACTION_TTL,
@@ -573,14 +612,14 @@ class AgentOSBuiltinAuth(OAuthProvider):
         )
 
     def _load_transaction_sync(self, txn_id: str) -> Optional[Dict[str, Any]]:
-        row = self._require_db().get_mcp_oauth_transaction(txn_id)
+        row = self._require_db().get_mcp_oauth_transaction(self._grant_key(txn_id))
         if row is None or row[1] < int(time.time()):
             return None
         return json.loads(row[0])
 
     def _consume_transaction_sync(self, txn_id: str) -> Optional[Dict[str, Any]]:
         """Atomically claim the transaction: the DELETE succeeds on exactly one replica."""
-        row = self._require_db().consume_mcp_oauth_transaction(txn_id, int(time.time()))
+        row = self._require_db().consume_mcp_oauth_transaction(self._grant_key(txn_id), int(time.time()))
         if row is None:
             return None
         return json.loads(row[0])
@@ -765,18 +804,30 @@ class AgentOSBuiltinAuth(OAuthProvider):
         """
         return str(self.base_url).lower().startswith("https")
 
-    def _render_consent_page(
+    def _message_page(self, body: str, status_code: int) -> Any:
+        """A page with no form, under the consent headers: a refusal or a lost request."""
+        from starlette.responses import HTMLResponse
+
+        return HTMLResponse(body, status_code=status_code, headers=self._consent_headers())
+
+    def _render_page(
         self,
         txn_id: str,
         payload: Dict[str, Any],
         client_name: str,
-        error: Optional[str] = None,
-        secure_cookie: bool = True,
+        fields_html: str,
+        error: Optional[str],
+        secure_cookie: bool,
     ) -> Any:
+        """The approve page: the client, the grant, where the credentials go, then the
+        subclass's ``fields_html`` above Approve and Deny. Sets the CSRF cookie the POST
+        must echo."""
         from starlette.responses import HTMLResponse
 
         csrf_token = secrets.token_urlsafe(24)
         scopes_html = "".join(f"<li><code>{html.escape(s)}</code></li>" for s in self._grant_scopes)
+        if not scopes_html:
+            scopes_html = "<li>No token scopes. AgentOS checks permissions assigned to your user.</li>"
         error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
         server_name = html.escape(self._server_name or "AgentOS")
         body = f"""<!doctype html>
@@ -786,7 +837,7 @@ body {{ font-family: -apple-system, system-ui, sans-serif; background: #f5f5f5; 
 .card {{ background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.08); padding: 2rem; max-width: 26rem; }}
 h1 {{ font-size: 1.15rem; }} code {{ background: #f0f0f0; padding: 1px 5px; border-radius: 4px; }}
 .uri {{ background: #fff8e1; border-radius: 6px; padding: .5rem; word-break: break-all; font-size: .85rem; }}
-input[type=password] {{ width: 100%; padding: .5rem; margin: .75rem 0; box-sizing: border-box; }}
+input[type=email], input[type=password] {{ width: 100%; padding: .5rem; margin: .75rem 0; box-sizing: border-box; }}
 button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer; }}
 .approve {{ background: #111; color: #fff; }} .deny {{ background: #eee; }}
 .error {{ color: #b00020; }}
@@ -800,13 +851,13 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
 <form method="post" action="{CONSENT_PATH}">
 <input type="hidden" name="txn" value="{html.escape(txn_id)}">
 <input type="hidden" name="csrf" value="{html.escape(csrf_token)}">
-<label>Connect secret<input type="password" name="secret" autocomplete="off" autofocus></label>
+{fields_html}
 <button class="approve" type="submit" name="action" value="approve">Approve</button>
-<button class="deny" type="submit" name="action" value="deny">Deny</button>
+<button class="deny" type="submit" name="action" value="deny" formnovalidate>Deny</button>
 </form></div></body></html>"""
         response = HTMLResponse(body, headers=self._consent_headers())
         response.set_cookie(
-            _CSRF_COOKIE,
+            _csrf_cookie(txn_id),
             csrf_token,
             max_age=DEFAULT_TRANSACTION_TTL,
             httponly=True,
@@ -817,99 +868,84 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         return response
 
     async def _consent_get(self, request: "Request") -> Any:
-        from starlette.responses import HTMLResponse
-
         txn_id = request.query_params.get("txn", "")
         payload = await self._run(self._load_transaction_sync, txn_id)
         if payload is None:
-            # Only a valid pending authorization renders the secret form.
-            return HTMLResponse(
-                "<h1>Authorization request not found or expired.</h1>Restart the connection from your client.",
-                status_code=404,
-                headers=self._consent_headers(),
-            )
-        client_name = await self._display_name(payload["client_id"])
-        return self._render_consent_page(txn_id, payload, client_name, secure_cookie=self._deployment_is_https())
+            # Only a valid pending authorization starts identification.
+            return self._message_page(_NOT_FOUND_HTML + _RESTART_HTML, 404)
+        return await self._begin_identification(request, txn_id, payload)
+
+    async def _begin_identification(self, request: "Request", txn_id: str, payload: Dict[str, Any]) -> Any:
+        """Answer the consent page for a pending authorization: start finding out who is
+        connecting."""
+        raise NotImplementedError
+
+    async def _identify(
+        self, request: "Request", form: Any, txn_id: str, payload: Dict[str, Any]
+    ) -> Union[_Identified, "Response"]:
+        """The person an approval is for, or a page that says why it cannot be approved."""
+        raise NotImplementedError
 
     async def _consent_post(self, request: "Request") -> Any:
-        from starlette.responses import HTMLResponse, RedirectResponse
+        from starlette.responses import RedirectResponse
 
-        secure_cookie = self._deployment_is_https()
         form = await request.form()
         txn_id = str(form.get("txn", ""))
         payload = await self._run(self._load_transaction_sync, txn_id)
         if payload is None:
-            return HTMLResponse(
-                "<h1>Authorization request not found or expired.</h1>",
-                status_code=404,
-                headers=self._consent_headers(),
-            )
+            return self._message_page(_NOT_FOUND_HTML, 404)
 
-        # CSRF double-submit: the form field must match the cookie set with the page.
+        # CSRF double-submit: the form field must match the cookie set with this pending
+        # authorization's page.
         csrf_form = str(form.get("csrf", ""))
-        csrf_cookie = request.cookies.get(_CSRF_COOKIE, "")
+        csrf_cookie = request.cookies.get(_csrf_cookie(txn_id), "")
         if not csrf_form or not csrf_cookie or not _constant_time_equals(csrf_form, csrf_cookie):
             log_warning("MCP consent POST rejected: CSRF token mismatch")
-            return HTMLResponse("<h1>Invalid request.</h1>", status_code=400, headers=self._consent_headers())
+            return self._message_page("<h1>Invalid request.</h1>", 400)
 
-        redirect_uri = payload["redirect_uri"]
-        state = payload.get("state")
         if str(form.get("action", "")) != "approve":
+            if await self._run(self._consume_transaction_sync, txn_id) is None:
+                return self._message_page(_NOT_FOUND_HTML, 404)
+            log_info("MCP consent declined")
             return RedirectResponse(
-                construct_redirect_uri(redirect_uri, error="access_denied", state=state),
+                construct_redirect_uri(payload["redirect_uri"], error="access_denied", state=payload.get("state")),
                 status_code=302,
                 headers=self._consent_headers(),
             )
 
-        # Verify first, throttle only the FAILURE. A correct secret is never blocked --
-        # so a flood of wrong-secret attempts (the DCR + /authorize endpoints are
-        # unauthenticated, so anyone can drive the consent POST) cannot lock the deployer
-        # out of approving a connection. Mirrors ServiceAccountVerifier's limiter.
-        client_key = request.client.host if request.client else "unknown"
-        if _constant_time_equals(str(form.get("secret", "")), self._secret):
-            secret_ok = True
-        else:
-            secret_ok = False
-            self._ip_limiter.record_failure(client_key)
-            self._global_limiter.record_failure("global")
-            log_warning(f"MCP consent login failed from {client_key} (wrong connect secret)")
+        identified = await self._identify(request, form, txn_id, payload)
+        if not isinstance(identified, _Identified):
+            return identified
+        return await self._approve(identified)
 
-        if not secret_ok:
-            client_name = await self._display_name(payload["client_id"])
-            if self._ip_limiter.is_limited(client_key) or self._global_limiter.is_limited("global"):
-                log_warning(f"MCP consent login throttled for {client_key}: too many failed attempts")
-                return HTMLResponse(
-                    "<h1>Too many failed attempts. Try again later.</h1>",
-                    status_code=429,
-                    headers=self._consent_headers(),
-                )
-            return self._render_consent_page(
-                txn_id, payload, client_name, error="Wrong connect secret.", secure_cookie=secure_cookie
-            )
+    async def _approve(self, identified: _Identified) -> Any:
+        """Mint the code for the identified person and send it to the client.
 
-        consumed = await self._run(self._consume_transaction_sync, txn_id)
+        The pending authorization is claimed first, atomically, so a double submit or a
+        second replica mints one code at most.
+        """
+        from starlette.responses import RedirectResponse
+
+        consumed = await self._run(self._consume_transaction_sync, identified.txn_id)
         if consumed is None:
-            return HTMLResponse(
-                "<h1>Authorization request not found or expired.</h1>",
-                status_code=404,
-                headers=self._consent_headers(),
-            )
+            return self._message_page(_NOT_FOUND_HTML, 404)
 
+        email = identified.email
         code = secrets.token_urlsafe(32)
-        await self._run(self._store_code_sync, code, consumed)
+        await self._run(self._store_code_sync, code, consumed, email)
         await self._run(self._mark_client_consumed_sync, consumed["client_id"])
-        log_info(f"MCP consent approved for client {consumed['client_id']}")
+        log_info(f"MCP consent approved for client {consumed['client_id']}" + (f" as user {email}" if email else ""))
         return RedirectResponse(
-            construct_redirect_uri(redirect_uri, code=code, state=state),
+            construct_redirect_uri(consumed["redirect_uri"], code=code, state=consumed.get("state")),
             status_code=302,
             headers=self._consent_headers(),
         )
 
     # ==================== Authorization codes ====================
 
-    def _store_code_sync(self, code: str, txn_payload: Dict[str, Any]) -> None:
+    def _store_code_sync(self, code: str, txn_payload: Dict[str, Any], email: Optional[str]) -> None:
         now = int(time.time())
-        payload = {
+        payload: Dict[str, Any] = {
             "client_id": txn_payload["client_id"],
             "redirect_uri": txn_payload["redirect_uri"],
             "redirect_uri_provided_explicitly": txn_payload["redirect_uri_provided_explicitly"],
@@ -918,8 +954,14 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             # The grant is server-decided: the requested scopes never reach the code.
             "scopes": self._grant_scopes,
         }
+        if email:
+            # Who approved: the tokens exchanged for this code are this user's.
+            payload[_EMAIL_CLAIM] = email
         self._require_db().store_mcp_oauth_code(
-            code_hash=_hash(code), payload=json.dumps(payload), expires_at=now + self._auth_code_ttl, now=now
+            code_hash=self._grant_key(_hash(code)),
+            payload=json.dumps(payload),
+            expires_at=now + self._auth_code_ttl,
+            now=now,
         )
 
     async def load_authorization_code(
@@ -931,7 +973,7 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
         payload, expires_at = row
         if payload["client_id"] != client.client_id:
             return None
-        return AuthorizationCode(
+        return _AuthorizationCodeWithEmail(
             code=authorization_code,
             scopes=payload["scopes"],
             expires_at=expires_at,
@@ -940,10 +982,11 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             redirect_uri=payload["redirect_uri"],
             redirect_uri_provided_explicitly=payload["redirect_uri_provided_explicitly"],
             resource=payload.get("resource"),
+            email=payload.get(_EMAIL_CLAIM),
         )
 
     def _load_code_sync(self, code: str) -> Optional[Any]:
-        row = self._require_db().get_mcp_oauth_code(_hash(code))
+        row = self._require_db().get_mcp_oauth_code(self._grant_key(_hash(code)))
         if row is None or row[1] < time.time():
             return None
         return json.loads(row[0]), row[1]
@@ -959,27 +1002,39 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             raise TokenError("invalid_grant", "Authorization code not found or already used.")
         # client_id is a required str on the mcp 2.x client model (Optional under 1.x);
         # str() narrows it for both. A registration without one never reaches here.
-        return await self._issue_tokens(str(client.client_id), authorization_code.scopes)
+        # The object is the one load_authorization_code returned, so it carries the email.
+        email = getattr(authorization_code, _EMAIL_CLAIM, None)
+        return await self._issue_tokens(str(client.client_id), authorization_code.scopes, email=email)
 
     def _delete_code_sync(self, code: str) -> bool:
-        return self._require_db().delete_mcp_oauth_code(_hash(code))
+        return self._require_db().delete_mcp_oauth_code(self._grant_key(_hash(code)))
 
     # ==================== Tokens ====================
 
-    async def _issue_tokens(self, client_id: str, scopes: List[str], family_id: Optional[str] = None) -> OAuthToken:
+    async def _issue_tokens(
+        self, client_id: str, scopes: List[str], family_id: Optional[str] = None, email: Optional[str] = None
+    ) -> OAuthToken:
         await self._run(self._ensure_ready)
         # A rotation family: minted fresh at the auth-code grant, carried across every
         # refresh so reuse of any token in the chain can revoke the whole family.
         family_id = family_id or secrets.token_hex(16)
+        # The email is signed into both tokens: the access token says who the request is,
+        # and the refresh token hands the same email to the pair that replaces it. A code
+        # or refresh token that carries no email gets a pair without one.
+        identity: Dict[str, Any] = {_EMAIL_CLAIM: email} if email else {}
         access_token = self._issuer.issue_access_token(
-            client_id=client_id, scopes=scopes, jti=secrets.token_hex(16), expires_in=self._access_token_ttl
+            client_id=client_id,
+            scopes=scopes,
+            jti=secrets.token_hex(16),
+            expires_in=self._access_token_ttl,
+            upstream_claims=identity or None,
         )
         refresh_token = self._issuer.issue_refresh_token(
             client_id=client_id,
             scopes=scopes,
             jti=secrets.token_hex(16),
             expires_in=self._refresh_token_ttl,
-            upstream_claims={"family_id": family_id},
+            upstream_claims={"family_id": family_id, **identity},
         )
         await self._run(self._store_refresh_sync, refresh_token, client_id, scopes, family_id)
         return OAuthToken(
@@ -1005,6 +1060,12 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
     def _family_id_of(payload: Optional[Dict[str, Any]]) -> Optional[str]:
         """The rotation family_id embedded in a verified refresh token, if any."""
         return (payload.get("upstream_claims") or {}).get("family_id") if payload else None
+
+    @staticmethod
+    def _email_of(payload: Optional[Dict[str, Any]]) -> Optional[str]:
+        """The email signed into a verified access or refresh token, if it carries one."""
+        email = (payload.get("upstream_claims") or {}).get(_EMAIL_CLAIM) if payload else None
+        return email if isinstance(email, str) and email else None
 
     def _delete_refresh_family_sync(self, family_id: str) -> int:
         return self._require_db().delete_mcp_oauth_refresh_family(family_id)
@@ -1058,6 +1119,8 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             raise TokenError("invalid_scope", "Requested scopes exceed those authorized by the refresh token.")
         # Carry the rotation family forward so the new token stays in the same chain.
         payload = self._verify_any(refresh_token.token, "refresh")
+        if payload is None:
+            raise TokenError("invalid_grant", "Refresh token is invalid or expired.")
         family_id = self._family_id_of(payload)
         # Rotation on every use: deleting the old row is atomic, so a replayed refresh
         # token fails on every replica after its first use.
@@ -1072,7 +1135,13 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             raise TokenError("invalid_grant", "Refresh token not found or already used.")
         # client_id is a required str on the mcp 2.x client model (Optional under 1.x);
         # str() narrows it for both. A registration without one never reaches here.
-        return await self._issue_tokens(str(client.client_id), scopes or refresh_token.scopes, family_id=family_id)
+        # The email comes from the refresh token being replaced, so a renewal is the same user.
+        return await self._issue_tokens(
+            str(client.client_id),
+            scopes or refresh_token.scopes,
+            family_id=family_id,
+            email=self._email_of(payload),
+        )
 
     def _delete_refresh_sync(self, refresh_token: str) -> bool:
         return self._require_db().delete_mcp_oauth_refresh(_hash(refresh_token))
@@ -1089,19 +1158,23 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             return None
         client_id = payload.get("client_id", "")
         scopes = str(payload.get("scope", "")).split()
+        # The user is the email given on the sign-in page. It is also set as the ``email``
+        # claim, which is where the user directory reads a new user's email by default.
+        # A token with no email is the server-assigned ``__oauth__:<client_id>`` user.
+        # The token decides, not ``require_email``: that setting is for new sign-ins.
+        email = self._email_of(payload)
+        identity: Dict[str, Any] = (
+            {"sub": email, _EMAIL_CLAIM: email} if email else {"sub": f"{_PRINCIPAL_PREFIX}{client_id}"}
+        )
         return AccessToken(
             token=token,
             client_id=client_id,
             scopes=scopes,
             expires_at=payload.get("exp"),
-            # INTERNAL_ISSUER_CLAIM marks this as a first-party token so the identity
-            # bridge trusts its server-assigned ``__oauth__:`` principal (an external Tier-2
-            # token claiming that namespace is rejected).
-            claims={
-                **payload,
-                "sub": f"{_PRINCIPAL_PREFIX}{client_id}",
-                INTERNAL_ISSUER_CLAIM: True,
-            },
+            # INTERNAL_ISSUER_CLAIM marks this as a first-party token, which is what lets
+            # the identity bridge accept the ``__oauth__:`` user (an external Tier-2 token
+            # claiming that namespace is rejected).
+            claims={**payload, **identity, INTERNAL_ISSUER_CLAIM: True},
         )
 
     async def revoke_token(self, token: Any) -> None:
@@ -1116,3 +1189,205 @@ button {{ padding: .5rem 1.25rem; border-radius: 6px; border: 0; cursor: pointer
             log_info("Revoked a built-in MCP OAuth refresh token")
         else:
             log_debug("Revocation no-op: access tokens are stateless (rotate the signing key to invalidate)")
+
+
+class AgentOSBuiltinAuth(_AgentOSAuthorizationServer):
+    """A self-hosted OAuth 2.1 authorization server backed by the AgentOS database.
+
+    The sign-in page asks for the connect secret and the person's email. The secret lets
+    them in; the email becomes their user id on this AgentOS. The email is typed, not
+    proven: anyone who holds the secret can connect as any email, so share the secret
+    only with people trusted to be any user here. With ``require_email=False`` the page
+    asks for the secret only and everyone who connects from one client is one user.
+
+    Args:
+        url: The deployment's public origin (e.g. ``https://my-os.up.railway.app``), the
+            value of ``AGENTOS_URL``. Every advertised OAuth metadata URL derives from it
+            -- it must be exact.
+        secret: The deployer secret typed on the consent page (``MCP_CONNECT_SECRET``).
+            Use a dedicated secret, not a root credential.
+        db: The AgentOS database (``PostgresDb`` in production; ``SqliteDb`` is accepted
+            for development). Optional -- when omitted, AgentOS binds its
+            own db. Stores clients, pending authorizations, single-use code hashes, and
+            refresh-token state.
+        scopes: The server-decided grant every connection's token carries (default: the
+            run+read connector set). Client-requested scopes can never expand this.
+        access_token_ttl / refresh_token_ttl / auth_code_ttl: Token lifetimes in
+            seconds. Refresh tokens rotate on every use.
+        signing_key_material: High-entropy material for the HS256 signing key
+            (``AGENTOS_MCP_SIGNING_KEY``). When omitted, a key is generated once and
+            persisted in the database so it survives redeploys and is shared across
+            replicas. Rotating the key invalidates all outstanding access tokens.
+        server_name: Display name on the consent page (defaults to the AgentOS name).
+        require_email: Ask for the person's email on the sign-in page and make it the
+            connection's user id (default). When False the page has no email field, an
+            email sent with the form is ignored, and every connection from one client is
+            the shared ``__oauth__:<client_id>`` user. Turn it off for an AgentOS that one
+            person uses, or one whose connections are meant to share one user. The setting
+            decides what a new sign-in gives: a token already issued keeps the user it was
+            issued for.
+    """
+
+    def __init__(
+        self,
+        *,
+        url: str,
+        secret: str,
+        db: Any = None,
+        scopes: Optional[List[str]] = None,
+        access_token_ttl: int = DEFAULT_ACCESS_TOKEN_TTL,
+        refresh_token_ttl: int = DEFAULT_REFRESH_TOKEN_TTL,
+        auth_code_ttl: int = DEFAULT_AUTH_CODE_TTL,
+        signing_key_material: Optional[str] = None,
+        server_name: Optional[str] = None,
+        max_clients: int = DEFAULT_MAX_CLIENTS,
+        max_login_failures_per_ip: int = 10,
+        max_login_failures_global: int = 100,
+        enable_cimd: bool = True,
+        require_email: bool = True,
+    ):
+        if not secret:
+            raise ValueError(
+                "AgentOSBuiltinAuth requires a secret: set MCP_CONNECT_SECRET (or pass secret=). "
+                "It is the login credential on the consent page -- use a dedicated secret, not a "
+                "root credential."
+            )
+        if len(secret) < MIN_CONNECT_SECRET_LENGTH:
+            raise ValueError(
+                f"AgentOSBuiltinAuth secret is too short ({len(secret)} chars): it is the only gate on "
+                f"the consent page, so it must be at least {MIN_CONNECT_SECRET_LENGTH} characters. "
+                "Generate a strong one, e.g. `openssl rand -base64 32`."
+            )
+        super().__init__(
+            url=url,
+            db=db,
+            scopes=scopes,
+            access_token_ttl=access_token_ttl,
+            refresh_token_ttl=refresh_token_ttl,
+            auth_code_ttl=auth_code_ttl,
+            signing_key_material=signing_key_material,
+            server_name=server_name,
+            max_clients=max_clients,
+            enable_cimd=enable_cimd,
+        )
+        self._secret = secret
+        self._require_email = require_email
+
+        from agno.os.service_accounts import _FailedLookupLimiter
+
+        self._ip_limiter = _FailedLookupLimiter(max_failures=max_login_failures_per_ip, window_seconds=60)
+        self._global_limiter = _FailedLookupLimiter(max_failures=max_login_failures_global, window_seconds=60)
+
+    @classmethod
+    def from_env(
+        cls, db: Any = None, server_name: Optional[str] = None, require_email: bool = True
+    ) -> "AgentOSBuiltinAuth":
+        """Build from the deployment environment: ``AGENTOS_URL`` (the public
+        origin), ``MCP_CONNECT_SECRET`` (the login secret), and optionally
+        ``AGENTOS_MCP_SIGNING_KEY`` (env-primary signing key material).
+
+        The Postgres db is optional here: pass ``AgentOSBuiltinAuth.from_env()`` straight
+        to ``AgentOS(db=..., mcp_auth=...)`` and it binds to the AgentOS db.
+        """
+        from os import getenv
+
+        url = getenv("AGENTOS_URL")
+        if not url:
+            raise ValueError(
+                "AgentOSBuiltinAuth.from_env() requires AGENTOS_URL: the deployment's public "
+                "origin (e.g. https://my-os.up.railway.app). Every advertised OAuth metadata URL derives "
+                "from it. (Pass url=... to construct it directly instead.)"
+            )
+        secret = getenv("MCP_CONNECT_SECRET")
+        if not secret:
+            raise ValueError(
+                "AgentOSBuiltinAuth.from_env() requires MCP_CONNECT_SECRET: the deployer secret typed on "
+                "the consent page when a client connects. Generate a strong one, e.g. `openssl rand -base64 32`."
+            )
+        return cls(
+            url=url,
+            db=db,
+            secret=secret,
+            signing_key_material=getenv("AGENTOS_MCP_SIGNING_KEY"),
+            server_name=server_name,
+            require_email=require_email,
+        )
+
+    # ==================== The sign-in page: connect secret and typed email ====================
+
+    def _render_consent_page(
+        self,
+        txn_id: str,
+        payload: Dict[str, Any],
+        client_name: str,
+        error: Optional[str] = None,
+        secure_cookie: bool = True,
+        typed_email: str = "",
+    ) -> Any:
+        if self._require_email:
+            # What the person typed is put back so they can correct it: escaped, and dropped
+            # when it is longer than any email.
+            email_value = html.escape(typed_email) if len(typed_email) <= MAX_EMAIL_LENGTH else ""
+            fields_html = (
+                f'<label>Email<input type="email" name="email" value="{email_value}" '
+                'autocomplete="email" required autofocus></label>\n'
+                '<label>Connect secret<input type="password" name="secret" autocomplete="off"></label>'
+            )
+        else:
+            fields_html = (
+                '<label>Connect secret<input type="password" name="secret" autocomplete="off" autofocus></label>'
+            )
+        return self._render_page(txn_id, payload, client_name, fields_html, error, secure_cookie)
+
+    async def _begin_identification(self, request: "Request", txn_id: str, payload: Dict[str, Any]) -> Any:
+        client_name = await self._display_name(payload["client_id"])
+        return self._render_consent_page(txn_id, payload, client_name, secure_cookie=self._deployment_is_https())
+
+    async def _identify(
+        self, request: "Request", form: Any, txn_id: str, payload: Dict[str, Any]
+    ) -> Union[_Identified, "Response"]:
+        """The connect secret lets the person in; the typed email says who they are."""
+        secure_cookie = self._deployment_is_https()
+        # Verify first, throttle only the FAILURE. A correct secret is never blocked --
+        # so a flood of wrong-secret attempts (the DCR + /authorize endpoints are
+        # unauthenticated, so anyone can drive the consent POST) cannot lock the deployer
+        # out of approving a connection. Mirrors ServiceAccountVerifier's limiter.
+        client_key = request.client.host if request.client else "unknown"
+        typed_email = str(form.get(_EMAIL_CLAIM, ""))
+        if _constant_time_equals(str(form.get("secret", "")), self._secret):
+            secret_ok = True
+        else:
+            secret_ok = False
+            self._ip_limiter.record_failure(client_key)
+            self._global_limiter.record_failure("global")
+            log_warning(f"MCP consent login failed from {client_key} (wrong connect secret)")
+
+        if not secret_ok:
+            client_name = await self._display_name(payload["client_id"])
+            if self._ip_limiter.is_limited(client_key) or self._global_limiter.is_limited("global"):
+                log_warning(f"MCP consent login throttled for {client_key}: too many failed attempts")
+                return self._message_page("<h1>Too many failed attempts. Try again later.</h1>", 429)
+            return self._render_consent_page(
+                txn_id,
+                payload,
+                client_name,
+                error="Wrong connect secret.",
+                secure_cookie=secure_cookie,
+                typed_email=typed_email,
+            )
+
+        # The secret is right, so this is not a failed login whatever the email is: a bad
+        # email shows the page again, with the pending authorization still open. When the
+        # page does not ask for an email, one sent with the form is ignored.
+        email = _normalize_email(typed_email) if self._require_email else None
+        if self._require_email and email is None:
+            client_name = await self._display_name(payload["client_id"])
+            return self._render_consent_page(
+                txn_id,
+                payload,
+                client_name,
+                error=_BAD_EMAIL_MESSAGE,
+                secure_cookie=secure_cookie,
+                typed_email=typed_email,
+            )
+        return _Identified(txn_id=txn_id, email=email)

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 import string
-from collections import ChainMap
+from collections import ChainMap, Counter
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -12,8 +13,11 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Set,
+    Tuple,
     Type,
     Union,
+    cast,
 )
 
 from pydantic import BaseModel
@@ -22,14 +26,18 @@ if TYPE_CHECKING:
     from agno.agent.agent import Agent
 
 from agno.agent._utils import convert_dependencies_to_string, convert_documents_to_string
+from agno.compaction import _conversation
+from agno.compaction.types import CompactionResult, CompactionStatus
 from agno.filters import FilterExpr
 from agno.media import Audio, File, Image, Video
+from agno.metrics import RunMetrics
 from agno.models.message import Message, MessageReferences
 from agno.models.response import ModelResponse
 from agno.run import RunContext
 from agno.run.agent import RunOutput
 from agno.run.messages import RunMessages
-from agno.session import AgentSession
+from agno.session import AgentSession, TeamSession
+from agno.session._utils import continue_history_session, resolve_run_index
 from agno.tools.function import Function
 from agno.utils.agent import (
     aexecute_instructions,
@@ -38,11 +46,251 @@ from agno.utils.agent import (
     execute_system_message,
 )
 from agno.utils.common import is_typed_dict
-from agno.utils.knowledge import get_user_id_kwarg
+from agno.utils.knowledge import get_run_response_kwarg, get_user_id_kwarg
 from agno.utils.log import log_debug, log_warning
 from agno.utils.message import copy_history_message, filter_tool_calls, get_text_from_message, render_instructions
 from agno.utils.prompts import get_json_output_prompt, get_response_model_format_prompt
 from agno.utils.timer import Timer
+
+
+def _own_message_ids(
+    agent: "Agent", session: Union[AgentSession, TeamSession], messages: Optional[List[Message]] = None
+) -> Optional[Set[str]]:
+    """The ids of the messages in this agent's conversation, or None when the session holds no other.
+
+    A Team and its members run in one session, and compaction records are stored by session. Each
+    reads only the records anchored on its own messages, so a member never replays the leader's
+    fold or the other way round. A standalone agent's session holds one conversation, so nothing is
+    filtered. ``messages`` adds a live message list, for a fold anchored inside the current run.
+    """
+    if agent.team_id is None:
+        return None
+    if isinstance(session, TeamSession):
+        return _conversation.message_ids_of(
+            lambda: session.get_messages(member_ids=[agent.id] if agent.id else None), messages
+        )
+    return _conversation.message_ids_of(lambda: session.get_messages(agent_id=agent.id), messages)
+
+
+def _stored_member_message_ids(agent: "Agent", session: AgentSession) -> Optional[Set[str]]:
+    """The ids of the messages a team member has stored in this session.
+
+    A member's runs are stored in its team's session, which a member's own run does not load: the
+    session a member runs with holds no runs. So the team's session is read from the database.
+    """
+    from agno.agent import _storage
+    from agno.db.base import SessionType
+
+    def read() -> List[Message]:
+        stored = _storage.read_session(
+            agent, session_id=session.session_id, session_type=SessionType.TEAM, user_id=session.user_id
+        )
+        return stored.get_messages(member_ids=[agent.id]) if isinstance(stored, TeamSession) and agent.id else []
+
+    return _conversation.message_ids_of(read)
+
+
+def search_tools(agent: "Agent", session: AgentSession, run_response: RunOutput) -> List[Any]:
+    """The tool that searches what this conversation compacted away, when there is one to offer.
+
+    A standalone agent is offered it once the session has a fold. A team member shares its session
+    with the leader, so its tool reads only the member's own folds: those anchored on the messages
+    it has stored, read when the model searches, and those this run makes. It is offered from the
+    start, because finding out whether the member has a fold would cost a session read every run.
+    """
+    compaction = _conversation.compaction_of(agent)
+    if compaction is None:
+        return []
+    if agent.team_id is None:
+        return compaction.tools_for(session.session_id, agent.db) or []
+    return (
+        compaction.tools_for(
+            session.session_id,
+            _conversation.records_db(agent),
+            # Read only for a fold that names no owner
+            message_ids=partial(_stored_member_message_ids, agent, session),
+            run_id=run_response.run_id,
+            offer_before_first_fold=True,
+            owner_id=agent.id,
+        )
+        or []
+    )
+
+
+def _skip_role(agent: "Agent") -> Optional[str]:
+    """The system role, when it is not a conversation role: history never replays it."""
+    return agent.system_message_role if agent.system_message_role not in ["user", "assistant", "tool"] else None
+
+
+def _fetch(agent: "Agent", session: AgentSession, skip_role: Optional[str]) -> _conversation.Fetch:
+    """Reads the agent's stored messages, the way a run without compaction reads its history."""
+
+    def fetch(last_n_runs: Optional[int], limit: Optional[int]) -> List[Message]:
+        return session.get_messages(
+            last_n_runs=last_n_runs,
+            limit=limit,
+            skip_roles=[skip_role] if skip_role else None,
+            agent_id=agent.id if agent.team_id is not None else None,
+        )
+
+    return fetch
+
+
+def _history_for_run(
+    agent: "Agent", session: AgentSession, run_response: Optional[RunOutput], skip_role: Optional[str]
+) -> Tuple[List[Message], Any, Optional[Counter[str]]]:
+    """The history a run of the agent works from, the fold in force for it, and the replay window.
+
+    See :func:`agno.compaction._conversation.history_for_run` for what each of the three is.
+    """
+    session = continue_history_session(session, run_response)
+    return _conversation.history_for_run(
+        agent,
+        session,
+        run_response,
+        _fetch(agent, session, skip_role),
+        own_message_ids=partial(_own_message_ids, agent, session),
+    )
+
+
+def _history_for_compaction(agent: "Agent", session: AgentSession) -> List[Message]:
+    """The history a manual compaction folds.
+
+    Deliberately not limited by ``num_history_runs`` or ``num_history_messages``: those govern how
+    much history a RUN replays, and applying them here would let them silently cap what compaction
+    can ever see - the same starvation the automatic path guards against.
+    """
+    return _fetch(agent, session, _skip_role(agent))(None, None)
+
+
+def _not_enabled() -> CompactionResult:
+    return CompactionResult(status=CompactionStatus.NOT_ENABLED, message="Compaction is not enabled on this agent.")
+
+
+def compact_now(agent: "Agent", session: AgentSession, history: List[Message]) -> CompactionResult:
+    """Fold ``history`` now, without waiting for the size trigger. A decline is reported, not raised."""
+    if _conversation.compaction_of(agent) is None:
+        return _not_enabled()
+    return _conversation.compact_history(
+        agent,
+        session,
+        history,
+        fetch=_fetch(agent, session, _skip_role(agent)),
+        own_message_ids=partial(_own_message_ids, agent, session),
+    )
+
+
+async def acompact_now(agent: "Agent", session: AgentSession, history: List[Message]) -> CompactionResult:
+    """Async variant of :func:`compact_now`."""
+    if _conversation.compaction_of(agent) is None:
+        return _not_enabled()
+    return await _conversation.acompact_history(
+        agent,
+        session,
+        history,
+        fetch=_fetch(agent, session, _skip_role(agent)),
+        own_message_ids=partial(_own_message_ids, agent, session),
+    )
+
+
+def _add_to_session_and_latest_run(agent: "Agent", session: AgentSession, metrics: RunMetrics) -> Optional[RunOutput]:
+    """Add a manual compaction's usage to the agent's latest finished run, returned for saving, and to the
+    session's metrics."""
+    from agno.agent._session import update_session_metrics
+
+    latest_run = _conversation.add_usage_to_latest_run(session, metrics, is_own_run=lambda run: True)
+    update_session_metrics(agent, session=session)
+    return cast(Optional[RunOutput], latest_run)
+
+
+def compact_session(
+    agent: "Agent", session_id: Optional[str] = None, user_id: Optional[str] = None
+) -> CompactionResult:
+    from agno.agent import _session
+
+    # compaction=True becomes a Compaction when the agent is initialized, which a run does and this must too
+    agent.initialize_agent()
+    session = _session.get_session(agent, session_id=session_id, user_id=user_id)
+    if session is None or not isinstance(session, AgentSession):
+        return CompactionResult(status=CompactionStatus.NO_HISTORY, message="No such session.")
+    result = compact_now(agent, session, _history_for_compaction(agent, session))
+    if result.metrics is not None:
+        # Read the session again: a run may have finished while the summarizer ran
+        session = cast(
+            AgentSession, _session.get_session(agent, session_id=session.session_id, user_id=user_id) or session
+        )
+        latest_run = _add_to_session_and_latest_run(agent, session, result.metrics)
+        try:
+            _session.save_session(agent, session)
+            if latest_run is not None:
+                _session.save_run(
+                    agent,
+                    run=latest_run,
+                    session_id=session.session_id,
+                    user_id=session.user_id,
+                    run_index=resolve_run_index(session, latest_run),
+                )
+        except Exception as e:  # noqa: BLE001 - the fold is already stored; only the totals are lost
+            log_warning(f"Could not add the compaction's usage to the session metrics: {e}")
+    return result
+
+
+async def acompact_session(
+    agent: "Agent", session_id: Optional[str] = None, user_id: Optional[str] = None
+) -> CompactionResult:
+    from agno.agent import _session
+
+    # compaction=True becomes a Compaction when the agent is initialized, which a run does and this must too
+    agent.initialize_agent()
+    session = await _session.aget_session(agent, session_id=session_id, user_id=user_id)
+    if session is None or not isinstance(session, AgentSession):
+        return CompactionResult(status=CompactionStatus.NO_HISTORY, message="No such session.")
+    result = await acompact_now(agent, session, _history_for_compaction(agent, session))
+    if result.metrics is not None:
+        # Read the session again: a run may have finished while the summarizer ran
+        session = cast(
+            AgentSession, await _session.aget_session(agent, session_id=session.session_id, user_id=user_id) or session
+        )
+        latest_run = _add_to_session_and_latest_run(agent, session, result.metrics)
+        try:
+            await _session.asave_session(agent, session)
+            if latest_run is not None:
+                await _session.asave_run(
+                    agent,
+                    run=latest_run,
+                    session_id=session.session_id,
+                    user_id=session.user_id,
+                    run_index=resolve_run_index(session, latest_run),
+                )
+        except Exception as e:  # noqa: BLE001 - the fold is already stored; only the totals are lost
+            log_warning(f"Could not add the compaction's usage to the session metrics: {e}")
+    return result
+
+
+def _recompact_after_overflow(
+    agent: "Agent",
+    session: AgentSession,
+    run_messages: Any,
+    run_response: Optional[RunOutput] = None,
+    tools: Optional[List[Any]] = None,
+) -> bool:
+    """Fold the agent's live messages after the provider rejected a request as too long. True if it shrank."""
+    return _conversation.recompact_after_overflow(
+        agent, session, run_messages, run_response, tools, own_message_ids=partial(_own_message_ids, agent, session)
+    )
+
+
+async def _arecompact_after_overflow(
+    agent: "Agent",
+    session: AgentSession,
+    run_messages: Any,
+    run_response: Optional[RunOutput] = None,
+    tools: Optional[List[Any]] = None,
+) -> bool:
+    """Async variant of :func:`_recompact_after_overflow`."""
+    return await _conversation.arecompact_after_overflow(
+        agent, session, run_messages, run_response, tools, own_message_ids=partial(_own_message_ids, agent, session)
+    )
 
 
 def _get_resolved_knowledge(agent: "Agent", run_context: Optional[RunContext] = None) -> Any:
@@ -850,7 +1098,12 @@ def get_user_message(
                     retrieval_timer = Timer()
                     retrieval_timer.start()
                     docs_from_knowledge = get_relevant_docs_from_knowledge(
-                        agent, query=user_msg_content, filters=knowledge_filters, run_context=run_context, **kwargs
+                        agent,
+                        query=user_msg_content,
+                        filters=knowledge_filters,
+                        run_context=run_context,
+                        run_response=run_response,
+                        **kwargs,
                     )
                     if docs_from_knowledge is not None:
                         references = MessageReferences(
@@ -1015,7 +1268,12 @@ async def aget_user_message(
                     retrieval_timer = Timer()
                     retrieval_timer.start()
                     docs_from_knowledge = await aget_relevant_docs_from_knowledge(
-                        agent, query=user_msg_content, filters=knowledge_filters, run_context=run_context, **kwargs
+                        agent,
+                        query=user_msg_content,
+                        filters=knowledge_filters,
+                        run_context=run_context,
+                        run_response=run_response,
+                        **kwargs,
                     )
                     if docs_from_knowledge is not None:
                         references = MessageReferences(
@@ -1182,12 +1440,7 @@ def get_run_messages(
             agent.system_message_role if agent.system_message_role not in ["user", "assistant", "tool"] else None
         )
 
-        history: List[Message] = session.get_messages(
-            last_n_runs=agent.num_history_runs,
-            limit=agent.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            agent_id=agent.id if agent.team_id is not None else None,
-        )
+        history, stored_record, replay_ids = _history_for_run(agent, session, run_response, skip_role)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]
@@ -1195,6 +1448,20 @@ def get_run_messages(
             # Filter tool calls from history if limit is set (before adding to run_messages)
             if agent.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, agent.max_tool_calls_from_history)
+
+            # Replace the older part of the history with a summary once it has
+            # grown past the configured threshold.
+            history_copy = _conversation.apply_compaction(
+                agent,
+                session,
+                history_copy,
+                stored_record,
+                run_response,
+                events=run_messages.events,
+                context_prefix=run_messages.messages,
+                tools=tools,
+                replay_ids=replay_ids,
+            )
 
             log_debug(f"Adding {len(history_copy)} messages from history")
 
@@ -1388,12 +1655,7 @@ async def aget_run_messages(
             agent.system_message_role if agent.system_message_role not in ["user", "assistant", "tool"] else None
         )
 
-        history: List[Message] = session.get_messages(
-            last_n_runs=agent.num_history_runs,
-            limit=agent.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            agent_id=agent.id if agent.team_id is not None else None,
-        )
+        history, stored_record, replay_ids = _history_for_run(agent, session, run_response, skip_role)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]
@@ -1401,6 +1663,20 @@ async def aget_run_messages(
             # Filter tool calls from history if limit is set (before adding to run_messages)
             if agent.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, agent.max_tool_calls_from_history)
+
+            # Replace the older part of the history with a summary once it has
+            # grown past the configured threshold.
+            history_copy = await _conversation.aapply_compaction(
+                agent,
+                session,
+                history_copy,
+                stored_record,
+                run_response,
+                events=run_messages.events,
+                context_prefix=run_messages.messages,
+                tools=tools,
+                replay_ids=replay_ids,
+            )
 
             log_debug(f"Adding {len(history_copy)} messages from history")
 
@@ -1506,6 +1782,7 @@ def _build_continue_run_messages(
     session: Optional[AgentSession] = None,
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
+    run_response: Optional[RunOutput] = None,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
         - system_message: The system message for this run
@@ -1560,12 +1837,7 @@ def _build_continue_run_messages(
             agent.system_message_role if agent.system_message_role not in ["user", "assistant", "tool"] else None
         )
 
-        history: List[Message] = session.get_messages(
-            last_n_runs=agent.num_history_runs,
-            limit=agent.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            agent_id=agent.id if agent.team_id is not None else None,
-        )
+        history, stored_record, replay_ids = _history_for_run(agent, session, run_response, skip_role)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]
@@ -1573,6 +1845,10 @@ def _build_continue_run_messages(
             # Filter tool calls from history if limit is set (before adding to run_messages)
             if agent.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, agent.max_tool_calls_from_history)
+
+            # Replay the stored fold, as a fresh run does. No new fold is planned here: the run
+            # checked this same history before it paused, and its own messages are never folded.
+            history_copy = _conversation.replayed_history(agent, history_copy, stored_record, replay_ids, input)
 
             log_debug(f"Adding {len(history_copy)} messages from history")
             run_messages.messages += history_copy
@@ -1595,12 +1871,15 @@ def get_continue_run_messages(
     session: Optional[AgentSession] = None,
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
+    run_response: Optional[RunOutput] = None,
 ) -> RunMessages:
     """Build the messages that resume a paused run, reading offloaded media back first.
 
     The paused run's own messages come off the database carrying a reference and no bytes.
     """
-    run_messages = _build_continue_run_messages(agent, input, session, add_history_to_context, run_context)
+    run_messages = _build_continue_run_messages(
+        agent, input, session, add_history_to_context, run_context, run_response
+    )
     media_storage = _resolve_media_storage(agent)
     if media_storage is not None:
         from agno.utils.media_offload import refresh_messages_media
@@ -1615,9 +1894,12 @@ async def aget_continue_run_messages(
     session: Optional[AgentSession] = None,
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
+    run_response: Optional[RunOutput] = None,
 ) -> RunMessages:
     """Async variant of :func:`get_continue_run_messages`."""
-    run_messages = _build_continue_run_messages(agent, input, session, add_history_to_context, run_context)
+    run_messages = _build_continue_run_messages(
+        agent, input, session, add_history_to_context, run_context, run_response
+    )
     media_storage = _resolve_media_storage(agent)
     if media_storage is not None:
         from agno.utils.media_offload import arefresh_messages_media
@@ -1712,6 +1994,7 @@ def get_relevant_docs_from_knowledge(
     filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     validate_filters: bool = False,
     run_context: Optional[RunContext] = None,
+    run_response: Optional[RunOutput] = None,
     **kwargs: Any,
 ) -> Optional[List[Union[Dict[str, Any], str]]]:
     """Get relevant docs from the knowledge base to answer a query.
@@ -1723,6 +2006,7 @@ def get_relevant_docs_from_knowledge(
         filters (Optional[Dict[str, Any]]): Filters to apply to the search.
         validate_filters (bool): Whether to validate the filters against known valid filter keys.
         run_context (Optional[RunContext]): Runtime context containing dependencies and other context.
+        run_response (Optional[RunOutput]): Run a query transformer's model call is billed to.
         **kwargs: Additional keyword arguments.
 
     Returns:
@@ -1812,6 +2096,8 @@ def get_relevant_docs_from_knowledge(
             "filters": filters,
         }
         retrieve_kwargs.update(get_user_id_kwarg(retrieve_fn, run_context.user_id if run_context else agent.user_id))
+        # Bills an LLM call a query transformer makes to this run.
+        retrieve_kwargs.update(get_run_response_kwarg(retrieve_fn, run_response))
         relevant_docs: List[Document] = retrieve_fn(**retrieve_kwargs)
 
         if not relevant_docs or len(relevant_docs) == 0:
@@ -1831,6 +2117,7 @@ async def aget_relevant_docs_from_knowledge(
     filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     validate_filters: bool = False,
     run_context: Optional[RunContext] = None,
+    run_response: Optional[RunOutput] = None,
     **kwargs: Any,
 ) -> Optional[List[Union[Dict[str, Any], str]]]:
     """Get relevant documents from knowledge base asynchronously."""
@@ -1926,11 +2213,14 @@ async def aget_relevant_docs_from_knowledge(
             "filters": filters,
         }
 
+        # Bills an LLM call a query transformer makes to this run.
         if callable(aretrieve_fn):
             retrieve_kwargs.update(get_user_id_kwarg(aretrieve_fn, scope_user_id))
+            retrieve_kwargs.update(get_run_response_kwarg(aretrieve_fn, run_response))
             relevant_docs: List[Document] = await aretrieve_fn(**retrieve_kwargs)
         elif callable(retrieve_fn):
             retrieve_kwargs.update(get_user_id_kwarg(retrieve_fn, scope_user_id))
+            retrieve_kwargs.update(get_run_response_kwarg(retrieve_fn, run_response))
             relevant_docs = retrieve_fn(**retrieve_kwargs)
         else:
             return None

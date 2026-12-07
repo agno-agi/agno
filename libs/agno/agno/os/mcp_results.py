@@ -29,7 +29,7 @@ from agno.run.team import TeamRunOutput
 from agno.run.utils import run_status_string, serialized_paused_requirements
 from agno.run.workflow import WorkflowRunOutput
 from agno.utils.media import resolve_image_mime_type
-from agno.utils.serialize import json_serializer
+from agno.utils.serialize import to_json_types
 
 AnyRunOutput = Union[RunOutput, TeamRunOutput, WorkflowRunOutput]
 
@@ -185,13 +185,8 @@ def build_custom_tool_result(result: Any) -> "Any":
     structured: Dict[str, Any] = {"content": text}
     metadata = getattr(result, "metadata", None)
     if metadata:
-        structured["metadata"] = _json_safe(metadata)
+        structured["metadata"] = to_json_types(metadata)
     return ToolResult(content=blocks, structured_content=structured)
-
-
-def _json_safe(data: Dict[str, Any]) -> Dict[str, Any]:
-    """Force a dict through JSON so enum/datetime leftovers cannot break the transport."""
-    return json.loads(json.dumps(data, default=json_serializer))
 
 
 def trimmed_structured_content(run_output: AnyRunOutput, content_text: Optional[str] = None) -> Dict[str, Any]:
@@ -203,8 +198,8 @@ def trimmed_structured_content(run_output: AnyRunOutput, content_text: Optional[
         # structuredContent when it is present (Claude Code among them) would
         # otherwise show metadata with no answer, and the official MCP servers keep
         # the two fields mirrored the same way. ``content_text`` lets the caller pass
-        # the final text block (the paused/no-continue placeholder and REST-recovery
-        # hint) so the two fields stay identical, not just for completed runs.
+        # the final text block (a paused run's notice included) so the two fields
+        # stay identical, not just for completed runs.
         "content": _content_text(run_output) if content_text is None else content_text,
     }
     # The component id is the handle for continue_run/get_sessions. The generic run
@@ -218,13 +213,93 @@ def trimmed_structured_content(run_output: AnyRunOutput, content_text: Optional[
     requirements = serialized_paused_requirements(run_output)
     if requirements is not None:
         structured["requirements"] = requirements
-    return _json_safe(structured)
+    return to_json_types(structured)
+
+
+# How much of one waiting tool call's arguments the paused notice quotes.
+_WAITING_ARGS_LIMIT = 300
+
+
+def _waiting_for(requirement: Dict[str, Any]) -> str:
+    """One waiting requirement in a few words: the tool call with its arguments, or the workflow step."""
+    tool = requirement.get("tool_execution")
+    if isinstance(tool, dict) and tool.get("tool_name"):
+        arguments = tool.get("tool_args")
+        if not arguments:
+            return str(tool["tool_name"])
+        rendered = json.dumps(arguments, ensure_ascii=False, default=str)
+        if len(rendered) > _WAITING_ARGS_LIMIT:
+            rendered = rendered[:_WAITING_ARGS_LIMIT] + "..."
+        return f"{tool['tool_name']} {rendered}"
+    step = requirement.get("step_name") or requirement.get("step_id")
+    return f"workflow step {step}" if step else "one requirement"
+
+
+def _only_tool_confirmations(requirements: List[Dict[str, Any]]) -> bool:
+    """True when every requirement is an agent's or team's tool call waiting for a yes or a no."""
+    if not requirements:
+        return False
+    for requirement in requirements:
+        tool = requirement.get("tool_execution")
+        if not isinstance(tool, dict) or not tool.get("requires_confirmation"):
+            return False
+        if tool.get("requires_user_input") or tool.get("external_execution_required"):
+            return False
+    return True
+
+
+def paused_notice(run_output: AnyRunOutput, continue_run_available: bool = True) -> str:
+    """The sentences that open a paused run's result.
+
+    A client model reads the result's text, and a paused run's own words ("I'll create the
+    page with ...") read as finished work. So the text opens by naming what the run waits for,
+    saying that it has not been done, and giving the continue_run call that answers it. Without the
+    continue_run tool it names the REST API and the setting that registers the tool.
+    """
+    requirements = serialized_paused_requirements(run_output) or []
+    waiting = "; ".join(_waiting_for(requirement) for requirement in requirements)
+    handles = [f'run_id "{run_output.run_id}"', f'session_id "{run_output.session_id}"']
+    for key in ("agent_id", "team_id", "workflow_id"):
+        value = getattr(run_output, key, None)
+        if value:
+            handles.append(f'{key} "{value}"')
+    call = "continue_run with " + ", ".join(handles)
+    if _only_tool_confirmations(requirements):
+        # Scoped to the waiting calls: tools the run called before it paused may already have run.
+        notice = (
+            f"This run is paused and waits for a yes or a no to: {waiting}. "
+            f"{'That call has' if len(requirements) == 1 else 'Those calls have'} not been made yet."
+        )
+        answer = (
+            f"Ask the person. If they say yes, call {call} and this result's requirements with "
+            '"confirmation": true on each. If they say no, send "confirmation": false.'
+        )
+    else:
+        notice = "This run is paused and has not finished."
+        if waiting:
+            notice = f"{notice} It waits for: {waiting}."
+        answer = (
+            f"Ask the person for what each requirement in this result needs, fill it in, and call {call} "
+            "and the filled-in requirements."
+        )
+    if continue_run_available:
+        return f"{notice} {answer}"
+    # Custom surfaces do not add continue_run unless explicitly enabled. A paused run cannot
+    # resume over MCP without it, so point to recovery at the moment it happens instead of
+    # letting the client hunt for an unregistered tool.
+    return (
+        f"{notice} The continue_run tool is not registered on this server; resume this run over "
+        "the REST API, or enable the run-lifecycle tools (lifecycle_tools=True, and do not "
+        'exclude the "lifecycle" tag).'
+    )
 
 
 def build_run_tool_result(
     run_output: AnyRunOutput, result_mode: str = "trimmed", continue_run_available: bool = True
 ) -> "Any":
     """Build the MCP ``ToolResult`` for a completed (or paused) run.
+
+    A paused run's text opens with ``paused_notice``, in both modes.
 
     ``trimmed`` (default): answer text + generated media as MCP content blocks,
     with ``structuredContent`` carrying run_id / session_id / status, the answer
@@ -239,29 +314,22 @@ def build_run_tool_result(
     from fastmcp.tools import ToolResult
 
     text = _content_text(run_output)
-    if not text and getattr(run_output, "is_paused", False):
-        requirements = serialized_paused_requirements(run_output) or []
-        text = f"Run paused: {len(requirements)} requirement(s) awaiting resolution."
-    if getattr(run_output, "is_paused", False) and not continue_run_available:
-        # continue_run rides along with exposures by default, so this fires only when
-        # the deployer opted out (lifecycle_tools=False / exclude_tags={"lifecycle"},
-        # or tag scoping that drops both core and lifecycle). The paused run is then a
-        # dead end over MCP -- say so at the moment it happens instead of letting the
-        # client hunt for a tool that is not registered.
-        text = (
-            f"{text} The continue_run tool is not registered on this server; resume this run over "
-            "the REST API, or re-enable the run-lifecycle tools (lifecycle_tools=True, and do not "
-            'exclude the "lifecycle" tag).'
-        ).strip()
+    if getattr(run_output, "is_paused", False):
+        # The notice comes first: the run's own words follow it as what the run said.
+        text = f"{paused_notice(run_output, continue_run_available)}\n\n{text}".strip()
 
     content: List[ContentBlock] = [TextContent(type="text", text=text)]
 
     if result_mode == "full":
-        structured = _json_safe(run_output.to_dict())
+        structured = to_json_types(run_output.to_dict())
+        if getattr(run_output, "is_paused", False):
+            # The run's own payload stays as it is; the notice sits beside it for clients
+            # that show only the structured part.
+            structured = {"paused_notice": paused_notice(run_output, continue_run_available), **structured}
     else:
         content.extend(_media_blocks(run_output))
         # Pass the final text so structuredContent["content"] carries the same message
-        # the text block does -- including the paused / no-continue REST-recovery hint.
+        # the text block does -- including a paused run's notice.
         structured = trimmed_structured_content(run_output, content_text=text)
 
     return ToolResult(content=content, structured_content=structured)

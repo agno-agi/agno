@@ -23,6 +23,7 @@ from typing import (
 )
 
 from pydantic import BaseModel
+from typing_extensions import TypeGuard
 
 from agno.media import Audio, File, Image, Video
 from agno.models.base import Model
@@ -941,6 +942,88 @@ def _get_formatted_session_state_for_system_message(team: "Team", session_state:
     return f"\n<session_state>\n{session_state}\n</session_state>\n\n"
 
 
+def _is_roleful_message_list(input_message: Any) -> TypeGuard[List[Union[Message, Dict[str, Any]]]]:
+    """A non-empty list of ``Message`` objects or role dicts, i.e. ready-made provider messages."""
+    return (
+        isinstance(input_message, list)
+        and len(input_message) > 0
+        and (
+            isinstance(input_message[0], Message) or (isinstance(input_message[0], dict) and "role" in input_message[0])
+        )
+    )
+
+
+def _append_input_messages(
+    team: "Team",
+    run_messages: RunMessages,
+    input_messages: List[Union[Message, Dict[str, Any]]],
+    images: Optional[Sequence[Image]] = None,
+    audio: Optional[Sequence[Audio]] = None,
+    videos: Optional[Sequence[Video]] = None,
+    files: Optional[Sequence[File]] = None,
+) -> None:
+    """Append roleful input to the run as-is, mirroring ``agent._messages.get_run_messages``."""
+    parsed: List[Message] = []
+    for _m in input_messages:
+        if isinstance(_m, Message):
+            parsed.append(_m)
+        elif isinstance(_m, dict):
+            try:
+                parsed.append(Message.model_validate(_m))
+            except Exception as e:
+                log_warning(f"Failed to validate message: {str(e)}")
+        else:
+            log_warning(f"Skipping unsupported input message type: {type(_m).__name__}")
+
+    if team.send_media_to_model and (images or audio or videos or files):
+        _attach_media_to_last_user_message(parsed, images=images, audio=audio, videos=videos, files=files)
+
+    if run_messages.extra_messages is None:
+        run_messages.extra_messages = []
+    run_messages.messages.extend(parsed)
+    run_messages.extra_messages.extend(parsed)
+    run_messages.run_input_messages = parsed
+
+
+def _attach_media_to_last_user_message(
+    messages: List[Message],
+    images: Optional[Sequence[Image]] = None,
+    audio: Optional[Sequence[Audio]] = None,
+    videos: Optional[Sequence[Video]] = None,
+    files: Optional[Sequence[File]] = None,
+) -> None:
+    # Copy the message so media never accumulates on a Message the caller reuses across runs.
+    for i in range(len(messages) - 1, -1, -1):
+        message = messages[i]
+        if message.role != "user":
+            continue
+        messages[i] = message.model_copy(
+            update={
+                "images": [*(message.images or []), *(images or [])] or None,
+                "audio": [*(message.audio or []), *(audio or [])] or None,
+                "videos": [*(message.videos or []), *(videos or [])] or None,
+                "files": [*(message.files or []), *(files or [])] or None,
+            }
+        )
+        return
+    log_warning("Input messages contain no user message; media passed to the run was not sent to the model")
+
+
+def _context_input_index(messages: List[Message], input_start: int) -> Optional[int]:
+    """Where the Team's message context goes: right before the last user message of this run's input.
+
+    A provider that continues from its previous response is sent only what follows the last
+    assistant message, so the context is never placed before one. Input with no user message after
+    its last assistant message takes no context.
+    """
+    for index in range(len(messages) - 1, input_start - 1, -1):
+        if messages[index].role == "user":
+            return index
+        if messages[index].role == "assistant":
+            break
+    return None
+
+
 def _get_run_messages(
     team: "Team",
     *,
@@ -1020,17 +1103,9 @@ def _get_run_messages(
 
     # 3. Add history to run_messages
     if add_history_to_context:
-        # Only skip messages from history when system_message_role is NOT a standard conversation role.
-        # Standard conversation roles ("user", "assistant", "tool") should never be filtered
-        # to preserve conversation continuity.
-        skip_role = team.system_message_role if team.system_message_role not in ["user", "assistant", "tool"] else None
+        from agno.team import _compaction
 
-        history = session.get_messages(
-            last_n_runs=team.num_history_runs,
-            limit=team.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            team_id=team.id if team.parent_team_id is not None else None,
-        )
+        history, stored_record, replay_ids = _compaction.history_for_run(team, session, run_response)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]
@@ -1045,30 +1120,64 @@ def _get_run_messages(
             if team.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, team.max_tool_calls_from_history)
 
+            # Replace the older part of the leader's history with a summary once it has grown
+            # past the configured threshold. Without compaction the history comes back as it is.
+            history_copy = _compaction.apply_compaction(
+                team,
+                session,
+                history_copy,
+                stored_record,
+                run_response,
+                events=run_messages.events,
+                context_prefix=run_messages.messages,
+                tools=tools,
+                replay_ids=replay_ids,
+            )
+
             log_debug(f"Adding {len(history_copy)} messages from history")
 
             # Extend the messages with the history
             run_messages.messages += history_copy
 
     # 5. Add user message to run_messages (message second as per Dirk's requirement)
-    # 5.1 Build user message if message is None, str or list
-    user_message = _get_user_message(
-        team,
-        run_response=run_response,
-        run_context=run_context,
-        input_message=input_message,
-        user_id=user_id,
-        audio=audio,
-        images=images,
-        videos=videos,
-        files=files,
-        add_dependencies_to_context=add_dependencies_to_context,
-        **kwargs,
-    )
-    # Add user message to run_messages
-    if user_message is not None:
-        run_messages.user_message = user_message
-        run_messages.messages.append(user_message)
+    input_start = len(run_messages.messages)
+    if _is_roleful_message_list(input_message):
+        # 5.1 A list of Message/role dicts is provider input in its own right: keep
+        # every message and its role, as the Agent builder does, instead of
+        # flattening the list into one user string.
+        _append_input_messages(
+            team, run_messages, input_message, images=images, audio=audio, videos=videos, files=files
+        )
+    else:
+        # 5.2 Build user message if message is None, str or list
+        user_message = _get_user_message(
+            team,
+            run_response=run_response,
+            run_context=run_context,
+            input_message=input_message,
+            user_id=user_id,
+            audio=audio,
+            images=images,
+            videos=videos,
+            files=files,
+            add_dependencies_to_context=add_dependencies_to_context,
+            **kwargs,
+        )
+        # Add user message to run_messages
+        if user_message is not None:
+            run_messages.user_message = user_message
+            run_messages.messages.append(user_message)
+
+    if team._message_context is not None:
+        index = _context_input_index(run_messages.messages, input_start)
+        if index is not None:
+            text = team._message_context.read(run_context, session)
+            if text is not None:
+                # Sent as a user message of its own and not stored with the run. A provider that
+                # refuses two user messages in a row has to merge them in its own formatter.
+                # A fold after a refused request leaves it out: team/_compaction.py knows it by
+                # being a user message that is not stored and not from history.
+                run_messages.messages.insert(index, Message(role="user", content=text, add_to_agent_memory=False))
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
@@ -1155,16 +1264,9 @@ async def _aget_run_messages(
 
     # 3. Add history to run_messages
     if add_history_to_context:
-        # Only skip messages from history when system_message_role is NOT a standard conversation role.
-        # Standard conversation roles ("user", "assistant", "tool") should never be filtered
-        # to preserve conversation continuity.
-        skip_role = team.system_message_role if team.system_message_role not in ["user", "assistant", "tool"] else None
-        history = session.get_messages(
-            last_n_runs=team.num_history_runs,
-            limit=team.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            team_id=team.id if team.parent_team_id is not None else None,
-        )
+        from agno.team import _compaction
+
+        history, stored_record, replay_ids = _compaction.history_for_run(team, session, run_response)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]
@@ -1179,30 +1281,64 @@ async def _aget_run_messages(
             if team.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, team.max_tool_calls_from_history)
 
+            # Replace the older part of the leader's history with a summary once it has grown
+            # past the configured threshold. Without compaction the history comes back as it is.
+            history_copy = await _compaction.aapply_compaction(
+                team,
+                session,
+                history_copy,
+                stored_record,
+                run_response,
+                events=run_messages.events,
+                context_prefix=run_messages.messages,
+                tools=tools,
+                replay_ids=replay_ids,
+            )
+
             log_debug(f"Adding {len(history_copy)} messages from history")
 
             # Extend the messages with the history
             run_messages.messages += history_copy
 
     # 5. Add user message to run_messages (message second as per Dirk's requirement)
-    # 5.1 Build user message if message is None, str or list
-    user_message = await _aget_user_message(
-        team,
-        run_response=run_response,
-        run_context=run_context,
-        input_message=input_message,
-        user_id=user_id,
-        audio=audio,
-        images=images,
-        videos=videos,
-        files=files,
-        add_dependencies_to_context=add_dependencies_to_context,
-        **kwargs,
-    )
-    # Add user message to run_messages
-    if user_message is not None:
-        run_messages.user_message = user_message
-        run_messages.messages.append(user_message)
+    input_start = len(run_messages.messages)
+    if _is_roleful_message_list(input_message):
+        # 5.1 A list of Message/role dicts is provider input in its own right: keep
+        # every message and its role, as the Agent builder does, instead of
+        # flattening the list into one user string.
+        _append_input_messages(
+            team, run_messages, input_message, images=images, audio=audio, videos=videos, files=files
+        )
+    else:
+        # 5.2 Build user message if message is None, str or list
+        user_message = await _aget_user_message(
+            team,
+            run_response=run_response,
+            run_context=run_context,
+            input_message=input_message,
+            user_id=user_id,
+            audio=audio,
+            images=images,
+            videos=videos,
+            files=files,
+            add_dependencies_to_context=add_dependencies_to_context,
+            **kwargs,
+        )
+        # Add user message to run_messages
+        if user_message is not None:
+            run_messages.user_message = user_message
+            run_messages.messages.append(user_message)
+
+    if team._message_context is not None:
+        index = _context_input_index(run_messages.messages, input_start)
+        if index is not None:
+            text = await team._message_context.aread(run_context, session)
+            if text is not None:
+                # Sent as a user message of its own and not stored with the run. A provider that
+                # refuses two user messages in a row has to merge them in its own formatter.
+                # A fold after a refused request leaves it out: team/_compaction.py knows it by
+                # being a user message that is not stored and not from history.
+                run_messages.messages.insert(index, Message(role="user", content=text, add_to_agent_memory=False))
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
@@ -1251,7 +1387,7 @@ def _get_user_message(
                 # This is multimodal content (text + images/audio/video), preserve the structure
                 input_content = input_message
             elif len(input_message) > 0 and isinstance(input_message[0], Message):
-                # This is a list of Message objects, extract text content from them
+                # The delegation tool still uses this helper to pass team input to members.
                 input_content = get_text_from_message(input_message)
             elif all(isinstance(item, str) for item in input_message):
                 input_content = "\n".join([str(item) for item in input_message])
@@ -1309,6 +1445,7 @@ def _get_user_message(
                         query=user_msg_content,
                         filters=run_context.knowledge_filters,
                         run_context=run_context,
+                        run_response=run_response,
                         **kwargs,
                     )
                     if docs_from_knowledge is not None:
@@ -1467,6 +1604,7 @@ async def _aget_user_message(
                         query=user_msg_content,
                         filters=run_context.knowledge_filters,
                         run_context=run_context,
+                        run_response=run_response,
                         **kwargs,
                     )
                     if docs_from_knowledge is not None:
