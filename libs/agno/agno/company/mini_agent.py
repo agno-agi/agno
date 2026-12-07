@@ -53,7 +53,7 @@ Proposing work:
   Backlog Tasks may be drafted for review before Project approval; explain that approval is
   required before those Tasks can be accepted or run.
 - Propose a Project with propose_company_project. Propose a Task with intake_goal_source: read the
-  Source, then pass the links you read as evidence_links, each link's content_hash in evidence_hashes, and
+  Source, then pass the links you read as evidence_links, each link with its content_hash in evidence_hashes, and
   a proposal_key that stays the same for the same issue on every run.
 - You propose Projects and Tasks. A person or the Routine's policy accepts them. Never say a proposal was
   accepted or run.

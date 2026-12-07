@@ -12,7 +12,7 @@ from typing import Annotated, Any, Dict, List, Optional, Union
 from uuid import uuid4
 from weakref import ReferenceType
 
-from pydantic import BeforeValidator
+from pydantic import BaseModel, BeforeValidator, ConfigDict
 
 from agno.company.context import ContextRef, read_permissions
 from agno.company.declarations import Goal, Routine, Source
@@ -101,6 +101,33 @@ _OptionalInt = Annotated[Optional[int], BeforeValidator(_empty_to_none)]
 _OptionalBool = Annotated[Optional[bool], BeforeValidator(_empty_to_none)]
 _OptionalSourceConfig = Annotated[Optional[Dict[str, Union[str, int, List[str]]]], BeforeValidator(_empty_to_none)]
 _OptionalContext = Annotated[Optional[List[ContextRef]], BeforeValidator(_empty_to_none)]
+
+
+class EvidenceHash(BaseModel):
+    """The content_hash a read returned for one selected link."""
+
+    model_config = ConfigDict(extra="forbid")
+    link: str
+    content_hash: str
+
+
+def _hash_pairs(value: Any) -> Any:
+    """Read the earlier form too: a mapping of each link to its content_hash."""
+    if isinstance(value, dict):
+        return [{"link": link, "content_hash": content_hash} for link, content_hash in value.items()]
+    return value
+
+
+def _hash_map(pairs: Any) -> Dict[str, str]:
+    if isinstance(pairs, dict):
+        return pairs
+    rows = [pair.model_dump() if isinstance(pair, BaseModel) else pair for pair in pairs or []]
+    return {row["link"]: row["content_hash"] for row in rows}
+
+
+# A list of pairs, not a mapping keyed by link: Gemini tool schemas cannot declare free keys, so a
+# mapping reaches the model as one placeholder key and every proposal is refused for its hashes.
+_EvidenceHashes = Annotated[List[EvidenceHash], BeforeValidator(_hash_pairs)]
 
 # What each kind of context reference brings into a Task run. The tools that take references share it.
 _CONTEXT_KINDS = """\
@@ -2031,7 +2058,7 @@ class CompanyTools(Toolkit):
         brief: str,
         proposal_key: str,
         evidence_links: List[str],
-        evidence_hashes: Dict[str, str],
+        evidence_hashes: _EvidenceHashes,
         _agno_run_context: Optional[Any] = None,
         executor_type: _OptionalString = None,
         executor_id: _OptionalString = None,
@@ -2045,7 +2072,7 @@ class CompanyTools(Toolkit):
         Proposals from a GitHub Source are the same one when they cite the same issues or
         pull requests, whatever the key. A proposal made before returns its Task; a note
         says when that Task is closed, and nothing new is proposed then.
-        Pass evidence_hashes mapping each selected link to its observed content_hash.
+        Pass evidence_hashes with one entry per selected link: the link and its observed content_hash.
         Changed evidence is rejected: read again and reconsider the proposal.
 
         Args:
@@ -2060,6 +2087,7 @@ class CompanyTools(Toolkit):
         executor_type = _empty_to_none(executor_type)
         executor_id = _empty_to_none(executor_id)
         project_id = _empty_to_none(project_id)
+        evidence_hashes = _hash_map(evidence_hashes)
         _permission("sources", "read", _agno_run_context)
         _permission("tasks", "write", _agno_run_context)
         for resource, action in read_permissions(context):
@@ -2302,7 +2330,7 @@ class CompanyTools(Toolkit):
         brief: str,
         proposal_key: str,
         evidence_links: List[str],
-        evidence_hashes: Dict[str, str],
+        evidence_hashes: _EvidenceHashes,
         _agno_run_context: Optional[Any] = None,
         executor_type: _OptionalString = None,
         executor_id: _OptionalString = None,
@@ -2316,7 +2344,7 @@ class CompanyTools(Toolkit):
         Proposals from a GitHub Source are the same one when they cite the same issues or
         pull requests, whatever the key. A proposal made before returns its Task; a note
         says when that Task is closed, and nothing new is proposed then.
-        Pass evidence_hashes mapping each selected link to its observed content_hash.
+        Pass evidence_hashes with one entry per selected link: the link and its observed content_hash.
         Changed evidence is rejected: read again and reconsider the proposal.
 
         Args:
@@ -2331,6 +2359,7 @@ class CompanyTools(Toolkit):
         executor_type = _empty_to_none(executor_type)
         executor_id = _empty_to_none(executor_id)
         project_id = _empty_to_none(project_id)
+        evidence_hashes = _hash_map(evidence_hashes)
         await _apermission("sources", "read", _agno_run_context)
         await _apermission("tasks", "write", _agno_run_context)
         for resource, action in read_permissions(context):
