@@ -57,6 +57,12 @@ def _without_routine_links(fields: Dict[str, Any]) -> Dict[str, Any]:
     return {**fields, "metadata": {key: value for key, value in metadata.items() if key != "routine_ids"}}
 
 
+def _is_live_routine(schedule: Optional[Dict[str, Any]]) -> bool:
+    """A stored schedule that is a Routine and is not archived."""
+    metadata = ((schedule or {}).get("payload") or {}).get("metadata") or {}
+    return schedule is not None and metadata.get("deleted_at") is None
+
+
 def _with_routine_count(goal: Dict[str, Any], counts: Dict[str, Any]) -> Dict[str, Any]:
     """Routines are schedules linked through the Goal's routine_ids; an archived Goal counts none, like its other children."""
     routine_ids = (goal.get("metadata") or {}).get("routine_ids") or []
@@ -442,7 +448,24 @@ class CompanyManager:
 
         Its Routines stay paused. A person resumes each one.
         """
-        return self.db.restore_goal(goal_id, user_id=user_id)
+        goal = self.db.restore_goal(goal_id, user_id=user_id)
+        return self._prune_routine_links(goal) if goal else goal
+
+    def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop links to Routines archived or deleted while the Goal was archived.
+
+        Only an active Goal is written, so those Routines could not leave routine_ids at the time.
+        A failure is logged and the Goal stays restored.
+        """
+        metadata = dict(goal.get("metadata") or {})
+        routine_ids = metadata.get("routine_ids") or []
+        try:
+            live = [i for i in routine_ids if _is_live_routine(self.schedule_db.get_schedule(i))]
+            if live != routine_ids:
+                return self.db.update_goal(goal["id"], metadata={**metadata, "routine_ids": live}) or goal
+        except Exception as exc:
+            log_error(f"Routine links of restored Goal {goal['id']} were not pruned: {type(exc).__name__}: {exc}")
+        return goal
 
     def create_project(
         self,
@@ -1657,7 +1680,26 @@ class AsyncCompanyManager:
 
         Its Routines stay paused. A person resumes each one.
         """
-        return await self.db.restore_goal(goal_id, user_id=user_id)
+        goal = await self.db.restore_goal(goal_id, user_id=user_id)
+        return await self._prune_routine_links(goal) if goal else goal
+
+    async def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop links to Routines archived or deleted while the Goal was archived.
+
+        Only an active Goal is written, so those Routines could not leave routine_ids at the time.
+        A failure is logged and the Goal stays restored.
+        """
+        from agno.company.execution import _call
+
+        metadata = dict(goal.get("metadata") or {})
+        routine_ids = metadata.get("routine_ids") or []
+        try:
+            live = [i for i in routine_ids if _is_live_routine(await _call(self.schedule_db, "get_schedule", i))]
+            if live != routine_ids:
+                return await self.db.update_goal(goal["id"], metadata={**metadata, "routine_ids": live}) or goal
+        except Exception as exc:
+            log_error(f"Routine links of restored Goal {goal['id']} were not pruned: {type(exc).__name__}: {exc}")
+        return goal
 
     async def create_project(
         self,

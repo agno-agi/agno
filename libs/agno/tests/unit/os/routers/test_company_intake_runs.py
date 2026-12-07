@@ -743,3 +743,67 @@ async def test_goal_counts_its_routines_and_sources(intake):
     # An archived Goal counts no Routines, like its other children.
     archived = {"metadata": {"routine_ids": ["a", "b"]}, "deleted_at": 1}
     assert _with_routine_count(archived, {})["routines"] == 0
+
+
+async def test_routine_archived_under_an_archived_goal_leaves_the_count_on_restore(intake):
+    admin = intake.caller("admin", "role")
+    routine_id = intake.db.get_schedule_by_name("triage.intake")["id"]
+    assert intake.client.delete("/company/goals/triage", headers=admin).status_code == 204
+    assert intake.client.post(f"/company/routines/{routine_id}/archive", headers=admin).status_code == 200
+    restored = intake.client.post("/company/goals/triage/restore", headers=admin)
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["counts"]["routines"] == 0
+    listed = intake.client.get("/company/routines", params={"goal_id": "triage"}, headers=admin)
+    assert listed.json()["data"] == []
+    # Restoring the Routine links it again.
+    assert intake.client.post(f"/company/routines/{routine_id}/restore", headers=admin).status_code == 200
+    counts = intake.client.get("/company/goals/triage", headers=admin).json()["counts"]
+    assert counts["routines"] == 1
+
+
+def test_report_names_refused_reads_and_lists_each_skipped_path_once():
+    from agno.company.intake import intake_report
+
+    def tool(name, args, result, error=False):
+        result = result if isinstance(result, str) else json.dumps(result)
+        return {"tool_name": name, "tool_args": args, "result": result, "tool_call_error": error}
+
+    rows = [
+        {"id": "a", "type": "markdown", "reference": "/a", "readable": True},
+        {"id": "b", "type": "markdown", "reference": "/b", "readable": True},
+    ]
+    report = intake_report(
+        {
+            "metadata": {"template": "intake", "goal_id": "g"},
+            "run_id": "r",
+            "tools": [
+                tool("list_goal_sources", {"goal_id": "g"}, {"data": rows, "meta": {"total_count": 2}}),
+                tool("read_goal_source", {"source_id": "a"}, "permission denied", error=True),
+                tool("read_goal_source", {"source_id": "a"}, "permission denied", error=True),
+                tool("read_goal_source", {"source_id": "b", "path": "x.md"}, {"skipped": "too big"}),
+                tool(
+                    "read_goal_source",
+                    {"source_id": "b", "path": "x.md", "content_offset": 8000},
+                    {"skipped": "too big"},
+                ),
+            ],
+        }
+    )
+    assert report["outcome"] == "failed"
+    assert "permission denied" not in report["content"]
+    assert report["sources"] == [
+        {
+            "source_id": "a",
+            "type": "markdown",
+            "reference": "/a",
+            "read": False,
+            "skipped": [{"path": None, "reason": "permission denied"}],
+        },
+        {
+            "source_id": "b",
+            "type": "markdown",
+            "reference": "/b",
+            "read": False,
+            "skipped": [{"path": "x.md", "reason": "too big"}],
+        },
+    ]

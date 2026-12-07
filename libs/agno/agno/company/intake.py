@@ -183,7 +183,7 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     sources: Dict[str, dict] = {}
     read = set()
-    refused = set()
+    refused: Dict[str, list] = {}
     indexes = []
     listed_at: Dict[str, int] = {}
     missing_ids = {}
@@ -204,7 +204,11 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             reason = legacy_read_skip(tool)
             if not reason:
                 if name == "read_goal_source" and isinstance(args.get("source_id"), str):
-                    refused.add(args["source_id"])
+                    # The refusal fails the run. Coverage keeps its reason beside the Source.
+                    entry = {"path": args.get("path") or None, "reason": str(tool.get("result") or "the read failed")}
+                    entries = refused.setdefault(args["source_id"], [])
+                    if entry not in entries:
+                        entries.append(entry)
                 continue
             result = {"skipped": reason}
         else:
@@ -300,7 +304,7 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         ):
             skipped.pop(key, None)
 
-    attempted = read | refused | {key[0] for key in skipped}
+    attempted = read | set(refused) | {key[0] for key in skipped}
     for source_id, source in sources.items():
         if source.get("readable") and source_id not in attempted:
             reason = "the configured page was not fetched" if source_id in website_indexes else "no read was attempted"
@@ -332,7 +336,7 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     groups = defaultdict(list)
     # Every listed or touched Source, in list order, for clients that show coverage per Source.
     coverage: Dict[str, dict] = {}
-    for source_id in chain(sources, read, (key[0] for key in skipped)):
+    for source_id in chain(sources, read, refused, (key[0] for key in skipped)):
         source = sources.get(source_id, {})
         coverage.setdefault(
             source_id,
@@ -353,7 +357,11 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if reason in _SLACK_DISCONNECTED:
             reason = "Slack isn’t connected"
         groups[(_provider(source) or "Source", reason)].append(label)
-        coverage[source_id]["skipped"].append({"path": path, "reason": reason})
+        # Reads of one document at different offsets share a path and a reason.
+        if {"path": path, "reason": reason} not in coverage[source_id]["skipped"]:
+            coverage[source_id]["skipped"].append({"path": path, "reason": reason})
+    for source_id, entries in refused.items():
+        coverage[source_id]["skipped"].extend(entry for entry in entries if entry not in coverage[source_id]["skipped"])
     for (provider, reason), labels in groups.items():
         labels = list(dict.fromkeys(labels))
         sentences.append(f"{provider} skipped for {' and '.join(labels)} because {reason.rstrip('.')}.")
