@@ -23,6 +23,12 @@ The same handler works with both protocol modes:
 
 `elicitation_handler` cannot be combined with `session`. Set the callback on your own session instead.
 
+Limits:
+
+- A sync handler runs in a thread, which cannot be cancelled. If the tool call times out first, the handler keeps running (an `input()` prompt keeps waiting), its answer is dropped, and `MCPTools` logs a warning. Give a person enough `timeout_seconds`, or use an async handler, which is cancelled with the call.
+- One handler serves every run of the toolkit and receives no Agno run context, so it cannot tell which user or session is asking. It suits a single user, as in a console app; it cannot route questions to different users in AgentOS.
+- A URL elicitation (`ElicitRequestURLParams`) has no `requested_schema`. Check the params type before reading it, as `agent.py` does.
+
 ## Run
 
 ```bash

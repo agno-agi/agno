@@ -146,6 +146,32 @@ async def test_wrap_sync_handler_runs_off_event_loop():
 
 
 @pytest.mark.asyncio
+async def test_cancelled_sync_handler_logs_a_warning(monkeypatch):
+    import asyncio
+    import threading
+
+    import agno.tools.mcp.mcp as mcp_module
+
+    warnings = []
+    monkeypatch.setattr(mcp_module, "log_warning", warnings.append)
+    release = threading.Event()
+
+    def handler(message, response_type, params, context):
+        release.wait(5)
+        return {}
+
+    call = asyncio.ensure_future(_wrap_elicitation_handler(handler)("Which date?", None, None, None))
+    await asyncio.sleep(0.1)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    release.set()
+
+    assert len(warnings) == 1
+    assert "answer will be dropped" in warnings[0]
+
+
+@pytest.mark.asyncio
 async def test_wrap_sync_callable_returning_awaitable():
     class Handler:
         async def __call__(self, message, response_type, params, context):
