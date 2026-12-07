@@ -527,12 +527,14 @@ def restore_project(
     return dict(restored._mapping)
 
 
-def goal_counts(sess: Any, goals: Any, projects: Any, tasks: Any, goal_ids: List[str]) -> Dict[str, Dict[str, Any]]:
-    """One grouped SQL statement for both kinds of child on a Goal page."""
+def goal_counts(
+    sess: Any, goals: Any, projects: Any, tasks: Any, sources: Optional[Any], goal_ids: List[str]
+) -> Dict[str, Dict[str, Any]]:
+    """One grouped SQL statement for every kind of child on a Goal page."""
     from agno.db.schemas.tasks import TASK_TRANSITIONS
 
     counts: Dict[str, Dict[str, Any]] = {
-        pid: {"projects": 0, "tasks": dict.fromkeys(TASK_TRANSITIONS, 0)} for pid in goal_ids
+        pid: {"projects": 0, "sources": 0, "tasks": dict.fromkeys(TASK_TRANSITIONS, 0)} for pid in goal_ids
     }
     if not goal_ids:
         return counts
@@ -555,9 +557,22 @@ def goal_counts(sess: Any, goals: Any, projects: Any, tasks: Any, goal_ids: List
         goals,
         projects,
     )
-    for row in sess.execute(union_all(project_query, task_query)).mappings():
-        if row["kind"] == "projects":
-            counts[row["parent_id"]]["projects"] = row["total"]
+    queries = [project_query, task_query]
+    if sources is not None:
+        queries.append(
+            active_parents(
+                select(
+                    sources.c.goal_id.label("parent_id"), literal("sources").label("kind"), func.count().label("total")
+                )
+                .where(sources.c.goal_id.in_(goal_ids), sources.c.deleted_at.is_(None))
+                .group_by(sources.c.goal_id),
+                sources,
+                goals,
+            )
+        )
+    for row in sess.execute(union_all(*queries)).mappings():
+        if row["kind"] in ("projects", "sources"):
+            counts[row["parent_id"]][row["kind"]] = row["total"]
         else:
             counts[row["parent_id"]]["tasks"][row["kind"]] = row["total"]
     return counts
@@ -818,6 +833,7 @@ def attention_candidates(
         stmt = select(
             projects.c.id,
             projects.c.name,
+            projects.c.user_id,
             projects.c.outcome,
             projects.c.status,
             projects.c.goal_id,
@@ -833,6 +849,9 @@ def attention_candidates(
                     "id",
                     "title",
                     "brief",
+                    "user_id",
+                    "origin",
+                    "routine_id",
                     "goal_id",
                     "project_id",
                     "status",

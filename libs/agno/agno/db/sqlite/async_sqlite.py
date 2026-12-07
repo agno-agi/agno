@@ -7168,8 +7168,10 @@ class AsyncSqliteDb(AsyncBaseDb):
         goals = await self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = await self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = await self._get_table(table_type="tasks", create_table_if_not_found=True)
+        # Counting never creates the table: with none there are no Sources.
+        sources = await self._table_if_created("sources")
         async with self.async_session_factory() as sess:
-            return await sess.run_sync(goal_counts, goals, projects, tasks, goal_ids)
+            return await sess.run_sync(goal_counts, goals, projects, tasks, sources, goal_ids)
 
     async def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
         from agno.db.sql.company import archive_goal
