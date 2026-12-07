@@ -1297,6 +1297,16 @@ class AgentOS:
             for interface in self.interfaces
             if getattr(getattr(interface, "company", None), "deliver", False)
         }
+        if self.company is not None and not any(
+            interface.type == "github" and getattr(interface, "handler", True) is None for interface in self.interfaces
+        ):
+            for goal in self.company.goals:
+                for source in goal.sources:
+                    if source.type == "github" and source.config.get("subscribe"):
+                        raise ValueError(
+                            f"The GitHub Source {source.reference} of Goal {goal.name!r} subscribes to events, "
+                            "which arrive through a GitHub interface: add GitHub() to interfaces"
+                        )
         for interface in self.interfaces:
             if interface.__class__.__name__ == "A2A":
                 has_a2a_interface = True
@@ -1316,6 +1326,16 @@ class AgentOS:
                     key = delivery_key(interface)
                     interface.company = CompanyBridge(self, deliver=key not in delivery_keys)  # type: ignore[attr-defined]
                     delivery_keys.add(key)
+            if interface.type == "github" and getattr(interface, "handler", True) is None:
+                # GitHub declared with no handler gives its events to the Sources that subscribe to them
+                if self.company is None or self._company_db is None:
+                    raise ValueError(
+                        "GitHub has no handler: pass one, or turn Company on with a database so its events "
+                        "go to the GitHub Sources that subscribe to them"
+                    )
+                from agno.company.subscriptions import GitHubSubscription
+
+                interface.handler = GitHubSubscription(self._company_db).ahandle  # type: ignore[attr-defined]
             interface_router = interface.get_router()
             if getattr(interface, "authenticates_own_requests", False):
                 self._public_interface_routes.extend(

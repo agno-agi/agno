@@ -75,7 +75,7 @@ def attach_routes(
     router: APIRouter,
     handler: EventHandler,
     secret: str,
-    repositories: Collection[str],
+    repositories: Optional[Collection[str]],
     events: Collection[str],
     handle_bot_events: bool = False,
     deliveries: Optional[DeliveryLog] = None,

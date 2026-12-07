@@ -76,12 +76,12 @@ def parse_event(name: str, delivery_id: str, payload: Dict[str, Any]) -> Optiona
 
 def ignore_reason(
     event: GitHubEvent,
-    repositories: Collection[str],
+    repositories: Optional[Collection[str]],
     events: Collection[str],
     handle_bot_events: bool = False,
 ) -> Optional[str]:
-    """Why an event is not handled, or None when it is."""
-    if event.repository not in repositories:
+    """Why an event is not handled, or None when it is. repositories=None watches every repository."""
+    if repositories is not None and event.repository not in repositories:
         return f"repository {event.repository} is not watched"
     if event.kind not in events:
         return f"{event.kind} is not handled"

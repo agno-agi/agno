@@ -7522,6 +7522,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        dedupe_key: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
         from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
@@ -7553,6 +7554,8 @@ class AsyncSqliteDb(AsyncBaseDb):
             stmt = stmt.where(table.c.session_id == session_id)
         if goal_id is not None:
             stmt = stmt.where(table.c.goal_id == goal_id)
+        if dedupe_key is not None:
+            stmt = stmt.where(table.c.dedupe_key == dedupe_key)
         if has_goal is not None:
             stmt = stmt.where(table.c.goal_id.is_not(None) if has_goal else table.c.goal_id.is_(None))
         if status is not None:

@@ -18,9 +18,17 @@ class Source(BaseModel):
     reference: str
     credential_ref: Optional[str] = None
     config: Dict[str, Any] = Field(default_factory=dict)
+    # The events this Source receives as they happen, through its system's interface on AgentOS.
+    # True subscribes to every event the type supports. Kept in config, where the Source row holds it.
+    subscribe: Union[bool, List[str], None] = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def validate_reader(self):
+        if self.subscribe:
+            from agno.db.schemas.sources import subscribe_config
+
+            self.config = subscribe_config(self.type, self.config, self.subscribe)
+            self.subscribe = None
         validate_source_fields(self.model_dump(exclude={"id"}))
         return self
 
