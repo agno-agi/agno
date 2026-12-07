@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from typing import Any, Optional
 from uuid import NAMESPACE_URL, uuid5
 
@@ -54,20 +55,31 @@ def _declared_goal_id(goal: Goal) -> str:
     return goal.id or str(uuid5(NAMESPACE_URL, "agno:company:product:" + goal.name))
 
 
-def _validate_split_declarations(goals: list[Goal]) -> None:
-    """Declarations sharing a synced Goal must agree on the fields they both supply."""
-    synced_ids = {_declared_goal_id(goal) for goal in goals if goal.sync_on_deploy}
-    fields_by_goal: dict[str, dict[str, Optional[str]]] = {}
+@dataclass
+class _GoalFields:
+    seed: dict[str, Optional[str]] = field(default_factory=dict)
+    synced: set[str] = field(default_factory=set)
+
+
+def _deployment_goal_fields(goals: list[Goal]) -> dict[str, _GoalFields]:
+    """Combine the initial seed and the fields owned by opted-in declarations before writing any Goal."""
+    by_id = {_declared_goal_id(goal): _GoalFields() for goal in goals if goal.sync_on_deploy}
     for goal in goals:
         goal_id = _declared_goal_id(goal)
-        if goal_id not in synced_ids:
+        fields = by_id.get(goal_id)
+        if fields is None:
             continue
-        fields = fields_by_goal.setdefault(goal_id, {})
-        for field in goal.model_fields_set & {"name", "objective"}:
-            value = declaration_value(field, getattr(goal, field))
-            if field in fields and fields[field] != value:
-                raise ValueError(f"Conflicting declarations for Goal {goal_id!r} field {field!r}")
-            fields[field] = value
+        for key in goal.model_fields_set & {"name", "objective"}:
+            value = getattr(goal, key)
+            if key in fields.seed and fields.seed[key] != value:
+                # Equivalent YAML and Python strings get the same seed in either declaration order.
+                value = declaration_value(key, value)
+                if declaration_value(key, fields.seed[key]) != value:
+                    raise ValueError(f"Conflicting declarations for Goal {goal_id!r} field {key!r}")
+            fields.seed[key] = value
+            if goal.sync_on_deploy:
+                fields.synced.add(key)
+    return by_id
 
 
 async def _declared_slack_source(db: Any, goal_id: str, reference: str) -> bool:
@@ -119,6 +131,7 @@ async def arehydrate_goal(
     agent_os: Any = None,
     trusted: bool = False,
     _marked: Optional[dict[str, list[str]]] = None,
+    _pending_sync: Optional[dict[str, _GoalFields]] = None,
 ):
     """Insert declared records once, repair interrupted linking, and retain later edits.
 
@@ -153,8 +166,14 @@ async def arehydrate_goal(
         "updated_at": None,
         "deleted_at": None,
     }
-    if trusted and goal.sync_on_deploy:
-        row, conflicts = await _call(db, "sync_goal_declaration", seed, goal.model_fields_set & {"name", "objective"})
+    goal_fields = None
+    if trusted:
+        # Startup shares this map across declarations. Only the first part reconciles the Goal;
+        # every part still bootstraps its own Sources and Routines with its original settings.
+        pending = _pending_sync if _pending_sync is not None else _deployment_goal_fields([goal])
+        goal_fields = pending.pop(goal_id, None)
+    if goal_fields is not None:
+        row, conflicts = await _call(db, "sync_goal_declaration", {**seed, **goal_fields.seed}, goal_fields.synced)
         for field in conflicts:
             log_warning(f"Goal {goal_id!r} has a deployment conflict on {field!r}. Keeping the saved value.")
     else:
@@ -376,7 +395,7 @@ async def _start_company(agent_os: Any) -> bool:
 
     try:
         goals = [Goal.model_validate(declaration) for declaration in agent_os.company.goals]
-        _validate_split_declarations(goals)
+        pending_sync = _deployment_goal_fields(goals)
         if agent_os._company_db is not None:
             await _seed_company(agent_os)
             await _seed_default_project(agent_os._company_db)
@@ -401,6 +420,7 @@ async def _start_company(agent_os: Any) -> bool:
                 agent_os=agent_os,
                 trusted=True,
                 _marked=marked.get(goal_id, {}),
+                _pending_sync=pending_sync,
             )
         if agent_os.authorization:
             for goal_id, names in declared.items():

@@ -1937,3 +1937,48 @@ def test_deploy_seeds_resolved_name_from_goal_subclass(tmp_path, sync):
     db.update_goal(goal.id, name="My triage")
     assert rehydrate_goal(db, goal, trusted=True)["name"] == "My triage"
     db.close()
+
+
+@pytest.mark.parametrize("full_first", [False, True])
+@pytest.mark.parametrize("existing", [False, True], ids=["fresh", "first-opt-in"])
+def test_split_goal_sync_is_independent_of_declaration_order(tmp_path, mocker, existing, full_first):
+    from agno.company import Source
+
+    db = SqliteDb(db_file=str(tmp_path / "split.db"))
+    path = "/company/goals/triage"
+    if existing:
+        old = Goal(id="triage", name="Triage", objective="Old objective")
+        app = AgentOS(db=db, company=CompanyConfig(goals=[old]), telemetry=False).get_app()
+        with TestClient(app) as client:
+            assert client.patch(path, json={"objective": None}).status_code == 200
+
+    part = Goal(id="triage", name="Triage", sync_on_deploy=existing, sources=[Source(type="github", reference="org/a")])
+    full = Goal(
+        id="triage",
+        name="Triage",
+        objective="From Git",
+        sync_on_deploy=True,
+        sources=[Source(type="github", reference="org/b")],
+    )
+    sync = mocker.spy(db, "sync_goal_declaration")
+    goals = [full, part] if full_first else [part, full]
+    for startup in (1, 2):
+        app = AgentOS(db=db, company=CompanyConfig(goals=goals), telemetry=False).get_app()
+        with TestClient(app) as client:
+            assert client.get(path).json()["objective"] == (None if existing else "From Git")
+            assert {s["reference"] for s in db.get_sources(goal_id="triage")[0]} == {"org/a", "org/b"}
+            assert sync.call_count == startup
+        goals = list(reversed(goals))
+    db.close()
+
+
+def test_split_goal_keeps_seed_only_field_out_of_sync(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "seed-only-field.db"))
+    synced = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    seed = Goal(id="triage", name="Triage", objective="Initial")
+    for declared in ("Initial", "Changed in Git"):
+        goals = [synced, seed.model_copy(update={"objective": declared})]
+        app = AgentOS(db=db, company=CompanyConfig(goals=goals), telemetry=False).get_app()
+        with TestClient(app) as client:
+            assert client.get("/company/goals/triage").json()["objective"] == "Initial"
+    db.close()

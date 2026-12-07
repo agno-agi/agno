@@ -55,6 +55,11 @@ alone. You can add an objective later to a Goal seeded without one. An explicit
 `objective=None` declares an empty objective. YAML’s final newline and an editor’s
 line endings are ignored when comparing objectives. Internal Markdown layout is preserved.
 
+When several declarations share a Goal ID and any one enables sync, their
+explicit names and objectives must agree wherever they overlap. AgentOS reconciles that Goal once per startup.
+A field supplied only by a seed-once declaration can initialize a new Goal and
+keeps its saved value on later deploys.
+
 On first opt-in, AgentOS records the declaration and preserves any differing saved
 values. When a field conflicts, the startup log names the Goal ID and field. To
 resume syncing it, set the saved field to the current declaration through Super
