@@ -19,6 +19,7 @@ import sys
 
 from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
+from mcp_types import ElicitRequestFormParams
 
 MCP_URL = os.getenv("AGENTOS_MCP_URL", "http://localhost:7777/mcp")
 AGENT_ID = "operations-agent"
@@ -30,6 +31,9 @@ AGENT_ID = "operations-agent"
 
 def ask_user(message, response_type, params, context):
     """Ask on the console for each field AgentOS requested."""
+    # A URL elicitation sends the user to a page and has no form to fill in
+    if not isinstance(params, ElicitRequestFormParams):
+        return ElicitResult(action="decline")
     print(f"\nAgentOS asks: {message}")
     answers = {}
     for field, spec in params.requested_schema.get("properties", {}).items():
@@ -55,7 +59,8 @@ def ask_user(message, response_type, params, context):
 
 
 async def _handler(message, response_type, params, context):
-    # input() blocks, so it runs off the event loop
+    # input() blocks, so it runs off the event loop. A thread cannot be cancelled: if the call
+    # times out first, the prompt keeps waiting and the process exits only after Enter.
     return await asyncio.to_thread(ask_user, message, response_type, params, context)
 
 
