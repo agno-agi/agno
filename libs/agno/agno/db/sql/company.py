@@ -861,6 +861,7 @@ def attention_candidates(
                     "executor_type",
                     "executor_id",
                     "job_id",
+                    "evidence",
                 )
             )
         )
