@@ -274,10 +274,8 @@ class MCPConfig(BaseModel):
     # the paused result for continue_run, as before.
     elicit_paused_runs: bool = True
 
-    # Keys that seal the state a 2026-07-28 client echoes back after answering. Each worker
-    # seals with a per-process key by default; shared keys let another worker decrypt it.
-    # The first key seals and every key unseals, for rotation. Duplicate answers are serialized within one worker only: concurrent answers on
-    # different workers can still continue the same run twice.
+    # Shared keys for the state a 2026-07-28 client echoes back, so any worker can open it (first key
+    # seals, all unseal). Concurrent answers on different workers can still continue a run twice.
     request_state_keys: Optional[List[str]] = None
 
     @model_validator(mode="before")
