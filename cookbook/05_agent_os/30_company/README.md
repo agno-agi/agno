@@ -2043,9 +2043,8 @@ Each row includes `created_by` with a `type` and nullable `id`, and `waiting_on_
 the creator stays `{"type": "routine", "id": "intake"}` and the retry waits on Alice.
 Filter the full list with `?view=all&creator_type=routine&creator_id=intake`.
 Creator types are `user`, `routine`, `schedule`, `service_account` and `unknown`.
-A schedule that dispatches with saved authorization supplies its schedule ID. When the record
-contains only a principal (including older records and runs without saved authorization),
-Attention returns that principal. If neither is recorded it returns `unknown`.
+New scheduled work carries its schedule ID, including when authorization is off. When an older
+record contains only a principal, Attention returns that principal. If neither is recorded it returns `unknown`.
 
 Use the same view, creator filters and optional `goal_id` on `GET /company/attention/counts`.
 Omit `kind` for badges covering every category. Apply the selected `kind` to the items request

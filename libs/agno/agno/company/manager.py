@@ -232,15 +232,19 @@ def _proposal_history(status: str) -> List[Dict[str, Any]]:
     """Record the automation that proposed the work when its identity is available at creation."""
     from agno.company.routines import _RoutineAuthorization
     from agno.run.authorization import current_authorization
+    from agno.run.schedule import current_schedule_id
 
     authority = current_authorization()
+    schedule_id = current_schedule_id()
     if status == "proposed" and isinstance(authority, _RoutineAuthorization):
         creator = {"type": "routine", "id": authority.routine_id}
-    elif authority is not None and authority.scheduled:
-        creator = {"type": "schedule", "id": authority.schedule_id}
+        reason = "Proposed by a Routine"
+    elif schedule_id is not None or (authority is not None and authority.scheduled):
+        creator = {"type": "schedule", "id": schedule_id}
+        reason = "Created by a schedule"
     else:
         return []
-    return [{"from": None, "target": status, "created_by": creator, "created_at": int(time.time())}]
+    return [{"target": status, "reason": reason, "created_by": creator, "created_at": int(time.time())}]
 
 
 def _project_proposal_id(goal_id: str, name: str) -> Optional[str]:

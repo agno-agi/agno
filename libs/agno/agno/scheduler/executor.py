@@ -11,6 +11,7 @@ from urllib.parse import quote
 from agno.db.schemas.scheduler import (
     RESERVED_RUN_METADATA_KEYS,
     RUN_ENDPOINT_RE,
+    SCHEDULE_ID_HEADER,
     SCHEDULE_OWNER_HEADER,
     SCHEDULED_RUN_METADATA_KEY,
     Schedule,
@@ -415,7 +416,7 @@ class ScheduleExecutor:
             has_authority = True
         elif snapshot is not None:
             # The saved authority is the creator's, and nobody is present when the schedule fires.
-            snapshot = {**snapshot, "scheduled": True, "schedule_id": schedule.id}
+            snapshot = {**snapshot, "scheduled": True}
         timeout_seconds = schedule.timeout_seconds or self.timeout
         url = f"{self.base_url}{endpoint}"
 
@@ -425,6 +426,8 @@ class ScheduleExecutor:
         headers: Dict[str, str] = {
             "Authorization": f"Bearer {self.internal_service_token}",
         }
+        if schedule.managed_by != "company":
+            headers[SCHEDULE_ID_HEADER] = quote(schedule.id, safe="")
         if has_authority:
             # Loaded from the schedule, where it was stored when a person saved it. It is None when the
             # schedule was saved with authorization off, and is forwarded as it is.

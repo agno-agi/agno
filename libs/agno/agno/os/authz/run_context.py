@@ -2,12 +2,15 @@
 
 import json
 from typing import Any, Dict, Optional
+from urllib.parse import unquote
 
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from agno.db.schemas.scheduler import SCHEDULE_ID_HEADER
 from agno.os.authz.provider import AuthorizationContext
 from agno.run.authorization import AUTHORIZATION_HEADER, RunAuthorization, authorization_scope
+from agno.run.schedule import schedule_dispatch
 
 
 def _snapshot_goal_id(snapshot: Dict[str, Any]) -> Optional[str]:
@@ -60,7 +63,6 @@ def restore_authorization(
         bool(snapshot.get("service_account")),
         enforce_tools=snapshot.get("enforce_tools", True),
         scheduled=bool(snapshot.get("scheduled")),
-        schedule_id=snapshot.get("schedule_id"),
         saved=saved,
     )
 
@@ -133,5 +135,13 @@ class RunAuthorizationMiddleware:
         # the authenticating AgentOS while sharing the live verified state.
         scope.setdefault("state", {})
         request = HTTPConnection({**scope, "app": self.authorization_app})
-        with authorization_scope(lambda: request_authorization(request)):
+
+        def dispatched_by() -> Optional[str]:
+            if getattr(request.state, "is_internal_service", False):
+                value = request.headers.get(SCHEDULE_ID_HEADER)
+                if value:
+                    return unquote(value)
+            return None
+
+        with schedule_dispatch(dispatched_by), authorization_scope(lambda: request_authorization(request)):
             await self.app(scope, receive, send)

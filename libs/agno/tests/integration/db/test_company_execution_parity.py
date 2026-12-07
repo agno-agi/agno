@@ -135,16 +135,13 @@ async def test_attention_automation_creators(system):
     from agno.company.execution import _call
     from agno.company.manager import AsyncCompanyManager, CompanyManager
     from agno.company.routines import _manager_call, _RoutineAuthorization
-    from agno.os.authz.run_context import restore_authorization
     from agno.run.authorization import authorization_scope
+    from agno.run.schedule import schedule_dispatch
 
-    client, db, _, agent_os, _ = system
+    client, db, _, _, _ = system
     manager = AsyncCompanyManager(db) if isinstance(db, AsyncBaseDb) else CompanyManager(db)
     goal = (await client.post("/company/goals", json={"name": "Release"})).json()
-    scheduled = restore_authorization(
-        agent_os.get_app(), {"context": {"principal_id": "alice"}, "scheduled": True, "schedule_id": "nightly"}
-    )
-    with authorization_scope(lambda: scheduled):
+    with schedule_dispatch(lambda: "nightly"):
         project = await _manager_call(manager, "create_project", name="Scheduled project", user_id="alice")
         task = await _manager_call(manager, "create_task", title="Scheduled task", user_id="alice")
     with authorization_scope(lambda: _RoutineAuthorization(None, routine_id="intake", goal_id=goal["id"])):
@@ -159,8 +156,13 @@ async def test_attention_automation_creators(system):
         assert all(row["created_by"] == {"type": creator_type, "id": creator_id} for row in items)
         assert (await client.get("/company/attention/counts", params=params)).json()["total_count"] == len(ids)
 
-    # A deployment without a personal identity retains the old Team behavior.
+    for path, row in (("tasks", task), ("projects", project), ("projects", routine_project)):
+        record = (await client.get(f"/company/{path}/{row['id']}")).json()
+        entry = record["transitions"][0]
+        assert entry["reason"] and entry["target"] == record["status"]
+        assert "from" not in entry
 
+    # A deployment without a personal identity retains the old Team behavior.
     await _call(
         db,
         "transition_task",
@@ -184,6 +186,57 @@ async def test_attention_automation_creators(system):
         items = (await client.get("/company/attention/items", params=params)).json()["data"]
         assert {row["record_id"] for row in items} == expected
     assert (await client.get("/company/attention/items", params={"view": "me"})).status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True], ids=["task-route", "queued-workflow"])
+async def test_schedule_without_authorization_creates_filterable_work(system, queued):
+    from unittest.mock import AsyncMock
+
+    from agno.company.execution import _call
+    from agno.company.manager import AsyncCompanyManager, CompanyManager
+    from agno.company.routines import _manager_call
+    from agno.scheduler.executor import ScheduleExecutor
+
+    client, db, worker, _, components = system
+
+    async def propose(step_input):
+        manager = AsyncCompanyManager(db) if isinstance(db, AsyncBaseDb) else CompanyManager(db)
+        await _manager_call(manager, "create_task", title="Scheduled proposal")
+        return StepOutput(content="Created")
+
+    components["draft"].steps = [Step(name="Propose", executor=propose)]
+    created = await client.post(
+        "/schedules",
+        json={
+            "name": "Nightly",
+            "method": "POST",
+            "endpoint": "/workflows/draft/runs" if queued else "/company/tasks",
+            "payload": {"message": "Propose a Task"} if queued else {"title": "Scheduled proposal"},
+        },
+    )
+    assert created.status_code == 201, created.text
+    schedule_id = created.json()["id"]
+    worker.authorization_app.state.internal_service_token = "test-scheduler"
+    executor = ScheduleExecutor(base_url="http://test", internal_service_token="test-scheduler", poll_interval=0)
+
+    async def request_and_work(method, url, **kwargs):
+        response = await client.request(method, url, **kwargs)
+        if method == "POST" and response.status_code == 202:
+            assert (await execute(worker))["status"] == "completed"
+        return response
+
+    executor._get_client = AsyncMock(return_value=SimpleClient(request_and_work))
+    saved = await _call(db, "get_schedule", schedule_id)
+    assert (saved["payload"] or {}).get("_agno_authorization") is None
+    dispatched = await executor.execute(saved, db, release_schedule=False)
+    assert dispatched["status"] == "success", dispatched
+    params = {"view": "all", "creator_type": "schedule", "creator_id": schedule_id}
+    matches = (await client.get("/company/attention/items", params=params)).json()
+    assert [(row["title"], row["created_by"]) for row in matches["data"]] == [
+        ("Scheduled proposal", {"type": "schedule", "id": schedule_id})
+    ]
+    assert (await client.get("/company/attention/counts", params=params)).json()["total_count"] == 1
 
 
 @pytest.mark.asyncio

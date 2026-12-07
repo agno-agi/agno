@@ -12,7 +12,7 @@ from agno.company.execution import _automatic_task, _ExecutorAuthorization
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import _RoutineAuthorization
 from agno.db.schemas.projects import DEFAULT_PROJECT_ID
-from agno.db.schemas.scheduler import SCHEDULED_RUN_METADATA_KEY, Schedule
+from agno.db.schemas.scheduler import SCHEDULE_ID_HEADER, SCHEDULED_RUN_METADATA_KEY, Schedule
 from agno.db.schemas.tasks import TASK_MOVE_REFUSAL, task_run_id
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.os.manager import company_tasks
@@ -412,7 +412,8 @@ async def test_the_scheduler_marks_a_run_that_has_no_authority_to_carry_it():
     sent = await forwarded({"message": "hi", AUTHORIZATION_KEY: snapshot})
     assert "metadata" not in sent["form"]
     authority = json.loads(sent["headers"][AUTHORIZATION_HEADER])
-    assert authority["scheduled"] is True and authority["schedule_id"] == "sched-1"
+    assert authority["scheduled"] is True
+    assert sent["headers"][SCHEDULE_ID_HEADER] == "sched-1"
 
 
 @pytest.mark.parametrize("authorization", [False, True], ids=["authorization-off", "authorization-on"])

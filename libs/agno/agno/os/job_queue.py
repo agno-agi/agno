@@ -334,14 +334,25 @@ def _new_queued_run_id() -> str:
     return _queued_run_id()
 
 
+def _stamp_job_context(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Record the submitting caller and schedule for this turn of a durable run."""
+    from agno.run.authorization import stamp_authorization
+    from agno.run.schedule import SCHEDULE_ID_KEY, current_schedule_id
+
+    stamped = stamp_authorization(payload, include_trusted=True)
+    stamped.pop(SCHEDULE_ID_KEY, None)
+    schedule_id = current_schedule_id()
+    if schedule_id is not None:
+        stamped[SCHEDULE_ID_KEY] = schedule_id
+    return stamped
+
+
 async def aenqueue_ticket(queue_worker: Any, job: Dict[str, Any], component: Any = None) -> Dict[str, Any]:
     """Accept a ticket, marking it for per-session order when queue_per_session is on.
 
     A component that sets one_turn_per_session is always marked: a second concurrent turn
     on its session fails instead of waiting, so its order cannot depend on the flag."""
-    from agno.run.authorization import stamp_authorization
-
-    job = {**job, "payload": stamp_authorization(job.get("payload"), include_trusted=True)}
+    job = {**job, "payload": _stamp_job_context(job.get("payload") or {})}
     from agno.company.execution import _enqueue_ticket
 
     config = queue_worker.config
@@ -2551,6 +2562,7 @@ class QueueWorker:
         ) as ownership:
             from agno.os.authz.run_context import restore_authorization
             from agno.run.authorization import AUTHORIZATION_KEY, authorization_scope
+            from agno.run.schedule import SCHEDULE_ID_KEY, schedule_dispatch
 
             payload = job.get("payload") or {}
             authority_payload = payload.get("continue") or payload
@@ -2567,7 +2579,10 @@ class QueueWorker:
                     authority, task_id=payload.get("company_task_id") or (snapshot or {}).get("company_task_id")
                 )
             try:
-                with authorization_scope(lambda: authority):
+                with (
+                    schedule_dispatch(lambda: authority_payload.get(SCHEDULE_ID_KEY)),
+                    authorization_scope(lambda: authority),
+                ):
                     await self._execute_claimed_inner(job, ownership)
             finally:
                 self._notify_requester(job)
@@ -3230,9 +3245,7 @@ async def acontinue_via_queue(
         # timed out after the pause write): the detached path can still
         # continue the run; the caller logs the bypass
         return None
-    from agno.run.authorization import stamp_authorization
-
-    continue_payload = stamp_authorization(continue_payload, include_trusted=True)
+    continue_payload = _stamp_job_context(continue_payload)
     if "stream_events" not in continue_payload:
         # Hoist the CONTINUE request's stream_events choice to where the
         # worker reads it (cont["stream_events"] wins over the submit
