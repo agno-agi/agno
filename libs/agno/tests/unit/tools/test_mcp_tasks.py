@@ -92,6 +92,21 @@ def test_enable_tasks_without_fastmcp_tasks_raises_install_hint(monkeypatch):
         MCPTools(command="echo hi", enable_tasks=True, protocol_mode="auto")
 
 
+@pytest.mark.parametrize("task_timeout_seconds", [0, -5])
+def test_task_timeout_must_be_positive(task_timeout_seconds):
+    with pytest.raises(ValueError, match="task_timeout_seconds must be greater than 0"):
+        MCPTools(command="echo hi", enable_tasks=True, protocol_mode="auto", task_timeout_seconds=task_timeout_seconds)
+
+
+def test_unsupported_fastmcp_tasks_release_is_refused(monkeypatch):
+    pytest.importorskip("fastmcp_tasks")
+    from fastmcp_tasks.client import TasksClientExtension
+
+    monkeypatch.delattr(TasksClientExtension, "_resolve_task")
+    with pytest.raises(ImportError, match="release is not supported"):
+        MCPTools(command="echo hi", enable_tasks=True, protocol_mode="auto")
+
+
 def test_tasks_disabled_by_default():
     tools = MCPTools(command="echo hi")
     assert tools.enable_tasks is False

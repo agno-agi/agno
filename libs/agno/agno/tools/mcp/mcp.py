@@ -428,6 +428,8 @@ class MCPTools(Toolkit):
                 raise ValueError("enable_tasks is not supported with a caller-supplied session.")
             if protocol_mode != "auto":
                 raise ValueError('enable_tasks requires protocol_mode="auto": MCP tasks exist only on 2026-07-28.')
+            if task_timeout_seconds <= 0:
+                raise ValueError(f"task_timeout_seconds must be greater than 0, got {task_timeout_seconds}.")
 
         if session is None and server_params is None:
             if transport == "sse" and url is None:

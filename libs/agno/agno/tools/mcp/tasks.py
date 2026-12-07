@@ -45,7 +45,9 @@ class _RequestTimeoutCappedSession:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._session, name)
 
-    async def send_request(self, *args: Any, request_read_timeout_seconds: Optional[float] = None, **kwargs: Any) -> Any:
+    async def send_request(
+        self, *args: Any, request_read_timeout_seconds: Optional[float] = None, **kwargs: Any
+    ) -> Any:
         timeout = request_read_timeout_seconds
         if self._cap is not None:
             timeout = self._cap if timeout is None else min(self._cap, timeout)
@@ -60,15 +62,28 @@ def build_tasks_extension(
     It waits up to ``task_timeout_seconds`` for a task, while each tasks/get and tasks/update keeps
     the request timeout. It sends tasks/cancel when the wait ends early: on that timeout, when the
     Agno run is cancelled, or when the call is cancelled.
+
+    A running task checks once a second whether its Agno run was cancelled, so a cancelled run
+    stops its task within about a second. With a Redis cancellation manager that is one Redis
+    read per second for each running task.
     """
     try:
         from fastmcp_tasks.client import TasksClientExtension
     except ModuleNotFoundError:
         raise ImportError(MCP_TASKS_INSTALL_HINT)
 
+    from fastmcp import Client
     from fastmcp.client.elicitation import create_elicitation_callback
 
     from agno.run.cancel import araise_if_cancelled
+
+    # Both are private to fastmcp: refuse a release that renamed them instead of silently losing
+    # task_timeout_seconds and tasks/cancel, or advertising tasks from every toolkit
+    if not hasattr(TasksClientExtension, "_resolve_task") or not hasattr(Client, "_auto_internal_extensions"):
+        raise ImportError(
+            "This fastmcp-tasks release is not supported by MCPTools. "
+            "Please install a supported version using `pip install 'agno[mcp-tasks]'`"
+        )
 
     # The extension calls the SDK-level callback, as fastmcp's Client does
     elicitation_callback = create_elicitation_callback(elicitation_handler) if elicitation_handler else None
