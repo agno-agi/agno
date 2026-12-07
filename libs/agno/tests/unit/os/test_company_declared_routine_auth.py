@@ -5,7 +5,7 @@ import json
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from agno.company import Goal, Routine
+from agno.company import Goal, Routine, Source
 from agno.company.bootstrap import _start_company
 from agno.company.manager import CompanyManager
 from agno.company.routines import _CompanyScheduleExecutor, _require_routine_goal
@@ -16,6 +16,7 @@ from agno.run import RunContext
 from agno.run.authorization import AUTHORIZATION_KEY, authorization_scope, current_authorization
 from agno.tools.company import CompanyTools
 
+from .routers.test_company_manager_routines import ScriptedModel
 from .test_built_in_wildcards import _FixtureModel, _System
 
 routines = Role("routines", scopes=[*ROUTINES])
@@ -31,11 +32,24 @@ def authorized_system(tmp_path, **options):
 
 
 @pytest.fixture
-def goals():
+def goals(tmp_path, monkeypatch):
+    path = tmp_path / "issues.md"
+    path.write_text("No open issues.")
+    source = Source(id="issue-feed", type="markdown", reference=str(path))
+    scan = ScriptedModel([("read_goal_source", {"source_id": source.id})])
+    original = _FixtureModel.invoke
+
+    def invoke(model, messages, **kwargs):
+        if getattr(current_authorization(), "goal_id", None) == "agno-issue-triage":
+            return scan.invoke(messages, **kwargs)
+        return original(model, messages, **kwargs)
+
+    monkeypatch.setattr(_FixtureModel, "invoke", invoke)
     return [
         Goal(
             id="agno-issue-triage",
             name="Issue triage",
+            sources=[source],
             routines=[
                 Routine(
                     name="agno-issue-intake",
@@ -968,3 +982,58 @@ async def test_archive_after_startup_indexes_bindings_keeps_routine_unlinked(tmp
         assert await _start_company(system.os)
         assert row["id"] not in system.db.get_goal("docs")["metadata"]["routine_ids"]
         assert not system.db.get_schedule(row["id"])["enabled"]
+
+
+@pytest.mark.asyncio
+async def test_sync_renews_deployment_work_but_preserves_an_api_grant(tmp_path):
+    def deploy(instructions, cron, sync=True):
+        system = system_at(tmp_path, instructions=instructions)
+        declared = system.os.company.goals[0]
+        declared.sync_on_deploy = sync
+        declared.routines[0].cron = cron
+        return system
+
+    system = deploy("Review.", "0 * * * *", sync=False)
+    async with system.app.router.lifespan_context(system.app):
+        first_id = routine(system)[0]["id"]
+    system = deploy("Review regressions.", "15 * * * *")
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+        assert row["id"] == first_id and row["payload"]["message"].endswith("Review regressions.")
+        result = await fire(system, row)
+        assert (result["status"], result["user_id"]) == ("success", "sa:routine-worker")
+        assert system.client.patch(url, headers=admin, json={"service_account": "research-worker"}).status_code == 200
+        authorized = routine(system)[0]["payload"]
+    system = deploy("Review security regressions.", "30 * * * *")
+    async with system.app.router.lifespan_context(system.app):
+        row = routine(system)[0]
+        assert row["cron_expr"] == "30 * * * *"
+        assert row["payload"] == authorized
+        assert (await fire(system, row))["user_id"] == "sa:research-worker"
+
+
+@pytest.mark.asyncio
+async def test_inflight_executor_change_retries_all_deployment_approved_work(tmp_path):
+    import time
+
+    from agno.company.routine_binding import bound_account
+    from agno.db.schemas.scheduler import ScheduleRun
+
+    system = system_at(tmp_path, account="research-worker")
+    goal = system.os.company.goals[0]
+    goal.sync_on_deploy = True
+    assert await _start_company(system.os)
+    row = routine(system)[0]
+    run = ScheduleRun(id="in-flight", schedule_id=row["id"], triggered_at=int(time.time()))
+    system.db.create_schedule_run(run.to_dict())
+    goal.routines[0] = goal.routines[0].model_copy(
+        update={"executor_id": "research", "instructions": "Check citations."}
+    )
+    assert await _start_company(system.os)
+    waiting = routine(system)[0]
+    assert (waiting["endpoint"], waiting["payload"]) == (row["endpoint"], row["payload"])
+    system.db.update_schedule_run(run.id, status="success")
+    assert await _start_company(system.os)
+    updated = routine(system)[0]
+    assert updated["endpoint"] == "/agents/research/runs" and updated["payload"]["message"].endswith("Check citations.")
+    assert bound_account(Schedule.from_dict(updated)) == "research-worker"

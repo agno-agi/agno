@@ -36,6 +36,7 @@ class SlackContext:
     runs: SlackRuns
     ssl: Optional[SSLContext] = None
     reply_to_mentions_only: bool = True
+    reply_to_thread_after_mention: bool = False
     streaming: bool = True
     loading_messages: Optional[List[str]] = None
     task_display_mode: str = "plan"
@@ -98,6 +99,7 @@ def build_context(
     users: Optional[Dict[str, str]] = None,
     default_role: Optional[str] = None,
     authorize_senders: bool = False,
+    reply_to_thread_after_mention: bool = False,
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
@@ -125,6 +127,7 @@ def build_context(
         runs=SlackRuns(),
         ssl=ssl,
         reply_to_mentions_only=reply_to_mentions_only,
+        reply_to_thread_after_mention=reply_to_thread_after_mention,
         streaming=streaming,
         loading_messages=loading_messages,
         task_display_mode=task_display_mode,

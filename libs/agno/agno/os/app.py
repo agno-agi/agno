@@ -173,6 +173,18 @@ async def manager_lifespan(app: FastAPI, agent_os: "AgentOS"):
 
 
 @asynccontextmanager
+async def _mcp_sign_in_lifespan(app: FastAPI, agent_os: "AgentOS"):
+    """Read the effective REST credentials after the app's middleware has been installed."""
+    from agno.os.mcp_auth_agno import AgentOSAuth
+
+    if isinstance(agent_os.mcp_auth, AgentOSAuth):
+        agent_os.mcp_auth._bind_to_app(app, agent_os.mcp_auth_exempt_paths())
+        if agent_os.mcp_auth._unavailable:
+            log_error(f"MCP sign-in unavailable: {agent_os.mcp_auth._unavailable}")
+    yield
+
+
+@asynccontextmanager
 async def http_client_lifespan(_):
     """Manage httpx client lifecycle for proper connection pool cleanup."""
     from agno.utils.http import aclose_default_clients
@@ -268,7 +280,7 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
         if agent_os._authz_role_store is not None:
             # Roles an async database deferred are stored first, so the policy check sees them too
             await agent_os._authz_role_store._aapply_pending_setup()
-            await agent_os._authz_role_store._aprovision_service_accounts(agent_os.db)
+            await agent_os._authz_role_store._aprovision_service_accounts(agent_os._service_account_db)
             await agent_os._authz_role_store._araise_if_former_manager_policies()
 
         yield
@@ -292,7 +304,7 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
             "If your server is running on a different port, set scheduler_base_url to match."
         )
     base_url = agent_os._scheduler_base_url or "http://127.0.0.1:7777"
-    internal_token = agent_os._internal_service_token
+    internal_token = agent_os._scheduler_token or agent_os._internal_service_token
     if internal_token is None:
         raise ValueError("internal_service_token must be set when scheduler is enabled")
 
@@ -512,8 +524,9 @@ class AgentOS:
                 different values is an error.
             mcp_auth: An ``AuthProvider`` object that owns authentication for the MCP
                 endpoint (OAuth for connector clients like claude.ai and ChatGPT). Use
-                ``AgentOSBuiltinAuth.from_env()`` (from ``agno.os``) for the built-in
-                authorization server — it binds to this AgentOS's Postgres db — or an
+                ``AgentOSAuth.from_env()`` (from ``agno.os``) for people to sign in with
+                their Agno account, ``AgentOSBuiltinAuth.from_env()`` for a connect secret
+                and a typed email -- both bind to this AgentOS's Postgres db -- or an
                 external provider such as WorkOS ``AuthKitProvider`` for bring-your-own.
                 When set, fastmcp serves the provider's discovery/OAuth routes and the 401
                 challenge on the MCP surface, agno bridges the verified identity into the
@@ -790,16 +803,39 @@ class AgentOS:
         if queue is not None:
             apply_queue_config(queue)
 
+        from agno.os.authz._db import supports_service_accounts
+
+        self._service_account_db = self.db
+        if self.db is not None and self._authz_role_store is not None and not supports_service_accounts(self.db):
+            self._service_account_db = self._authz_role_store._db
+
         # Scheduler configuration
         self._scheduler_enabled = scheduler
         self._scheduler_poll_interval = scheduler_poll_interval
         self._scheduler_base_url = scheduler_base_url
         # Super Agent starts background runs through the run routes, as the scheduler and Company do.
+        shared_internal_token = internal_service_token is not None
         if (self._scheduler_enabled or company is not None or manager) and not internal_service_token:
             import secrets
 
             internal_service_token = secrets.token_urlsafe(32)
         self._internal_service_token = internal_service_token
+        self._scheduler_token: Optional[str] = None
+        self._scheduler_account = None
+        if (
+            (scheduler or shared_internal_token)
+            and self._authz_role_store is not None
+            and self._authz_role_store.roles_decide
+            and internal_service_token
+        ):
+            import hmac
+
+            self._scheduler_account = self._authz_role_store._configure_scheduler_account(provision=scheduler)
+            # Shared across replicas configured with the same internal secret. A scheduler
+            # credential authenticates only the scheduler, never the other internal callers.
+            self._scheduler_token = hmac.digest(
+                internal_service_token.encode(), f"agno:scheduler:v1:{self._scheduler_account.name}".encode(), "sha256"
+            ).hex()
 
         # Shared verifier for service account tokens (agno_pat_...), created lazily
         # when a db is available. One instance per AgentOS so the failed-lookup
@@ -1116,6 +1152,7 @@ class AgentOS:
         if any(getattr(route, "app", None) is self._mcp_app for route in app.router.routes):
             return
         app.mount("/", self._mcp_app)
+        setattr(app.routes[-1], "_agno_framework_route", True)
 
     def _reprovision_routers(self, app: FastAPI) -> None:
         """Re-provision all routes for the AgentOS."""
@@ -1179,7 +1216,7 @@ class AgentOS:
                 )
             )
             updated_routers.append(get_approval_router(os_db=self.db, settings=self.settings))
-            updated_routers.append(get_service_accounts_router(os_db=self.db, settings=self.settings))
+            updated_routers.append(get_service_accounts_router(os_db=self._service_account_db, settings=self.settings))
             updated_routers.extend(self._admin_api_routers())
         else:
             for prefix, tag in [
@@ -2186,6 +2223,10 @@ class AgentOS:
             if self.mcp and self._mcp_app:
                 lifespans.append(self._mcp_app.lifespan)
 
+            # MCP sign-in follows the JWT auth the app starts with
+            if self.mcp and self.mcp_auth is not None:
+                lifespans.append(partial(_mcp_sign_in_lifespan, agent_os=self))
+
             # The async database lifespan
             lifespans.append(partial(db_lifespan, agent_os=self))
 
@@ -2249,6 +2290,10 @@ class AgentOS:
 
                     self._mcp_app = get_mcp_server(self)
                 lifespans.append(self._mcp_app.lifespan)
+
+            # MCP sign-in follows the JWT auth the app starts with
+            if self.mcp and self.mcp_auth is not None:
+                lifespans.append(partial(_mcp_sign_in_lifespan, agent_os=self))  # type: ignore
 
             # Async database initialization lifespan
             lifespans.append(partial(db_lifespan, agent_os=self))  # type: ignore
@@ -2354,7 +2399,7 @@ class AgentOS:
                 )
             )
             routers.append(get_approval_router(os_db=self.db, settings=self.settings))
-            routers.append(get_service_accounts_router(os_db=self.db, settings=self.settings))
+            routers.append(get_service_accounts_router(os_db=self._service_account_db, settings=self.settings))
         else:
             log_debug(
                 "Components, Scheduler, Approval, and Service Account routers not enabled: "
@@ -2489,6 +2534,10 @@ class AgentOS:
         # Store internal service token for scheduler auth bypass
         if self._internal_service_token:
             fastapi_app.state.internal_service_token = self._internal_service_token
+        if self._scheduler_token:
+            fastapi_app.state.scheduler_token = self._scheduler_token
+            fastapi_app.state.scheduler_account = self._scheduler_account
+            fastapi_app.state.scheduler_account_db = self._service_account_db
 
         # Install the single auth layer whenever any credential is configured. It
         # covers the REST routes and the mounted /mcp app together (one middleware on
@@ -2626,16 +2675,15 @@ class AgentOS:
     def _get_service_account_verifier(self) -> Optional[Any]:
         """Get (lazily creating) the verifier for service account tokens.
 
-        Returns None when the AgentOS has no db - service accounts live in the
-        AgentOS database, so there is nothing to verify against without one.
+        Account operations share the storage selected when AgentOS wires authorization.
         """
-        if self.db is None:
+        if self._service_account_db is None:
             return None
         if self._service_account_verifier is None:
             from agno.os.service_accounts import ServiceAccountVerifier
 
             self._service_account_verifier = ServiceAccountVerifier(
-                db=self.db,
+                db=self._service_account_db,
                 cache_ttl_seconds=self.settings.service_account_cache_ttl_seconds,
             )
         return self._service_account_verifier
@@ -2692,8 +2740,12 @@ class AgentOS:
         exempt_paths = self.mcp_auth_exempt_paths()
         if not exempt_paths:
             return
+        from agno.os.mcp_auth_agno import AgentOSAuth
         from agno.os.middleware.jwt import AuthMiddleware, jwt_kwargs_have_key_source
 
+        if isinstance(self.mcp_auth, AgentOSAuth):
+            # The sign-in provider checks the installed middleware when the app starts.
+            return
         exempt = set(exempt_paths)
         for mw in getattr(app, "user_middleware", None) or []:
             cls = getattr(mw, "cls", None)
@@ -3054,6 +3106,12 @@ class AgentOS:
             router: The APIRouter to add
         """
 
+        def include(added_router: APIRouter) -> None:
+            start = len(fastapi_app.routes)
+            fastapi_app.include_router(added_router)
+            for route in fastapi_app.routes[start:]:
+                setattr(route, "_agno_framework_route", True)
+
         conflicts = find_conflicting_routes(fastapi_app, router)
         conflicting_routes = [conflict["route"] for conflict in conflicts]
 
@@ -3075,7 +3133,7 @@ class AgentOS:
 
                 # Use the filtered router if it has any routes left
                 if filtered_router.routes:
-                    fastapi_app.include_router(filtered_router)
+                    include(filtered_router)
 
             elif self.on_route_conflict == "preserve_agentos":
                 # Log warnings but still add all routes (AgentOS routes will override)
@@ -3093,7 +3151,7 @@ class AgentOS:
                             if route.path == conflict["path"] and list(route.methods) == list(conflict["methods"]):  # type: ignore
                                 fastapi_app.routes.pop(fastapi_app.routes.index(route))
 
-                fastapi_app.include_router(router)
+                include(router)
 
             elif self.on_route_conflict == "error":
                 conflicting_paths = [conflict["path"] for conflict in conflicts]
@@ -3101,7 +3159,7 @@ class AgentOS:
 
         else:
             # No conflicts, add router normally
-            fastapi_app.include_router(router)
+            include(router)
 
     def _get_telemetry_data(self) -> Dict[str, Any]:
         """Get the telemetry data for the OS"""
