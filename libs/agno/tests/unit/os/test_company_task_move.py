@@ -411,7 +411,8 @@ async def test_the_scheduler_marks_a_run_that_has_no_authority_to_carry_it():
     snapshot = {"context": {"principal_id": "alice", "scopes": []}, "service_account": False}
     sent = await forwarded({"message": "hi", AUTHORIZATION_KEY: snapshot})
     assert "metadata" not in sent["form"]
-    assert json.loads(sent["headers"][AUTHORIZATION_HEADER])["scheduled"] is True
+    authority = json.loads(sent["headers"][AUTHORIZATION_HEADER])
+    assert authority["scheduled"] is True and authority["schedule_id"] == "sched-1"
 
 
 @pytest.mark.parametrize("authorization", [False, True], ids=["authorization-off", "authorization-on"])

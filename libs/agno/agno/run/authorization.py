@@ -36,6 +36,8 @@ class RunAuthorization:
     # not built from a live request. A live caller's authority that only passes through the job
     # queue or an internal hop is not saved.
     saved: bool = False
+    # The schedule that dispatched this run, when its executor supplied the ID.
+    schedule_id: Optional[str] = None
 
     def _saved_scopes_reach_mini_agent(self, ctx: AuthorizationContext, scopes: List[str]) -> bool:
         """Whether this saved authority reaches Mini Agent on scopes that name no component.
@@ -99,6 +101,7 @@ class RunAuthorization:
             "service_account": self.service_account,
             "enforce_tools": self.enforce_tools,
             **({"scheduled": True} if self.scheduled else {}),
+            **({"schedule_id": self.schedule_id} if self.scheduled and self.schedule_id else {}),
             # A saved authority stays saved when its run goes through the job queue or an internal hop
             **({"saved": True} if self.saved else {}),
         }

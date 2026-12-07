@@ -60,6 +60,7 @@ def restore_authorization(
         bool(snapshot.get("service_account")),
         enforce_tools=snapshot.get("enforce_tools", True),
         scheduled=bool(snapshot.get("scheduled")),
+        schedule_id=snapshot.get("schedule_id"),
         saved=saved,
     )
 

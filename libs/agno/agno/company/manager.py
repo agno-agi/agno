@@ -228,6 +228,21 @@ def _routine_project_id(goal_id: str, routine_id: Optional[str], name: str) -> s
     return str(uuid5(NAMESPACE_URL, f"company-project/{goal_id}/{routine_id}/{name}"))
 
 
+def _proposal_history(status: str) -> List[Dict[str, Any]]:
+    """Record the automation that proposed the work when its identity is available at creation."""
+    from agno.company.routines import _RoutineAuthorization
+    from agno.run.authorization import current_authorization
+
+    authority = current_authorization()
+    if status == "proposed" and isinstance(authority, _RoutineAuthorization):
+        creator = {"type": "routine", "id": authority.routine_id}
+    elif authority is not None and authority.scheduled:
+        creator = {"type": "schedule", "id": authority.schedule_id}
+    else:
+        return []
+    return [{"from": None, "target": status, "created_by": creator, "created_at": int(time.time())}]
+
+
 def _project_proposal_id(goal_id: str, name: str) -> Optional[str]:
     from agno.company.routines import _RoutineAuthorization
     from agno.run.authorization import current_authorization
@@ -506,7 +521,7 @@ class CompanyManager:
                 "id": proposal_id or str(uuid4()),
                 "status": "proposed",
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("proposed"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
@@ -714,7 +729,7 @@ class CompanyManager:
             **_proposal_origin(),
             "session_id": str(uuid4()),
             "user_id": user_id,
-            "transitions": [],
+            "transitions": _proposal_history("backlog"),
             "created_at": int(time.time()),
             "updated_at": None,
             "deleted_at": None,
@@ -1397,7 +1412,7 @@ class CompanyManager:
                 "routine_id": routine_id,
                 "session_id": str(uuid4()),
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("backlog"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
@@ -1740,7 +1755,7 @@ class AsyncCompanyManager:
                 "id": proposal_id or str(uuid4()),
                 "status": "proposed",
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("proposed"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
@@ -1948,7 +1963,7 @@ class AsyncCompanyManager:
             **_proposal_origin(),
             "session_id": str(uuid4()),
             "user_id": user_id,
-            "transitions": [],
+            "transitions": _proposal_history("backlog"),
             "created_at": int(time.time()),
             "updated_at": None,
             "deleted_at": None,
@@ -2646,7 +2661,7 @@ class AsyncCompanyManager:
                 "routine_id": routine_id,
                 "session_id": str(uuid4()),
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("backlog"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,

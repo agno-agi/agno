@@ -415,7 +415,7 @@ class ScheduleExecutor:
             has_authority = True
         elif snapshot is not None:
             # The saved authority is the creator's, and nobody is present when the schedule fires.
-            snapshot = {**snapshot, "scheduled": True}
+            snapshot = {**snapshot, "scheduled": True, "schedule_id": schedule.id}
         timeout_seconds = schedule.timeout_seconds or self.timeout
         url = f"{self.base_url}{endpoint}"
 

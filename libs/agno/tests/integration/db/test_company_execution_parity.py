@@ -131,6 +131,62 @@ async def execute(worker):
 
 
 @pytest.mark.asyncio
+async def test_attention_automation_creators(system):
+    from agno.company.execution import _call
+    from agno.company.manager import AsyncCompanyManager, CompanyManager
+    from agno.company.routines import _manager_call, _RoutineAuthorization
+    from agno.os.authz.run_context import restore_authorization
+    from agno.run.authorization import authorization_scope
+
+    client, db, _, agent_os, _ = system
+    manager = AsyncCompanyManager(db) if isinstance(db, AsyncBaseDb) else CompanyManager(db)
+    goal = (await client.post("/company/goals", json={"name": "Release"})).json()
+    scheduled = restore_authorization(
+        agent_os.get_app(), {"context": {"principal_id": "alice"}, "scheduled": True, "schedule_id": "nightly"}
+    )
+    with authorization_scope(lambda: scheduled):
+        project = await _manager_call(manager, "create_project", name="Scheduled project", user_id="alice")
+        task = await _manager_call(manager, "create_task", title="Scheduled task", user_id="alice")
+    with authorization_scope(lambda: _RoutineAuthorization(None, routine_id="intake", goal_id=goal["id"])):
+        routine_project = await _manager_call(manager, "create_project", name="Routine project", user_id="alice")
+    for creator_type, creator_id, ids in (
+        ("schedule", "nightly", {project["id"], task["id"]}),
+        ("routine", "intake", {routine_project["id"]}),
+    ):
+        params = {"view": "shared", "creator_type": creator_type, "creator_id": creator_id}
+        items = (await client.get("/company/attention/items", params=params)).json()["data"]
+        assert {row["record_id"] for row in items} == ids
+        assert all(row["created_by"] == {"type": creator_type, "id": creator_id} for row in items)
+        assert (await client.get("/company/attention/counts", params=params)).json()["total_count"] == len(ids)
+
+    # A deployment without a personal identity retains the old Team behavior.
+
+    await _call(
+        db,
+        "transition_task",
+        task["id"],
+        "ready",
+        "Approved",
+        accepted_by="alice",
+        executor_type="agent",
+        executor_id="writer",
+        expected_updated_at=task["updated_at"],
+    )
+    ready = await _call(db, "get_task", task["id"])
+    run = await _call(db, "start_task_run", task["id"], 1, ready["transitions"], user_id="bob")
+    await _call(db, "complete_task_run", task["id"], run["job_id"], {"status": "ERROR", "content": "Failed"})
+    for view, expected in (
+        ("team", {project["id"], task["id"]}),
+        ("all", {project["id"], task["id"]}),
+        ("shared", {project["id"]}),
+    ):
+        params = {"view": view, "creator_id": "nightly"}
+        items = (await client.get("/company/attention/items", params=params)).json()["data"]
+        assert {row["record_id"] for row in items} == expected
+    assert (await client.get("/company/attention/items", params={"view": "me"})).status_code == 403
+
+
+@pytest.mark.asyncio
 async def test_answered_attempt_stays_closed_when_task_returns_to_review(system):
     from agno.company.execution import _call
 
