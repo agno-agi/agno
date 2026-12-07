@@ -435,7 +435,11 @@ class StepInput:
         return "\n\n".join(content_parts)
 
     def get_last_step_content(self) -> Optional[str]:
-        """Get content from the most recent step (for backward compatibility)"""
+        """Get content from the most recent step (for backward compatibility).
+
+        Relies on ``previous_step_outputs`` insertion order as the recency signal
+        (the last entry is treated as the most recent step).
+        """
         if not self.previous_step_outputs:
             return None
 
