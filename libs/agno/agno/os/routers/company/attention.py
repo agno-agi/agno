@@ -47,18 +47,6 @@ def _created_by(row: Dict[str, Any]) -> AttentionCreator:
     return AttentionCreator(type="unknown")
 
 
-SourceType = Literal["git", "github", "markdown", "website", "slack"]
-
-
-class AttentionSource(BaseModel):
-    """One Source record a Routine proposed the Task from."""
-
-    source_id: str
-    type: Optional[SourceType] = None
-    reference: Optional[str] = None
-    link: Optional[str] = None
-
-
 class AttentionItem(BaseModel):
     kind: DecisionKind
     record_type: Literal["project", "task"]
@@ -69,7 +57,8 @@ class AttentionItem(BaseModel):
     question: Optional[str]
     reason: Optional[str]
     created_by: AttentionCreator
-    sources: List[AttentionSource] = []
+    # The Source records a Routine proposed the Task from, as on the Task itself.
+    evidence: Optional[List[Dict[str, Any]]] = None
     waiting_on_user_id: Optional[str]
     waiting_since: int
     actions: List[AttentionAction]
@@ -205,28 +194,6 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         data = []
         authority = request_authorization(request)
         can_write = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "tasks", "write")
-        # Each Source is read once for the page, however many Tasks were proposed from it.
-        known: Dict[str, Dict[str, Any]] = {}
-
-        async def sources(row: Dict[str, Any]) -> List[AttentionSource]:
-            found_sources = []
-            for record in row.get("evidence") or []:
-                source_id = record.get("source_id") if isinstance(record, dict) else None
-                if not isinstance(source_id, str):
-                    continue
-                if source_id not in known:
-                    known[source_id] = await _call(agent_os._company_db, "get_source", source_id) or {}
-                source = known[source_id]
-                found_sources.append(
-                    AttentionSource(
-                        source_id=source_id,
-                        type=source.get("type"),
-                        reference=source.get("reference"),
-                        link=record.get("link"),
-                    )
-                )
-            return found_sources
-
         for kind, row, attempt, since, creator, recipient in found[(page - 1) * limit : page * limit]:
             project = kind == "project_proposed"
             result = row.get("result") or {}
@@ -253,7 +220,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                     question=result.get("needs_input") if kind == "needs_input" else None,
                     reason=reason,
                     created_by=creator,
-                    sources=await sources(row),
+                    evidence=row.get("evidence"),
                     waiting_on_user_id=recipient,
                     waiting_since=since,
                     actions=actions,
