@@ -517,6 +517,16 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
 
 
 @pytest.mark.asyncio
+async def test_first_source_counts_at_once_after_a_goal_page_without_sources(db):
+    m = manager(db)
+    goal = await call(m.create, name="Docs")
+    # No Sources table yet: the Goal counts none, and the next page skips the lookup.
+    assert (await call(m.get, goal["id"]))["counts"]["sources"] == 0
+    await call(m.create_source, goal_id=goal["id"], type="markdown", reference="/notes/one")
+    assert (await call(m.get, goal["id"]))["counts"]["sources"] == 1
+
+
+@pytest.mark.asyncio
 async def test_counts_page_query_bound_and_5000_task_performance(db):
     from statistics import median
     from time import perf_counter
@@ -549,8 +559,8 @@ async def test_counts_page_query_bound_and_5000_task_performance(db):
         with db.Session() as sess, sess.begin():
             sess.execute(table.insert(), task_rows)
         engine = db.db_engine
-    # Table resolution and SQL compilation are warmed before measuring page cost.
-    await call(db._get_table, table_type="sources", create_table_if_not_found=True)
+    # Table resolution and SQL compilation are warmed before measuring page cost; a missing Sources
+    # table is not looked up again on the next page.
     await call(m.list, limit=25)
     await call(m.list_projects, limit=25)
     await call(m.list_tasks, limit=25)

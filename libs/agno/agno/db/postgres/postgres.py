@@ -10720,7 +10720,7 @@ class PostgresDb(BaseDb):
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True)
         # Counting never creates the table: with none there are no Sources.
-        sources = self._get_table(table_type="sources")
+        sources = self._table_if_created("sources")
         with self.Session() as sess:
             return goal_counts(sess, goals, projects, tasks, sources, goal_ids)
 

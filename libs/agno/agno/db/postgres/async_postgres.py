@@ -7995,7 +7995,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         projects = await self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = await self._get_table(table_type="tasks", create_table_if_not_found=True)
         # Counting never creates the table: with none there are no Sources.
-        sources = await self._get_table(table_type="sources")
+        sources = await self._table_if_created("sources")
         async with self.async_session_factory() as sess:
             return await sess.run_sync(goal_counts, goals, projects, tasks, sources, goal_ids)
 
