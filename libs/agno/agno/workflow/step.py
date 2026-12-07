@@ -2850,7 +2850,8 @@ class Step:
             last_output = list(previous_step_outputs.values())[-1] if previous_step_outputs else None
             if last_output:
                 deepest_content = self._get_deepest_content_from_step_output(last_output)
-                if deepest_content:
+                # An empty dict is still the previous step's result, not a missing one
+                if deepest_content or isinstance(deepest_content, dict):
                     return self._serialize_dict_for_executor(deepest_content)
 
         # If no previous step outputs, use the original message

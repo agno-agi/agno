@@ -145,6 +145,40 @@ def test_agent_step_receives_dict_workflow_input(data):
     _assert_saw(model, data)
 
 
+def test_agent_step_receives_empty_dict_from_previous_step():
+    model = _RecordingModel()
+    agent = Agent(name="summarizer", model=model)
+    workflow = Workflow(
+        name="orders",
+        steps=[
+            Step(name="extract", executor=lambda step_input: StepOutput(content={})),
+            Step(name="summarize", agent=agent),
+        ],
+    )
+
+    workflow.run("original prompt")
+
+    # The agent gets the empty result, not the workflow input
+    _assert_saw(model, {})
+
+
+@pytest.mark.parametrize("content", [None, "", []])
+def test_agent_step_falls_back_to_workflow_input_for_other_empty_content(content):
+    model = _RecordingModel()
+    agent = Agent(name="summarizer", model=model)
+    workflow = Workflow(
+        name="orders",
+        steps=[
+            Step(name="extract", executor=lambda step_input: StepOutput(content=content)),
+            Step(name="summarize", agent=agent),
+        ],
+    )
+
+    workflow.run("original prompt")
+
+    assert model.user_messages == ["original prompt"]
+
+
 def test_team_step_receives_dict_from_previous_step():
     model = _RecordingModel()
     workflow = Workflow(
