@@ -5,14 +5,13 @@ import functools
 import inspect
 import logging
 import re
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from typing import (
     TYPE_CHECKING,
     Annotated,
     Any,
-    AsyncIterator,
     Callable,
     Dict,
     Iterator,
@@ -25,6 +24,7 @@ from typing import (
     get_type_hints,
 )
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
@@ -1378,7 +1378,6 @@ def _describe_step_event(event: Any, total_steps: Optional[float]) -> str:
     return f"Step {verb}: {step_name}"
 
 
-
 async def _resolve_paused_run_component(
     os: "AgentOS",
     component_type: "Literal['agents', 'teams', 'workflows']",
@@ -1418,20 +1417,15 @@ async def _resolve_paused_run_component(
 
 
 # Answers to one paused run, serialized within this worker so a repeated answer cannot continue it twice.
-_paused_run_locks: Dict[str, List[Any]] = {}
+# A run's lock is dropped once nothing holds or waits on it.
+_paused_run_locks: "WeakValueDictionary[str, asyncio.Lock]" = WeakValueDictionary()
 
 
-@asynccontextmanager
-async def _paused_run_lock(run_id: str) -> AsyncIterator[None]:
-    entry = _paused_run_locks.setdefault(run_id, [asyncio.Lock(), 0])
-    entry[1] += 1
-    try:
-        async with entry[0]:
-            yield
-    finally:
-        entry[1] -= 1
-        if entry[1] == 0:
-            _paused_run_locks.pop(run_id, None)
+def _paused_run_lock(run_id: str) -> asyncio.Lock:
+    lock = _paused_run_locks.get(run_id)
+    if lock is None:
+        lock = _paused_run_locks[run_id] = asyncio.Lock()
+    return lock
 
 
 def _elicits_paused_runs(os: "AgentOS") -> bool:

@@ -10,7 +10,7 @@ It asks only when the client supports elicitation. Other clients still get the
 PAUSED result. Set MCPConfig(elicit_paused_runs=False) to always return it.
 
 Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation.py
+Run: python cookbook/05_agent_os/14_mcp/elicitation.py
 Try: in another terminal, run elicitation_client.py
 """
 

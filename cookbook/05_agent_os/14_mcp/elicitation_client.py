@@ -10,7 +10,7 @@ The same handler works on both protocols: "legacy" asks over the open call,
 "auto" (2026-07-28) answers and retries the call.
 
 Prerequisites: elicitation.py must be listening on http://localhost:7777
-Run: .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py [legacy|auto]
+Run: python cookbook/05_agent_os/14_mcp/elicitation_client.py [legacy|auto]
 """
 
 import asyncio
