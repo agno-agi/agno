@@ -101,6 +101,18 @@ def test_app_mention_and_message_for_one_message_share_a_run_id():
 # -- handle_message --
 
 
+def _thread_ctx(**settings):
+    ctx = make_ctx(reply_to_thread_after_mention=True, **settings)
+    ctx.bot_id, ctx.bot_user_id = BOT_ID, BOT_USER_ID
+    return ctx
+
+
+def _thread_reply(ts: str = "100.9", **event):
+    return make_event_body(
+        **{"channel_type": "channel", "thread_ts": "100.0", "ts": ts, "event_id": f"Ev{ts}", **event}
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel_type", ["channel", "group", "mpim"])
 async def test_untagged_followup_uses_same_thread_and_reply_senders_permissions(channel_type):
@@ -115,7 +127,6 @@ async def test_untagged_followup_uses_same_thread_and_reply_senders_permissions(
     client = make_async_client_mock()
     root = make_event_body(event_type="app_mention", channel_type=channel_type, text=f"<@{BOT_USER_ID}> what's open?")
     root_ts = root["event"]["ts"]
-    client.conversations_history.return_value = {"messages": [root["event"]]}
     reply = make_event_body(
         channel_type=channel_type, text="Tell me more", thread_ts=root_ts, ts="1700000001.1", user="U456"
     )
@@ -128,6 +139,28 @@ async def test_untagged_followup_uses_same_thread_and_reply_senders_permissions(
     assert first.session_id == second.session_id
     assert (first.user_id, second.user_id, second.text) == ("alice", "bob", "Tell me more")
     client.chat_postEphemeral.assert_awaited_once()
+    # The mention opened the thread, so no reply asks Slack for it
+    client.conversations_replies.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [{"ts": "100.0", "user": "U1", "text": f"<@{BOT_USER_ID}> what's open?"}],
+        [{"ts": "100.0", "user": "U1", "text": "anyone?"}, {"ts": "100.1", "user": "U2", "text": f"<@{BOT_USER_ID}>"}],
+        [{"ts": "100.0", "user": BOT_USER_ID, "text": "Weekly summary is ready."}],
+        [{"ts": "100.0", "user": "U1", "text": "anyone?"}, {"ts": "100.1", "bot_id": BOT_ID, "text": "On it."}],
+    ],
+    ids=["opener-mention", "mid-thread-mention", "own-opener", "own-reply"],
+)
+async def test_untagged_reply_runs_in_a_thread_that_engages_the_bot(messages):
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    client.conversations_replies.return_value = {"messages": messages}
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply(), client, ctx)
+    run.assert_awaited_once()
+    client.conversations_replies.assert_awaited_once_with(channel="C123", ts="100.0", limit=200)
 
 
 @pytest.mark.asyncio
@@ -135,44 +168,112 @@ async def test_untagged_followup_uses_same_thread_and_reply_senders_permissions(
     "messages",
     [
         [],
-        [{"ts": "100.0", "text": "<@U_OTHER>"}],
-        [{"ts": "99.0", "text": f"<@{BOT_USER_ID}>"}],
+        [{"ts": "100.0", "user": "U1", "text": "<@U_OTHER>"}],
+        [{"ts": "100.0", "user": "U1", "text": "lunch?"}, {"ts": "100.1", "bot_id": "B_OTHER", "text": "Sure."}],
         None,
     ],
 )
-async def test_thread_reply_requires_a_readable_matching_opener(messages):
-    ctx = make_ctx(reply_to_thread_after_mention=True)
-    ctx.bot_user_id = BOT_USER_ID
-    client = make_async_client_mock()
+async def test_untagged_reply_is_skipped_in_a_thread_that_does_not_engage_the_bot(messages):
+    ctx, client = _thread_ctx(), make_async_client_mock()
     if messages is None:
-        client.conversations_history.side_effect = slack_error("missing_scope")
+        client.conversations_replies.side_effect = slack_error("missing_scope")
     else:
-        client.conversations_history.return_value = {"messages": messages}
+        client.conversations_replies.return_value = {"messages": messages}
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
-        await handle_message(make_event_body(channel_type="channel", thread_ts="100.0"), client, ctx)
+        await handle_message(_thread_reply(), client, ctx)
     run.assert_not_awaited()
-    client.conversations_history.assert_awaited_once_with(channel="C123", latest="100.0", inclusive=True, limit=1)
+    client.conversations_replies.assert_awaited_once_with(channel="C123", ts="100.0", limit=200)
     assert ctx.runs.find("C123", "100.0") == []
 
 
 @pytest.mark.asyncio
-async def test_stop_during_thread_opener_lookup_prevents_the_followup_run():
-    ctx = make_ctx(reply_to_thread_after_mention=True)
-    ctx.bot_user_id = BOT_USER_ID
-    client = make_async_client_mock()
+async def test_thread_lookup_reads_on_until_a_page_engages_the_bot():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    client.conversations_replies.side_effect = [
+        {"messages": [{"ts": "100.0", "user": "U1", "text": "anyone?"}], "response_metadata": {"next_cursor": "c1"}},
+        {"messages": [{"ts": "100.5", "user": "U2", "text": f"<@{BOT_USER_ID}> help"}]},
+    ]
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply(), client, ctx)
+    run.assert_awaited_once()
+    assert [call.kwargs.get("cursor") for call in client.conversations_replies.await_args_list] == [None, "c1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engaged", [True, False])
+async def test_thread_lookup_is_asked_once_per_thread(engaged):
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    text = f"<@{BOT_USER_ID}> hi" if engaged else "lunch?"
+    client.conversations_replies.return_value = {"messages": [{"ts": "100.0", "user": "U1", "text": text}]}
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        for ts in ("100.1", "100.2", "100.3"):
+            await handle_message(_thread_reply(ts), client, ctx)
+    assert run.await_count == (3 if engaged else 0)
+    client.conversations_replies.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_failed_thread_lookup_is_asked_again():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    client.conversations_replies.side_effect = [
+        slack_error("ratelimited"),
+        {"messages": [{"ts": "100.0", "user": "U1", "text": f"<@{BOT_USER_ID}> hi"}]},
+    ]
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply("100.1"), client, ctx)
+        await handle_message(_thread_reply("100.2"), client, ctx)
+    run.assert_awaited_once()
+    assert client.conversations_replies.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_mention_opens_a_thread_an_earlier_lookup_found_closed():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    client.conversations_replies.return_value = {"messages": [{"ts": "100.0", "user": "U1", "text": "anyone?"}]}
+    mention = _thread_reply("100.2", event_type="app_mention", text=f"<@{BOT_USER_ID}> help")
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply("100.1"), client, ctx)
+        assert run.await_count == 0
+        await handle_message(mention, client, ctx)
+        await handle_message(_thread_reply("100.3", text="and Q4?"), client, ctx)
+    assert [call.args[0].message_ts for call in run.await_args_list] == ["100.2", "100.3"]
+    client.conversations_replies.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_mention_during_a_thread_lookup_keeps_the_thread_open():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    mention = _thread_reply("100.2", event_type="app_mention", text=f"<@{BOT_USER_ID}> help")
+
+    async def replies(**kwargs):
+        # Slack answered before the mention was posted
+        await handle_message(mention, client, ctx)
+        return {"messages": [{"ts": "100.0", "user": "U1", "text": "anyone?"}]}
+
+    client.conversations_replies.side_effect = replies
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply("100.1"), client, ctx)
+        await handle_message(_thread_reply("100.3", text="and Q4?"), client, ctx)
+    assert [call.args[0].message_ts for call in run.await_args_list] == ["100.2", "100.3"]
+    client.conversations_replies.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stop_during_thread_lookup_prevents_the_followup_run():
+    ctx, client = _thread_ctx(), make_async_client_mock()
     body = make_event_body(channel_type="channel", thread_ts="100.0")
 
-    async def history(**kwargs):
+    async def replies(**kwargs):
         await handle_session_stopped(make_stop_body(thread_ts="100.0"), client, ctx)
-        return {"messages": [{"ts": "100.0", "text": f"<@{BOT_USER_ID}> help"}]}
+        return {"messages": [{"ts": "100.0", "user": "U1", "text": f"<@{BOT_USER_ID}> help"}]}
 
-    client.conversations_history.side_effect = history
+    client.conversations_replies.side_effect = replies
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
         await handle_message(body, client, ctx)
         await handle_message(body, client, ctx)
 
     run.assert_not_awaited()
-    client.conversations_history.assert_awaited_once()
+    client.conversations_replies.assert_awaited_once()
     assert ctx.runs.find("C123", "100.0") == []
 
 
@@ -198,7 +299,7 @@ async def test_other_channel_messages_skip_thread_lookup(settings, bot_user_id, 
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
         await handle_message(body, client, ctx)
     run.assert_not_awaited()
-    client.conversations_history.assert_not_awaited()
+    client.conversations_replies.assert_not_awaited()
 
 
 @pytest.mark.asyncio
