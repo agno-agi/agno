@@ -1,3 +1,38 @@
+# `cron` is the name of a cron expression — December 5, 2026
+
+Branch: `feat/cron-name`. `Routine(...)`, `CompanyConfig(...)` and the Routine routes take `cron`.
+`cron_expr`, the earlier name, is still accepted. The examples below moved to `cron`.
+
+### 06_execute_tasks.py, 07_heartbeat.py, 08_custom_routines.py, 11_disabled_routine.py
+
+**Status:** PASS
+
+**Description:** Each run once with `.venvs/demo/bin/python` and this branch's `agno` on the path.
+No model call. `06_execute_tasks.py` ran against live pgvector Postgres and sends `cron` in the
+body of `POST /company/routines`. `07_heartbeat.py` and `11_disabled_routine.py` declare
+`Routine(cron=...)`. `08_custom_routines.py` sends `{"cron": "0 9 * * *"}` and `{"cron": null}`
+to `PATCH /company/routines/{id}`.
+
+**Result:** Exit 0 and all assertions passed in the four scripts. In `08_custom_routines.py` the
+Routine became scheduled on the first PATCH and on demand on the second.
+
+---
+
+### 10_weekly_goal_review.py and 10_customer_feedback/company_os.py
+
+**Status:** PASS
+
+**Description:** `10_weekly_goal_review.py --check` builds the app and stores the weekly Routine
+declared with `cron="0 9 * * 1"`. No model call. `10_customer_feedback/company_os.py` was
+imported, not served: it builds `CompanyConfig(cron="* * * * *")` and a Routine with
+`cron="0 9 * * *"`.
+
+**Result:** The check printed "Weekly Mini Agent review configured; no model calls made." The
+imported app read back `* * * * *` for the Company and `0 9 * * *` for the Routine. The customer
+feedback example was not run end to end.
+
+---
+
 # Notes leave the Company file tree; a new company starts with its rules page — December 3, 2026
 
 Branch: `feat/super-agent-memory`. The tree is `wiki/`, `goals/` and `tasks/`. A new company
@@ -1477,5 +1512,25 @@ The first wording let a Task be added without a look at the Projects, so the bra
 **Description:** Ran `09_sandboxed_engineers.py --executor claude` and `--executor codex` on November 30, 2026 with a real Docker sandbox (`agno-sandbox:pr12024`, built from this branch with `build_image.py`), PostgreSQL and Redis, a fresh schema, no GitHub token, against the public `octocat/Hello-World`. With the earlier `sandbox_mode="workspace-write"`, the Codex run timed out after an hour: Codex's own command sandbox needs Linux namespaces, which cannot be created inside the sandbox container, so its first shell command failed and Codex waited for an approval to run it outside that sandbox, which the script never gives. The example now uses `sandbox_mode="full-access"`, so the sandbox container is the boundary.
 
 **Result:** Both Tasks reached review. Claude read `/workspace/Hello-World/README` and reported "Hello World!". Codex looked for `AGENTS.md` and `CLAUDE.md`, read the README, reported "Hello World!" and that the clone was on `master` with no changes. The start-up report logged that the sandbox has no GitHub token, so public repositories can be cloned and nothing can be pushed, and that `octocat/Hello-World` can be cloned.
+
+---
+
+### 22_slack_channel_source.py (Slack's answers faked)
+
+**Status:** PASS
+
+**Description:** Ran the example on December 5, 2026 with a real model (`gpt-5.6-luna`), PostgreSQL, the real AgentOS, scheduler and Routine runs, and a stand-in for `slack_sdk.WebClient`. The channel is named on the Goal's Source. The stand-in bot is a member of `#bugs`, which held: a thread alice started ("export is broken for me again") with bob's reply "the export button returns a 500 on large files", a joke from bob, a deploy bot's post with no text, and a post by the bot itself with a person's reply under it. No working Slack token was on the machine (`auth.test` answered `account_inactive`), so no real workspace was read.
+
+**Result:** The first scan ended `success`. Mini Agent listed the threads (the bot's own post and the post with no text were not listed), read the one that reports something broken, and proposed one Task, "Fix export failures on large files", in Backlog. Its brief quotes alice and bob, and its evidence link is `https://acme.slack.com/archives/C0BUGS/p<timestamp>`, the thread alice started. The second scan ended `success` too and got the same Task: one Task before, one after. With the same stand-in, Super Agent set the same thing up from chat: "Monitor this channel for anything you can fix." said in `#bugs` (it asked how often, then stored the Source for `#bugs` with the conversation's channel ID and workspace), and "Monitor #random for anything you can fix. Check every hour." said in the web chat. Each Routine's run ended `success` with one Task in Backlog. "Monitor #secret for bugs, every hour.", a channel the bot is not in, saved nothing and answered "Invite me to #secret, then ask me again." The example was run again on December 6, 2026, after `main` with the GitHub Source was merged in: both scans ended `success`, with one Task before and after. It was run a third time that day with an alert card added to the stand-in channel: a post by an integration with no text, a description in blocks ("SQLite memory search returns nothing for \"Zürich\" and other non-ASCII text.") and an "Open in GitHub" button. Both scans ended `success`, with two Tasks before and after: the export Task, and "Fix SQLite memory search for non-ASCII text", whose evidence link is the alert's permalink in Slack.
+
+---
+
+### 21_github_source.py
+
+**Status:** PASS
+
+**Description:** Ran `PYTHONPATH=libs/agno .venvs/demo/bin/python cookbook/05_agent_os/30_company/21_github_source.py` and the same with `--chat` on December 5, 2026 against the public `agno-agi/agno` with no GitHub token, PostgreSQL in a fresh schema and `gpt-5.6-luna`. Without the flag the Goal, its Source `Source(type="github", reference="agno-agi/agno", config={"kinds": ["issues"], "labels": ["bug"]})` and its Routine are declared in code. With `--chat` nothing is declared and a person asks Super Agent: "Monitor the open issues labelled bug in https://github.com/agno-agi/agno that were updated in the last 2 days. Check every weekday at 9am London time."
+
+**Result:** With `--chat`, Super Agent called `create_company_goal` with one Source `{type: github, reference: agno-agi/agno, config: {kinds: [issues], state: open, labels: [bug], days: 2}}` and one Routine on `0 9 * * 1-5`, `Europe/London`, and its answer named the repository, the filters, the schedule and the auto-accept setting. The first Routine run listed the Source once, read 8 issues and proposed 8 Backlog Tasks, each with the issue's link (`https://github.com/agno-agi/agno/issues/12179` among them) and content hash. The second run listed the Source, found all 8 tracked and proposed nothing: 8 Tasks before, the same 8 after. The two runs made 18 requests to GitHub, of the 60 an hour GitHub allows without a token. Declared in code, the first run proposed 2 Tasks (issues 9094 and 12179) and the second left the same 2. An earlier `--chat` run with no window in the request stored `days: 36500`; GitHub answered that date with an empty list and the Routine reported a quiet check, which is why a window that starts before 1970 is now sent as no window. In a later `--chat` run Super Agent's answer said "The routine's proposals will wait in Backlog for your acceptance, because GitHub-sourced proposals require a person's approval." On that run's 8 proposals the automation check, with a policy on that names no Source, skipped every one with "A proposal from a GitHub repository waits for a person to accept it" and started no job; with a policy naming the Source and one Task open at most, it accepted one Task, which ran on Mini Agent and ended In review. That Routine run was recorded `failed` although all 8 Tasks were proposed: the model mistyped one content hash, was refused, read the issue again and proposed it. Run again with `--chat` after a run was changed to fetch each item once: both Routine runs ended `success`, the first proposed 8 Tasks, the second left the same 8, and the whole example made 2 requests to GitHub (one list for each run), where the run above made 18. After the hold was widened to every Routine proposal of a Goal with a GitHub Source, a `--chat` run and the automation check again: the Routine run ended `success` with 8 Backlog Tasks; with a policy on that names no Source all 8 were skipped with "A proposal from a GitHub repository waits for a person to accept it" and no job started; with a policy naming the Source and one Task open at most, one Task was accepted, ran on Mini Agent and ended In review. The declared Goal's Source is now the one-line `Source(type="github", reference="agno-agi/agno")` (open issues and pull requests, last 7 days); run again without the flag: both Routine runs ended `success`, the first proposed 2 Tasks (issues 9094 and 12179), the second left the same 2, and the example made 4 requests to GitHub. Not covered: a private repository with `credential_ref` (the example names `GH_TOKEN`; these runs set no token), authorization on, and SQLite.
 
 ---

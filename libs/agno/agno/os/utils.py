@@ -126,7 +126,9 @@ def drop_media_references(media_dicts: Any) -> Any:
     return media_dicts
 
 
-INTERNAL_RUN_OPTIONS = frozenset({"run_context", "debug_mode", "yield_run_output", "background_tasks", "websocket"})
+INTERNAL_RUN_OPTIONS = frozenset(
+    {"run_context", "debug_mode", "yield_run_output", "background_tasks", "websocket", "_parent_run_id"}
+)
 
 
 def _check_object_json_schema(schema: Dict[str, Any]) -> None:

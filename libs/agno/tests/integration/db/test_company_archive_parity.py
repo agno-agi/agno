@@ -676,7 +676,7 @@ async def test_attention_excludes_archived_ancestors_with_execution_results(db, 
             response = await client.get("/company/attention", params=params)
             assert response.status_code == 200, response.text
             # A Task in review whose run failed counts as failed too.
-            assert response.json() == {"proposals": 1, "in_review": 1, "failed": 2}
+            assert response.json() == {"proposals": 1, "in_review": 1, "failed": 2, "needs_input": 0}
         # Reproduce parents archived by older releases, with live children left behind.
         monkeypatch.setattr(archive, "_archive_children", lambda *args: None)
         monkeypatch.setattr(archive, "_refuse_open_tasks", lambda *args: None)
@@ -684,7 +684,7 @@ async def test_attention_excludes_archived_ancestors_with_execution_results(db, 
         assert await call(method, parent["id"])
         for params in [{}, {"goal_id": goal["id"]}]:
             response = await client.get("/company/attention", params=params)
-            assert response.json() == {"proposals": 0, "in_review": 0, "failed": 0}
+            assert response.json() == {"proposals": 0, "in_review": 0, "failed": 0, "needs_input": 0}
         for include_deleted in [False, True]:
             response = await client.get("/company/tasks", params={"failed": True, "include_deleted": include_deleted})
             assert response.json()["data"] == []
