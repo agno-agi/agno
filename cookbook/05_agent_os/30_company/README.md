@@ -34,18 +34,36 @@ whoever created the Goal. User isolation does not restrict Company records.
 
 ### Sync a declared Goal on deploy
 
-By default, AgentOS seeds a Goal once. To let future deploys update its name and
-objective, enable sync in your deployment configuration. Sync requires a stable ID.
-For an existing Goal, copy its ID from the UI or `GET /company/goals`.
+By default, AgentOS seeds a Goal once. Enable sync to update its name, objective,
+and the Sources and Routines declared on it when the deployment starts. Sync requires a stable ID.
+For an existing Goal, copy its ID from the UI or `GET /company/goals`. For example, add
+this Goal to `CompanyConfig.goals` on an AgentOS with Slack and Mini Agent configured.
 
 ```python
-from agno.company import Goal
-from agno.os import CompanyConfig
+from agno.company import Goal, Routine, Source
 
-company = CompanyConfig(goals=[
-    Goal(id="issue-triage", name="Issue triage", objective="Triage SDK bugs.", sync_on_deploy=True)
-])
+triage = Goal(
+    id="issue-triage",
+    name="Issue triage",
+    objective="Triage SDK bugs.",
+    sources=[Source(type="slack", reference="#issues")],
+    routines=[Routine(name="triage", cron="0 * * * *", instructions="Review new issues.")],
+    sync_on_deploy=True,
+)
 ```
+
+Ask Super Agent to “also track #customer-escalations.” If you later change the
+Routine instructions in Git to “Group new issues by SDK,” the same hourly Routine
+picks up the new instructions. Both Slack channels stay attached. Removing
+`#issues` from code leaves its saved Source in place. Declaring it again starts
+with a fresh baseline. Give a Source an explicit `id` to keep managing the same
+row when you change its reference. Routine names identify Routines within a Goal.
+
+Routine work, cron and timezone sync independently of pause state and run history.
+Auto-accept and service-account selection keep their existing authorization rules.
+If an operator authorized a Routine's work, an administrator can approve a change
+to that work through the Routine API. Deployment-owned service accounts continue
+to run matching work updated in code.
 
 For example, after deploying this declaration, change the objective in Git to
 “Triage SDK regressions.” On restart, a Goal that still says “Triage SDK bugs.”
@@ -63,7 +81,7 @@ keeps its saved value on later deploys.
 On first opt-in, AgentOS records the declaration and preserves any differing saved
 values. When a field conflicts, the startup log names the Goal ID and field. To
 resume syncing it, set the saved field to the current declaration through Super
-Agent, the UI or the Goal API, or change the declaration to match the saved text
+Agent, the UI or the API, or change the declaration to match the saved value
 and deploy it. The next change in Git then applies normally.
 
 Each replica applies the declaration it starts with. Finish a rolling deploy with

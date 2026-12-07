@@ -7039,14 +7039,26 @@ class AsyncSqliteDb(AsyncBaseDb):
     # --- Goals ---
 
     async def sync_goal_declaration(
-        self, seed: Dict[str, Any], declared_fields: set[str]
+        self, seed: Dict[str, Any], declared_fields: set[str], sources: Optional[Dict[str, Any]] = None
     ) -> Tuple[Dict[str, Any], List[str]]:
-        from agno.db.sql.company import sync_goal_declaration
+        from agno.db.sql.declarations import sync_goal_declaration
 
         goals = await self._get_table_on_first_use("goals", self.goals_table_name)
         declarations = await self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+        table = await self._get_table_on_first_use("sources", self.sources_table_name) if sources else None
         async with self.async_session_factory() as sess, sess.begin():
-            return await sess.run_sync(sync_goal_declaration, goals, declarations, seed, declared_fields)
+            return await sess.run_sync(
+                sync_goal_declaration, goals, declarations, seed, declared_fields, table, sources
+            )
+
+    async def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        from agno.db.sql.declarations import sync_routine_declarations
+
+        table = await self._get_table_on_first_use("schedules", self.schedules_table_name) if routines else None
+        runs = await self._get_table(table_type="schedule_runs") if routines else None
+        declarations = await self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(sync_routine_declarations, table, runs, declarations, goal_id, routines)
 
     async def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         from agno.db.schemas.goals import goal_metadata

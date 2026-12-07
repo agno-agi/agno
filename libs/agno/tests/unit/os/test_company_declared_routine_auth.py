@@ -982,3 +982,31 @@ async def test_archive_after_startup_indexes_bindings_keeps_routine_unlinked(tmp
         assert await _start_company(system.os)
         assert row["id"] not in system.db.get_goal("docs")["metadata"]["routine_ids"]
         assert not system.db.get_schedule(row["id"])["enabled"]
+
+
+@pytest.mark.asyncio
+async def test_sync_renews_deployment_work_but_preserves_an_api_grant(tmp_path):
+    def deploy(instructions, cron):
+        system = system_at(tmp_path, instructions=instructions)
+        declared = system.os.company.goals[0]
+        declared.sync_on_deploy = True
+        declared.routines[0].cron = cron
+        return system
+
+    system = deploy("Review.", "0 * * * *")
+    async with system.app.router.lifespan_context(system.app):
+        first_id = routine(system)[0]["id"]
+    system = deploy("Review regressions.", "15 * * * *")
+    async with system.app.router.lifespan_context(system.app):
+        row, url, admin = routine(system)
+        assert row["id"] == first_id and row["payload"]["message"].endswith("Review regressions.")
+        result = await fire(system, row)
+        assert (result["status"], result["user_id"]) == ("success", "sa:routine-worker")
+        assert system.client.patch(url, headers=admin, json={"service_account": "research-worker"}).status_code == 200
+        authorized = routine(system)[0]["payload"]
+    system = deploy("Review security regressions.", "30 * * * *")
+    async with system.app.router.lifespan_context(system.app):
+        row = routine(system)[0]
+        assert row["cron_expr"] == "30 * * * *"
+        assert row["payload"] == authorized
+        assert (await fire(system, row))["user_id"] == "sa:research-worker"

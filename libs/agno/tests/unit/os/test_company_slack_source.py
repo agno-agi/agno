@@ -1755,3 +1755,87 @@ def test_a_channel_added_in_chat_and_declared_in_code_is_one_source_in_either_or
         assert every[1] == 1
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_deploy_updates_triage_and_keeps_channel_added_in_chat(tmp_path, slack, use_async):
+    from sqlalchemy import event
+
+    from agno.company.bootstrap import _start_company
+    from agno.company.execution import _call
+
+    db, call = managers(tmp_path, use_async)
+    FakeSlack.channels.extend(
+        {"id": channel_id, "name": name, "name_normalized": name}
+        for channel_id, name in (("C0ISSUES", "issues"), ("C0ESC", "customer-escalations"))
+    )
+    os = AgentOS(db=db, company=CompanyConfig(model=ScriptedModel()), telemetry=False)
+    source = Source(type="slack", reference="#issues", config={"lookback_hours": 24})
+    routine = Routine(name="triage", instructions="Review issues", cron="0 * * * *")
+    goal = Goal(id="triage", name="Issue triage", sources=[source], routines=[routine], sync_on_deploy=True)
+
+    async def deploy(declaration):
+        os.company.goals = [declaration]
+        assert await _start_company(os)
+        return await _call(db, "get_goal", declaration.id)
+
+    async def run():
+        first = await deploy(goal)
+        (routine_id,) = first["metadata"]["routine_ids"]
+        added = await call("add_source", goal_id=goal.id, reference="#customer-escalations", **CHAT)
+        rows, _ = await _call(db, "get_sources", goal_id=goal.id)
+        issues = next(row for row in rows if row["reference"] == "#issues")
+        edited = await call("edit_source", source_id=issues["id"], config={"lookback_hours": 48})
+        await _call(db, "update_schedule", routine_id, enabled=False)
+        changed = goal.model_copy(
+            update={
+                "sources": [source.model_copy(update={"config": {"lookback_hours": 12}})],
+                "routines": [routine.model_copy(update={"instructions": "Group regressions by release"})],
+            }
+        )
+        await deploy(changed)
+        saved = await _call(db, "get_schedule", routine_id)
+        assert saved["payload"]["message"].endswith("Group regressions by release")
+        assert not saved["enabled"]
+        rows, total = await _call(db, "get_sources", goal_id=goal.id)
+        assert total == 2
+        assert {row["id"]: row for row in rows} == {edited["id"]: edited, added["id"]: added}
+        # Timestamps use whole seconds. Check the statements too, so a fast restart cannot hide a write.
+        updates = []
+        engine = db.db_engine.sync_engine if use_async else db.db_engine
+        tables = {db.goals_table_name, db.sources_table_name, db.schedules_table_name, db.goal_declarations_table_name}
+
+        def record_update(conn, cursor, statement, parameters, context, executemany):
+            if context.isupdate and context.compiled.statement.table.name in tables:
+                updates.append(statement)
+
+        event.listen(engine, "before_cursor_execute", record_update)
+        try:
+            assert (await deploy(changed))["metadata"]["routine_ids"] == [routine_id]
+        finally:
+            event.remove(engine, "before_cursor_execute", record_update)
+        assert updates == []
+        assert await _call(db, "get_schedule", routine_id) == saved
+        assert await _call(db, "get_sources", goal_id=goal.id) == (rows, total)
+
+    asyncio.run(run())
+
+
+def test_sync_keeps_adopted_chat_source_after_operator_retargets_it(tmp_path, slack):
+    db, call = managers(tmp_path, False)
+    goal = Goal(id="triage", name="Triage", sync_on_deploy=True)
+    declared = Source(type="slack", reference="C0BUGS", config={"lookback_hours": 24})
+
+    async def run():
+        await arehydrate_goal(db, goal, trusted=True)
+        added = await call("add_source", goal_id=goal.id, reference="#bugs", config=declared.config, **CHAT)
+        await arehydrate_goal(db, goal.model_copy(update={"sources": [declared]}), trusted=True)
+        await call("edit_source", source_id=added["id"], reference="#random")
+        updated = declared.model_copy(update={"config": {"lookback_hours": 8}})
+        await arehydrate_goal(db, goal.model_copy(update={"sources": [updated]}), trusted=True)
+        rows, count = db.get_sources(goal_id=goal.id)
+        assert count == 1 and rows[0]["id"] == added["id"]
+        assert rows[0]["reference"] == "#random" and rows[0]["config"]["channel_id"] == "C0RANDOM"
+        assert rows[0]["config"]["lookback_hours"] == 8
+
+    asyncio.run(run())

@@ -727,3 +727,84 @@ async def test_stale_routine_editor_cannot_replace_newer_work(system):
     assert await _call(db, "update_schedule", row["id"], expected_routine=condition, payload=fresh)
     assert await _call(db, "update_schedule", row["id"], expected_routine=condition, payload=row["payload"]) is None
     assert (await _call(db, "get_schedule", row["id"]))["payload"] == fresh
+
+
+@pytest.mark.asyncio
+async def test_deployment_adopts_releases_and_readopts_children_independently(system, monkeypatch):
+    from agno.company import Goal, Routine, Source
+
+    client, db, worker, os, _ = system
+    warnings = []
+    monkeypatch.setattr("agno.utils.log.log_warning", warnings.append)
+    routine = Routine(
+        name="hourly", executor_type="agent", executor_id="writer", instructions="Scan bugs", cron="0 * * * *"
+    )
+    source = Source(id="issues", type="github", reference="org/sdk", config={"days": 3})
+    goal = Goal(id="triage", name="Triage", sources=[source], routines=[routine])
+
+    async def deploy(declaration):
+        return await arehydrate_goal(db, declaration, registry=os.registry, agent_os=os, trusted=True)
+
+    seeded = await deploy(goal)
+    (routine_id,) = seeded["metadata"]["routine_ids"]
+    path = "/company/routines/" + routine_id
+    worker.authorization_app.state.scheduler_executor = await routine_executor(system)
+    assert (await client.post(path + "/trigger")).status_code == 200
+    paused = (await client.post(path + "/pause")).json()
+    assert paused["last_run"]["status"] == "success"
+    changed_source = source.model_copy(update={"reference": "org/next", "config": {"days": 5}})
+    changed_routine = routine.model_copy(update={"instructions": "Review regressions", "cron": "30 * * * *"})
+    changed = goal.model_copy(update={"sources": [changed_source], "routines": [changed_routine]})
+    await deploy(changed)
+    assert (await _call(db, "get_source", "issues"))["reference"] == "org/sdk"
+    assert (await _call(db, "get_schedule", routine_id))["cron_expr"] == "0 * * * *"
+    # Adopt the installed, seed-only declaration. A customized reader stays customized.
+    assert (await client.patch("/company/sources/issues", json={"config": {"days": 2}})).status_code == 200
+    managed = goal.model_copy(update={"sync_on_deploy": True})
+    await deploy(managed)
+    changed.sync_on_deploy = True
+    await deploy(changed)
+    schedule = await _call(db, "get_schedule", routine_id)
+    assert (schedule["cron_expr"], schedule["enabled"], schedule["next_run_at"]) == ("30 * * * *", False, None)
+    assert schedule["payload"]["message"].endswith("Review regressions")
+    assert (await client.get(path)).json()["last_run"] == paused["last_run"]
+    stored_source = await _call(db, "get_source", "issues")
+    assert stored_source["config"]["days"] == 2 and stored_source["reference"] == "org/next"
+    assert any("triage" in w and "issues" in w and "config" in w for w in warnings)
+    # Removing both declarations keeps the rows, linkage, run history and reader revisions.
+    empty = managed.model_copy(update={"sources": [], "routines": []})
+    assert (await deploy(empty))["metadata"]["routine_ids"] == [routine_id]
+    assert await _call(db, "get_schedule", routine_id) == schedule
+    assert await _call(db, "get_source", "issues") == stored_source
+    # A removed declaration has relinquished its baseline. A later return with different code
+    # adopts both rows again, even when the saved field still equals its old declaration.
+    await deploy(managed)
+    assert await _call(db, "get_schedule", routine_id) == schedule
+    assert await _call(db, "get_source", "issues") == stored_source
+
+
+@pytest.mark.asyncio
+async def test_deploy_retries_an_executor_change_after_the_run_finishes(system):
+    from agno.company import Goal, Routine
+    from agno.db.schemas.scheduler import ScheduleRun
+
+    _, db, _, os, _ = system
+    routine = Routine(name="triage", executor_type="agent", executor_id="writer", instructions="Review issues.")
+    goal = Goal(id="triage", name="Triage", routines=[routine], sync_on_deploy=True)
+
+    async def deploy(declaration):
+        return await arehydrate_goal(db, declaration, registry=os.registry, agent_os=os, trusted=True)
+
+    (sid,) = (await deploy(goal))["metadata"]["routine_ids"]
+    run = ScheduleRun(id="running", schedule_id=sid, triggered_at=int(time.time()))
+    await _call(db, "create_schedule_run", run.to_dict())
+    changed = routine.model_copy(update={"executor_type": "team", "executor_id": "editors", "cron": "0 * * * *"})
+    goal = goal.model_copy(update={"routines": [changed]})
+    await deploy(goal)
+    saved = await _call(db, "get_schedule", sid)
+    assert saved["target_id"] == "writer" and saved["cron_expr"] == changed.cron
+    await _call(db, "update_schedule_run", run.id, status="success")
+    await deploy(goal)
+    saved = await _call(db, "get_schedule", sid)
+    assert (saved["endpoint"], saved["target_type"], saved["target_id"]) == ("/teams/editors/runs", "team", "editors")
+    assert (await _call(db, "get_schedule_run", run.id))["status"] == "success"

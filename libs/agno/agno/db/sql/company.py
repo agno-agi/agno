@@ -15,10 +15,7 @@ from agno.db.schemas.company import validate_company_details
 from agno.db.schemas.goals import (
     _UNSET_OBJECTIVE,
     ObjectiveChanged,
-    declaration_value,
-    goal_metadata,
     same_text,
-    validate_goal_fields,
 )
 from agno.db.schemas.projects import is_default_project, refuse_default_project
 from agno.db.schemas.tasks import (
@@ -711,66 +708,6 @@ def link_goal_routine(sess: Any, goals: Any, goal_id: str, schedule_id: str) -> 
             .returning(goals)
         ).one()
     return dict(row._mapping)
-
-
-def sync_goal_declaration(
-    sess: Any, goals: Any, declarations: Any, seed: Dict[str, Any], declared_fields: set[str]
-) -> tuple[dict, list[str]]:
-    """Commit the Goal and the last explicitly declared values together, including on first install."""
-    from sqlalchemy.dialects.postgresql import insert as pg_insert
-    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-
-    validate_goal_fields({"name": seed["name"], "objective": seed["objective"]})
-    insert = pg_insert if sess.bind.dialect.name == "postgresql" else sqlite_insert
-    # This INSERT takes SQLite's write lock even on conflict. On PostgreSQL the SELECT locks the
-    # Goal row. Both locks cover the baseline read, the field comparison and both writes.
-    sess.execute(
-        insert(goals)
-        .values({**seed, "metadata": goal_metadata(seed.get("metadata"))})
-        .on_conflict_do_nothing(index_elements=[goals.c.id])
-    )
-    goal_id = seed["id"]
-    goal = dict(sess.execute(select(goals).where(goals.c.id == goal_id).with_for_update()).one()._mapping)
-    if goal["deleted_at"] is not None:
-        return goal, []
-
-    goal_baseline = declarations.c.goal_id == goal_id
-    baseline = sess.execute(select(declarations.c.baseline).where(goal_baseline)).scalar_one_or_none()
-    declared = {key: seed[key] for key in ("name", "objective") if key in declared_fields}
-    previous = baseline or {}
-    if baseline is None:
-        # Remember seed defaults that match on adoption. A field omitted today can then be
-        # declared later, while a differing value on an existing installation remains an edit.
-        previous = {
-            key: seed[key]
-            for key in ("name", "objective")
-            if key not in declared and declaration_value(key, goal[key]) == declaration_value(key, seed[key])
-        }
-    changes = {}
-    conflicts = []
-    for key, value in declared.items():
-        saved = declaration_value(key, goal[key])
-        new = declaration_value(key, value)
-        prior = declaration_value(key, previous[key]) if key in previous else None
-        if saved == new or (key in previous and prior == new):
-            continue
-        if key in previous and saved == prior:
-            changes[key] = value
-        else:
-            # First opt-in has no evidence that a differing value was ever code-owned.
-            conflicts.append(key)
-
-    if changes:
-        updated = sess.execute(
-            goals.update().where(goals.c.id == goal_id).values(**changes, updated_at=int(time.time())).returning(goals)
-        ).one()
-        goal = dict(updated._mapping)
-    latest = {**previous, **declared}
-    if baseline is None:
-        sess.execute(declarations.insert().values(goal_id=goal_id, baseline=latest))
-    elif baseline != latest:
-        sess.execute(declarations.update().where(goal_baseline).values(baseline=latest))
-    return goal, conflicts
 
 
 def update_goal_row(

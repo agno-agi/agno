@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 from uuid import NAMESPACE_URL, uuid5
 
-from agno.company.declarations import Goal
+from agno.company.declarations import Goal, Source
 from agno.company.execution import _call
 from agno.company.routines import _approve_source_destinations, _declared_schedule_fields, _require_migrated_routine
 from agno.db.schemas.goals import declaration_value
@@ -55,20 +55,37 @@ def _declared_goal_id(goal: Goal) -> str:
     return goal.id or str(uuid5(NAMESPACE_URL, "agno:company:product:" + goal.name))
 
 
+def _declared_source_id(goal_id: str, source: Source) -> str:
+    return source.id or str(uuid5(NAMESPACE_URL, goal_id + ":" + source.type + ":" + source.reference))
+
+
 @dataclass
 class _GoalFields:
     seed: dict[str, Optional[str]] = field(default_factory=dict)
     synced: set[str] = field(default_factory=set)
+    sources: dict[str, dict] = field(default_factory=dict)
+    routines: dict[str, dict] = field(default_factory=dict)
 
 
 def _deployment_goal_fields(goals: list[Goal]) -> dict[str, _GoalFields]:
     """Combine the initial seed and the fields owned by opted-in declarations before writing any Goal."""
     by_id = {_declared_goal_id(goal): _GoalFields() for goal in goals if goal.sync_on_deploy}
-    for goal in goals:
+    for goal in sorted(goals, key=lambda item: not item.sync_on_deploy):
         goal_id = _declared_goal_id(goal)
         fields = by_id.get(goal_id)
         if fields is None:
             continue
+        for source in goal.sources:
+            key = _declared_source_id(goal_id, source)
+            if goal.sync_on_deploy or key in fields.sources:
+                data = source.model_dump()
+                if fields.sources.setdefault(key, data) != data:
+                    raise ValueError(f"Conflicting declarations for Goal {goal_id!r} Source {key!r}")
+        for routine in goal.routines:
+            if goal.sync_on_deploy or routine.name in fields.routines:
+                data = routine.model_dump()
+                if fields.routines.setdefault(routine.name, data) != data:
+                    raise ValueError(f"Conflicting declarations for Goal {goal_id!r} Routine {routine.name!r}")
         for key in goal.model_fields_set & {"name", "objective"}:
             value = getattr(goal, key)
             if key in fields.seed and fields.seed[key] != value:
@@ -132,6 +149,7 @@ async def arehydrate_goal(
     trusted: bool = False,
     _marked: Optional[dict[str, list[str]]] = None,
     _pending_sync: Optional[dict[str, _GoalFields]] = None,
+    _matched_routines: Optional[dict[str, dict]] = None,
 ):
     """Insert declared records once, repair interrupted linking, and retain later edits.
 
@@ -168,12 +186,14 @@ async def arehydrate_goal(
     }
     goal_fields = None
     if trusted:
-        # Startup shares this map across declarations. Only the first part reconciles the Goal;
-        # every part still bootstraps its own Sources and Routines with its original settings.
+        # Only the first part reconciles this Goal and its managed Sources. Routine matching
+        # still uses the owner and service-account declaration from each individual part.
         pending = _pending_sync if _pending_sync is not None else _deployment_goal_fields([goal])
         goal_fields = pending.pop(goal_id, None)
     if goal_fields is not None:
-        row, conflicts = await _call(db, "sync_goal_declaration", {**seed, **goal_fields.seed}, goal_fields.synced)
+        row, conflicts = await _call(
+            db, "sync_goal_declaration", {**seed, **goal_fields.seed}, goal_fields.synced, goal_fields.sources
+        )
         for field in conflicts:
             log_warning(f"Goal {goal_id!r} has a deployment conflict on {field!r}. Keeping the saved value.")
     else:
@@ -192,8 +212,8 @@ async def arehydrate_goal(
     if archived and not reconcile_accounts:
         return row
     # An existing owner remains authoritative; declarations never reassign ownership.
-    for source in goal.sources if not archived else ():
-        source_id = source.id or str(uuid5(NAMESPACE_URL, goal_id + ":" + source.type + ":" + source.reference))
+    for source in goal.sources if not archived and not (trusted and goal.sync_on_deploy) else ():
+        source_id = _declared_source_id(goal_id, source)
         existing_source = await _call(db, "get_source", source_id, include_deleted=True)
         if existing_source is not None and existing_source["goal_id"] != goal_id:
             raise ValueError("Source id belongs to another Goal")
@@ -236,6 +256,7 @@ async def arehydrate_goal(
     marked = _marked
     if marked is None:
         marked = (await _deployment_routines(schedule_db)).get(goal_id, {}) if trusted else {}
+    matched = _matched_routines if _matched_routines is not None else {}
     for routine, fields in zip(goal.routines, routine_fields):
         fields["cron"] = fields.pop("cron_expr")
         name = fields["name"]
@@ -310,11 +331,22 @@ async def arehydrate_goal(
             and (schedule.payload or {}).get("metadata", {}).get("deleted_at") is None
         ):
             row = await _call(db, "add_goal_routine", goal_id, schedule.id)
+        if trusted and goal.sync_on_deploy and not archived:
+            matched[schedule.id] = {**fields, "cron_expr": fields["cron"], "account": routine.service_account}
         if reconcile_accounts:
             await reconcile_binding(schedule_db, schedule, routine.service_account, routine_owner, fields)
+    if trusted and goal.sync_on_deploy and not archived and _matched_routines is None:
+        await _sync_routines(schedule_db, goal_id, matched)
     if reconcile_accounts and _marked is None:
         await _retire_omitted_routines(schedule_db, marked, {fields["name"] for fields in routine_fields})
     return row
+
+
+async def _sync_routines(db: Any, goal_id: str, matched: dict) -> None:
+    from agno.utils.log import log_warning
+
+    for conflict in await _call(db, "sync_routine_declarations", goal_id, matched):
+        log_warning(f"Goal {goal_id!r} has a deployment conflict on {conflict!r}. Keeping the saved value.")
 
 
 async def _retire_omitted_routines(db: Any, marked: dict[str, list[str]], declared: set[str]) -> None:
@@ -401,6 +433,7 @@ async def _start_company(agent_os: Any) -> bool:
             await _seed_default_project(agent_os._company_db)
         schedule_db = agent_os.db if agent_os.db is not None else agent_os._company_db
         marked = await _deployment_routines(schedule_db) if agent_os.company.goals else {}
+        matched: dict[str, dict] = {key: {} for key in pending_sync}
         declared: dict[str, set[str]] = {}
         for goal in goals:
             goal_id = _declared_goal_id(goal)
@@ -412,7 +445,7 @@ async def _start_company(agent_os: Any) -> bool:
                         raise ValueError(
                             f"Goal {goal.name!r}, Routine {routine.name!r}: unknown service account {routine.service_account!r}"
                         )
-            await arehydrate_goal(
+            row = await arehydrate_goal(
                 agent_os._company_db,
                 goal,
                 agent_os.registry,
@@ -421,7 +454,12 @@ async def _start_company(agent_os: Any) -> bool:
                 trusted=True,
                 _marked=marked.get(goal_id, {}),
                 _pending_sync=pending_sync,
+                _matched_routines=matched.get(goal_id),
             )
+            if row.get("deleted_at") is not None:
+                matched.pop(goal_id, None)
+        for goal_id, routines in matched.items():
+            await _sync_routines(schedule_db, goal_id, routines)
         if agent_os.authorization:
             for goal_id, names in declared.items():
                 await _retire_omitted_routines(schedule_db, marked.get(goal_id, {}), names)

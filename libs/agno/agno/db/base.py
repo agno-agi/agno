@@ -2056,10 +2056,14 @@ class BaseDb(ABC):
         raise NotImplementedError("Company details not supported by the configured database")
 
     def sync_goal_declaration(
-        self, seed: Dict[str, Any], declared_fields: set[str]
+        self, seed: Dict[str, Any], declared_fields: set[str], sources: Optional[Dict[str, Any]] = None
     ) -> Tuple[Dict[str, Any], List[str]]:
         """Seed or reconcile a trusted Goal declaration atomically. Return the Goal and its conflicting fields."""
         raise NotImplementedError("Goal deployment sync not supported by the configured database")
+
+    def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        """Reconcile the work and cadence of matched Routines in their schedule database."""
+        raise NotImplementedError("Routine deployment sync not supported by the configured database")
 
     def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a Goal; goal_data carries its owner and timestamps."""
@@ -4304,10 +4308,14 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError("Company details not supported by the configured database")
 
     async def sync_goal_declaration(
-        self, seed: Dict[str, Any], declared_fields: set[str]
+        self, seed: Dict[str, Any], declared_fields: set[str], sources: Optional[Dict[str, Any]] = None
     ) -> Tuple[Dict[str, Any], List[str]]:
         """Seed or reconcile a trusted Goal declaration atomically. Return the Goal and its conflicting fields."""
         raise NotImplementedError("Goal deployment sync not supported by the configured database")
+
+    async def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        """Reconcile the work and cadence of matched Routines in their schedule database."""
+        raise NotImplementedError("Routine deployment sync not supported by the configured database")
 
     async def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a Goal; goal_data carries its owner and timestamps."""

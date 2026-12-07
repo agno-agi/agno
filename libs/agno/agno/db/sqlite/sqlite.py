@@ -9499,14 +9499,24 @@ class SqliteDb(BaseDb):
     # --- Goals ---
 
     def sync_goal_declaration(
-        self, seed: Dict[str, Any], declared_fields: set[str]
+        self, seed: Dict[str, Any], declared_fields: set[str], sources: Optional[Dict[str, Any]] = None
     ) -> Tuple[Dict[str, Any], List[str]]:
-        from agno.db.sql.company import sync_goal_declaration
+        from agno.db.sql.declarations import sync_goal_declaration
 
         goals = self._get_table_on_first_use("goals", self.goals_table_name)
         declarations = self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+        table = self._get_table_on_first_use("sources", self.sources_table_name) if sources else None
         with self.Session() as sess, sess.begin():
-            return sync_goal_declaration(sess, goals, declarations, seed, declared_fields)
+            return sync_goal_declaration(sess, goals, declarations, seed, declared_fields, table, sources)
+
+    def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        from agno.db.sql.declarations import sync_routine_declarations
+
+        table = self._get_table_on_first_use("schedules", self.schedules_table_name) if routines else None
+        runs = self._get_table(table_type="schedule_runs") if routines else None
+        declarations = self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+        with self.Session() as sess, sess.begin():
+            return sync_routine_declarations(sess, table, runs, declarations, goal_id, routines)
 
     def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         from agno.db.schemas.goals import goal_metadata
