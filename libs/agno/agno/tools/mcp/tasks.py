@@ -12,6 +12,10 @@ MCP_TASKS_INSTALL_HINT = "`fastmcp-tasks` not installed. Please install using `p
 # How often a running task checks whether its Agno run was cancelled.
 _CANCEL_CHECK_SECONDS = 1.0
 
+# How many times a failed tasks/get is sent before the task is cancelled, and the pause between tries.
+_POLL_ATTEMPTS = 3
+_POLL_RETRY_DELAY_SECONDS = 1.0
+
 # How long to wait for the server to acknowledge tasks/cancel.
 _CANCEL_REQUEST_TIMEOUT_SECONDS = 5.0
 
@@ -36,7 +40,11 @@ async def _cancel_on_server(session: Any, task_id: str) -> None:
 
 
 class _RequestTimeoutCappedSession:
-    """Forwards to a session, capping each request's read timeout at the request timeout."""
+    """Forwards to a session, capping each request's read timeout at the request timeout.
+
+    A failed tasks/get is sent again while the task budget lasts: one slow poll must not cancel a
+    task. tasks/get only reads the task, so repeating it is safe; tasks/update is not repeated.
+    """
 
     def __init__(self, session: Any, cap: Optional[float]) -> None:
         self._session = session
@@ -48,7 +56,24 @@ class _RequestTimeoutCappedSession:
     async def send_request(
         self, *args: Any, request_read_timeout_seconds: Optional[float] = None, **kwargs: Any
     ) -> Any:
-        timeout = request_read_timeout_seconds
+        request = args[0] if args else kwargs.get("request")
+        if getattr(request, "method", None) != "tasks/get":
+            return await self._send(args, request_read_timeout_seconds, kwargs)
+        loop = asyncio.get_running_loop()
+        # fastmcp-tasks passes the task budget left as this request's timeout
+        deadline = None if request_read_timeout_seconds is None else loop.time() + request_read_timeout_seconds
+        for attempt in range(1, _POLL_ATTEMPTS + 1):
+            remaining = None if deadline is None else deadline - loop.time()
+            try:
+                return await self._send(args, remaining, kwargs)
+            except Exception as e:
+                left = None if deadline is None else deadline - loop.time()
+                if attempt == _POLL_ATTEMPTS or (left is not None and left <= _POLL_RETRY_DELAY_SECONDS):
+                    raise
+                log_debug(f"MCP tasks/get failed (attempt {attempt} of {_POLL_ATTEMPTS}), retrying: {e}")
+                await asyncio.sleep(_POLL_RETRY_DELAY_SECONDS)
+
+    async def _send(self, args: Any, timeout: Optional[float], kwargs: Any) -> Any:
         if self._cap is not None:
             timeout = self._cap if timeout is None else min(self._cap, timeout)
         return await self._session.send_request(*args, request_read_timeout_seconds=timeout, **kwargs)

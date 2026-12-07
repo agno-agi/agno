@@ -204,6 +204,31 @@ async def test_slow_answer_to_task_input_is_not_capped_by_request_timeout(server
 
 
 @requires_fastmcp_tasks
+@pytest.mark.skipif(sys.platform == "win32", reason="pauses the server process with SIGSTOP")
+@pytest.mark.asyncio
+async def test_a_stalled_poll_is_retried_instead_of_cancelling_the_task(server):
+    import os
+    import signal
+    import subprocess
+
+    command, mark = server
+    server_path = command.split()[1]
+    async with MCPTools(
+        command=command, protocol_mode="auto", enable_tasks=True, timeout_seconds=1, task_timeout_seconds=60
+    ) as tools:
+        call = asyncio.ensure_future(tools.functions["slow"].entrypoint(seconds=5))
+        await asyncio.sleep(1.5)
+        # Freeze the server for longer than one poll may take, as a stall or network blip would
+        pid = int(subprocess.check_output(["pgrep", "-f", server_path]).split()[0])
+        os.kill(pid, signal.SIGSTOP)
+        await asyncio.sleep(2.5)
+        os.kill(pid, signal.SIGCONT)
+        result = await asyncio.wait_for(call, 30)
+    assert result.content == "slept 5.0"
+    assert mark.read_text() == "finished"
+
+
+@requires_fastmcp_tasks
 @pytest.mark.asyncio
 async def test_task_timeout_cancels_task_on_server(server):
     command, mark = server
