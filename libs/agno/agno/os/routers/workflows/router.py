@@ -75,6 +75,7 @@ from agno.os.schema import (
     ListSource,
     NotFoundResponse,
     PaginatedResponse,
+    StoredComponentRef,
     UnauthenticatedResponse,
     ValidationErrorResponse,
     WorkflowSummaryResponse,
@@ -1651,13 +1652,14 @@ def get_workflow_router(
         # Code workflows first, then stored ones: one ordered list, filtered by
         # source before slicing, so a page never overlaps or skips across the
         # two and total_count only counts what the tab shows.
-        workflows: List[WorkflowSummaryResponse] = []
+        entries: List[Any] = []
         if source != "studio":
             for workflow in accessible_workflows:
-                workflows.append(WorkflowSummaryResponse.from_workflow(workflow=workflow, is_component=False))
+                entries.append(WorkflowSummaryResponse.from_workflow(workflow=workflow, is_component=False))
 
+        scoped_user_id = get_scoped_user_id(request)
         if source != "code" and os.db and isinstance(os.db, BaseDb):
-            from agno.workflow.workflow import get_workflows
+            from agno.workflow.workflow import list_workflow_components
 
             # Exclude the ids this OS actually serves, which is exactly what
             # the code objects above render: a stored row sharing one of them
@@ -1666,21 +1668,35 @@ def get_workflow_router(
             # subtracting it instead would drop a stored workflow with nothing
             # left to list it back.
             exclude_ids = {wid for w in os.workflows or [] if (wid := getattr(w, "id", None)) is not None}
-            db_workflows = get_workflows(
-                db=os.db,
-                registry=os.registry,
-                exclude_component_ids=exclude_ids or None,
-                user_id=get_scoped_user_id(request),
+            stored = [
+                StoredComponentRef(id=row["component_id"], row=row)
+                for row in list_workflow_components(
+                    db=os.db,
+                    exclude_component_ids=exclude_ids or None,
+                    user_id=scoped_user_id,
+                )
+            ]
+            # Apply the same RBAC filtering to stored workflows: without it, a
+            # caller whose scope excludes a workflow still saw its config here
+            # (the agents endpoint already filters)
+            if stored and getattr(request.state, "authorization_enabled", False):
+                stored = await afilter_resources_by_access(request, stored, "workflows")
+            entries.extend(stored)
+
+        # Slice before rebuilding: a stored workflow costs a config read and a rehydration.
+        page_entries, meta = paginate_list(entries, page, limit)
+
+        workflows: List[WorkflowSummaryResponse] = [
+            entry for entry in page_entries if isinstance(entry, WorkflowSummaryResponse)
+        ]
+        page_rows = [entry.row for entry in page_entries if isinstance(entry, StoredComponentRef)]
+        if page_rows and isinstance(os.db, BaseDb):
+            from agno.workflow.workflow import get_workflows_from_components
+
+            db_workflows = get_workflows_from_components(
+                db=os.db, components=page_rows, registry=os.registry, user_id=scoped_user_id
             )
-            if db_workflows:
-                # Apply the same RBAC filtering to DB-loaded workflows:
-                # without it, a caller whose scope excludes a workflow
-                # still saw its config here (the agents endpoint already
-                # filters)
-                if getattr(request.state, "authorization_enabled", False):
-                    db_workflows = await afilter_resources_by_access(request, db_workflows, "workflows")
-            # Summarise before slicing: a skipped workflow must not shorten a page or count.
-            for db_workflow in db_workflows or []:
+            for db_workflow in db_workflows:
                 try:
                     workflows.append(WorkflowSummaryResponse.from_workflow(workflow=db_workflow, is_component=True))
                 except Exception:
@@ -1688,10 +1704,9 @@ def get_workflow_router(
                     logger.exception(f"Error converting workflow {workflow_id} to response")
                     continue
 
-        page_workflows, meta = paginate_list(workflows, page, limit)
         if meta is None:
-            return page_workflows
-        return PaginatedResponse(data=page_workflows, meta=meta)
+            return workflows
+        return PaginatedResponse(data=workflows, meta=meta)
 
     @router.get(
         "/workflows/{workflow_id}",

@@ -18,7 +18,7 @@ from agno.workflow import Workflow
 ROUTES = ["/agents", "/teams", "/workflows"]
 
 
-def build_client(tmp_path, monkeypatch, authorization=False, db_calls=None):
+def build_client(tmp_path, monkeypatch, authorization=False, db_calls=None, rebuilt=None):
     db = SqliteDb(db_file=str(tmp_path / "t.db"))
     # Two code-defined and three DB-loaded components per type, so pages can
     # straddle the boundary between the two sources.
@@ -27,26 +27,24 @@ def build_client(tmp_path, monkeypatch, authorization=False, db_calls=None):
     workflows = [Workflow(id=f"code-wf-{i}", name=f"Code WF {i}", db=db, steps=[]) for i in (1, 2)]
     app = AgentOS(agents=agents, teams=teams, workflows=workflows, db=db, telemetry=False).get_app()
 
-    def stored(route, build):
-        def loader(db, registry=None, exclude_component_ids=None, user_id=None):
+    # The routes list stored rows first and rebuild only the ones on the page
+    def stored(module, kind, route, build):
+        def list_components(db, exclude_component_ids=None, user_id=None):
             if db_calls is not None:
                 db_calls.append(route)
-            return [build(i) for i in (1, 2, 3)]
+            return [{"component_id": f"db-{prefix(route)}-{i}"} for i in (1, 2, 3)]
 
-        return loader
+        def from_components(db, components, registry=None, user_id=None):
+            if rebuilt is not None:
+                rebuilt.extend(row["component_id"] for row in components)
+            return [build(row["component_id"]) for row in components]
 
-    monkeypatch.setattr(
-        "agno.agent.agent.get_agents",
-        stored("/agents", lambda i: Agent(id=f"db-agent-{i}", name=f"DB Agent {i}")),
-    )
-    monkeypatch.setattr(
-        "agno.team.team.get_teams",
-        stored("/teams", lambda i: Team(id=f"db-team-{i}", name=f"DB Team {i}", members=[])),
-    )
-    monkeypatch.setattr(
-        "agno.workflow.workflow.get_workflows",
-        stored("/workflows", lambda i: Workflow(id=f"db-wf-{i}", name=f"DB WF {i}", steps=[])),
-    )
+        monkeypatch.setattr(f"{module}.list_{kind}_components", list_components)
+        monkeypatch.setattr(f"{module}.get_{kind}s_from_components", from_components)
+
+    stored("agno.agent.agent", "agent", "/agents", lambda id: Agent(id=id, name=id))
+    stored("agno.team.team", "team", "/teams", lambda id: Team(id=id, name=id, members=[]))
+    stored("agno.workflow.workflow", "workflow", "/workflows", lambda id: Workflow(id=id, name=id, steps=[]))
 
     if authorization:
 
@@ -178,7 +176,39 @@ def test_total_count_excludes_components_the_caller_cannot_see(tmp_path, monkeyp
     assert body["meta"]["total_count"] == 4
 
 
-def test_stored_workflow_that_cannot_be_listed_is_not_counted(client, monkeypatch):
+@pytest.mark.parametrize("route", ROUTES)
+class TestOnlyThePageIsRebuilt:
+    def test_stored_components_off_the_page_are_not_rebuilt(self, tmp_path, monkeypatch, route):
+        rebuilt = []
+        client = build_client(tmp_path, monkeypatch, rebuilt=rebuilt)
+
+        body = client.get(route, params={"page": 2, "limit": 2}).json()
+
+        p = prefix(route)
+        assert ids_of(body["data"]) == [f"db-{p}-1", f"db-{p}-2"]
+        assert rebuilt == [f"db-{p}-1", f"db-{p}-2"]
+        assert body["meta"]["total_count"] == 5
+
+    def test_a_page_of_code_components_rebuilds_nothing(self, tmp_path, monkeypatch, route):
+        rebuilt = []
+        client = build_client(tmp_path, monkeypatch, rebuilt=rebuilt)
+
+        body = client.get(route, params={"page": 1, "limit": 2}).json()
+
+        assert len(body["data"]) == 2
+        assert rebuilt == []
+
+    def test_components_the_caller_cannot_see_are_not_rebuilt(self, tmp_path, monkeypatch, route):
+        rebuilt = []
+        client = build_client(tmp_path, monkeypatch, authorization=True, rebuilt=rebuilt)
+
+        client.get(route)
+
+        p = prefix(route)
+        assert rebuilt == [f"db-{p}-1", f"db-{p}-2"]
+
+
+def test_stored_workflow_that_cannot_be_summarised_does_not_shift_pages(client, monkeypatch):
     from agno.os.schema import WorkflowSummaryResponse
 
     build = WorkflowSummaryResponse.from_workflow.__func__
@@ -190,8 +220,59 @@ def test_stored_workflow_that_cannot_be_listed_is_not_counted(client, monkeypatc
 
     monkeypatch.setattr(WorkflowSummaryResponse, "from_workflow", classmethod(from_workflow))
 
-    body = client.get("/workflows", params={"source": "studio", "page": 1, "limit": 2}).json()
+    first = client.get("/workflows", params={"source": "studio", "page": 1, "limit": 2}).json()
+    second = client.get("/workflows", params={"source": "studio", "page": 2, "limit": 2}).json()
 
-    assert ids_of(body["data"]) == ["db-wf-2", "db-wf-3"]
-    assert body["meta"]["total_count"] == 2
-    assert body["meta"]["total_pages"] == 1
+    # The page it sat on comes back one short; the next page still starts where it should.
+    assert ids_of(first["data"]) == ["db-wf-2"]
+    assert ids_of(second["data"]) == ["db-wf-3"]
+    assert first["meta"]["total_count"] == 3
+
+
+class TestPageReadsOnlyItsConfigs:
+    """Against a real database: a page reads the configs of its own rows and no others."""
+
+    @pytest.fixture()
+    def harness(self, tmp_path):
+        db = SqliteDb(db_file=str(tmp_path / "t.db"))
+        for i in range(5):
+            Agent(id=f"stored-agent-{i}", name=f"Stored Agent {i}").save(db=db)
+        app = AgentOS(agents=[Agent(id="code-agent", name="Code Agent", db=db)], db=db, telemetry=False).get_app()
+
+        config_reads = []
+        get_config = db.get_config
+
+        def counting_get_config(*args, **kwargs):
+            config_reads.append(kwargs.get("component_id") or args[0])
+            return get_config(*args, **kwargs)
+
+        db.get_config = counting_get_config
+        return TestClient(app, raise_server_exceptions=False), config_reads
+
+    def test_page_reads_one_config_per_listed_component(self, harness):
+        client, config_reads = harness
+
+        body = client.get("/agents", params={"source": "studio", "page": 1, "limit": 2}).json()
+
+        assert body["meta"]["total_count"] == 5
+        assert len(body["data"]) == 2
+        assert sorted(config_reads) == sorted(ids_of(body["data"]))
+
+    def test_pages_cover_every_stored_component_once(self, harness):
+        client, _ = harness
+
+        seen = []
+        for page in (1, 2, 3):
+            seen.extend(
+                ids_of(client.get("/agents", params={"source": "studio", "page": page, "limit": 2}).json()["data"])
+            )
+
+        assert sorted(seen) == [f"stored-agent-{i}" for i in range(5)]
+
+    def test_unpaginated_list_still_returns_everything(self, harness):
+        client, config_reads = harness
+
+        body = client.get("/agents").json()
+
+        assert len(body) == 6
+        assert len(config_reads) == 5
