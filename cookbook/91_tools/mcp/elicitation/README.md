@@ -28,7 +28,23 @@ The same handler works with both protocol modes:
 Limits:
 
 - A sync handler runs in a thread, which cannot be cancelled. If the tool call times out first, the handler keeps running (an `input()` prompt keeps waiting), its answer is dropped, and `MCPTools` logs a warning. Give a person enough `timeout_seconds`, or use an async handler, which is cancelled with the call.
-- One handler serves every run of the toolkit and receives no Agno run context, so it cannot tell which user or session is asking. It suits a single user, as in a console app; it cannot route questions to different users in AgentOS.
+- One handler serves every run of the toolkit. To tell runs apart, add a `run_context` parameter after the four arguments, one that accepts a keyword argument (a fourth parameter named `run_context` still receives fastmcp's context). It receives the `RunContext` of the run whose tool asked, with its `run_id`, `session_id` and `user_id`, or `None` when no run can be named, so always handle `None`:
+
+  ```python
+  async def ask_user(message, response_type, params, context, run_context=None):
+      if run_context is None:
+          return ElicitResult(action="decline")  # no run to route the question to
+      user_id = run_context.user_id
+      ...
+  ```
+
+  Whether a run can be named depends on the protocol the connection negotiated, not on `protocol_mode` alone (`"auto"` falls back to the older protocol with a server that does not speak 2026-07-28):
+
+  - 2026-07-28 (the server asks through `InputRequiredResult`), and tasks: set for a tool call made by an Agno run.
+  - Older protocol (the server pushes `elicitation/create`): `None` on the toolkit's shared connection, where the question cannot be tied to a tool call. Set for a run with its own connection (`header_provider` over HTTP).
+  - A tool call made outside an Agno run, such as calling the toolkit directly: `None`.
+
+  To have a person answer later instead, use `pause_on_elicitation` (below).
 - A URL elicitation (`ElicitRequestURLParams`) has no `requested_schema`. Check the params type before reading it, as `agent.py` does.
 
 ## Pause the run instead

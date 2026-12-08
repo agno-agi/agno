@@ -11,7 +11,14 @@ from agno.tools import Toolkit
 from agno.tools.function import Function
 from agno.tools.mcp.params import SSEClientParams, StreamableHTTPClientParams
 from agno.utils.log import log_debug, log_error, log_warning
-from agno.utils.mcp import MCPSession, get_default_toolkit_name, get_entrypoint_for_tool, ping_session, prepare_command
+from agno.utils.mcp import (
+    MCPSession,
+    current_run_context,
+    get_default_toolkit_name,
+    get_entrypoint_for_tool,
+    ping_session,
+    prepare_command,
+)
 
 if TYPE_CHECKING:
     from agno.agent import Agent
@@ -164,15 +171,49 @@ def _is_fastmcp_client(session: Any) -> bool:
     return isinstance(session, Client)
 
 
+# fastmcp calls a handler with these four arguments, positionally
+_HANDLER_ARGUMENTS = 4
+
+
+def _takes_run_context(handler: Callable[..., Any]) -> bool:
+    """True when the handler declares run_context as its own parameter, beyond the four fastmcp passes."""
+    try:
+        parameters = list(inspect.signature(handler).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    positional = [
+        p for p in parameters if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    parameter = next((p for p in parameters if p.name == "run_context"), None)
+    if parameter is None:
+        return False
+    if parameter.kind is inspect.Parameter.KEYWORD_ONLY:
+        return True
+    # One of the four arguments fastmcp passes, named run_context by the handler: not a request for the context
+    if parameter in positional[:_HANDLER_ARGUMENTS]:
+        return False
+    if parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
+        raise ValueError(
+            "elicitation_handler's run_context parameter must accept a keyword argument: "
+            "it cannot be positional-only."
+        )
+    # *run_context or **run_context only collects arguments: it is not a request for the context either
+    return parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+
+
 def _wrap_elicitation_handler(handler: Callable[..., Any]) -> Callable[..., Any]:
     """Adapt a sync or async elicitation handler to the async one fastmcp calls."""
-    if inspect.iscoroutinefunction(handler):
+    takes_run_context = _takes_run_context(handler)
+    if inspect.iscoroutinefunction(handler) and not takes_run_context:
         return handler
 
     async def _handler(message: str, response_type: Any, params: Any, context: Any) -> Any:
+        extra = {"run_context": current_run_context.get()} if takes_run_context else {}
+        if inspect.iscoroutinefunction(handler):
+            return await handler(message, response_type, params, context, **extra)
         # A sync handler may block on user input, so it runs off the event loop.
         try:
-            result = await asyncio.to_thread(handler, message, response_type, params, context)
+            result = await asyncio.to_thread(handler, message, response_type, params, context, **extra)
         except asyncio.CancelledError:
             # A thread cannot be cancelled: the handler keeps running and its answer is dropped
             log_warning(
@@ -371,8 +412,13 @@ class MCPTools(Toolkit):
                 to decline or cancel. On "legacy" the handler runs inside the open tool call,
                 so it must answer within ``timeout_seconds``. A sync handler runs in a thread,
                 which cannot be cancelled: after a timeout it keeps running and its answer is
-                dropped. The handler is shared by every run and receives no Agno run context,
-                so it cannot tell which user or session is asking. Not supported with ``session``.
+                dropped. A handler that adds a ``run_context`` parameter after the four arguments
+                (accepting a keyword argument) receives the ``RunContext`` of the run whose tool asked (run_id,
+                session_id, user_id), or None when no run can be named: on a connection that
+                negotiated the older protocol, a question pushed over the shared connection cannot
+                be tied to a run ("auto" falls back to it with an older server), and a tool call
+                made outside an Agno run has none. A run with its own connection (``header_provider``
+                over HTTP) gets it on either protocol. Not supported with ``session``.
             enable_tasks: If True, a tool the server runs as a task (MCP tasks extension) is
                 awaited up to ``task_timeout_seconds`` and cancelled on the server when the wait
                 ends early or the Agno run is cancelled. Requires ``protocol_mode="auto"`` and
@@ -985,7 +1031,13 @@ class MCPTools(Toolkit):
             self._elicitation_callback,
             self._extensions,
         )
-        self.session = await self._session_context.__aenter__()  # type: ignore[attr-defined]
+        # The connection's receive loop keeps the context it starts in. Started outside any run, a
+        # question pushed over this shared connection can never be read as another run's.
+        run_context_token = current_run_context.set(None)
+        try:
+            self.session = await self._session_context.__aenter__()  # type: ignore[attr-defined]
+        finally:
+            current_run_context.reset(run_context_token)
         self._active_contexts.append(self._session_context)
 
         # Initialize with the new session

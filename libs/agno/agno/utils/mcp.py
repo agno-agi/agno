@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, runtime_checkable
 from uuid import uuid4
 
@@ -18,6 +19,10 @@ except ModuleNotFoundError:
 from agno.media import Audio, Image
 from agno.tools.function import ToolResult
 from agno.tools.input_required import ToolInputRequired
+
+
+# The run whose MCP tool call is in progress, handed to an elicitation_handler that takes run_context
+current_run_context: ContextVar[Optional["RunContext"]] = ContextVar("agno_mcp_run_context", default=None)
 
 
 @runtime_checkable
@@ -425,6 +430,7 @@ def get_entrypoint_for_tool(
         from agno.tools.mcp.tasks import current_run_id
 
         run_id_token = current_run_id.set(_agno_run_context.run_id if _agno_run_context else None)
+        run_context_token = current_run_context.set(_agno_run_context)
         try:
             # Get the appropriate session for this run.
             # If mcp_tools_instance has header_provider and run_context is provided,
@@ -459,6 +465,7 @@ def get_entrypoint_for_tool(
             return ToolResult(content=f"Error: {e}")
         finally:
             current_run_id.reset(run_id_token)
+            current_run_context.reset(run_context_token)
 
     return call_tool
 
