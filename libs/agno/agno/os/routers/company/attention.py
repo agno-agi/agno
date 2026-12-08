@@ -2,6 +2,7 @@
 
 from collections import Counter
 from typing import Any, Dict, List, Literal, Optional, Tuple, get_args
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -47,14 +48,18 @@ def _created_by(row: Dict[str, Any]) -> AttentionCreator:
     return AttentionCreator(type="unknown")
 
 
-SourceType = Literal["git", "github", "markdown", "website", "slack"]
+def _web_link(link: Any) -> Optional[str]:
+    try:
+        return link if isinstance(link, str) and urlsplit(link).scheme in {"http", "https"} else None
+    except ValueError:
+        return None
 
 
 class AttentionSource(BaseModel):
     """One Source record a Routine proposed the Task from."""
 
     source_id: str
-    type: Optional[SourceType] = None
+    type: Optional[str] = None
     reference: Optional[str] = None
     link: Optional[str] = None
 
@@ -205,24 +210,32 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         data = []
         authority = request_authorization(request)
         can_write = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "tasks", "write")
+        can_read_sources = await _allowed(authority, "sources", "read")
         # Each Source is read once for the page, however many Tasks were proposed from it.
         known: Dict[str, Dict[str, Any]] = {}
 
         async def sources(row: Dict[str, Any]) -> List[AttentionSource]:
+            # Only a Routine saves evidence the OS wrote. A person can write evidence on their own Task by hand.
+            if not can_read_sources or row.get("origin") != "routine":
+                return []
+            task = await _call(agent_os._company_db, "get_task", row["id"]) or {}
             found_sources = []
-            for record in row.get("evidence") or []:
+            for record in task.get("evidence") or []:
                 source_id = record.get("source_id") if isinstance(record, dict) else None
                 if not isinstance(source_id, str):
                     continue
                 if source_id not in known:
-                    known[source_id] = await _call(agent_os._company_db, "get_source", source_id) or {}
+                    # An archived Source keeps its name on the work it proposed.
+                    known[source_id] = (
+                        await _call(agent_os._company_db, "get_source", source_id, include_deleted=True) or {}
+                    )
                 source = known[source_id]
                 found_sources.append(
                     AttentionSource(
                         source_id=source_id,
                         type=source.get("type"),
                         reference=source.get("reference"),
-                        link=record.get("link"),
+                        link=_web_link(record.get("link")),
                     )
                 )
             return found_sources
@@ -253,7 +266,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                     question=result.get("needs_input") if kind == "needs_input" else None,
                     reason=reason,
                     created_by=creator,
-                    sources=await sources(row),
+                    sources=[] if project else await sources(row),
                     waiting_on_user_id=recipient,
                     waiting_since=since,
                     actions=actions,
