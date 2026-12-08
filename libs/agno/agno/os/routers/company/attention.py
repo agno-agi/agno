@@ -2,10 +2,9 @@
 
 from collections import Counter
 from typing import Any, Dict, List, Literal, Optional, Tuple, get_args
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError, field_validator
 
 from agno.company.attention import DecisionKind, decision_kind
 from agno.company.execution import _call, _executor, _ExecutorAuthorization
@@ -48,13 +47,6 @@ def _created_by(row: Dict[str, Any]) -> AttentionCreator:
     return AttentionCreator(type="unknown")
 
 
-def _web_link(link: Any) -> Optional[str]:
-    try:
-        return link if isinstance(link, str) and urlsplit(link).scheme in {"http", "https"} else None
-    except ValueError:
-        return None
-
-
 class AttentionSource(BaseModel):
     """One Source record a Routine proposed the Task from."""
 
@@ -62,6 +54,11 @@ class AttentionSource(BaseModel):
     type: Optional[str] = None
     reference: Optional[str] = None
     link: Optional[str] = None
+
+    @field_validator("link", mode="before")
+    @classmethod
+    def _web_link(cls, link: Any) -> Optional[str]:
+        return link if isinstance(link, str) and link.startswith(("http://", "https://")) else None
 
 
 class AttentionItem(BaseModel):
@@ -221,23 +218,18 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             task = await _call(agent_os._company_db, "get_task", row["id"]) or {}
             found_sources = []
             for record in task.get("evidence") or []:
-                source_id = record.get("source_id") if isinstance(record, dict) else None
-                if not isinstance(source_id, str):
+                try:
+                    source = AttentionSource.model_validate(record)
+                except ValidationError:
                     continue
-                if source_id not in known:
+                if source.source_id not in known:
                     # An archived Source keeps its name on the work it proposed.
-                    known[source_id] = (
-                        await _call(agent_os._company_db, "get_source", source_id, include_deleted=True) or {}
+                    known[source.source_id] = (
+                        await _call(agent_os._company_db, "get_source", source.source_id, include_deleted=True) or {}
                     )
-                source = known[source_id]
-                found_sources.append(
-                    AttentionSource(
-                        source_id=source_id,
-                        type=source.get("type"),
-                        reference=source.get("reference"),
-                        link=_web_link(record.get("link")),
-                    )
-                )
+                saved = known[source.source_id]
+                source.type, source.reference = saved.get("type"), saved.get("reference")
+                found_sources.append(source)
             return found_sources
 
         for kind, row, attempt, since, creator, recipient in found[(page - 1) * limit : page * limit]:
