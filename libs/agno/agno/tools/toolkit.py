@@ -112,6 +112,17 @@ class Toolkit:
     # When True, the Agent will automatically call connect() before using tools and close() after
     _requires_connect: bool = False
 
+    # Names this toolkit's tools and their arguments had in an earlier release, with the current ones.
+    # A component saved under the old names loads with the current tools. A subclass that sets these
+    # passes include_tools and exclude_tools through current_tool_names.
+    renamed_tools: Dict[str, str] = {}
+    renamed_arguments: Dict[str, str] = {}
+
+    @classmethod
+    def current_tool_names(cls, names: Optional[List[str]]) -> Optional[List[str]]:
+        """``names`` with each earlier tool name replaced by the current one."""
+        return None if names is None else [cls.renamed_tools.get(name, name) for name in names]
+
     def __init__(
         self,
         name: str = "toolkit",
@@ -423,6 +434,7 @@ class Toolkit:
             post_hook=function.post_hook,
             tool_hooks=function.tool_hooks,
             requires_confirmation=requires_confirmation,
+            prepare_confirmation=function.prepare_confirmation,
             requires_user_input=function.requires_user_input,
             user_input_fields=function.user_input_fields,
             user_input_schema=function.user_input_schema,
@@ -462,6 +474,11 @@ class Toolkit:
         merged = OrderedDict(self.functions)
         merged.update(self.async_functions)
         return merged
+
+    @property
+    def recorded_name(self) -> str:
+        """The toolkit name each tool call records, sent in run events and kept in metrics."""
+        return self.name
 
     @property
     def requires_connect(self) -> bool:

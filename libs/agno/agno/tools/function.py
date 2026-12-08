@@ -1,3 +1,4 @@
+import sys
 import types
 import weakref
 from collections import OrderedDict
@@ -7,8 +8,10 @@ from importlib.metadata import version
 from threading import RLock
 from typing import (
     Any,
+    Awaitable,
     Callable,
     Dict,
+    Iterator,
     List,
     Literal,
     Optional,
@@ -17,18 +20,22 @@ from typing import (
     Tuple,
     Type,
     TypeVar,
+    Union,
     get_args,
+    get_origin,
     get_type_hints,
 )
 
 from docstring_parser import parse
 from packaging.version import Version
 from pydantic import BaseModel, Field, field_validator, validate_call
+from pydantic.fields import FieldInfo
 
 from agno.exceptions import AgentRunException, RunCancelledException
 from agno.media import Audio, File, Image, Video
 from agno.run import RunContext
 from agno.tools.annotations import validate_tool_annotations
+from agno.utils.json_schema import is_origin_union_type
 from agno.utils.log import log_debug, log_exception, log_warning
 from agno.utils.schema import (
     AGNO_INJECTED_PARAMS,
@@ -626,6 +633,8 @@ def _derive_entrypoint_schema(
         # Filter out return type and only process parameters
         excluded_params = ["return", "self", *FRAMEWORK_INJECTED_PARAMS]
         excluded_params.extend(name for name in sig.parameters if name in AGNO_INJECTED_PARAMS)
+        # Names in _agno_hidden_params stay out of the schema; a caller can still pass them.
+        excluded_params.extend(getattr(entrypoint, "_agno_hidden_params", ()))
 
         # Also exclude parameters whose types are framework-injected,
         # even if the parameter name differs (e.g. my_agent: Agent). See issue #6344.
@@ -651,8 +660,9 @@ def _derive_entrypoint_schema(
         if requires_user_input and user_input_fields:
             excluded_params.extend(user_input_fields)
 
-        # Get filtered list of parameter types
-        param_type_hints = {name: type_hints.get(name) for name in sig.parameters if name not in excluded_params}
+        # Preserve Annotated metadata for schemas after filtering injected types.
+        schema_type_hints = get_type_hints(entrypoint, include_extras=True)
+        param_type_hints = {name: schema_type_hints.get(name) for name in sig.parameters if name not in excluded_params}
 
         # Parse docstring for parameters
         param_descriptions: Dict[str, Any] = {}
@@ -1016,9 +1026,16 @@ class UserInputField:
     value: Optional[Any] = None
 
     def to_dict(self) -> Dict[str, Any]:
+        if isinstance(self.field_type, type):
+            # Plain classes expose __name__ (e.g. "int").
+            serialized_field_type = self.field_type.__name__
+        else:
+            # PEP 604 unions (e.g. `int | None`) and typing special forms have no
+            # __name__; fall back to str() so serialization never crashes.
+            serialized_field_type = str(self.field_type)
         return {
             "name": self.name,
-            "field_type": str(self.field_type.__name__),
+            "field_type": serialized_field_type,
             "description": self.description,
             "value": self.value,
         }
@@ -1100,6 +1117,81 @@ class UserFeedbackQuestion:
         )
 
 
+def _params_left_out_as_none(entrypoint: Optional[Callable]) -> Iterator[Tuple[str, Any]]:
+    """Each parameter that is None when the model leaves it out, with its type as written.
+
+    That is a default of None (including `Field(default=None)`) or no default; leaving out
+    `max_results: Optional[int] = 5` means 5, so it does not qualify.
+    """
+    from inspect import signature
+
+    if entrypoint is None:
+        return
+    try:
+        hints = _declared_type_hints(entrypoint)
+        params = signature(entrypoint).parameters
+    except Exception:
+        return
+    for name, param in params.items():
+        default = param.default
+        if isinstance(default, FieldInfo):
+            if default.default_factory is not None:
+                continue
+            default = param.empty if default.is_required() else default.default
+        # Identity checks: a default whose __eq__ misbehaves (a numpy array) must not raise here.
+        if default is param.empty or default is None:
+            yield name, hints.get(name)
+
+
+def _add_null_branches(parameters: Dict[str, Any], entrypoint: Optional[Callable]) -> None:
+    """Give a null branch to each required property that the callable can leave as None."""
+    properties = parameters.get("properties")
+    required = parameters.get("required") or []
+    if not isinstance(properties, dict):
+        return
+    for name, hint in _params_left_out_as_none(entrypoint):
+        schema = properties.get(name)
+        if name not in required or not isinstance(schema, dict):
+            continue
+        if not _admits_none(hint) or _schema_accepts_null(schema):
+            continue
+        nullable: Dict[str, Any] = {
+            "anyOf": [{k: v for k, v in schema.items() if k != "description"}, {"type": "null"}]
+        }
+        if "description" in schema:
+            nullable["description"] = schema["description"]
+        properties[name] = nullable
+
+
+def _declared_type_hints(entrypoint: Callable) -> Dict[str, Any]:
+    """The parameter types as written.
+
+    Python 3.9 and 3.10 read `version: int = None` as `Optional[int]`, but pydantic validates it as `int`.
+    """
+    if sys.version_info >= (3, 11):
+        return get_type_hints(entrypoint)
+    from inspect import unwrap
+
+    # get_type_hints adds that Optional from the defaults it reads off `__code__`; this object has none.
+    annotations_only = types.SimpleNamespace(__annotations__=getattr(entrypoint, "__annotations__", {}))
+    return get_type_hints(annotations_only, globalns=getattr(unwrap(entrypoint), "__globals__", {}))
+
+
+def _admits_none(hint: Any) -> bool:
+    return hint is type(None) or (is_origin_union_type(get_origin(hint)) and type(None) in get_args(hint))
+
+
+def _schema_accepts_null(schema: Dict[str, Any]) -> bool:
+    schema_type = schema.get("type")
+    if schema_type == "null" or (isinstance(schema_type, list) and "null" in schema_type):
+        return True
+    return any(
+        isinstance(branch, dict) and _schema_accepts_null(branch)
+        for key in ("anyOf", "oneOf")
+        for branch in schema.get(key) or []
+    )
+
+
 # What Function.to_dict() writes and from_dict() reads back: the choices that
 # belong to the saved component, so a later registry edit must not rewrite them.
 SERIALIZED_FIELDS = (
@@ -1128,6 +1220,7 @@ RUNTIME_ONLY_FIELDS = (
     "skip_entrypoint_processing",
     "show_result",
     "stop_after_tool_call",
+    "prepare_confirmation",
     "pre_hook",
     "post_hook",
     "tool_hooks",
@@ -1262,6 +1355,11 @@ class Function(BaseModel):
     # If True, the function will require confirmation before execution
     requires_confirmation: Optional[bool] = None
 
+    # Resolve the arguments shown for confirmation before pausing. A string refuses the call.
+    prepare_confirmation: Optional[
+        Callable[[Dict[str, Any], Optional[RunContext]], Awaitable[Union[Dict[str, Any], str]]]
+    ] = Field(default=None, exclude=True, repr=False)
+
     # If True, the function will require user input before execution
     requires_user_input: Optional[bool] = None
     # List of fields that the user will provide as input and that should be ignored by the agent (empty list means all fields are provided by the user)
@@ -1281,14 +1379,19 @@ class Function(BaseModel):
 
     # Name of the Toolkit this function was flattened from, if any. Set by
     # Registry.rehydrate_function and read by the agent/team storage serializers
-    # so toolkit attribution survives load -> save round trips. Excluded from
-    # to_dict: it is persisted via the storage layer's "toolkit" key and never
-    # sent to models.
+    # so toolkit attribution survives load -> save round trips. Also set on the
+    # per-run copy of each Toolkit function so its ToolExecution records the
+    # toolkit. Excluded from to_dict: it is persisted via the storage layer's
+    # "toolkit" key and never sent to models.
     owning_toolkit: Optional[str] = None
     # Live Toolkit this function was flattened from during registry
     # rehydration. It restores toolkit-level behavior without persisting the
     # Toolkit or its instructions in component configs.
     source_toolkit: Optional[Any] = Field(default=None, exclude=True, repr=False)
+    # Live Toolkit that owns the entrypoint registry rehydration bound, set
+    # even when source_toolkit is not (the recorded toolkit is gone, so the
+    # function was bound by its flat name). The per-run copy records its name.
+    bound_toolkit: Optional[Any] = Field(default=None, exclude=True, repr=False)
 
     # Caching configuration
     cache_results: bool = False
@@ -1339,14 +1442,16 @@ class Function(BaseModel):
         )
 
     def __deepcopy__(self, memo: Optional[Dict[int, Any]] = None) -> "Function":
-        """Deep-copy runtime state while retaining the live source Toolkit.
+        """Deep-copy runtime state while retaining the live source and bound Toolkits.
 
         ``memo`` is optional because ``BaseModel.model_copy(deep=True)`` calls
         ``__deepcopy__()`` with no argument.
         """
         if memo is None:
             memo = {}
-        if self.source_toolkit is not None:
+        for toolkit in (self.source_toolkit, self.bound_toolkit):
+            if toolkit is None:
+                continue
             # AgentOS deep-copies each Function independently for request
             # isolation. Sharing the registry Toolkit keeps its connections and
             # current instructions, and keeps the entrypoint bound to the live
@@ -1355,7 +1460,7 @@ class Function(BaseModel):
             # setdefault, not assignment: the memo belongs to the in-progress
             # copy. Overwriting an entry it already made would leave one
             # original with two stand-ins in the same object graph.
-            memo.setdefault(id(self.source_toolkit), self.source_toolkit)
+            memo.setdefault(id(toolkit), toolkit)
         return super().__deepcopy__(memo)
 
     def model_copy(self, *, deep: bool = False) -> "Function":
@@ -1516,14 +1621,16 @@ class Function(BaseModel):
                 del type_hints["files"]
             # log_info(f"Type hints for {function_name}: {type_hints}")
 
-            # Filter out return type and only process parameters
+            # Preserve Annotated metadata for schemas after filtering injected types.
+            schema_type_hints = get_type_hints(c, include_extras=True)
             param_type_hints = {
-                name: type_hints.get(name)
+                name: schema_type_hints.get(name)
                 for name in sig.parameters
                 if name not in ("return", "self")
                 and name not in FRAMEWORK_INJECTED_PARAMS
                 and name not in AGNO_INJECTED_PARAMS
                 and name not in framework_typed_params
+                and name not in getattr(c, "_agno_hidden_params", ())
             }
 
             # Parse docstring for parameters
@@ -1869,6 +1976,15 @@ class Function(BaseModel):
             and name not in FRAMEWORK_INJECTED_PARAMS
             and name not in AGNO_INJECTED_PARAMS
         ]
+
+    def parameters_with_nullable_optionals(self) -> Dict[str, Any]:
+        """A copy of the parameters where each required one that the function can leave as None also accepts null.
+
+        Strict mode requires every parameter, and this is how OpenAI expresses an optional one.
+        """
+        parameters = _copy_schema(self.parameters)
+        _add_null_branches(parameters, self.entrypoint)
+        return parameters
 
     @staticmethod
     def _get_run_context_identity(entrypoint_args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -2587,6 +2703,19 @@ class FunctionCall(BaseModel):
         self.function._save_to_cache(cache_file, result_to_cache)
 
     def execute(self) -> FunctionExecutionResult:
+        """Run the function with the caller authority appropriate to its owning component."""
+        from agno.run.authorization import _authorized_tool_result, _tool_authorization
+
+        with _tool_authorization(self.function) as authority:
+            outcome = self._execute()
+            if outcome.status == "success":
+                original_result = outcome.result
+                outcome.result = _authorized_tool_result(original_result, authority)
+                if self.result is original_result:
+                    self.result = outcome.result
+            return outcome
+
+    def _execute(self) -> FunctionExecutionResult:
         """Runs the function call."""
         from inspect import isgenerator, isgeneratorfunction
 
@@ -2606,6 +2735,12 @@ class FunctionCall(BaseModel):
         # Check cache if enabled and not a generator function
         cached_result = None
         cacheable = self.function.cache_results and not isgeneratorfunction(self.function.entrypoint)
+        if cacheable and getattr(self.function.entrypoint, "_agno_authorization_sensitive", False):
+            from agno.run.authorization import authorization_for
+
+            # Re-decide permission before serving a result after grants change.
+            # An entrypoint cache hit would otherwise skip its authorization check.
+            cacheable = authorization_for(self.function._run_context) is None
         if cacheable and _has_injected_media(entrypoint_args):
             log_debug(f"Skipping cache for {self.function.name}: the call carries attached media")
             cacheable = False
@@ -2771,7 +2906,7 @@ class FunctionCall(BaseModel):
         with the same treatment of cached_result and raw_results.
         """
         from functools import reduce
-        from inspect import isasyncgenfunction, iscoroutinefunction
+        from inspect import isasyncgenfunction, isawaitable, iscoroutinefunction
 
         async def execute_entrypoint_async(name, func, args):
             """Execute the entrypoint function asynchronously."""
@@ -2823,9 +2958,15 @@ class FunctionCall(BaseModel):
                 hook_args = self._build_hook_args(hook, name, next_func, args)
 
                 if iscoroutinefunction(hook):
-                    return await self._safe_hook_call_async(hook, hook_args)
+                    result = await self._safe_hook_call_async(hook, hook_args)
                 else:
-                    return self._safe_hook_call(hook, hook_args)
+                    result = self._safe_hook_call(hook, hook_args)
+                # Sync middleware commonly returns ``next_func(...)``
+                # directly. In an async execution chain that value is a
+                # coroutine and remains this wrapper's responsibility.
+                if isawaitable(result):
+                    result = await result
+                return result
 
             return wrapper
 
@@ -2840,6 +2981,19 @@ class FunctionCall(BaseModel):
         return chain
 
     async def aexecute(self) -> FunctionExecutionResult:
+        """Run the function asynchronously with its owning component's caller authority."""
+        from agno.run.authorization import _authorized_tool_result, _tool_authorization
+
+        with _tool_authorization(self.function) as authority:
+            outcome = await self._aexecute()
+            if outcome.status == "success":
+                original_result = outcome.result
+                outcome.result = _authorized_tool_result(original_result, authority)
+                if self.result is original_result:
+                    self.result = outcome.result
+            return outcome
+
+    async def _aexecute(self) -> FunctionExecutionResult:
         """Runs the function call asynchronously."""
         from inspect import isasyncgen, isasyncgenfunction, iscoroutinefunction, isgenerator, isgeneratorfunction
 
@@ -2864,6 +3018,12 @@ class FunctionCall(BaseModel):
         cacheable = self.function.cache_results and not (
             isasyncgenfunction(self.function.entrypoint) or isgeneratorfunction(self.function.entrypoint)
         )
+        if cacheable and getattr(self.function.entrypoint, "_agno_authorization_sensitive", False):
+            from agno.run.authorization import authorization_for
+
+            # Re-decide permission before serving a result after grants change.
+            # An entrypoint cache hit would otherwise skip its authorization check.
+            cacheable = authorization_for(self.function._run_context) is None
         if cacheable and _has_injected_media(entrypoint_args):
             log_debug(f"Skipping cache for {self.function.name}: the call carries attached media")
             cacheable = False

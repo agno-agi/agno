@@ -46,7 +46,7 @@ from agno.metrics import RunMetrics, merge_background_metrics
 from agno.models.base import Model
 from agno.models.fallback import acall_model_with_fallback, call_model_with_fallback
 from agno.models.message import Message
-from agno.models.response import ModelResponse
+from agno.models.response import ModelResponse, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
 from agno.run.agent import (
     RunCancelledEvent,
@@ -59,6 +59,10 @@ from agno.run.approval import (
     acreate_approval_from_pause,
     create_approval_from_pause,
 )
+
+# Strong references to background tasks so they aren't garbage-collected mid-execution.
+# See: https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task
+from agno.run.background import _background_tasks
 from agno.run.cancel import (
     acancel_run as acancel_run_global,
 )
@@ -112,6 +116,7 @@ from agno.utils.events import (
     handle_event,
 )
 from agno.utils.hooks import (
+    continue_post_hooks,
     normalize_post_hooks,
     normalize_pre_hooks,
 )
@@ -122,10 +127,6 @@ from agno.utils.log import (
     log_warning,
 )
 from agno.utils.response import get_paused_content
-
-# Strong references to background tasks so they aren't garbage-collected mid-execution.
-# See: https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task
-_background_tasks: set[asyncio.Task[None]] = set()
 
 # Cancel raises immediately on every event. Only terminal events bypass so the
 # run's own cancel handler can yield them to the stream.
@@ -401,7 +402,7 @@ def _run(
     """
     from agno.agent._hooks import execute_post_hooks, execute_pre_hooks
     from agno.agent._init import disconnect_connectable_tools
-    from agno.agent._messages import get_run_messages
+    from agno.agent._messages import _recompact_after_overflow, get_run_messages
     from agno.agent._response import (
         convert_response_to_structured_format,
         generate_followups,
@@ -554,6 +555,9 @@ def _run(
                 model_response: ModelResponse = call_model_with_fallback(
                     agent.model,
                     agent.fallback_config,
+                    recover_from_overflow=lambda: _recompact_after_overflow(
+                        agent, agent_session, run_messages, run_response, _tools
+                    ),
                     messages=run_messages.messages,
                     tools=_tools,
                     tool_choice=agent.tool_choice,
@@ -954,6 +958,17 @@ def _run_stream(
                         events_to_skip=agent.events_to_skip,  # type: ignore
                         store_events=agent.store_events,
                     )
+
+                # Events raised while assembling messages (compaction), sent after RunStarted. Assembly
+                # is not a generator, so they are collected there and emitted here.
+                if stream_events:
+                    for assembly_event in run_messages.events:
+                        yield handle_event(  # type: ignore
+                            assembly_event,
+                            run_response,
+                            events_to_skip=agent.events_to_skip,  # type: ignore
+                            store_events=agent.store_events,
+                        )
 
                 # 8. Reason about the task if reasoning is enabled
                 yield from handle_reasoning_stream(
@@ -1442,6 +1457,7 @@ def run_dispatch(
     # Create a new run_response for this attempt
     run_response = RunOutput(
         run_id=run_id,
+        parent_run_id=kwargs.pop("_parent_run_id", None),
         session_id=session_id,
         agent_id=agent.id,
         user_id=user_id,
@@ -1533,7 +1549,7 @@ async def _arun(
     """
     from agno.agent._hooks import aexecute_post_hooks, aexecute_pre_hooks
     from agno.agent._init import disconnect_connectable_tools, disconnect_mcp_tools
-    from agno.agent._messages import aget_run_messages
+    from agno.agent._messages import _arecompact_after_overflow, aget_run_messages
     from agno.agent._response import (
         agenerate_followups,
         agenerate_response_with_output_model,
@@ -1656,7 +1672,6 @@ async def _arun(
                 )
                 if len(run_messages.messages) == 0:
                     log_error("No messages to be sent to the model.")
-
                 # 7. Start memory creation as a background task (runs concurrently with the main execution)
                 from agno.agent import _managers
 
@@ -1692,6 +1707,9 @@ async def _arun(
                 model_response: ModelResponse = await acall_model_with_fallback(
                     agent.model,
                     agent.fallback_config,
+                    recover_from_overflow=lambda: _arecompact_after_overflow(
+                        agent, agent_session, run_messages, run_response, _tools
+                    ),
                     messages=run_messages.messages,
                     tools=_tools,
                     tool_choice=agent.tool_choice,
@@ -1980,81 +1998,29 @@ async def _arun_background(
 
     log_info(f"Background run {run_response.run_id} created with PENDING status")
 
-    # 4. Spawn the background task. Execution waits for a concurrency slot
-    # (background_run_slot); the run stays PENDING while waiting in line and
-    # can be cancelled without consuming a slot.
-    async def _background_task() -> None:
-        try:
-            async with background_run_slot(run_id=run_response.run_id):
-                # Transition to RUNNING via the atomic helper (row-locked
-                # patch when the DB supports it, fresh-read + save otherwise).
-                run_response.status = RunStatus.running
-                await apersist_run_transition(agent, "agent", session_id, run_response, user_id=user_id)
+    from agno.run.background import _execute_background, _spawn_background
 
-                # Execute the actual run — _arun handles everything including
-                # session persistence and cleanup
-                await _arun(
-                    agent,
-                    run_response=run_response,
-                    run_context=run_context,
-                    user_id=user_id,
-                    response_format=response_format,
-                    session_id=session_id,
-                    add_history_to_context=add_history_to_context,
-                    add_dependencies_to_context=add_dependencies_to_context,
-                    add_session_state_to_context=add_session_state_to_context,
-                    debug_mode=debug_mode,
-                    background_tasks=background_tasks,
-                    **kwargs,
-                )
-        except RunCancelledException:
-            # Cancelled while waiting for a slot — _arun never started, so
-            # persist CANCELLED and deregister the run here.
-            log_info(f"Background run {run_response.run_id} cancelled while waiting for a slot")
-            try:
-                run_response.status = RunStatus.cancelled
-                run_response.cancellation_stage = CancellationStage.pending
-                await apersist_run_transition(agent, "agent", session_id, run_response, user_id=user_id)
-            except Exception as e:
-                log_error(f"Failed to persist cancelled state for background run {run_response.run_id}: {str(e)}")
-            await acleanup_run(run_context.run_id)
-        except asyncio.CancelledError:
-            # Task-level shutdown (event loop stopping), not run-cancellation:
-            # best-effort persist so pollers are not left with a run stuck at
-            # PENDING/RUNNING forever. The durable queue's drain handles this
-            # properly; this is the non-durable path's honest fallback.
-            from agno.run.concurrency import is_worker_managed
+    async def execute() -> None:
+        await _arun(
+            agent,
+            run_response=run_response,
+            run_context=run_context,
+            user_id=user_id,
+            response_format=response_format,
+            session_id=session_id,
+            add_history_to_context=add_history_to_context,
+            add_dependencies_to_context=add_dependencies_to_context,
+            add_session_state_to_context=add_session_state_to_context,
+            debug_mode=debug_mode,
+            background_tasks=background_tasks,
+            **kwargs,
+        )
 
-            if is_worker_managed(getattr(run_response, "run_id", None) or ""):
-                raise  # worker-claimed: the QueueWorker owns this terminal
-            if run_response.status == RunStatus.paused:
-                # The leg already PAUSED and parked valid, continuable HITL
-                # state (persisted by the leg itself) - a routine deploy's
-                # shutdown must not stamp CANCELLED over it. This in-memory
-                # check is the ONLY protection off-Postgres: adapters without
-                # the atomic primitive reach the whole-session fallback, which
-                # no DB-side guard covers.
-                raise
-            with contextlib.suppress(Exception):
-                run_response.status = RunStatus.cancelled
-                await apersist_run_transition(agent, "agent", session_id, run_response, user_id=user_id)
-            raise
-        except Exception as e:
-            log_error(f"Background run {run_response.run_id} failed: {str(e)}")
-            # Persist ERROR status — only persist the changed run (O(1))
-            try:
-                run_response.status = RunStatus.error
-                error_run = await abuild_full_run_storage_copy(agent, run_response, session_id)
-                await apersist_run_transition(agent, "agent", session_id, error_run, user_id=user_id, full_run=True)
-            except Exception as e:
-                log_error(f"Failed to persist error state for background run {run_response.run_id}: {str(e)}")
-            # Note: acleanup_run is already called by _arun's finally block
+    async def transition(full_run: bool) -> None:
+        storage_run = await abuild_full_run_storage_copy(agent, run_response, session_id) if full_run else run_response
+        await apersist_run_transition(agent, "agent", session_id, storage_run, user_id=user_id, full_run=full_run)
 
-    task = asyncio.create_task(_background_task())
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
-
-    # 5. Return immediately with the PENDING response
+    _spawn_background(_execute_background(run_response, execute, transition, slot_factory=background_run_slot))
     return run_response
 
 
@@ -2089,7 +2055,6 @@ async def _arun_background_stream(
     """
     from agno.agent._session import asave_run, asave_session
     from agno.agent._storage import aread_or_create_session, update_metadata
-    from agno.os.event_streams import get_event_stream
 
     run_id = run_response.run_id
     if not run_id:
@@ -2108,147 +2073,53 @@ async def _arun_background_stream(
     await asave_session(agent, session=agent_session)
     await asave_run(agent, run=storage_run, session_id=session_id, user_id=user_id, run_index=run_index)
 
-    # Pre-register with the event buffer so reconnecting clients can attach and
-    # wait while the run is still queued (no events buffered yet).
-    with contextlib.suppress(Exception):
-        # Fail-open: a Redis blip must not strand an accepted run
-        await get_event_stream().register_run(run_id, RunStatus.pending)
+    from agno.run.background import _BackgroundStream, _execute_background, _spawn_background
 
-    log_info(f"Background stream run {run_id} persisted with PENDING status")
+    await aregister_run(run_id)
+    transport = _BackgroundStream(run_response)
+    await transport.register()
 
-    # 2. Create queue for forwarding SSE strings to the caller
-    sse_queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
+    async def execute() -> None:
+        async for event in _arun_stream(
+            agent,
+            run_response=run_response,
+            run_context=run_context,
+            user_id=user_id,
+            response_format=response_format,
+            stream_events=stream_events,
+            yield_run_output=yield_run_output,
+            session_id=session_id,
+            add_history_to_context=add_history_to_context,
+            add_dependencies_to_context=add_dependencies_to_context,
+            add_session_state_to_context=add_session_state_to_context,
+            debug_mode=debug_mode,
+            background_tasks=background_tasks,
+            pre_session=agent_session,
+            **kwargs,
+        ):
+            if not isinstance(event, RunOutput):
+                await transport.publish(event)
 
-    # 3. Spawn detached background task. Execution waits for a concurrency slot
-    # (background_run_slot); the run stays PENDING while waiting in line and
-    # can be cancelled without consuming a slot.
-    async def _background_producer() -> None:
-        event_stream = get_event_stream()
-        from agno.os.utils import format_sse_event_with_index
+    async def transition(full_run: bool) -> None:
+        storage_run = await abuild_full_run_storage_copy(agent, run_response, session_id) if full_run else run_response
+        await apersist_run_transition(agent, "agent", session_id, storage_run, user_id=user_id, full_run=full_run)
 
-        # Wait for a concurrency slot before executing. The run stays PENDING
-        # while queued and can be cancelled without consuming a slot.
-        slot_cm = background_run_slot(run_id=run_id)
-        slot_held = False
-        try:
-            await slot_cm.__aenter__()
-            slot_held = True
-
-            # Transition to RUNNING now that a slot is held (atomic helper)
-            run_response.status = RunStatus.running
-            await apersist_run_transition(agent, "agent", session_id, run_response, user_id=user_id)
-            with contextlib.suppress(Exception):
-                # Fail-open: coordination writes must not kill the run
-                await event_stream.set_run_status(run_id, RunStatus.running)
-
-            async for event in _arun_stream(
-                agent,
-                run_response=run_response,
-                run_context=run_context,
-                user_id=user_id,
-                response_format=response_format,
-                stream_events=stream_events,
-                yield_run_output=yield_run_output,
-                session_id=session_id,
-                add_history_to_context=add_history_to_context,
-                add_dependencies_to_context=add_dependencies_to_context,
-                add_session_state_to_context=add_session_state_to_context,
-                debug_mode=debug_mode,
-                background_tasks=background_tasks,
-                pre_session=agent_session,
-                **kwargs,
-            ):
-                if isinstance(event, RunOutput):
-                    continue
-
-                # Buffer + publish to live tails (the event stream owns the index)
-                event_index: Optional[int] = None
-                try:
-                    event_index = await event_stream.add_event(run_id, event)
-                except Exception:
-                    log_warning(f"Failed to buffer event for run {run_id}")
-
-                # Format as SSE for the primary queue (original client)
-                sse_data = format_sse_event_with_index(event, event_index=event_index, run_id=run_id)
-                try:
-                    await sse_queue.put(sse_data)
-                except Exception:
-                    log_warning(f"Failed to push SSE data to queue for run {run_id}")
-
-        except asyncio.CancelledError:
-            # Task-level shutdown (event loop stopping), not run-cancellation:
-            # best-effort persist so pollers are not left with a run stuck at
-            # PENDING/RUNNING forever (parity with the non-stream producer)
-            from agno.run.concurrency import is_worker_managed
-
-            if is_worker_managed(getattr(run_response, "run_id", None) or ""):
-                raise  # worker-claimed: the QueueWorker owns this terminal
-            if run_response.status == RunStatus.paused:
-                # The leg already PAUSED and parked valid, continuable HITL
-                # state (persisted by the leg itself) - a routine deploy's
-                # shutdown must not stamp CANCELLED over it. This in-memory
-                # check is the ONLY protection off-Postgres: adapters without
-                # the atomic primitive reach the whole-session fallback, which
-                # no DB-side guard covers.
-                raise
-            with contextlib.suppress(Exception):
-                run_response.status = RunStatus.cancelled
-                await apersist_run_transition(agent, "agent", session_id, run_response, user_id=user_id)
-            raise
-        except RunCancelledException:
-            # Cancelled while waiting for a slot — execution never started, so
-            # persist CANCELLED and deregister the run here.
-            log_info(f"Background stream run {run_id} cancelled while waiting for a slot")
-            try:
-                run_response.status = RunStatus.cancelled
-                run_response.cancellation_stage = CancellationStage.pending
-                await apersist_run_transition(agent, "agent", session_id, run_response, user_id=user_id)
-            except Exception:
-                log_error(f"Failed to persist cancelled state for background stream run {run_id}", exc_info=True)
-            await acleanup_run(run_id)
-        except Exception:
-            log_error(f"Background stream run {run_id} failed", exc_info=True)
-            # Persist ERROR status — only persist the changed run (O(1))
-            try:
-                run_response.status = RunStatus.error
-                error_run = await abuild_full_run_storage_copy(agent, run_response, session_id)
-                await apersist_run_transition(agent, "agent", session_id, error_run, user_id=user_id, full_run=True)
-            except Exception:
-                log_error(f"Failed to persist error state for background stream run {run_id}", exc_info=True)
-
-        finally:
-            if slot_held:
-                await slot_cm.__aexit__(None, None, None)
-
-            # Signal primary queue FIRST — unblocks the original client
-            try:
-                await sse_queue.put(None)
-            except Exception:
-                log_warning(f"Failed to signal primary queue for run {run_id} completion")
-
-            # Mark run terminal in the event stream and wake all tails
-            # (shielded to survive task cancellation)
-            try:
-                await asyncio.shield(event_stream.complete_run(run_id, run_response.status or RunStatus.completed))
-            except (Exception, asyncio.CancelledError):
-                log_warning(f"Failed to mark run {run_id} as completed in event stream")
-
-    task = asyncio.create_task(_background_producer())
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
-
-    # 4. Yield SSE strings from the queue. Emit SSE keepalive comments on idle
-    # so proxies do not kill the connection while the run waits for a slot (or
-    # during long silent stretches of execution).
-    while True:
-        try:
-            sse_data = await asyncio.wait_for(sse_queue.get(), timeout=SSE_KEEPALIVE_INTERVAL_SECONDS)
-        except asyncio.TimeoutError:
-            yield ": keepalive\n\n"
-            continue
-        if sse_data is None:
-            break
-        yield sse_data
+    _spawn_background(
+        _execute_background(
+            run_response,
+            execute,
+            transition,
+            on_running=transport.running,
+            on_terminal=transport.complete,
+            slot_factory=background_run_slot,
+        )
+    )
+    pump = transport.pump(SSE_KEEPALIVE_INTERVAL_SECONDS)
+    try:
+        async for item in pump:
+            yield item
+    finally:
+        await pump.aclose()
 
 
 async def _arun_stream(
@@ -2418,6 +2289,17 @@ async def _arun_stream(
                 )
                 if len(run_messages.messages) == 0:
                     log_error("No messages to be sent to the model.")
+
+                # Events raised while assembling messages (compaction). Assembly
+                # is not a generator, so they are collected there and emitted here.
+                if stream_events:
+                    for assembly_event in run_messages.events:
+                        yield handle_event(  # type: ignore
+                            assembly_event,
+                            run_response,
+                            events_to_skip=agent.events_to_skip,  # type: ignore
+                            store_events=agent.store_events,
+                        )
 
                 # 7. Start memory creation as a background task (runs concurrently with the main execution)
                 from agno.agent import _managers
@@ -2968,6 +2850,7 @@ def arun_dispatch(  # type: ignore
     # Create a new run_response for this attempt
     run_response = RunOutput(
         run_id=run_id,
+        parent_run_id=kwargs.pop("_parent_run_id", None),
         session_id=session_id,
         agent_id=agent.id,
         user_id=user_id,
@@ -3121,6 +3004,9 @@ def _truncate_run_to_checkpoint(run_response: RunOutput, message_index: int) -> 
 
     # Update the checkpoint marker to the new truncation index
     run_response.last_checkpoint_at_message_index = message_index
+    # A fork cut before the messages it copied keeps only copied messages, so the work continued from here is its own
+    if run_response.forked_from_message_index is not None and run_response.forked_from_message_index > message_index:
+        run_response.forked_from_message_index = message_index
 
 
 def _fork_run(run_response: RunOutput, message_index: int) -> RunOutput:
@@ -3146,11 +3032,16 @@ def _fork_run(run_response: RunOutput, message_index: int) -> RunOutput:
     # Snap to a pair-safe boundary so fork metadata matches the truncation that
     # _truncate_run_to_checkpoint will actually perform.
     message_index = safe_truncation_index(run_response.messages or [], message_index)
+    # A negative index, or one past the last message, truncates nothing, so the fork copies every message
+    if message_index < 0 or message_index > len(run_response.messages or []):
+        message_index = len(run_response.messages or [])
 
     forked = copy.deepcopy(run_response)
     forked.run_id = str(uuid4())
     forked.forked_from_run_id = run_response.run_id
     forked.forked_from_message_index = message_index
+    # A new run of this session, counted here: only runs copied from the session it was forked from are counted there
+    forked.forked_from_session_id = None
     # Reset lineage-irrelevant accumulators so the fork reports its own work,
     # not the parent's. Without this, token counts and durations double-count,
     # and (with store_events=True) the fork's events list would be the parent's
@@ -3175,15 +3066,28 @@ def _apply_continue_modifiers(
     """Apply ``fork`` and/or ``message_index`` to a loaded run_response.
 
     Returns the resulting RunOutput — the same instance when only truncating,
-    a new instance when forking. Called from continue_run_dispatch /
+    a new instance when forking. A run copied into a forked session and continued
+    in place has its copied lineage and metrics reset, so only its new work is
+    counted. Called from continue_run_dispatch /
     acontinue_run_dispatch after a run is loaded and before validation, so the
     rest of the dispatch operates on the modified state.
     """
     if fork:
         idx = message_index if message_index is not None else len(run_response.messages or [])
-        return _fork_run(run_response, idx)
+        forked = _fork_run(run_response, idx)
+        forked.error_cause = None
+        return forked
+    # A run that is continued no longer ended the way its stored cause says.
+    run_response.error_cause = None
     if message_index is not None:
         _truncate_run_to_checkpoint(run_response, message_index)
+    # A run copied into a forked session is counted in the session it was made in, so only the work continued
+    # here is counted: its own metrics, and its messages from this point on
+    if run_response.forked_from_session_id:
+        run_response.forked_from_session_id = None
+        run_response.forked_from_message_index = len(run_response.messages or [])
+        run_response.metrics = RunMetrics()
+        run_response.metrics.start_timer()
     return run_response
 
 
@@ -3377,6 +3281,33 @@ def _sync_requirements_with_tools(run_response: RunOutput, updated_tools: List[A
         for req in run_response.requirements:
             if req.tool_execution and req.tool_execution.tool_call_id in updated_tools_map:
                 req.tool_execution = updated_tools_map[req.tool_execution.tool_call_id]
+
+
+def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -> None:
+    """Set the continue requirements on the run and merge their tool executions into run_response.tools.
+
+    A call that already ran, was rejected or was answered keeps the run's own copy. A
+    requirement can carry an out-of-date copy of that call (confirmed, no result), for
+    example after an earlier pause was resolved from the approvals table; swapping it in
+    would execute or answer the call a second time.
+    """
+    run_response.requirements = requirements
+    updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
+    if updated_tools and run_response.tools:
+        # Checked per tool, not per tool_call_id: ids can repeat across turns (some
+        # providers send none and a fallback like call_{i} is used), and a new call
+        # sharing an executed call's id must still take its requirement.
+        updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
+        # The toolkit is the run's record of which toolkit owns the call, not a client decision
+        for tool in run_response.tools:
+            if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
+                updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
+        run_response.tools = [
+            updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None and tool.is_paused else tool
+            for tool in run_response.tools
+        ]
+    else:
+        run_response.tools = updated_tools
 
 
 def continue_run_dispatch(
@@ -3622,13 +3553,7 @@ def continue_run_dispatch(
 
         # If we have requirements, get the updated tools and set them in the run_response
         if requirements is not None:
-            run_response.requirements = requirements
-            updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
-            if updated_tools and run_response.tools:
-                updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
-                run_response.tools = [updated_tools_map.get(tool.tool_call_id, tool) for tool in run_response.tools]
-            else:
-                run_response.tools = updated_tools
+            _apply_requirement_tools(run_response, requirements)
 
         else:
             # No tools / requirements in the body. Two cases:
@@ -3710,6 +3635,7 @@ def continue_run_dispatch(
         session=agent_session,
         add_history_to_context=agent.add_history_to_context,
         run_context=run_context,
+        run_response=run_response,
     )
 
     # Reset the run state
@@ -3777,6 +3703,7 @@ def _continue_run(
     # Register run for cancellation tracking
     from agno.agent._hooks import execute_post_hooks
     from agno.agent._init import disconnect_connectable_tools
+    from agno.agent._messages import _recompact_after_overflow
     from agno.agent._response import (
         convert_response_to_structured_format,
         generate_followups,
@@ -3789,15 +3716,21 @@ def _continue_run(
 
     register_run(run_response.run_id)  # type: ignore
 
-    agent.model = cast(Model, agent.model)
+    # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+    run_response.metrics = run_response.metrics or RunMetrics()
+    run_response.metrics.resume_timer(run_response.created_at)
 
-    # 1. Handle the updated tools
-    handle_tool_call_updates(agent, run_response=run_response, run_messages=run_messages, tools=tools)
+    agent.model = cast(Model, agent.model)
 
     try:
         num_attempts = agent.retries + 1
         for attempt in range(num_attempts):
             try:
+                # 1. Handle the updated tools
+                messages_before = len(run_messages.messages)
+                handle_tool_call_updates(agent, run_response=run_response, run_messages=run_messages, tools=tools)
+                checkpoint_resolved_tools(agent, run_response, session, run_messages, messages_before, run_context)
+
                 # Check for cancellation before model call
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
@@ -3806,6 +3739,9 @@ def _continue_run(
                 model_response: ModelResponse = call_model_with_fallback(
                     agent.model,
                     agent.fallback_config,
+                    recover_from_overflow=lambda: _recompact_after_overflow(
+                        agent, session, run_messages, run_response, tools
+                    ),
                     messages=run_messages.messages,
                     response_format=response_format,
                     tools=tools,
@@ -3863,7 +3799,7 @@ def _continue_run(
                 if agent.post_hooks is not None:
                     post_hook_iterator = execute_post_hooks(
                         agent,
-                        hooks=agent.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(agent.post_hooks),
                         run_output=run_response,
                         run_context=run_context,
                         session=session,
@@ -3935,6 +3871,9 @@ def _continue_run(
                     log_warning(f"Failed to persist cancelled run: {store_err}")
                 return run_response
 
+            except ValueError:
+                # Validation errors (e.g. a tool still waiting for its external result) propagate to the caller
+                raise
             except Exception as e:
                 run_response = cast(RunOutput, run_response)
                 # Check if this is the last attempt
@@ -4009,6 +3948,10 @@ def _continue_run_stream(
 
     register_run(run_response.run_id)  # type: ignore
 
+    # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+    run_response.metrics = run_response.metrics or RunMetrics()
+    run_response.metrics.resume_timer(run_response.created_at)
+
     # Set up retry logic
     num_attempts = agent.retries + 1
     try:
@@ -4030,6 +3973,7 @@ def _continue_run_stream(
                     )
 
                 # 2. Handle the updated tools
+                messages_before = len(run_messages.messages)
                 for event in handle_tool_call_updates_stream(
                     agent,
                     run_response=run_response,
@@ -4040,6 +3984,7 @@ def _continue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
+                checkpoint_resolved_tools(agent, run_response, session, run_messages, messages_before, run_context)
 
                 # 3. Process model response
                 for event in handle_model_response_stream(
@@ -4104,7 +4049,7 @@ def _continue_run_stream(
                 if agent.post_hooks is not None:
                     yield from execute_post_hooks(
                         agent,
-                        hooks=agent.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(agent.post_hooks),
                         run_output=run_response,
                         session=session,
                         run_context=run_context,
@@ -4802,7 +4747,7 @@ async def _acontinue_run(
     """
     from agno.agent._hooks import aexecute_post_hooks
     from agno.agent._init import disconnect_connectable_tools, disconnect_mcp_tools
-    from agno.agent._messages import aget_continue_run_messages
+    from agno.agent._messages import _arecompact_after_overflow, aget_continue_run_messages
     from agno.agent._response import (
         agenerate_followups,
         agenerate_response_with_output_model,
@@ -4957,15 +4902,7 @@ async def _acontinue_run(
 
                     # If we have requirements, get the updated tools and set them in the run_response
                     if requirements is not None:
-                        run_response.requirements = requirements
-                        updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
-                        if updated_tools and run_response.tools:
-                            updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
-                            run_response.tools = [
-                                updated_tools_map.get(tool.tool_call_id, tool) for tool in run_response.tools
-                            ]
-                        else:
-                            run_response.tools = updated_tools
+                        _apply_requirement_tools(run_response, requirements)
 
                     else:
                         # No tools / requirements in the body. Two cases:
@@ -5035,7 +4972,12 @@ async def _acontinue_run(
                     input=input_messages,
                     session=agent_session,
                     add_history_to_context=agent.add_history_to_context,
+                    run_response=run_response,
                 )
+
+                # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+                run_response.metrics = run_response.metrics or RunMetrics()
+                run_response.metrics.resume_timer(run_response.created_at)
 
                 # Reset the run state
                 run_response.status = RunStatus.running
@@ -5044,14 +4986,21 @@ async def _acontinue_run(
                 await aregister_run(run_response.run_id)  # type: ignore
 
                 # 7. Handle the updated tools
+                messages_before = len(run_messages.messages)
                 await ahandle_tool_call_updates(
                     agent, run_response=run_response, run_messages=run_messages, tools=_tools
+                )
+                await acheckpoint_resolved_tools(
+                    agent, run_response, agent_session, run_messages, messages_before, run_context
                 )
 
                 # 8. Get model response
                 model_response: ModelResponse = await acall_model_with_fallback(
                     agent.model,
                     agent.fallback_config,
+                    recover_from_overflow=lambda: _arecompact_after_overflow(
+                        agent, agent_session, run_messages, run_response, _tools
+                    ),
                     messages=run_messages.messages,
                     response_format=response_format,
                     tools=_tools,
@@ -5120,7 +5069,7 @@ async def _acontinue_run(
                 if agent.post_hooks is not None:
                     async for _ in aexecute_post_hooks(
                         agent,
-                        hooks=agent.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(agent.post_hooks, async_mode=True),
                         run_output=run_response,
                         run_context=run_context,
                         session=agent_session,
@@ -5480,15 +5429,7 @@ async def _acontinue_run_stream(
 
                     # If we have requirements, get the updated tools and set them in the run_response
                     if requirements is not None:
-                        run_response.requirements = requirements
-                        updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
-                        if updated_tools and run_response.tools:
-                            updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
-                            run_response.tools = [
-                                updated_tools_map.get(tool.tool_call_id, tool) for tool in run_response.tools
-                            ]
-                        else:
-                            run_response.tools = updated_tools
+                        _apply_requirement_tools(run_response, requirements)
 
                     else:
                         # No tools / requirements in the body. Two cases:
@@ -5558,7 +5499,12 @@ async def _acontinue_run_stream(
                     input=input_messages,
                     session=agent_session,
                     add_history_to_context=agent.add_history_to_context,
+                    run_response=run_response,
                 )
+
+                # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+                run_response.metrics = run_response.metrics or RunMetrics()
+                run_response.metrics.resume_timer(run_response.created_at)
 
                 # Reset the run state
                 run_response.status = RunStatus.running
@@ -5576,6 +5522,7 @@ async def _acontinue_run_stream(
                     )
 
                 # 7. Handle the updated tools
+                messages_before = len(run_messages.messages)
                 async for event in ahandle_tool_call_updates_stream(
                     agent,
                     run_response=run_response,
@@ -5586,6 +5533,9 @@ async def _acontinue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
+                await acheckpoint_resolved_tools(
+                    agent, run_response, agent_session, run_messages, messages_before, run_context
+                )
 
                 # 8. Process model response
                 if agent.output_model is None:
@@ -5692,7 +5642,7 @@ async def _acontinue_run_stream(
                 if agent.post_hooks is not None:
                     async for event in aexecute_post_hooks(
                         agent,
-                        hooks=agent.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(agent.post_hooks, async_mode=True),
                         run_output=run_response,
                         run_context=run_context,
                         session=agent_session,
@@ -6150,7 +6100,7 @@ def persist_run_in_session(
     run_index = resolve_run_index(session, storage_copy)
 
     # Calculate session metrics
-    update_session_metrics(agent, session=session, run_response=run_response)
+    update_session_metrics(agent, session=session)
 
     # Update session state before saving the session
     if run_context is not None and run_context.session_state is not None:
@@ -6188,7 +6138,7 @@ async def apersist_run_in_session(
 
     session.upsert_run(run=storage_copy)
     run_index = resolve_run_index(session, storage_copy)
-    update_session_metrics(agent, session=session, run_response=run_response)
+    update_session_metrics(agent, session=session)
 
     if run_context is not None and run_context.session_state is not None:
         if session.session_data is not None:
@@ -6347,15 +6297,24 @@ def _persist_cancelled_run_in_background(
         # splits the run row from the ticket. User cancels persist elsewhere.
         return
 
+    # A workflow marks its step's agent only while the step runs it, and this task outlives the step.
+    # It carries the mark with it, so the run is not saved as the agent's own in the workflow's session.
+    # The run's own context names the workflow too: a stream the step did not get to close reaches
+    # here after the step has taken the mark off.
+    workflow_id = agent.workflow_id or (run_context.workflow_id if run_context is not None else None)
+
     async def _persist() -> None:
+        from agno.workflow.step import running_as_workflow_step
+
         try:
-            await acleanup_and_store(
-                agent,
-                run_response=run_response,
-                session=session,
-                run_context=run_context,
-                user_id=user_id,
-            )
+            with running_as_workflow_step(agent, workflow_id):
+                await acleanup_and_store(
+                    agent,
+                    run_response=run_response,
+                    session=session,
+                    run_context=run_context,
+                    user_id=user_id,
+                )
             # The _arun finally also cleans up, but on a disconnect that await can be
             # re-cancelled; clean up here too so the run is never left tracked.
             if run_response.run_id:
@@ -6386,7 +6345,7 @@ def _sync_run_response_with_model_response(
     intermediate snapshot.
     """
     if model_response.tool_executions is not None:
-        run_response.tools = list(model_response.tool_executions)
+        run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
     run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
 
 
@@ -6499,6 +6458,47 @@ async def acheckpoint_run(
     await apersist_run_in_session(agent, run_response, session, run_context)
 
 
+def _resolved_tools_to_checkpoint(
+    agent: Agent, run_response: RunOutput, run_messages: RunMessages, before: int
+) -> bool:
+    """Whether a continue just ran or rejected the tools it was waiting on, with none left pending.
+
+    ``before`` is the message count before the tool updates were handled.
+    """
+    if agent.checkpoint != "tool-batch" or len(run_messages.messages) == before:
+        return False
+    if any(tool.is_paused for tool in run_response.tools or []):
+        return False
+    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+    return True
+
+
+def checkpoint_resolved_tools(
+    agent: Agent,
+    run_response: RunOutput,
+    session: AgentSession,
+    run_messages: RunMessages,
+    before: int,
+    run_context: Optional[RunContext] = None,
+) -> None:
+    """Checkpoint the tools a continue resolved, so a run cut short after them does not ask for them again."""
+    if _resolved_tools_to_checkpoint(agent, run_response, run_messages, before):
+        checkpoint_run(agent, run_response, session, run_context)
+
+
+async def acheckpoint_resolved_tools(
+    agent: Agent,
+    run_response: RunOutput,
+    session: AgentSession,
+    run_messages: RunMessages,
+    before: int,
+    run_context: Optional[RunContext] = None,
+) -> None:
+    """Async variant of :func:`checkpoint_resolved_tools`."""
+    if _resolved_tools_to_checkpoint(agent, run_response, run_messages, before):
+        await acheckpoint_run(agent, run_response, session, run_context)
+
+
 def build_after_tool_results_callback(
     agent: Agent,
     run_response: RunOutput,
@@ -6577,6 +6577,8 @@ def _build_forked_session(source_session: AgentSession, new_user_id: Optional[st
 
     new_session_data = copy.deepcopy(source_session.session_data) or {}
     new_session_data["forked_from_session_id"] = source_session.session_id
+    # A compaction's usage stays counted in the session it was made in, like the runs this session copied
+    new_session_data.pop("compaction_metrics", None)
 
     return AgentSession(
         session_id=new_session_id,

@@ -3,7 +3,7 @@
 AgentOS can expose its agents, teams, and workflows as an MCP server at
 `/mcp`. These examples cover the server side of that boundary: the default
 operator surface, agents served directly as tools, custom tools, toolkits, PAT
-authentication, tool scoping, and two OAuth deployment choices. Examples where
+authentication, tool scoping, and three OAuth deployment choices. Examples where
 an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
 
 ## Files
@@ -11,14 +11,16 @@ an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
 | File | What it teaches |
 |---|---|
 | `basic.py` | Serve the eight default AgentOS MCP tools. |
-| `agents_as_tools.py` | Turn the default tools off and expose agents directly as named MCP tools. |
+| `agents_as_tools.py` | Expose agents directly as named MCP tools. |
 | `mcp_client.py` | Discover, pause, continue, cancel, and inspect runs with a protocol-level client. |
-| `custom_tools.py` | Disable the default tools and expose one purpose-built tool. |
+| `inspect_tools.py` | List and run published tools over plain HTTP, the way MCP Inspector does. |
+| `custom_tools.py` | Expose one purpose-built tool. |
 | `server_identity.py` | Set the name, version and instructions the server reports to connecting clients. |
 | `toolkit_tools.py` | Serve a whole toolkit, flattened into one MCP tool per method. |
 | `secure_mcp.py` | Mint a PAT, authorize its principal, restrict hosts and tool tags, and return full results. |
 | `stateless.py` | Serve `/mcp` with no session between requests, so any replica can answer any request. |
 | `oauth_builtin.py` | Run AgentOS's database-backed OAuth authorization server. |
+| `oauth_agno.py` | Run the same server with sign-in on os.agno.com instead of a connect secret. |
 | `oauth_authkit.py` | Use WorkOS AuthKit as an external authorization server. |
 
 ## Prerequisites
@@ -36,13 +38,17 @@ accepted as silent aliases.
 
 ## Default MCP tools
 
+When MCP is enabled, the startup panel shows its endpoint below the OS address.
+It uses `MCPConfig.server_card_url` when configured; otherwise it uses the serving
+address and configured MCP path.
+
 Plain `mcp=True` exposes eight tools:
 
 | Tag | Tools |
 |---|---|
 | `core` | `get_agentos_config`, `run_agent`, `run_team`, `run_workflow`, `continue_run`, `cancel_run` |
 | `session` | `get_sessions`, `get_session_runs` |
-| `lifecycle` | `continue_run`, `cancel_run` (also tagged `core`) -- the pair rides along whenever components are exposed; include the tag explicitly to serve just the pair |
+| `lifecycle` | `continue_run`, `cancel_run` (also tagged `core`) -- opt in alongside exposed components with `lifecycle_tools=True`; use `default_tools=True, include_tags={"lifecycle"}` to serve just the pair |
 
 Run the server and client in separate terminals:
 
@@ -56,9 +62,47 @@ run, cancels a second paused run, and reads the continued session from SQLite.
 Run tools return a trimmed result by default: answer content plus
 `run_id`, `session_id`, `status`, and unresolved requirements when paused.
 
+## Migrating to the next Agno 3.0.x release
+
+Both `default_tools` and `lifecycle_tools` now default to `False` in `MCPConfig`.
+A custom tool list publishes exactly those tools. `mcp=True` still enables all
+eight default tools, including `continue_run` and `cancel_run`.
+
+```python
+# Publish only your product agent.
+mcp = MCPConfig(tools=[product_agent.as_tool(name="ask_product_agent")])
+
+# Add continuation and cancellation for exposed components that need them.
+mcp = MCPConfig(tools=[approval_agent.as_tool(name="ask_approval_agent")], lifecycle_tools=True)
+
+# Add all eight default tools, including continuation and cancellation.
+mcp = MCPConfig(tools=[product_agent.as_tool(name="ask_product_agent")], default_tools=True)
+
+# Customize the default interface: explicitly opt in.
+mcp = MCPConfig(default_tools=True, name="Support", stateless=True)
+```
+
+`lifecycle_tools=True` is an additive opt-in for exposed agents, teams, and
+workflows. `lifecycle_tools=False` does not remove tools enabled by
+`default_tools=True`. For example, `default_tools=True, include_tags={"session"}`
+serves only the two session tools; `exclude_tags={"core"}` also removes the run
+and lifecycle tools unless lifecycle tools are separately enabled. Because the
+pair also carries the `core` tag, excluding only `lifecycle` does not remove it
+from the default tool set.
+
+Existing metadata-only configurations such as `MCPConfig(name="Support")` need
+`default_tools=True`. Existing custom component integrations that resume paused
+runs or request cancellation must add `lifecycle_tools=True`. Ordinary session
+follow-ups do not need lifecycle tools. Custom configurations can drop redundant
+`default_tools=False` and `lifecycle_tools=False` arguments.
+
+Bare `MCPConfig()` raises an actionable error: supply `tools=[...]` or opt in to
+default tools. Tags only filter enabled default tools; `include_tags={"core"}`
+also needs `default_tools=True`. The deprecated aliases follow the same defaults.
+
 ## Server name, version and instructions
 
-`server_identity.py` sets what a client learns in the initialize response:
+`server_identity.py` sets the identity and instructions reported to clients:
 
 ```python
 agent_os = AgentOS(
@@ -66,6 +110,7 @@ agent_os = AgentOS(
     version="1.4.0",
     agents=[support_agent],
     mcp=MCPConfig(
+        default_tools=True,
         name="Acme Support",
         version="1.4.0",
         instructions="This server answers questions about Acme products. Start with run_agent ...",
@@ -81,7 +126,7 @@ Open `/mcp` in a browser and you are sent to `/mcp/server-card`, a JSON Server C
 with the name, description and endpoint URL in the shape of the MCP Server Card
 extension. The `version` is the one the server reports at connect time, so set it on
 `MCPConfig` or `AgentOS` to publish your deployment's version rather than the default.
-`MCPConfig(server_card=False)` turns it off.
+`MCPConfig(default_tools=True, server_card=False)` turns it off.
 
 The card also lists the served tools in the same shape `tools/list` returns — name,
 title, description and `inputSchema` — built from each tool's own MCP representation,
@@ -92,7 +137,7 @@ connected client calls.
 Behind a proxy or load balancer, set the public endpoint explicitly:
 
 ```python
-mcp=MCPConfig(name="Acme Support", server_card_url="https://docs.agno.com/mcp")
+mcp=MCPConfig(default_tools=True, name="Acme Support", server_card_url="https://docs.agno.com/mcp")
 ```
 
 Without it the URL is derived from the request, and `X-Forwarded-Host` is honoured only
@@ -111,7 +156,6 @@ so an unvalidated forwarded host is never echoed into it.
 agent_os = AgentOS(
     agents=[chief, researcher],
     mcp=MCPConfig(
-        default_tools=False,
         tools=[
             chief,
             researcher.as_tool(
@@ -151,20 +195,19 @@ but appear as named tools only after a restart -- and with
 until the restart (the riding `continue_run`/`cancel_run` are bounded to the
 components published at build time).
 
-HITL works out of the box: whenever components are exposed, `continue_run` and
-`cancel_run` ride along -- even with `default_tools=False` -- so a run that
-pauses on a confirmation-required tool is resumable over MCP (the paused
-result's structuredContent carries the component id, run_id, session_id, and
-requirements that `continue_run` needs). The riding pair only acts on runs of
-the published components: on an exposure-only server, runs of roster
-components you left off `tools=` cannot be resumed or cancelled over MCP. Set
-`lifecycle_tools=False` for a tools/list that shows exactly the configured
-tools; paused runs then say to resume over the REST API.
+To support paused (human-in-the-loop) runs over a custom MCP surface, set
+`lifecycle_tools=True`. This adds `continue_run` and `cancel_run` alongside the
+exposed components. The paused result's structuredContent carries the component
+id, run_id, session_id, and requirements that `continue_run` needs. The added pair
+only acts on runs of the published components: on a custom server, runs of roster
+components you left off `tools=` cannot be resumed or cancelled over MCP.
+Without this opt-in, clients see exactly the configured tools, and paused runs
+include guidance to resume over the REST API or enable lifecycle tools.
 
 ## Custom and scoped surfaces
 
 `custom_tools.py` passes an Agno `@tool` through
-`MCPConfig(tools=[...])` and sets `default_tools=False`, leaving a
+`MCPConfig(tools=[...])`, leaving a
 single client-visible tool.
 
 `toolkit_tools.py` passes a whole `Toolkit` instead of a single tool. AgentOS
@@ -243,18 +286,29 @@ scope, and revocation details.
 
 ## Stateless transport
 
-`stateless.py` sets `MCPConfig(stateless=True)`. Every request builds its own
-transport and nothing survives between requests, so no replica owns a caller's
-session and a horizontally scaled deployment needs no session affinity -- an
-ordinary load balancer is enough. Responses carry no `mcp-session-id` header.
+`stateless.py` sets `MCPConfig(default_tools=True, stateless=True)` to disable
+transport sessions for legacy clients (protocol `2025-11-25` and earlier).
+Modern requests (`2026-07-28`) are always sessionless: the SDK routes them without
+an initialization handshake or `Mcp-Session-Id`, regardless of this flag.
 
-What that costs is anything requiring a retained session: server-initiated
-notifications and SSE resumability. Tool calls do not need one, so a pure tool
-server loses nothing. Leave the flag off (the default) whenever the server has
-to push to a client or resume an interrupted stream.
+| Client protocol | Default settings | `stateless=True` |
+|---|---|---|
+| `2026-07-28` | No transport session | No transport session |
+| `2025-11-25` and earlier | Transport session, unless overridden in FastMCP settings | No transport session |
 
-The flag is only passed to the transport when set, so an unset config keeps
-whatever `fastmcp.settings.stateless_http` already establishes.
+Legacy stateless mode loses the server-to-client request channel and SSE
+resumability. Request-scoped progress still works. Modern MCP uses multi-round-trip
+responses for interactive input and `subscriptions/listen` for opted-in change
+notifications; stateless does not mean streaming is disabled.
+
+Only `stateless=True` is forwarded to FastMCP. Leaving it false preserves
+`fastmcp.settings.stateless_http`, including `FASTMCP_STATELESS_HTTP` overrides.
+The flag does not change Agno's conversation `session_id`, persisted history, or
+run state. Multiple workers still need shared application storage and run
+coordination; the SQLite cookbook is for local development.
+
+See the [MCP HTTP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+and [Python SDK deployment guide](https://py.sdk.modelcontextprotocol.io/run/deploy/).
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/stateless.py
@@ -291,7 +345,7 @@ Clients with native remote-MCP support can send the same
 ## OAuth connectors
 
 Claude.ai and ChatGPT custom connectors use OAuth rather than a pasted bearer
-token. Both OAuth examples pass an `AuthProvider` object through `mcp_auth=`.
+token. Every OAuth example passes an `AuthProvider` object through `mcp_auth=`.
 Unauthenticated `/mcp` requests receive an RFC 9728 challenge, while discovery
 is served at `/.well-known/oauth-protected-resource/mcp`.
 
@@ -317,8 +371,105 @@ cannot back the built-in authorization server.
 
 The built-in server owns `/register`, `/authorize`, `/token`, `/revoke`, and
 `/mcp-auth/consent`, along with its OAuth metadata routes. Paste the public
-`https://agentos.example.com/mcp` URL into the connector and enter
-`MCP_CONNECT_SECRET` on the consent page.
+`https://agentos.example.com/mcp` URL into the connector. The consent page
+asks for your email and for `MCP_CONNECT_SECRET`. The email becomes your user
+id on this AgentOS, so each person who connects is their own user. The email
+is typed, not proven: anyone who holds the secret can connect as any email, so
+share the secret only with people you trust to be any user. For a proven
+email, use `oauth_agno.py`. A connection made before the page asked for an
+email stays the `__oauth__:<client_id>` user until that person connects again.
+
+`AgentOSBuiltinAuth(require_email=False)` (also `from_env(require_email=False)`)
+turns the email off: the page asks for the secret only and every connection
+from one client is the shared `__oauth__:<client_id>` user. Use it for an
+AgentOS one person uses, or one whose connections are meant to share a user.
+
+### Sign-in with Agno
+
+`oauth_agno.py` uses `AgentOSAuth.from_env()`:
+
+```bash
+export AGENTOS_URL=https://agentos.example.com
+export AGENTOS_MCP_SIGNING_KEY=$(openssl rand -base64 32)  # optional
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/oauth_agno.py
+```
+
+Register the AgentOS on os.agno.com at the `AGENTOS_URL` address. Nothing else
+is needed. The consent page sends the person to `https://os.agno.com/connect/mcp`
+to sign in. Agno sends the browser back to `/mcp-auth/agno/callback` with a
+one-minute assertion for that callback URL, signed with the key of the AgentOS
+Agno matched. AgentOS checks it, then shows an approve page that names the
+verified email. Approve connects the client with the same case-sensitive user ID as their API token. There
+is no connect secret.
+
+Who can sign in follows the AgentOS's JWT auth:
+
+- With JWT verification keys (`JWT_VERIFICATION_KEY`, `JWT_JWKS_FILE`, the
+  keys in `AgentOS(authorization=Authorization(verification_keys=...))`, or the
+  keys of a `JWTMiddleware` you add to the app yourself), the sign-in page gets
+  their thumbprints. Agno signs only for the AgentOS
+  registered with one of those keys, in an organization the person belongs to.
+  AgentOS verifies the assertion with its own keys and makes no call to Agno.
+- Without them, Agno signs for the AgentOS registered at this address in one of
+  the person's organizations. AgentOS checks the signature against
+  `https://os-api.agno.com/api/v1/operating-systems/<os_id>/jwks.json`, where
+  `os_id` comes from the assertion. Any Agno account that has this address
+  registered can connect under its own email. With `OS_SECURITY_KEY` set and no
+  JWT keys, the AgentOS still starts and MCP sign-in returns 503. Sign-in also needs
+  an RSA key when REST uses JWT authentication. An explicit REST JWKS file takes
+  precedence over the environment file.
+
+If a reverse proxy or third-party middleware protects REST, pass the organization's RSA
+public keys with `AgentOSAuth(verification_keys=[...])`. AgentOS can only discover keys
+from Agno's own JWT middleware. If the proxy enforces permissions, configure the
+shared connector scopes explicitly as well.
+
+When you mount AgentOS inside a parent FastAPI app, run the AgentOS lifespan
+from the parent lifespan. The child can inspect only its own middleware. Pass
+the parent's trusted RSA keys to the child and select the connector grant:
+
+```python
+mcp_auth = AgentOSAuth(verification_keys=[organization_public_key], scopes=[])
+```
+
+To accept existing API bearer tokens on the child MCP endpoint, configure the child
+with the same JWT validator and claim settings as REST.
+
+Agno verifies the user's email. When AgentOS enforces authorization, the connector
+receives no token scopes by default. AgentOS still checks the user's local roles.
+For a permission every connector user should have, set an explicit shared grant, for
+example `AgentOSAuth.from_env(scopes=["sessions:read"])`. On a deployment that uses
+only token scopes, users need an explicit grant to call scope-protected tools.
+
+Use a root origin such as `https://agentos.example.com` for `AGENTOS_URL`.
+Path-prefixed deployments cannot use Agno sign-in yet.
+
+Reconnect after changing the public origin, sign-in method, trusted RSA keys, or
+shared scope grant. Without pinned keys, changing the Agno API URL also requires
+a fresh sign-in.
+Pending approvals, codes, and tokens are scoped to the policy that issued them.
+
+`AGNO_SIGN_IN_URL` and `AGNO_OS_API_URL` point the sign-in page and the key sets at
+another Agno environment; both must be https, or http on localhost.
+`AgentOSAuth()` with no arguments reads the same variables. Only `from_env()`
+also reads `AGENTOS_MCP_SIGNING_KEY`.
+
+The database, signing key, routes and tokens work as they do for the built-in
+server. Tokens already issued keep working while os.agno.com is down. Only new
+sign-ins need it. Each successful refresh gives the client a new refresh token
+valid for `refresh_token_ttl` (30 days by default). A client that renews in time
+can stay connected. Each access token is valid for the shorter of `access_token_ttl`
+and `refresh_token_ttl`. After the refresh window passes, sign in again.
+
+AgentOS checks its local user directory on MCP requests and applies local roles
+when authorizing tools. To end a user's access, disable them in the AgentOS user
+directory. Removing them from the Agno organization alone does not end an
+existing connection.
+
+Tokens the built-in server issued do not work with `AgentOSAuth`, even on the
+same database and signing key, because their email was typed and not proven.
+After a move from `oauth_builtin.py` to `oauth_agno.py`, each person connects
+again and signs in.
 
 ### WorkOS AuthKit
 

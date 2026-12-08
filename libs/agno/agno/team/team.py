@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -23,14 +23,18 @@ from typing import (
 from pydantic import BaseModel
 
 from agno.agent import Agent
+from agno.agent.followup import FollowupConfig
+from agno.compaction.compaction import Compaction
 from agno.compression.manager import CompressionManager
 from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, UserMemory
 from agno.eval.base import BaseEval
 from agno.filters import FilterExpr
 from agno.guardrails import BaseGuardrail
 from agno.knowledge.protocol import KnowledgeProtocol
+from agno.registry._reserved import RESERVED_MANAGER_IDS, _reserved_manager_id_message
 
 if TYPE_CHECKING:
+    from agno.compaction.types import CompactionResult
     from agno.learn.machine import LearningMachine
     from agno.tools.component import ComponentTool
 
@@ -57,6 +61,7 @@ from agno.session import SessionSummaryManager, TeamSession
 from agno.session.summary import SessionSummary
 from agno.skills import Skills
 from agno.team import (
+    _compaction,
     _default_tools,
     _init,
     _managers,
@@ -155,6 +160,8 @@ class Team:
 
     # If True, adds a tool to allow the team to read the chat history
     read_chat_history: bool = False
+    # If True, adds a tool to allow the team to search the chat history for literal text
+    search_chat_history: bool = False
 
     # --- System message settings ---
     # A description of the Team that is added to the start of the system message.
@@ -206,9 +213,9 @@ class Team:
 
     # --- Checkpointing ---
     # When to persist run state to the database. Mirrors Agent.checkpoint.
-    #   "runs"  — default, write only at terminal states (today's behavior)
-    #   "tool-batch" — write after each team-level model turn (post-gather barrier)
-    #   "tools" — reserved for 3.0; raises NotImplementedError in 2.x
+    #   "runs" - default, write only at terminal states
+    #   "tool-batch" - also write the run and session state after each tool batch. A run that dies is not resumed.
+    #   "tools" - reserved for 3.0; raises NotImplementedError in 2.x
     # None during construction means "fall back to OS-level setting, else 'runs'".
     checkpoint: Optional[Literal["runs", "tool-batch", "tools"]] = None
 
@@ -340,6 +347,15 @@ class Team:
     # Compression manager for compressing tool call results
     compression_manager: Optional["CompressionManager"] = None
 
+    # --- Compaction ---
+    # Keep a long conversation inside the context window: the team leader's
+    # older messages are stored as they were and replaced in context by a
+    # summary, and the leader can search what was stored. True compacts only
+    # when the model rejects a request as too long; a Compaction sets the size
+    # to compact at, what to keep verbatim and the summary model. Members are
+    # not compacted by this setting. Needs SqliteDb or PostgresDb.
+    compaction: Optional[Union[bool, "Compaction"]] = None
+
     # --- Result Offloading ---
     # Store tool results and member answers longer than a threshold as files
     # and leave a short envelope with a result id in the message. True uses
@@ -368,11 +384,12 @@ class Team:
     reasoning_agent: Optional[Agent] = None
 
     # --- Team Followups ---
-    # If True, generate followup prompts after the main response
-    followups: bool = False
-    # Number of followup prompts to generate (default 3)
+    # False, True for the defaults, or a FollowupConfig that enables followups and carries their
+    # model, instructions and count. Kept as given; a string model is resolved on a copy of it.
+    followups: Union[bool, FollowupConfig] = False
+    # Number of followup prompts to generate (default 3); with a FollowupConfig, the maximum it allows
     num_followups: int = 3
-    # Optional model to use for generating followups (defaults to team's model)
+    # Optional model to use for generating followups (defaults to team's model); with a FollowupConfig, its model
     followup_model: Optional[Model] = None
 
     # --- Team Streaming ---
@@ -459,6 +476,13 @@ class Team:
     _callable_knowledge_cache: Dict[str, Any] = None  # type: ignore[assignment]
     _callable_members_cache: Dict[str, List[Any]] = None  # type: ignore[assignment]
 
+    # Keep this team out of the registry while allowing it to run.
+    _registry_excluded: bool = field(default=False, init=False, repr=False, compare=False)
+
+    # Internal: an object with read(run_context, session) and aread(...) that returns text for a
+    # fresh run, or None. The Team sends it as an unstored user message right before the run's input.
+    _message_context: Optional[Any] = field(default=None, init=False, repr=False, compare=False)
+
     def __init__(
         self,
         members: Union[List[Union[Agent, "Team"]], Callable[..., List]],
@@ -517,6 +541,7 @@ class Team:
         search_knowledge: bool = True,
         add_search_knowledge_instructions: bool = True,
         read_chat_history: bool = False,
+        search_chat_history: bool = False,
         store_media: bool = True,
         media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         store_tool_messages: bool = True,
@@ -554,12 +579,13 @@ class Team:
         add_learnings_to_context: bool = True,
         compress_tool_results: bool = False,
         compression_manager: Optional["CompressionManager"] = None,
+        compaction: Optional[Union[bool, Compaction]] = None,
         offload_tool_results: Optional[Union[bool, "ResultStore"]] = None,
         metadata: Optional[Dict[str, Any]] = None,
         reasoning_model: Optional[Union[Model, str]] = None,
         reasoning_agent: Optional[Agent] = None,
-        followups: bool = False,
-        num_followups: int = 3,
+        followups: Union[bool, FollowupConfig] = False,
+        num_followups: Optional[int] = None,
         followup_model: Optional[Union[Model, str]] = None,
         stream: Optional[bool] = None,
         stream_events: Optional[bool] = None,
@@ -636,6 +662,7 @@ class Team:
             search_knowledge=search_knowledge,
             add_search_knowledge_instructions=add_search_knowledge_instructions,
             read_chat_history=read_chat_history,
+            search_chat_history=search_chat_history,
             store_media=store_media,
             media_storage=media_storage,
             store_tool_messages=store_tool_messages,
@@ -673,6 +700,7 @@ class Team:
             add_learnings_to_context=add_learnings_to_context,
             compress_tool_results=compress_tool_results,
             compression_manager=compression_manager,
+            compaction=compaction,
             offload_tool_results=offload_tool_results,
             metadata=metadata,
             reasoning_model=reasoning_model,
@@ -699,7 +727,8 @@ class Team:
             callable_members_cache_key=callable_members_cache_key,
         )
 
-        # Component metadata (set by get_teams during DB loading)
+        # Component metadata: the stored version and stage, set when loaded from the db.
+        # None on a team defined in code.
         self._version: Optional[int] = None
         self._stage: Optional[str] = None
 
@@ -1459,8 +1488,8 @@ class Team:
         # Metrics are now accumulated immediately during model calls
         return current_run_metrics or RunMetrics()
 
-    def _update_session_metrics(self, session: TeamSession, run_response: TeamRunOutput):
-        _session.update_session_metrics(self, session, run_response)
+    def _update_session_metrics(self, session: TeamSession):
+        _session.update_session_metrics(self, session)
 
     def _determine_tools_for_model(
         self,
@@ -1760,6 +1789,23 @@ class Team:
             self, session_state_updates=session_state_updates, session_id=session_id
         )
 
+    def compact(self, session_id: Optional[str] = None, user_id: Optional[str] = None) -> "CompactionResult":
+        """Compact the team leader's history in this session now, without waiting for the size trigger.
+
+        Only the leader's conversation is folded; members are left as they are. The stored
+        conversation is never modified - compaction shortens what is sent to the model.
+
+        Returns a CompactionResult carrying a status and a human-readable message. A fold can be
+        declined, for example when the span is too small to pay for its summary; a decline is
+        returned as a status, not raised. Check ``result.compacted``, or show ``result.message``. ``result.metrics`` carries the summarizer's token usage under
+        ``compaction_model``, or None when no summary was made.
+        """
+        return _compaction.compact_session(self, session_id=session_id, user_id=user_id)
+
+    async def acompact(self, session_id: Optional[str] = None, user_id: Optional[str] = None) -> "CompactionResult":
+        """Async variant of :meth:`compact`."""
+        return await _compaction.acompact_session(self, session_id=session_id, user_id=user_id)
+
     def get_session_metrics(self, session_id: Optional[str] = None) -> Optional[SessionMetrics]:
         return _session.get_session_metrics(self, session_id=session_id)
 
@@ -1909,9 +1955,13 @@ def get_team_by_id(
         Team instance or None.
 
     Raises:
-        ComponentRehydrationError: If strict and a member or registry reference cannot be resolved.
+        ComponentRehydrationError: If the ID is reserved for OS Manager, or if strict
+            and a member or registry reference cannot be resolved.
     """
     from agno.exceptions import ComponentRehydrationError
+
+    if id in RESERVED_MANAGER_IDS:
+        raise ComponentRehydrationError(_reserved_manager_id_message(id))
 
     try:
         from agno.utils.component_scope import component_owner_scope
@@ -1953,6 +2003,8 @@ def get_team_by_id(
             team = Team.from_dict(cfg, db=db, registry=registry, links=links, strict=strict)
         # Ensure team.id is set to the component_id
         team.id = id
+        team._version = resolved_version
+        team._stage = row.get("stage")
         # Only fall back to the caller-provided db if the config didn't
         # reconstruct one, matching Team.load.
         if team.db is None:
@@ -2000,6 +2052,7 @@ def get_teams(
     Returns:
         List of Team instances loaded from the database
     """
+    exclude_component_ids = set(exclude_component_ids or ()) | RESERVED_MANAGER_IDS
     teams: List[Team] = []
     try:
         from agno.utils.component_scope import component_owner_scope
