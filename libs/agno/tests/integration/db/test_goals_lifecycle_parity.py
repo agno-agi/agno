@@ -17,6 +17,8 @@ from agno.db.utils import db_from_dict
 
 EMPTY_COUNTS = {
     "projects": 0,
+    "routines": 0,
+    "sources": 0,
     "tasks": dict.fromkeys(["backlog", "ready", "in_progress", "in_review", "done", "cancelled"], 0),
 }
 

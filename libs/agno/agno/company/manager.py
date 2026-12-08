@@ -57,6 +57,18 @@ def _without_routine_links(fields: Dict[str, Any]) -> Dict[str, Any]:
     return {**fields, "metadata": {key: value for key, value in metadata.items() if key != "routine_ids"}}
 
 
+def _is_live_routine(schedule: Optional[Dict[str, Any]]) -> bool:
+    """A stored schedule that is a Routine and is not archived."""
+    metadata = ((schedule or {}).get("payload") or {}).get("metadata") or {}
+    return schedule is not None and metadata.get("deleted_at") is None
+
+
+def _with_routine_count(goal: Dict[str, Any], counts: Dict[str, Any]) -> Dict[str, Any]:
+    """Routines are schedules linked through the Goal's routine_ids; an archived Goal counts none, like its other children."""
+    routine_ids = (goal.get("metadata") or {}).get("routine_ids") or []
+    return {**counts, "routines": 0 if goal.get("deleted_at") else len(routine_ids)}
+
+
 _AUTOMATIC_DECISIONS = {"active": "approved", "ready": "accepted", "done": "completed"}
 
 
@@ -216,6 +228,25 @@ def _routine_project_id(goal_id: str, routine_id: Optional[str], name: str) -> s
     return str(uuid5(NAMESPACE_URL, f"company-project/{goal_id}/{routine_id}/{name}"))
 
 
+def _proposal_history(status: str) -> List[Dict[str, Any]]:
+    """Record the automation that proposed the work when its identity is available at creation."""
+    from agno.company.routines import _RoutineAuthorization
+    from agno.run.authorization import current_authorization
+    from agno.run.schedule import current_schedule_id
+
+    authority = current_authorization()
+    schedule_id = current_schedule_id()
+    if status == "proposed" and isinstance(authority, _RoutineAuthorization):
+        creator = {"type": "routine", "id": authority.routine_id}
+        reason = "Proposed by a Routine"
+    elif schedule_id is not None or (authority is not None and authority.scheduled):
+        creator = {"type": "schedule", "id": schedule_id}
+        reason = "Created by a schedule"
+    else:
+        return []
+    return [{"target": status, "reason": reason, "created_by": creator, "created_at": int(time.time())}]
+
+
 def _project_proposal_id(goal_id: str, name: str) -> Optional[str]:
     from agno.company.routines import _RoutineAuthorization
     from agno.run.authorization import current_authorization
@@ -357,7 +388,7 @@ class CompanyManager:
         """Get a visible Goal, optionally including deleted records."""
         record = self.db.get_goal(goal_id, user_id=user_id, include_deleted=include_deleted)
         if record is not None:
-            record["counts"] = (self.db.get_goal_counts([goal_id]))[goal_id]
+            record["counts"] = _with_routine_count(record, self.db.get_goal_counts([goal_id])[goal_id])
         return record
 
     def list(
@@ -381,7 +412,7 @@ class CompanyManager:
             sort_order=sort_order,
         )
         counts = self.db.get_goal_counts([row["id"] for row in rows])
-        return [{**row, "counts": counts[row["id"]]} for row in rows], total
+        return [{**row, "counts": _with_routine_count(row, counts[row["id"]])} for row in rows], total
 
     def update(
         self,
@@ -436,7 +467,24 @@ class CompanyManager:
 
         Its Routines stay paused. A person resumes each one.
         """
-        return self.db.restore_goal(goal_id, user_id=user_id)
+        goal = self.db.restore_goal(goal_id, user_id=user_id)
+        return self._prune_routine_links(goal) if goal else goal
+
+    def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop links to Routines archived or deleted while the Goal was archived.
+
+        Only an active Goal is written, so those Routines could not leave routine_ids at the time.
+        A failure is logged and the Goal stays restored.
+        """
+        metadata = dict(goal.get("metadata") or {})
+        routine_ids = metadata.get("routine_ids") or []
+        try:
+            live = [i for i in routine_ids if _is_live_routine(self.schedule_db.get_schedule(i))]
+            if live != routine_ids:
+                return self.db.update_goal(goal["id"], metadata={**metadata, "routine_ids": live}) or goal
+        except Exception as exc:
+            log_error(f"Routine links of restored Goal {goal['id']} were not pruned: {type(exc).__name__}: {exc}")
+        return goal
 
     def create_project(
         self,
@@ -477,7 +525,7 @@ class CompanyManager:
                 "id": proposal_id or str(uuid4()),
                 "status": "proposed",
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("proposed"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
@@ -685,7 +733,7 @@ class CompanyManager:
             **_proposal_origin(),
             "session_id": str(uuid4()),
             "user_id": user_id,
-            "transitions": [],
+            "transitions": _proposal_history("backlog"),
             "created_at": int(time.time()),
             "updated_at": None,
             "deleted_at": None,
@@ -1372,7 +1420,7 @@ class CompanyManager:
                 "routine_id": routine_id,
                 "session_id": str(uuid4()),
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("backlog"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
@@ -1576,7 +1624,7 @@ class AsyncCompanyManager:
         """Get a visible Goal, optionally including deleted records."""
         record = await self.db.get_goal(goal_id, user_id=user_id, include_deleted=include_deleted)
         if record is not None:
-            record["counts"] = (await self.db.get_goal_counts([goal_id]))[goal_id]
+            record["counts"] = _with_routine_count(record, (await self.db.get_goal_counts([goal_id]))[goal_id])
         return record
 
     async def list(
@@ -1600,7 +1648,7 @@ class AsyncCompanyManager:
             sort_order=sort_order,
         )
         counts = await self.db.get_goal_counts([row["id"] for row in rows])
-        return [{**row, "counts": counts[row["id"]]} for row in rows], total
+        return [{**row, "counts": _with_routine_count(row, counts[row["id"]])} for row in rows], total
 
     async def update(
         self,
@@ -1655,7 +1703,26 @@ class AsyncCompanyManager:
 
         Its Routines stay paused. A person resumes each one.
         """
-        return await self.db.restore_goal(goal_id, user_id=user_id)
+        goal = await self.db.restore_goal(goal_id, user_id=user_id)
+        return await self._prune_routine_links(goal) if goal else goal
+
+    async def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop links to Routines archived or deleted while the Goal was archived.
+
+        Only an active Goal is written, so those Routines could not leave routine_ids at the time.
+        A failure is logged and the Goal stays restored.
+        """
+        from agno.company.execution import _call
+
+        metadata = dict(goal.get("metadata") or {})
+        routine_ids = metadata.get("routine_ids") or []
+        try:
+            live = [i for i in routine_ids if _is_live_routine(await _call(self.schedule_db, "get_schedule", i))]
+            if live != routine_ids:
+                return await self.db.update_goal(goal["id"], metadata={**metadata, "routine_ids": live}) or goal
+        except Exception as exc:
+            log_error(f"Routine links of restored Goal {goal['id']} were not pruned: {type(exc).__name__}: {exc}")
+        return goal
 
     async def create_project(
         self,
@@ -1696,7 +1763,7 @@ class AsyncCompanyManager:
                 "id": proposal_id or str(uuid4()),
                 "status": "proposed",
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("proposed"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
@@ -1904,7 +1971,7 @@ class AsyncCompanyManager:
             **_proposal_origin(),
             "session_id": str(uuid4()),
             "user_id": user_id,
-            "transitions": [],
+            "transitions": _proposal_history("backlog"),
             "created_at": int(time.time()),
             "updated_at": None,
             "deleted_at": None,
@@ -2606,7 +2673,7 @@ class AsyncCompanyManager:
                 "routine_id": routine_id,
                 "session_id": str(uuid4()),
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("backlog"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,

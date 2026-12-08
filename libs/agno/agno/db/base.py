@@ -1,5 +1,6 @@
 import asyncio
 import threading
+import time
 from abc import ABC, abstractmethod
 from datetime import date, datetime
 from enum import Enum
@@ -433,6 +434,23 @@ class BaseDb(ABC):
         # metadata can expose a half-built Table to other threads. Reentrant
         # because resolving a table may resolve its FK parents.
         self._resolve_lock = threading.RLock()
+
+    def _table_if_created(self, table_type: str, recheck_after: float = 60.0) -> Optional[Any]:
+        """A table that may not exist yet, checked at most once per ``recheck_after`` seconds while missing.
+
+        A table this process creates is cached, so it shows at once; one another process creates shows
+        within ``recheck_after``.
+        """
+        cached = self._table_cache.get(table_type, getattr(self, table_type + "_table_name"))
+        if cached is not None:
+            return cached
+        missing = self.__dict__.setdefault("_missing_table_rechecks", {})
+        if time.monotonic() < missing.get(table_type, 0.0):
+            return None
+        table = self._get_table(table_type=table_type)  # type: ignore[attr-defined]
+        if table is None:
+            missing[table_type] = time.monotonic() + recheck_after
+        return table
 
     def _get_or_create_table(
         self, table_name: str, table_type: str, create_table_if_not_found: Optional[bool] = False
@@ -3129,6 +3147,19 @@ class AsyncBaseDb(ABC):
             auth_tokens_table=data.get("auth_tokens_table"),
             service_accounts_table=data.get("service_accounts_table"),
         )
+
+    async def _table_if_created(self, table_type: str, recheck_after: float = 60.0) -> Optional[Any]:
+        """Async twin of ``BaseDb._table_if_created``; same contract."""
+        cached = self._table_cache.get(table_type, getattr(self, table_type + "_table_name"))
+        if cached is not None:
+            return cached
+        missing = self.__dict__.setdefault("_missing_table_rechecks", {})
+        if time.monotonic() < missing.get(table_type, 0.0):
+            return None
+        table = await self._get_table(table_type=table_type)  # type: ignore[attr-defined]
+        if table is None:
+            missing[table_type] = time.monotonic() + recheck_after
+        return table
 
     async def _get_or_create_table(
         self, table_name: str, table_type: str, create_table_if_not_found: Optional[bool] = False

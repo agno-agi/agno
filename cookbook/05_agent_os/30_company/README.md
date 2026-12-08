@@ -2186,15 +2186,25 @@ without `--config-only` makes a real model call and leaves its Task for review.
 
 ### Attention page
 
-Load `GET /company/attention/items?view=me&page=1&limit=20` with the signed-in user's token.
-For category badges, load `GET /company/attention/counts` with the list's `view` and optional
-`goal_id`. Omit `kind` so `by_kind` includes every category. Apply the selected `kind` to
-the items request and use its `meta.total_count` for pagination.
+Use `GET /company/attention/items?view=all&page=1&limit=20` to show every pending decision
+the caller can read. Use `view=me` for **For you** and `view=shared` for **Shared**.
+A proposal waits in Shared. When someone starts or retries a Task, questions, failures
+and reviews from that attempt appear in For you for that person. Automatic Routine outcomes stay shared.
 
-Team shows proposals and decisions with no recorded human starter.
-When a Routine automatically accepts and starts a Task, its outcome goes to Team.
-A person who starts an attempt or retries the Task sees its outcome in For you.
-Without authenticated identity, use Team for all shared decisions.
+Each row includes `created_by` with a `type` and nullable `id`, and `waiting_on_user_id`
+(null for shared decisions). For example, if Intake proposes a Task and Alice retries it,
+the creator stays `{"type": "routine", "id": "intake"}` and the retry waits on Alice.
+Filter the full list with `?view=all&creator_type=routine&creator_id=intake`.
+Creator types are `user`, `routine`, `schedule`, `service_account` and `unknown`.
+New scheduled work carries its schedule ID, including when authorization is off. When an older
+record contains only a principal, Attention returns that principal. If neither is recorded it returns `unknown`.
+
+Use the same view, creator filters and optional `goal_id` on `GET /company/attention/counts`.
+Omit `kind` for badges covering every category. Apply the selected `kind` to the items request
+and use its `meta.total_count` for pagination.
+
+Omitting `view` keeps the original `team` behavior. For signed-in users this matches Shared.
+On deployments without personal identities, legacy Team shows all readable decisions.
 Rows are ordered by oldest wait, record type, then ID.
 
 Use the row's `record_type` and `record_id` to open `/company/tasks/{id}` or `/company/projects/{id}`.
