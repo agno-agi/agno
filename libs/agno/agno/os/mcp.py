@@ -660,6 +660,9 @@ def _register_custom_tool(
         else:
             advice = "Rename one of them so each tool name is unique."
         raise ValueError(f'MCP custom tool name "{tool_obj.name}" collides with {claimant}. {advice}')
+    # A name the tool keeps out of a model's schema is not listed; a call that sends it is still taken.
+    for hidden_name in getattr(entrypoint if callable(entrypoint) else tool, "_agno_hidden_params", ()):
+        tool_obj.parameters.get("properties", {}).pop(hidden_name, None)
     mcp.add_tool(tool_obj)
     return tool_obj.name
 
@@ -3329,7 +3332,12 @@ class _MCPAuthorizeMiddleware:
         self.defer_unauthenticated = defer_unauthenticated
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and (self.only_path is None or scope.get("path") == self.only_path):
+        from starlette._utils import get_route_path
+
+        # Compare the path under the mount and without one trailing newline, as the router does.
+        if scope["type"] == "http" and (
+            self.only_path is None or get_route_path(scope).removesuffix("\n") == self.only_path
+        ):
             state = scope.get("state") or {}
             if self.defer_unauthenticated and not state.get("authenticated"):
                 await self.app(scope, receive, send)
@@ -3526,8 +3534,12 @@ def get_mcp_server(
         from starlette.middleware import Middleware as StarletteMiddleware
 
         from agno.os.mcp_auth import MCPIdentityBridgeMiddleware
+        from agno.os.mcp_auth_agno import AgentOSAuth
 
-        inner_middleware: List[Any] = [StarletteMiddleware(MCPIdentityBridgeMiddleware, **_identity_bridge_kwargs(os))]
+        bridge_kwargs = _identity_bridge_kwargs(os)
+        if isinstance(os.mcp_auth, AgentOSAuth):
+            bridge_kwargs["agno_sign_in"] = os.mcp_auth
+        inner_middleware: List[Any] = [StarletteMiddleware(MCPIdentityBridgeMiddleware, **bridge_kwargs)]
         if mcp_config is not None and mcp_config.authorize is not None:
             inner_middleware.append(
                 StarletteMiddleware(

@@ -249,6 +249,9 @@ def get_tasks_router(
         status: Optional[TaskStatus] = Query(None),
         project_id: Optional[str] = Query(None),
         failed: Optional[bool] = Query(None),
+        needs_input: Optional[bool] = Query(
+            None, description="true lists only Tasks in review whose run ended with a question for a person"
+        ),
         _: bool = Depends(auth_dependency),
     ) -> PaginatedResponse[TaskResponse]:
         rows, total = await _call(
@@ -264,6 +267,7 @@ def get_tasks_router(
             status=status,
             project_id=project_id,
             failed=failed,
+            needs_input=needs_input,
         )
         return PaginatedResponse(
             data=[TaskResponse(**row) for row in await task_responses(request, rows)],
@@ -378,8 +382,34 @@ def get_tasks_router(
                 detail = f"Move the Task to Ready, then start a run with POST /company/tasks/{task_id}/runs to enter In progress"
             raise HTTPException(status_code=409, detail=detail)
         from agno.company.execution import _pending_task_attempt
-        from agno.db.schemas.tasks import task_transition_blocker
+        from agno.db.schemas.tasks import (
+            task_attempt,
+            task_needs_input,
+            task_run_id,
+            task_transition_blocker,
+            task_worker,
+        )
         from agno.job_queue.session import HOLDING_STATUSES
+
+        bound: Dict[str, Any] = {}
+        if body.attempt is not None:
+            # An answer to an earlier attempt's question must not reach the question a later attempt asked.
+            if task_attempt(existing) != body.attempt:
+                on = task_attempt(existing)
+                now = f"is on attempt {on}" if on else "has not run"
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"This answers attempt {body.attempt} of the Task, which {now}. Read the Task again.",
+                )
+            bound = {"expected_status": existing["status"], "expected_job_id": task_run_id(task_id, body.attempt)}
+            if body.target == "ready" and (existing.get("result") or {}).get("needs_input"):
+                if task_needs_input(existing) is None:
+                    raise HTTPException(409, "This Task is no longer waiting for an answer. Read the Task again.")
+                # An answer and a board move can return the same run to review while this request waits.
+                bound["expected_transitions"] = existing["transitions"]
+        elif body.target == "ready":
+            # A return to Ready is written only while the Task holds the status and the run this request read.
+            bound = {"expected_status": existing["status"], "expected_job_id": existing.get("job_id")}
 
         # A queued attempt is withdrawn by the move; an executing or paused one must be cancelled first.
         queue = getattr(request.app.state, "queue_worker", None)
@@ -406,11 +436,23 @@ def get_tasks_router(
                 # No executor named: the Task keeps its own. A Task that has none runs on Mini Agent.
                 stored = existing.get("executor_type"), existing.get("executor_id")
                 body.executor_type, body.executor_id = stored if all(stored) else ("agent", MINI_AGENT_ID)
+            asked = task_needs_input(existing)
+            answers = task_worker(existing) in (None, (body.executor_type, body.executor_id))
+            if asked is not None and answers and body.attempt is None:
+                # The reason of this move is recorded as the answer, so the caller names the attempt it read.
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"This Task needs input: attempt {asked['attempt']} asked a question, and this reason is "
+                        "recorded as its answer. Read the Task again and send the attempt it shows."
+                    ),
+                )
             await _require_accept(request, body.executor_type, body.executor_id)
         record = await _call(
             "transition_task",
             task_id=task_id,
-            **body.model_dump(),
+            **body.model_dump(exclude={"attempt"}),
+            **bound,
             user_id=None,
             accepted_by=getattr(request.state, "user_id", None),
         )

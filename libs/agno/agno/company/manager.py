@@ -1,7 +1,8 @@
 """Synchronous and asynchronous management of Company Goals."""
 
+import asyncio
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from uuid import uuid4
 
 from agno.company.summary import _serialized_summary
@@ -18,9 +19,12 @@ from agno.utils.log import log_error
 
 
 def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[str], run_id: Optional[str]) -> None:
-    """An identified agent or team may add website Sources only."""
-    if type != "website":
-        raise PermissionError("Agents may add only website Sources; local repository and path Sources require a human")
+    """An identified agent or team may add website, GitHub and Slack channel Sources only."""
+    if type not in {"website", "github", "slack"}:
+        raise PermissionError(
+            "Agents may add only website, GitHub and Slack channel Sources; "
+            "local repository and path Sources require a human"
+        )
     if executor_type not in {"agent", "team"} or not executor_id or not run_id:
         raise ValueError("Adding a Source requires the calling agent or team and run identity")
 
@@ -35,7 +39,7 @@ def _is_goal_routine(schedule: Any, goal_id: str) -> bool:
     return (
         schedule.managed_by == "company"
         and ((schedule.payload or {}).get("metadata") or {}).get("goal_id") == goal_id
-        and schedule.cron_expr != ""
+        and schedule.cron != ""
     )
 
 
@@ -51,6 +55,18 @@ def _without_routine_links(fields: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(metadata, dict) or "routine_ids" not in metadata:
         return fields
     return {**fields, "metadata": {key: value for key, value in metadata.items() if key != "routine_ids"}}
+
+
+def _is_live_routine(schedule: Optional[Dict[str, Any]]) -> bool:
+    """A stored schedule that is a Routine and is not archived."""
+    metadata = ((schedule or {}).get("payload") or {}).get("metadata") or {}
+    return schedule is not None and metadata.get("deleted_at") is None
+
+
+def _with_routine_count(goal: Dict[str, Any], counts: Dict[str, Any]) -> Dict[str, Any]:
+    """Routines are schedules linked through the Goal's routine_ids; an archived Goal counts none, like its other children."""
+    routine_ids = (goal.get("metadata") or {}).get("routine_ids") or []
+    return {**counts, "routines": 0 if goal.get("deleted_at") else len(routine_ids)}
 
 
 _AUTOMATIC_DECISIONS = {"active": "approved", "ready": "accepted", "done": "completed"}
@@ -212,6 +228,25 @@ def _routine_project_id(goal_id: str, routine_id: Optional[str], name: str) -> s
     return str(uuid5(NAMESPACE_URL, f"company-project/{goal_id}/{routine_id}/{name}"))
 
 
+def _proposal_history(status: str) -> List[Dict[str, Any]]:
+    """Record the automation that proposed the work when its identity is available at creation."""
+    from agno.company.routines import _RoutineAuthorization
+    from agno.run.authorization import current_authorization
+    from agno.run.schedule import current_schedule_id
+
+    authority = current_authorization()
+    schedule_id = current_schedule_id()
+    if status == "proposed" and isinstance(authority, _RoutineAuthorization):
+        creator = {"type": "routine", "id": authority.routine_id}
+        reason = "Proposed by a Routine"
+    elif schedule_id is not None or (authority is not None and authority.scheduled):
+        creator = {"type": "schedule", "id": schedule_id}
+        reason = "Created by a schedule"
+    else:
+        return []
+    return [{"target": status, "reason": reason, "created_by": creator, "created_at": int(time.time())}]
+
+
 def _project_proposal_id(goal_id: str, name: str) -> Optional[str]:
     from agno.company.routines import _RoutineAuthorization
     from agno.run.authorization import current_authorization
@@ -230,11 +265,18 @@ class CompanyManager:
     """
 
     def __init__(
-        self, db: BaseDb, registry: Any = None, schedule_db: Any = None, automation_history_retention_days: int = 30
+        self,
+        db: BaseDb,
+        registry: Any = None,
+        schedule_db: Any = None,
+        automation_history_retention_days: int = 30,
+        slack: Any = None,
     ):
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
+        # How Slack Sources read: the interfaces holding the bot token, and the channels never read.
+        self.slack = slack
         self.schedule_db = schedule_db if schedule_db is not None else db
 
     def create(
@@ -346,7 +388,7 @@ class CompanyManager:
         """Get a visible Goal, optionally including deleted records."""
         record = self.db.get_goal(goal_id, user_id=user_id, include_deleted=include_deleted)
         if record is not None:
-            record["counts"] = (self.db.get_goal_counts([goal_id]))[goal_id]
+            record["counts"] = _with_routine_count(record, self.db.get_goal_counts([goal_id])[goal_id])
         return record
 
     def list(
@@ -370,7 +412,7 @@ class CompanyManager:
             sort_order=sort_order,
         )
         counts = self.db.get_goal_counts([row["id"] for row in rows])
-        return [{**row, "counts": counts[row["id"]]} for row in rows], total
+        return [{**row, "counts": _with_routine_count(row, counts[row["id"]])} for row in rows], total
 
     def update(
         self,
@@ -425,7 +467,24 @@ class CompanyManager:
 
         Its Routines stay paused. A person resumes each one.
         """
-        return self.db.restore_goal(goal_id, user_id=user_id)
+        goal = self.db.restore_goal(goal_id, user_id=user_id)
+        return self._prune_routine_links(goal) if goal else goal
+
+    def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop links to Routines archived or deleted while the Goal was archived.
+
+        Only an active Goal is written, so those Routines could not leave routine_ids at the time.
+        A failure is logged and the Goal stays restored.
+        """
+        metadata = dict(goal.get("metadata") or {})
+        routine_ids = metadata.get("routine_ids") or []
+        try:
+            live = [i for i in routine_ids if _is_live_routine(self.schedule_db.get_schedule(i))]
+            if live != routine_ids:
+                return self.db.update_goal(goal["id"], metadata={**metadata, "routine_ids": live}) or goal
+        except Exception as exc:
+            log_error(f"Routine links of restored Goal {goal['id']} were not pruned: {type(exc).__name__}: {exc}")
+        return goal
 
     def create_project(
         self,
@@ -466,7 +525,7 @@ class CompanyManager:
                 "id": proposal_id or str(uuid4()),
                 "status": "proposed",
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("proposed"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
@@ -674,7 +733,7 @@ class CompanyManager:
             **_proposal_origin(),
             "session_id": str(uuid4()),
             "user_id": user_id,
-            "transitions": [],
+            "transitions": _proposal_history("backlog"),
             "created_at": int(time.time()),
             "updated_at": None,
             "deleted_at": None,
@@ -716,10 +775,12 @@ class CompanyManager:
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
         has_goal=False lists only records with no Goal, and True only records with one.
+        needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
@@ -736,6 +797,7 @@ class CompanyManager:
             sort_by=sort_by,
             sort_order=sort_order,
             has_goal=has_goal,
+            needs_input=needs_input,
         )
 
     def update_task(
@@ -858,6 +920,7 @@ class CompanyManager:
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -885,6 +948,7 @@ class CompanyManager:
             expected_status=expected_status,
             expected_job_id=expected_job_id,
             start_on_request=start_on_request,
+            **({"expected_transitions": expected_transitions} if expected_transitions is not None else {}),
         )
 
     def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -943,7 +1007,9 @@ class CompanyManager:
         counts: Dict[str, Any] = {}
         for name, filters in (
             ("proposals", {"status": "backlog"}),
-            ("in_review", {"status": "in_review"}),
+            # A Task whose run asked a person a question is counted as needing input, not as finished work.
+            ("in_review", {"status": "in_review", "needs_input": False}),
+            ("needs_input", {"needs_input": True}),
             ("failed", {"failed": True}),
         ):
             _, counts[name] = self.list_tasks(goal_id=goal_id, limit=1, **filters)
@@ -1080,10 +1146,18 @@ class CompanyManager:
 
         fields = dict(type=type, reference=reference, credential_ref=credential_ref, config=config)
         validate_source_fields(fields)
+        if type == "slack":
+            from agno.company.slack_source import bind_slack_channel
+
+            fields["reference"], fields["config"] = bind_slack_channel(reference, config, self.slack)
         goal = self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
+        if type == "slack":
+            existing = self._slack_source(goal_id, str(fields["reference"]), cast(Dict[str, Any], fields["config"]))
+            if existing is not None:
+                return existing
         return self.db.create_source(
             {
                 **fields,
@@ -1093,8 +1167,56 @@ class CompanyManager:
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            # One channel is one Source on a Goal, also when two requests arrive together.
+            reuse=type == "slack",
         )
+
+    def _slack_source(
+        self, goal_id: str, reference: str, config: Dict[str, Any], exclude: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """The Goal's Source that already reads a Slack channel, whatever name it was declared or added under."""
+        from agno.company.slack_source import slack_source_for_channel
+
+        page = 1
+        while True:
+            rows, total = self.db.get_sources(goal_id=goal_id, limit=100, page=page)
+            rows = [row for row in rows if row["id"] != exclude]
+            existing = slack_source_for_channel(rows, reference, config, self.slack)
+            if existing is not None or page * 100 >= total:
+                return self._slack_bound(existing) if existing and exclude is None else existing
+            page += 1
+
+    def _slack_bound(self, source: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep a Slack Source declared by name on the channel the name stands for the first time it resolves."""
+        from agno.company.slack_source import slack_binding
+
+        config = slack_binding(source, self.slack)
+        if config is None:
+            return source
+        return self.db.edit_source(source, source["reference"], config, binding=True)
+
+    def edit_source(self, source_id: str, **changes: Any) -> Dict[str, Any]:
+        """Edit the reader in place. Omission preserves a field and null config resets its options."""
+        from agno.company.playbook import _require_goal_scope
+        from agno.company.sources import edited_reader
+        from agno.db.schemas.sources import SourceChanged
+
+        source = self.get_source(source_id)
+        if source is None:
+            raise LookupError("Source not found")
+        _require_goal_scope(source)
+        if self.get(source["goal_id"]) is None:
+            raise LookupError("Goal not found")
+        reference, config = edited_reader(source, changes, self.slack)
+        if source["type"] == "slack" and "reference" in changes:
+            try:
+                duplicate = self._slack_source(source["goal_id"], reference, config, exclude=source_id)
+            except ValueError as exc:
+                raise SourceChanged(str(exc)) from exc
+            if duplicate:
+                raise SourceChanged(f"Source {duplicate['id']} already reads this channel")
+        return self.db.edit_source(source, reference, config)
 
     def add_source(
         self,
@@ -1108,32 +1230,43 @@ class CompanyManager:
         config: Optional[Dict[str, Any]] = None,
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
+        slack_team_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Add a website discovered by an identified agent or team without widening an existing Source."""
+        """Add a website, GitHub repository or Slack channel for an identified agent or team.
+
+        An existing Source is not widened. slack_team_id is the workspace of the Slack conversation
+        that asked for a channel, when there is one.
+        """
         from agno.company.playbook import _require_goal_scope
         from agno.db.schemas.sources import validate_source_fields
 
         _validate_agent_source(type, executor_type, executor_id, run_id)
         validate_source_fields(dict(type=type, reference=reference, config=config))
+        if type == "slack":
+            from agno.company.slack_source import bind_slack_channel
+
+            reference, config = bind_slack_channel(reference, config, self.slack, slack_team_id)
         goal = self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
-        return self.db.create_source(
-            {
-                "id": str(uuid4()),
-                "goal_id": goal_id,
-                "type": type,
-                "reference": reference,
-                "credential_ref": None,
-                "user_id": user_id,
-                "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
-                "created_at": int(time.time()),
-                "updated_at": None,
-                "deleted_at": None,
-            },
-            reuse=True,
-        )
+        if type == "slack":
+            existing = self._slack_source(goal_id, reference, config or {})
+            if existing is not None:
+                return existing
+        row: Dict[str, Any] = {
+            "id": str(uuid4()),
+            "goal_id": goal_id,
+            "type": type,
+            "reference": reference,
+            "credential_ref": None,
+            "user_id": user_id,
+            "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
+            "created_at": int(time.time()),
+            "updated_at": None,
+            "deleted_at": None,
+        }
+        return self.db.create_source(row, reuse=True)
 
     def get_source(self, source_id: str, user_id: Optional[str] = None, include_deleted: bool = False):
         """Read a configured Source."""
@@ -1182,7 +1315,7 @@ class CompanyManager:
         _require_goal_scope(goal)
         return self.db.restore_source(source_id)
 
-    def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None):
+    def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import read_source
 
@@ -1193,7 +1326,7 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return read_source(source, run_id, links=links)
+        return read_source(self._slack_bound(source), run_id, links=links, fresh=fresh, slack=self.slack)
 
     def browse_source(
         self,
@@ -1207,7 +1340,7 @@ class CompanyManager:
         max_chars: int = 8000,
     ):
         """Page Source discovery or read a bounded fragment with the full document's hash."""
-        from agno.company.sources import browse_source
+        from agno.company.sources import SourceNotFound, browse_source
 
         source = self.get_source(source_id)
         from agno.company.routines import _require_routine_goal
@@ -1215,8 +1348,9 @@ class CompanyManager:
         if source is not None:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
-            raise LookupError("Source not found")
-        return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars)
+            raise SourceNotFound("Source not found")
+        source = self._slack_bound(source)
+        return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
     def intake(
         self,
@@ -1255,8 +1389,14 @@ class CompanyManager:
         project_id = project["id"]
         _task_goal(source["goal_id"], project)
         proposal = IntakeProposal.model_validate(proposal)
+        if source["type"] == "slack":
+            from agno.company.slack_source import slack_proposal_key
+
+            # One Task per thread across scans, whatever key the model chose.
+            key = slack_proposal_key(source, proposal.evidence_links, self.slack)
+            proposal = proposal.model_copy(update={"proposal_key": key})
         evidence = self.read_source(source_id, run_id, links=proposal.evidence_links)
-        fields = _proposal_fields(source_id, proposal, evidence)
+        fields = _proposal_fields(source, proposal, evidence)
         routine_id = _proposal_origin().get("routine_id", routine_id)
         if context:
             from agno.company.context import context_entries, require_context_writer
@@ -1276,11 +1416,12 @@ class CompanyManager:
                 "routine_id": routine_id,
                 "session_id": str(uuid4()),
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("backlog"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            proposal_source=source,
         )
 
     def refresh(self, goal_id: str, user_id: Optional[str] = None):
@@ -1361,10 +1502,13 @@ class AsyncCompanyManager:
         registry: Any = None,
         schedule_db: Any = None,
         automation_history_retention_days: int = 30,
+        slack: Any = None,
     ):
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
+        # How Slack Sources read: the interfaces holding the bot token, and the channels never read.
+        self.slack = slack
         self.schedule_db = schedule_db if schedule_db is not None else db
 
     async def create(
@@ -1476,7 +1620,7 @@ class AsyncCompanyManager:
         """Get a visible Goal, optionally including deleted records."""
         record = await self.db.get_goal(goal_id, user_id=user_id, include_deleted=include_deleted)
         if record is not None:
-            record["counts"] = (await self.db.get_goal_counts([goal_id]))[goal_id]
+            record["counts"] = _with_routine_count(record, (await self.db.get_goal_counts([goal_id]))[goal_id])
         return record
 
     async def list(
@@ -1500,7 +1644,7 @@ class AsyncCompanyManager:
             sort_order=sort_order,
         )
         counts = await self.db.get_goal_counts([row["id"] for row in rows])
-        return [{**row, "counts": counts[row["id"]]} for row in rows], total
+        return [{**row, "counts": _with_routine_count(row, counts[row["id"]])} for row in rows], total
 
     async def update(
         self,
@@ -1555,7 +1699,26 @@ class AsyncCompanyManager:
 
         Its Routines stay paused. A person resumes each one.
         """
-        return await self.db.restore_goal(goal_id, user_id=user_id)
+        goal = await self.db.restore_goal(goal_id, user_id=user_id)
+        return await self._prune_routine_links(goal) if goal else goal
+
+    async def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop links to Routines archived or deleted while the Goal was archived.
+
+        Only an active Goal is written, so those Routines could not leave routine_ids at the time.
+        A failure is logged and the Goal stays restored.
+        """
+        from agno.company.execution import _call
+
+        metadata = dict(goal.get("metadata") or {})
+        routine_ids = metadata.get("routine_ids") or []
+        try:
+            live = [i for i in routine_ids if _is_live_routine(await _call(self.schedule_db, "get_schedule", i))]
+            if live != routine_ids:
+                return await self.db.update_goal(goal["id"], metadata={**metadata, "routine_ids": live}) or goal
+        except Exception as exc:
+            log_error(f"Routine links of restored Goal {goal['id']} were not pruned: {type(exc).__name__}: {exc}")
+        return goal
 
     async def create_project(
         self,
@@ -1596,7 +1759,7 @@ class AsyncCompanyManager:
                 "id": proposal_id or str(uuid4()),
                 "status": "proposed",
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("proposed"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
@@ -1804,7 +1967,7 @@ class AsyncCompanyManager:
             **_proposal_origin(),
             "session_id": str(uuid4()),
             "user_id": user_id,
-            "transitions": [],
+            "transitions": _proposal_history("backlog"),
             "created_at": int(time.time()),
             "updated_at": None,
             "deleted_at": None,
@@ -1846,10 +2009,12 @@ class AsyncCompanyManager:
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
         has_goal=False lists only records with no Goal, and True only records with one.
+        needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
@@ -1866,6 +2031,7 @@ class AsyncCompanyManager:
             sort_by=sort_by,
             sort_order=sort_order,
             has_goal=has_goal,
+            needs_input=needs_input,
         )
 
     async def update_task(
@@ -1992,6 +2158,7 @@ class AsyncCompanyManager:
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -2019,6 +2186,7 @@ class AsyncCompanyManager:
             expected_status=expected_status,
             expected_job_id=expected_job_id,
             start_on_request=start_on_request,
+            **({"expected_transitions": expected_transitions} if expected_transitions is not None else {}),
         )
 
     async def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -2081,7 +2249,9 @@ class AsyncCompanyManager:
         counts: Dict[str, Any] = {}
         for name, filters in (
             ("proposals", {"status": "backlog"}),
-            ("in_review", {"status": "in_review"}),
+            # A Task whose run asked a person a question is counted as needing input, not as finished work.
+            ("in_review", {"status": "in_review", "needs_input": False}),
+            ("needs_input", {"needs_input": True}),
             ("failed", {"failed": True}),
         ):
             _, counts[name] = await self.list_tasks(goal_id=goal_id, limit=1, **filters)
@@ -2218,10 +2388,21 @@ class AsyncCompanyManager:
 
         fields = dict(type=type, reference=reference, credential_ref=credential_ref, config=config)
         validate_source_fields(fields)
+        if type == "slack":
+            from agno.company.slack_source import bind_slack_channel
+
+            bound = await asyncio.to_thread(bind_slack_channel, reference, config, self.slack)
+            fields["reference"], fields["config"] = bound
         goal = await self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
+        if type == "slack":
+            existing = await self._slack_source(
+                goal_id, str(fields["reference"]), cast(Dict[str, Any], fields["config"])
+            )
+            if existing is not None:
+                return existing
         return await self.db.create_source(
             {
                 **fields,
@@ -2231,8 +2412,58 @@ class AsyncCompanyManager:
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            # One channel is one Source on a Goal, also when two requests arrive together.
+            reuse=type == "slack",
         )
+
+    async def _slack_source(
+        self, goal_id: str, reference: str, config: Dict[str, Any], exclude: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """The Goal's Source that already reads a Slack channel, whatever name it was declared or added under."""
+        from agno.company.slack_source import slack_source_for_channel
+
+        page = 1
+        while True:
+            rows, total = await self.db.get_sources(goal_id=goal_id, limit=100, page=page)
+            rows = [row for row in rows if row["id"] != exclude]
+            existing = await asyncio.to_thread(slack_source_for_channel, rows, reference, config, self.slack)
+            if existing is not None or page * 100 >= total:
+                return await self._slack_bound(existing) if existing and exclude is None else existing
+            page += 1
+
+    async def _slack_bound(self, source: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep a Slack Source declared by name on the channel the name stands for the first time it resolves."""
+        from agno.company.slack_source import slack_binding
+
+        if source["type"] != "slack" or (source.get("config") or {}).get("channel_id"):
+            return source
+        config = await asyncio.to_thread(slack_binding, source, self.slack)
+        if config is None:
+            return source
+        return await self.db.edit_source(source, source["reference"], config, binding=True)
+
+    async def edit_source(self, source_id: str, **changes: Any) -> Dict[str, Any]:
+        """Edit the reader in place. Omission preserves a field and null config resets its options."""
+        from agno.company.playbook import _require_goal_scope
+        from agno.company.sources import edited_reader
+        from agno.db.schemas.sources import SourceChanged
+
+        source = await self.get_source(source_id)
+        if source is None:
+            raise LookupError("Source not found")
+        _require_goal_scope(source)
+        if await self.get(source["goal_id"]) is None:
+            raise LookupError("Goal not found")
+        reference, config = await asyncio.to_thread(edited_reader, source, changes, self.slack)
+        if source["type"] == "slack" and "reference" in changes:
+            try:
+                duplicate = await self._slack_source(source["goal_id"], reference, config, exclude=source_id)
+            except ValueError as exc:
+                raise SourceChanged(str(exc)) from exc
+            if duplicate:
+                raise SourceChanged(f"Source {duplicate['id']} already reads this channel")
+        return await self.db.edit_source(source, reference, config)
 
     async def add_source(
         self,
@@ -2246,32 +2477,44 @@ class AsyncCompanyManager:
         config: Optional[Dict[str, Any]] = None,
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
+        slack_team_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Add a website discovered by an identified agent or team without widening an existing Source."""
+        """Add a website, GitHub repository or Slack channel for an identified agent or team.
+
+        An existing Source is not widened. slack_team_id is the workspace of the Slack conversation
+        that asked for a channel, when there is one.
+        """
         from agno.company.playbook import _require_goal_scope
         from agno.db.schemas.sources import validate_source_fields
 
         _validate_agent_source(type, executor_type, executor_id, run_id)
         validate_source_fields(dict(type=type, reference=reference, config=config))
+        if type == "slack":
+            from agno.company.slack_source import bind_slack_channel
+
+            bound = await asyncio.to_thread(bind_slack_channel, reference, config, self.slack, slack_team_id)
+            reference, config = bound
         goal = await self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
-        return await self.db.create_source(
-            {
-                "id": str(uuid4()),
-                "goal_id": goal_id,
-                "type": type,
-                "reference": reference,
-                "credential_ref": None,
-                "user_id": user_id,
-                "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
-                "created_at": int(time.time()),
-                "updated_at": None,
-                "deleted_at": None,
-            },
-            reuse=True,
-        )
+        if type == "slack":
+            existing = await self._slack_source(goal_id, reference, config or {})
+            if existing is not None:
+                return existing
+        row: Dict[str, Any] = {
+            "id": str(uuid4()),
+            "goal_id": goal_id,
+            "type": type,
+            "reference": reference,
+            "credential_ref": None,
+            "user_id": user_id,
+            "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
+            "created_at": int(time.time()),
+            "updated_at": None,
+            "deleted_at": None,
+        }
+        return await self.db.create_source(row, reuse=True)
 
     async def get_source(self, source_id: str, user_id: Optional[str] = None, include_deleted: bool = False):
         """Read a configured Source."""
@@ -2320,7 +2563,7 @@ class AsyncCompanyManager:
         _require_goal_scope(goal)
         return await self.db.restore_source(source_id)
 
-    async def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None):
+    async def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import aread_source
 
@@ -2331,7 +2574,8 @@ class AsyncCompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or await self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return await aread_source(source, run_id, links=links)
+        source = await self._slack_bound(source)
+        return await aread_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
 
     async def browse_source(
         self,
@@ -2345,7 +2589,7 @@ class AsyncCompanyManager:
         max_chars: int = 8000,
     ):
         """Page Source discovery or read a bounded fragment with the full document's hash."""
-        from agno.company.sources import abrowse_source
+        from agno.company.sources import SourceNotFound, abrowse_source
 
         source = await self.get_source(source_id)
         from agno.company.routines import _require_routine_goal
@@ -2353,8 +2597,9 @@ class AsyncCompanyManager:
         if source is not None:
             _require_routine_goal(source["goal_id"])
         if source is None or await self.get(source["goal_id"]) is None:
-            raise LookupError("Source not found")
-        return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars)
+            raise SourceNotFound("Source not found")
+        source = await self._slack_bound(source)
+        return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
     async def intake(
         self,
@@ -2393,8 +2638,14 @@ class AsyncCompanyManager:
         project_id = project["id"]
         _task_goal(source["goal_id"], project)
         proposal = IntakeProposal.model_validate(proposal)
+        if source["type"] == "slack":
+            from agno.company.slack_source import slack_proposal_key
+
+            # One Task per thread across scans, whatever key the model chose.
+            key = await asyncio.to_thread(slack_proposal_key, source, proposal.evidence_links, self.slack)
+            proposal = proposal.model_copy(update={"proposal_key": key})
         evidence = await self.read_source(source_id, run_id, links=proposal.evidence_links)
-        fields = _proposal_fields(source_id, proposal, evidence)
+        fields = _proposal_fields(source, proposal, evidence)
         routine_id = _proposal_origin().get("routine_id", routine_id)
         if context:
             from agno.company.context import acontext_entries, require_context_writer
@@ -2414,11 +2665,12 @@ class AsyncCompanyManager:
                 "routine_id": routine_id,
                 "session_id": str(uuid4()),
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("backlog"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            proposal_source=source,
         )
 
     async def refresh(self, goal_id: str, user_id: Optional[str] = None):

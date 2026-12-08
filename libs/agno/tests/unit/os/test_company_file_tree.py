@@ -672,8 +672,8 @@ def test_only_a_person_changes_a_goals_objective(system, use_async):
     assert manager.list_wiki(ids["goal"]) == ([], 0)
     # The run pauses for the person before the tool runs, and Mini Agent is offered it in no run.
     assert company.functions["update_goal_objective"].requires_confirmation is True
-    for toolkit in (*system.mini.tools.routine, *system.mini.tools.task):
-        assert "update_goal_objective" not in toolkit.functions
+    for tool in (*system.mini.tools.routine, *system.mini.tools.task):
+        assert "update_goal_objective" not in (getattr(tool, "functions", None) or [tool.name])
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -842,8 +842,9 @@ def test_search_reaches_every_goal_and_long_listings_have_pages(system):
     # Naming the Goal's folder searches it.
     named = call(files, "search_company_files", query="uniqueneedle", folder=f"goals/{beyond}")
     assert [match["path"] for match in named["matches"]] == [f"goals/{beyond}/needle.md"] and "more" not in named
-    # A search that stops at ten matches says that more exist.
-    folder = f"goals/{created[0]}"
+    # A search that stops at ten matches says that more exist. Any Goal but the one that holds the needle:
+    # the counts below are of the files written here.
+    folder = f"goals/{next(goal_id for goal_id in created if goal_id != beyond)}"
     for index in range(11):
         path = f"{folder}/note-{index:02d}.md"
         call(files, "write_company_file", path=path, content="repeated phrase", expected_version=0)

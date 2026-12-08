@@ -2,12 +2,15 @@
 
 import json
 from typing import Any, Dict, Optional
+from urllib.parse import unquote
 
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from agno.db.schemas.scheduler import SCHEDULE_ID_HEADER
 from agno.os.authz.provider import AuthorizationContext
 from agno.run.authorization import AUTHORIZATION_HEADER, RunAuthorization, authorization_scope
+from agno.run.schedule import schedule_dispatch
 
 
 def _snapshot_goal_id(snapshot: Dict[str, Any]) -> Optional[str]:
@@ -36,9 +39,27 @@ def restore_authorization(
     provider = (
         _default_authorization_provider() if snapshot.get("service_account") else resolve_authorization_provider(app)
     )
+    name = snapshot.get("routine_service_account")
+    context = AuthorizationContext(**snapshot["context"])
+    if name:
+        from agno.os.service_accounts import get_principal
+
+        store = getattr(app.state, "role_store", None)
+        account = getattr(store, "service_accounts", {}).get(name)
+        if (
+            store is None
+            or not account
+            or not snapshot.get("company_routine")
+            or context.principal_id != get_principal(name)
+        ):
+            raise PermissionError("Routine service account is unavailable")
+        # Only the deployment names the role. The managed provider evaluates its current grants
+        # and denials on both the route and the tools; a bearer token's scopes are never used.
+        context = AuthorizationContext(principal_id=get_principal(name), roles=[account.role.id])
+        provider = store.provider
     authority = RunAuthorization(
         provider,
-        AuthorizationContext(**snapshot["context"]),
+        context,
         bool(snapshot.get("service_account")),
         enforce_tools=snapshot.get("enforce_tools", True),
         scheduled=bool(snapshot.get("scheduled")),
@@ -53,6 +74,7 @@ def restore_authorization(
             routine_id=snapshot.get("company_routine_id"),
             goal_id=_snapshot_goal_id(snapshot),
         )
+        routine_authority.service_account_name = name
         routine_authority.context = authority.context
         return routine_authority
     if snapshot.get("company_executor"):
@@ -113,5 +135,13 @@ class RunAuthorizationMiddleware:
         # the authenticating AgentOS while sharing the live verified state.
         scope.setdefault("state", {})
         request = HTTPConnection({**scope, "app": self.authorization_app})
-        with authorization_scope(lambda: request_authorization(request)):
+
+        def dispatched_by() -> Optional[str]:
+            if getattr(request.state, "is_internal_service", False):
+                value = request.headers.get(SCHEDULE_ID_HEADER)
+                if value:
+                    return unquote(value)
+            return None
+
+        with schedule_dispatch(dispatched_by), authorization_scope(lambda: request_authorization(request)):
             await self.app(scope, receive, send)

@@ -68,6 +68,7 @@ class Slack(BaseInterface):
         users: Optional[Dict[str, str]] = None,
         default_role: Optional[str] = None,
         authorize_senders: bool = False,
+        reply_to_thread_after_mention: bool = False,
     ):
         """
         Initialize the Slack interface.
@@ -79,6 +80,11 @@ class Slack(BaseInterface):
             prefix: Custom prefix for the router (e.g., "/slack/v1", defaults to "/slack")
             tags: Custom tags for the router (e.g., ["Slack", "Chat"], defaults to ["Slack"])
             reply_to_mentions_only: In channels, answer only messages that mention the bot; DMs are always answered
+            reply_to_thread_after_mention: Answer untagged human replies in mention-only mode once this bot has
+                been mentioned in the thread or has posted in it. Invite the bot to the conversation and add the
+                bot event and scope for its type: message.channels with channels:history, message.groups with
+                groups:history, or message.mpim with mpim:history. A thread with no cached answer is read with
+                conversations.replies; a thread found without the bot is read again after a minute.
             token: The Slack bot token (defaults to SLACK_TOKEN)
             signing_secret: The Slack signing secret (defaults to SLACK_SIGNING_SECRET)
             streaming: Stream the reply as it is generated
@@ -110,6 +116,7 @@ class Slack(BaseInterface):
         self.prefix = prefix
         self.tags = tags or ["Slack"]
         self.reply_to_mentions_only = reply_to_mentions_only
+        self.reply_to_thread_after_mention = reply_to_thread_after_mention
         self.token = token
         self.signing_secret = signing_secret
         self.streaming = streaming
@@ -153,6 +160,7 @@ class Slack(BaseInterface):
             token=self.token,
             signing_secret=self.signing_secret,
             reply_to_mentions_only=self.reply_to_mentions_only,
+            reply_to_thread_after_mention=self.reply_to_thread_after_mention,
             streaming=self.streaming,
             loading_messages=self.loading_messages,
             task_display_mode=self.task_display_mode,
