@@ -1,6 +1,30 @@
 """Validation shared by Goal managers and database adapters."""
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, cast
+
+# Tells an update that names no expected objective from one that expects a Goal with no objective.
+_UNSET_OBJECTIVE = cast(Optional[str], object())
+
+
+class ObjectiveChanged(ValueError):
+    """A Goal no longer holds the objective the caller read. Nothing was written."""
+
+    def __init__(self, current: Optional[str]):
+        super().__init__("The Goal's objective changed after it was read")
+        # The objective the Goal holds now.
+        self.current = current
+
+
+def same_text(sent: Optional[str], stored: Optional[str]) -> bool:
+    """Whether two texts have the same words. No text and empty text are the same, and spacing is not compared."""
+    return (sent or "").split() == (stored or "").split()
+
+
+def declaration_value(field: str, value: Optional[str]) -> Optional[str]:
+    """Compare objectives across YAML and editor line endings, retaining meaningful Markdown whitespace."""
+    if field == "objective":
+        return (value or "").replace("\r\n", "\n").rstrip("\n")
+    return value
 
 
 def validate_goal_fields(fields: Dict[str, Any]) -> None:

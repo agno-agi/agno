@@ -61,6 +61,7 @@ from agno.os.job_queue import (
     araise_if_ticket_owns_continue,
     get_active_queue_worker,
 )
+from agno.os.manager.proactive import PROACTIVE_THREAD_DEPENDENCY
 from agno.os.services.runs import cancel_component_run
 from agno.os.utils import (
     acomplete_continue_stream,
@@ -137,6 +138,9 @@ def _slack_dependencies(event_context: "EventContext") -> Dict[str, Any]:
     # Only a human sender can be mentioned; a bot sender's id is left out
     if event_context.event.get("user"):
         dependencies["Slack user_id"] = event_context.owner
+    # A reply under a proactive post is given the post, its requested action and what its item is now.
+    if event_context.proactive_thread:
+        dependencies[PROACTIVE_THREAD_DEPENDENCY] = event_context.proactive_thread
     return dependencies
 
 
@@ -157,6 +161,8 @@ def _run_kwargs(event_context: "EventContext", ctx: "SlackContext", media: tuple
                 # A sandbox request carries run metadata, which agent code inside the sandbox could read
                 "action_token": None if sandboxed else event_context.action_token,
                 "message_ts": event_context.message_ts,
+                # The workspace the message came from, for tools that act on "this channel"
+                "team_id": event_context.team_id,
             },
         ),
         "dependencies": _slack_dependencies(event_context),

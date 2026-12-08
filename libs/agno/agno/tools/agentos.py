@@ -937,9 +937,12 @@ def _format_schedule_run(run: Dict[str, Any]) -> Dict[str, Any]:
 
 def _schedule_manager(schedule: Dict[str, Any]) -> Dict[str, Any]:
     """Who manages a schedule, who owns it, and what an administrator can do to it."""
-    from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID
+    from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, PROACTIVE_SCHEDULE_ID
 
     owner = schedule.get("user_id")
+    if schedule.get("id") == PROACTIVE_SCHEDULE_ID:
+        # Super Agent's proactive check. AgentOS creates it again at startup while it is configured.
+        return {"managed_by": "proactive_check", "owner": owner, "an_administrator_can": ["pause", "resume"]}
     if schedule.get("id") == COMPANY_AUTOMATION_SCHEDULE_ID:
         # The built-in hourly schedule of Company. It is never deleted.
         return {"managed_by": "company_automation", "owner": owner, "an_administrator_can": ["pause", "resume"]}
@@ -969,7 +972,7 @@ def _format_schedules(
                 "id": schedule.get("id"),
                 "name": schedule.get("name"),
                 "description": schedule.get("description"),
-                "cron_expr": schedule.get("cron_expr"),
+                "cron": schedule.get("cron_expr"),
                 "timezone": schedule.get("timezone"),
                 "enabled": schedule.get("enabled"),
                 "disabled_reason": schedule.get("disabled_reason"),

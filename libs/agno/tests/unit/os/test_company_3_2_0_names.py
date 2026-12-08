@@ -947,21 +947,29 @@ def test_company_config_init_follows_its_fields():
     import dataclasses
     import inspect
 
+    from agno.company.config import _NOT_GIVEN
+
     fields = dataclasses.fields(CompanyConfig)
     parameters = inspect.signature(CompanyConfig.__init__).parameters
     # Every field, in the order of the fields. The one 3.2.0 name comes after the fields that take a
     # value by position, and a field added since is given by name, so no value changes its position.
     by_name = ["max_filesystem_bytes"]
     by_position = [field.name for field in fields if field.name not in by_name] + ["products"]
-    assert [name for name in parameters if name != "self"] == by_position + by_name
-    assert all(parameters[name].kind is inspect.Parameter.KEYWORD_ONLY for name in by_name)
+    # cron_expr is the name cron had before 3.3.1. It is given by name and comes last.
+    assert [name for name in parameters if name != "self"] == by_position + by_name + ["cron_expr"]
+    assert all(parameters[name].kind is inspect.Parameter.KEYWORD_ONLY for name in by_name + ["cron_expr"])
     assert parameters["products"].default is None
+    # A cron name left out is told apart from one given as None, so both default to a marker.
+    assert parameters["cron_expr"].default is _NOT_GIVEN
+    assert parameters["cron"].default is _NOT_GIVEN
     docs = [Goal(name="Docs")]
     assert CompanyConfig(None, None, None, None, 30, "0 * * * *", "Company", None, docs).goals == docs
     built = CompanyConfig()
     for field in fields:
         default = parameters[field.name].default
-        if field.default is not dataclasses.MISSING:
+        if field.name == "cron":
+            assert getattr(built, field.name) == field.default, field.name
+        elif field.default is not dataclasses.MISSING:
             assert default == field.default, field.name
             assert getattr(built, field.name) == field.default, field.name
         else:
@@ -975,7 +983,7 @@ def test_company_config_init_follows_its_fields():
         "goals": [Goal(name="Docs")],
         "acceptance_checks": {"check": lambda task, context: True},
         "automation_history_retention_days": 7,
-        "cron_expr": "*/5 * * * *",
+        "cron": "*/5 * * * *",
         "name": "Acme",
         "description": "Makes things.",
         "max_filesystem_bytes": 5_000_000,

@@ -952,6 +952,10 @@ class Gemini(Model):
             else:
                 merged.append(msg)
 
+        # Gemini rejects a request that ends with a model turn, as one does after a reasoning model's output.
+        if merged and merged[-1].role == "model":
+            merged.append(Content(role="user", parts=[Part.from_text(text="continue")]))
+
         # Gemini takes one system instruction: text is joined in order, and list content keeps its parts
         system_message: Any = None
         if all(isinstance(content, str) for content in system_contents):

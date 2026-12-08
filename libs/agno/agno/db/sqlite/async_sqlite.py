@@ -24,6 +24,7 @@ from agno.db.schemas.authz import (
     AUTHZ_USERS,
 )
 from agno.db.schemas.evals import EvalFilterType, EvalRunRecord, EvalType
+from agno.db.schemas.goals import _UNSET_OBJECTIVE
 from agno.db.schemas.knowledge import KnowledgeRow
 from agno.db.schemas.memory import UserMemory
 from agno.db.schemas.service_accounts import (
@@ -693,6 +694,13 @@ class AsyncSqliteDb(AsyncBaseDb):
             return await self._get_or_create_table(
                 table_name=self.company_table_name,
                 table_type="company",
+                create_table_if_not_found=create_table_if_not_found,
+            )
+
+        elif table_type == "goal_declarations":
+            return await self._get_or_create_table(
+                table_name=self.goal_declarations_table_name,
+                table_type=table_type,
                 create_table_if_not_found=create_table_if_not_found,
             )
 
@@ -2868,8 +2876,8 @@ class AsyncSqliteDb(AsyncBaseDb):
                 session_ids.add(record["session_id"])
         return session_ids
 
-    async def _get_metrics_table(self, table_type: str, table_name: str) -> Optional[Table]:
-        """Get a metrics table, creating it on first use."""
+    async def _get_table_on_first_use(self, table_type: str, table_name: str) -> Optional[Table]:
+        """Create a table on first use, or resolve it if another process created it concurrently."""
         try:
             return await self._get_table(table_type=table_type, create_table_if_not_found=True)
         except Exception as exc:
@@ -3480,9 +3488,11 @@ class AsyncSqliteDb(AsyncBaseDb):
         Raises:
             Exception: If an error occurs during metrics calculation.
         """
-        table = await self._get_metrics_table("component_metrics", self.component_metrics_table_name)
-        aggregate_metrics_table = await self._get_metrics_table("aggregate_metrics", self.aggregate_metrics_table_name)
-        refreshes_table = await self._get_metrics_table("metrics_refreshes", self.metrics_refreshes_table_name)
+        table = await self._get_table_on_first_use("component_metrics", self.component_metrics_table_name)
+        aggregate_metrics_table = await self._get_table_on_first_use(
+            "aggregate_metrics", self.aggregate_metrics_table_name
+        )
+        refreshes_table = await self._get_table_on_first_use("metrics_refreshes", self.metrics_refreshes_table_name)
         sessions_table = await self._get_table(table_type="sessions")
         if table is None or aggregate_metrics_table is None or refreshes_table is None or sessions_table is None:
             log_debug("No session data found. Won't calculate metrics.")
@@ -5842,7 +5852,13 @@ class AsyncSqliteDb(AsyncBaseDb):
             raise
 
     async def update_schedule(
-        self, schedule_id: str, user_id: Optional[str] = None, *, preserve_updated_at: bool = False, **kwargs: Any
+        self,
+        schedule_id: str,
+        user_id: Optional[str] = None,
+        *,
+        preserve_updated_at: bool = False,
+        expected_routine: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.scheduler import validate_schedule_update
 
@@ -5862,7 +5878,12 @@ class AsyncSqliteDb(AsyncBaseDb):
                     stmt = table.update().where(table.c.id == schedule_id)
                     if user_id is not None:
                         stmt = stmt.where(table.c.user_id == user_id)
-                    await sess.execute(stmt.values(**kwargs))
+                    if expected_routine is not None:
+                        for key, value in expected_routine.items():
+                            stmt = stmt.where(table.c[key] == value)
+                    result = await sess.execute(stmt.values(**kwargs))
+                    if expected_routine is not None and result.rowcount == 0:  # type: ignore[attr-defined]
+                        return None
             return await self.get_schedule(schedule_id, user_id=user_id)
         except Exception as e:
             # Let a unique-violation (rename onto a name taken in the same owner bucket)
@@ -6055,6 +6076,8 @@ class AsyncSqliteDb(AsyncBaseDb):
             # an on-demand schedule using the executor's older schedule snapshot.
             updates["next_run_at"] = case(
                 (table.c.cron_expr == "", None),
+                # The claim took a due row. A later deadline was set after the claim, e.g. by a cadence edit.
+                (table.c.next_run_at > table.c.locked_at, table.c.next_run_at),
                 else_=next_run_at if next_run_at is not None else table.c.next_run_at,
             )
             statement = table.update().where(table.c.id == schedule_id)
@@ -6084,13 +6107,22 @@ class AsyncSqliteDb(AsyncBaseDb):
             result = await sess.execute(statement)
             return len(result.scalars().all())
 
-    async def create_schedule_run(self, run_data: Dict[str, Any]) -> Dict[str, Any]:
+    async def create_schedule_run(
+        self, run_data: Dict[str, Any], *, expected_endpoint: Optional[str] = None
+    ) -> Dict[str, Any]:
         try:
             table = await self._get_table(table_type="schedule_runs", create_table_if_not_found=True)
             if table is None:
                 raise RuntimeError("Failed to get or create schedule_runs table")
+            schedules = await self._get_table(table_type="schedules") if expected_endpoint is not None else None
             async with self.async_session_factory() as sess:
                 async with sess.begin():
+                    if expected_endpoint is not None:
+                        from agno.db.sql.declarations import reserve_routine_target
+
+                        await sess.run_sync(
+                            reserve_routine_target, schedules, run_data["schedule_id"], expected_endpoint
+                        )
                     await sess.execute(table.insert().values(**run_data))
             return run_data
         except Exception as e:
@@ -6546,6 +6578,15 @@ class AsyncSqliteDb(AsyncBaseDb):
             log_debug(f"Error listing service accounts: {e}")
             return [], 0
 
+    async def _finish_scheduler_account_setup(self, account_id: str) -> None:
+        from agno.db.sql.service_accounts import finish_scheduler_setup
+
+        table = await self._get_table(table_type="service_accounts")
+        if table is None:
+            raise RuntimeError("Service account table is unavailable")
+        async with self.async_session_factory() as sess, sess.begin():
+            await sess.execute(finish_scheduler_setup(table, account_id))
+
     async def update_service_account(
         self, service_account_id: str, return_record: bool = True, **kwargs: Any
     ) -> Optional[Dict[str, Any]]:
@@ -6911,6 +6952,19 @@ class AsyncSqliteDb(AsyncBaseDb):
             rows = (await sess.execute(stmt)).fetchall()
             return [dict(row._mapping) for row in rows], total
 
+    async def edit_source(
+        self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
+    ) -> Dict[str, Any]:
+        """Edit a Source only while its original configuration still holds."""
+        from agno.db.sql.company import edit_company_source
+
+        goals = await self._get_table(table_type="goals")
+        table = await self._get_table(table_type="sources")
+        if table is None or goals is None:
+            raise LookupError("Source not found")
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(edit_company_source, goals, table, original, reference, config, binding)
+
     async def update_source(
         self, source_id: str, user_id: Optional[str] = None, **fields: Any
     ) -> Optional[Dict[str, Any]]:
@@ -6995,6 +7049,39 @@ class AsyncSqliteDb(AsyncBaseDb):
 
     # --- Goals ---
 
+    async def sync_goal_declaration(
+        self,
+        seed: Dict[str, Any],
+        declared_fields: set[str],
+        sources: Optional[Dict[str, Any]] = None,
+        *,
+        routine_names: Optional[List[str]] = None,
+    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        from agno.db.sql.declarations import sync_goal_declaration
+
+        goals = await self._get_table_on_first_use("goals", self.goals_table_name)
+        declarations = await self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+        table = await self._get_table_on_first_use("sources", self.sources_table_name) if sources else None
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(
+                sync_goal_declaration, goals, declarations, seed, declared_fields, table, sources, routine_names
+            )
+
+    async def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        from agno.db.sql.declarations import sync_routine_declarations
+
+        table = await self._get_table_on_first_use("schedules", self.schedules_table_name) if routines else None
+        runs = await self._get_table_on_first_use("schedule_runs", self.schedule_runs_table_name) if routines else None
+        declarations = (
+            await self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+            if routines
+            else await self._get_table(table_type="goal_declarations")
+        )
+        if declarations is None:
+            return []
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(sync_routine_declarations, table, runs, declarations, goal_id, routines)
+
     async def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         from agno.db.schemas.goals import goal_metadata
 
@@ -7054,7 +7141,13 @@ class AsyncSqliteDb(AsyncBaseDb):
             rows = (await sess.execute(stmt)).fetchall()
             return [dict(row._mapping) for row in rows], total
 
-    async def update_goal(self, goal_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
+    async def update_goal(
+        self,
+        goal_id: str,
+        user_id: Optional[str] = None,
+        expected_objective: Optional[str] = _UNSET_OBJECTIVE,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.goals import goal_metadata, validate_goal_fields
         from agno.db.sql.company import update_goal_row
 
@@ -7065,7 +7158,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         if table is None:
             return None
         async with self.async_session_factory() as sess, sess.begin():
-            return await sess.run_sync(update_goal_row, table, goal_id, user_id, fields)
+            return await sess.run_sync(update_goal_row, table, goal_id, user_id, fields, expected_objective)
 
     async def get_goal_counts(self, goal_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         from agno.db.sql.company import goal_counts
@@ -7075,8 +7168,10 @@ class AsyncSqliteDb(AsyncBaseDb):
         goals = await self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = await self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = await self._get_table(table_type="tasks", create_table_if_not_found=True)
+        # Counting never creates the table: with none there are no Sources.
+        sources = await self._table_if_created("sources")
         async with self.async_session_factory() as sess:
-            return await sess.run_sync(goal_counts, goals, projects, tasks, goal_ids)
+            return await sess.run_sync(goal_counts, goals, projects, tasks, sources, goal_ids)
 
     async def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
         from agno.db.sql.company import archive_goal
@@ -7136,6 +7231,18 @@ class AsyncSqliteDb(AsyncBaseDb):
         async with self.async_session_factory() as sess:
             result = (await sess.execute(stmt)).fetchone()
             return dict(result._mapping) if result else None
+
+    async def get_attention_candidates(
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Read pending Company records and their parent status without initializing Company tables."""
+        from agno.db.sql.company import attention_candidates
+
+        project_table = await self._get_table(table_type="projects")
+        task_table = await self._get_table(table_type="tasks") if tasks else None
+        goals = await self._get_table(table_type="goals")
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(attention_candidates, project_table, task_table, goals, projects, goal_id)
 
     async def get_projects(
         self,
@@ -7340,18 +7447,23 @@ class AsyncSqliteDb(AsyncBaseDb):
 
     # --- Tasks ---
 
-    async def create_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
-        from agno.db.sql.company import existing_task_proposal, lock_parent, require_project
+    async def create_task(
+        self, task_data: Dict[str, Any], *, proposal_source: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        from agno.db.sql.company import existing_task_proposal, lock_parent, require_project, require_proposal_source
 
         table = await self._get_table(table_type="tasks", create_table_if_not_found=True)
         if table is None:
             raise RuntimeError("Failed to get or create tasks table")
         goals = await self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = await self._get_table(table_type="projects", create_table_if_not_found=True)
+        sources = await self._get_table(table_type="sources") if proposal_source is not None else None
         async with self.async_session_factory() as sess, sess.begin():
             await sess.run_sync(lock_parent, goals, projects, task_data["goal_id"], task_data.get("project_id"))
             await sess.run_sync(require_project, projects, task_data.get("project_id"), task_data["goal_id"])
-            proposal = await sess.run_sync(existing_task_proposal, table, task_data)
+            if proposal_source is not None:
+                await sess.run_sync(require_proposal_source, sources, task_data["goal_id"], proposal_source)
+            proposal = await sess.run_sync(existing_task_proposal, table, task_data, proposal_source)
             if proposal is not None:
                 return proposal
             await sess.run_sync(
@@ -7411,10 +7523,11 @@ class AsyncSqliteDb(AsyncBaseDb):
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
         from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
-        from agno.db.sql.company import active_parents
+        from agno.db.sql.company import active_parents, needs_input_filter
 
         sort_by, sort_order = company_sort(sort_by, sort_order)
         if limit < 1 or page < 1:
@@ -7436,6 +7549,8 @@ class AsyncSqliteDb(AsyncBaseDb):
                     result_status.not_in(["ERROR", "CANCELLED"]),
                 )
             )
+        if needs_input is not None:
+            stmt = stmt.where(needs_input_filter(table, needs_input))
         if session_id is not None:
             stmt = stmt.where(table.c.session_id == session_id)
         if goal_id is not None:
@@ -7585,6 +7700,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         session_user_id: Optional[str] = None,
         requested_from: Optional[Dict[str, Any]] = None,
         context_sent: Optional[List[Dict[str, Any]]] = None,
+        automatic_dispatch: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.tasks import task_run_fields
         from agno.db.sql.company import lock_child
@@ -7608,7 +7724,7 @@ class AsyncSqliteDb(AsyncBaseDb):
             if existing["transitions"] != expected_transitions:
                 return None
             fields = task_run_fields(
-                existing, attempt, user_id, run_db_id, session_user_id, requested_from, context_sent
+                existing, attempt, user_id, run_db_id, session_user_id, requested_from, context_sent, automatic_dispatch
             )
             stmt = (
                 table.update()
@@ -7708,6 +7824,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
@@ -7755,6 +7872,8 @@ class AsyncSqliteDb(AsyncBaseDb):
             if expected_status is not None and existing["status"] != expected_status:
                 return None
             if expected_job_id is not None and existing["job_id"] != expected_job_id:
+                return None
+            if expected_transitions is not None and existing["transitions"] != expected_transitions:
                 return None
             fields = task_transition_fields(
                 existing, target, reason, accepted_by, executor_type, executor_id, start_on_request=start_on_request

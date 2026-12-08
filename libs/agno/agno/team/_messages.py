@@ -49,7 +49,13 @@ from agno.utils.log import (
     log_debug,
     log_warning,
 )
-from agno.utils.message import copy_history_message, filter_tool_calls, get_text_from_message, render_instructions
+from agno.utils.message import (
+    copy_history_message,
+    filter_tool_calls,
+    get_text_from_message,
+    message_from_dict,
+    render_instructions,
+)
 from agno.utils.team import (
     get_member_id,
 )
@@ -1407,7 +1413,7 @@ def _get_user_message(
         # If message is provided as a Message, use it directly
         elif isinstance(input_message, Message):
             return input_message
-        # If message is provided as a dict, try to validate it as a Message
+        # If message is provided as a dict, use it as a Message or send it as JSON
         elif isinstance(input_message, dict):
             try:
                 if team.input_schema and is_typed_dict(team.input_schema):
@@ -1416,7 +1422,7 @@ def _get_user_message(
                     content = json.dumps(input_message, indent=2, ensure_ascii=False)
                     return Message(role="user", content=content)
                 else:
-                    return Message.model_validate(input_message)
+                    return message_from_dict(input_message)
             except Exception as e:
                 log_warning(f"Failed to validate input: {str(e)}")
 
@@ -1566,7 +1572,7 @@ async def _aget_user_message(
         # If message is provided as a Message, use it directly
         elif isinstance(input_message, Message):
             return input_message
-        # If message is provided as a dict, try to validate it as a Message
+        # If message is provided as a dict, use it as a Message or send it as JSON
         elif isinstance(input_message, dict):
             try:
                 if team.input_schema and is_typed_dict(team.input_schema):
@@ -1575,7 +1581,7 @@ async def _aget_user_message(
                     content = json.dumps(input_message, indent=2, ensure_ascii=False)
                     return Message(role="user", content=content)
                 else:
-                    return Message.model_validate(input_message)
+                    return message_from_dict(input_message)
             except Exception as e:
                 log_warning(f"Failed to validate input: {str(e)}")
 

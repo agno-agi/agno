@@ -63,6 +63,8 @@ def seed(system):
     stray = manager.create_task(goal_id=other["id"], title="Elsewhere")
     files.write(f"tasks/{stray['id']}/report.md", "Elsewhere.")
     manager.write_wiki(goal_id=None, path="glossary.md", content="A Goal is a standing aim.", expected_version=0)
+    for goal_id in (goal["id"], other["id"]):
+        manager.write_wiki(goal_id=goal_id, path="status.md", content="On track.", expected_version=0)
     return {
         "goal": goal["id"],
         "project": project["id"],
@@ -123,7 +125,7 @@ def test_a_started_task_is_not_held_by_a_line_in_its_brief_about_waiting_to_star
 
     told = payload["execution_context"]["instructions"]
     assert payload["brief"] == "Write the notes. Do not start until asked."
-    assert "This Task has been started: a line in the brief about waiting until someone starts the Task is met." in told
+    assert "This Task has been started: any line about waiting until someone starts the Task is met." in told
     # A Task that is read and not executed is given no such line
     assert "execution_context" not in json.loads(asyncio.run(_task_input(system.manager, held)))
 
@@ -148,7 +150,9 @@ def test_mini_agent_is_told_what_the_message_holds_and_to_leave_a_handoff():
 
 def test_super_agent_is_told_a_task_run_starts_with_its_brief_only():
     assert "A Task run starts with only its brief" in COMPANY_INSTRUCTIONS
-    assert "attach what it needs with context" in COMPANY_INSTRUCTIONS
+    assert "Attach any context it needs from wiki pages, the Goal page or earlier Tasks." in " ".join(
+        COMPANY_INSTRUCTIONS.split()
+    )
 
 
 def test_a_task_whose_goal_is_gone_is_still_refused_at_start(system):
@@ -335,7 +339,9 @@ def test_a_task_is_created_with_its_context_through_the_api(system):
         ({"kind": "goal", "ref": "wiki/glossary.md"}, 422, "A goal reference names a page of a Goal"),
         # A wiki reference is a path under wiki/, so this names no page there.
         ({"kind": "wiki", "ref": "notes/ideas.md"}, 422, "wiki/notes/ideas.md does not exist"),
-        ({"kind": "file", "ref": "notes/ideas.md"}, 422, "A file reference names a file a Task wrote"),
+        ({"kind": "file", "ref": "wiki/glossary.md"}, 422, "A file reference names a file a Task wrote"),
+        # The tree has no notes/ folder.
+        ({"kind": "file", "ref": "notes/ideas.md"}, 422, "is outside the company files"),
         ({"kind": "notes", "ref": "notes/ideas.md"}, 422, "Input should be"),
     ],
 )
@@ -349,6 +355,32 @@ def test_a_reference_that_names_nothing_is_refused_when_it_is_added(system, refe
     assert created.status_code == status and detail in created.text, created.text
     assert system.db.get_task(ids["task"])["context"] is None
     assert system.manager.list_tasks(limit=100)[1] == 3
+
+
+def test_the_status_of_a_goal_that_has_none_yet_is_refused_in_words_that_say_so(system):
+    ids = seed(system)
+    quiet = system.manager.create(name="Quiet")
+    path = f"/company/tasks/{ids['task']}/context"
+    status = f"goals/{quiet['id']}/status.md"
+
+    refused = api(system, "POST", path, {"kind": "goal", "ref": status})
+
+    # Said as a fact about the Goal, so the same reference is not sent again.
+    assert refused.status_code == 422 and refused.json()["detail"] == (
+        f"No status has been written for this Goal yet, so there is no {status} to attach. Leave it out."
+    )
+    with pytest.raises(ValueError, match="No status has been written for this Goal yet"):
+        system.manager.change_task_context(ids["task"], add=[{"kind": "goal", "ref": status}])
+    # Any other page that is not there keeps the general refusal.
+    for missing in (f"goals/{quiet['id']}/research.md", f"goals/{quiet['id']}/notes/status.md"):
+        other = api(system, "POST", path, {"kind": "goal", "ref": missing})
+        assert other.status_code == 422 and other.json()["detail"] == (
+            f"{missing} does not exist. Attach a file that exists."
+        )
+    assert system.db.get_task(ids["task"])["context"] is None
+    # Once a status is written it is attached like any page.
+    system.manager.write_wiki(goal_id=quiet["id"], path="status.md", content="On track.", expected_version=0)
+    assert api(system, "POST", path, {"kind": "goal", "ref": status}).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -475,7 +507,11 @@ def test_a_task_run_never_changes_a_context_whatever_tools_it_holds(system, use_
 
 def test_mini_agents_task_run_holds_no_tool_that_changes_a_context(system):
     assert "update_company_task_context" not in TASK_COMPANY_TOOLS
-    held = {name for toolkit in system.mini.tools.task for name in toolkit.get_functions()}
+    # A Task run holds toolkits and one bare tool, the question for a person.
+    held = set()
+    for tool in system.mini.tools.task:
+        held |= set(tool.get_functions()) if hasattr(tool, "get_functions") else {tool.name}
+    assert "ask_a_person" in held and "list_company_tasks" in held
     assert not {"update_company_task_context", "propose_company_task", "intake_goal_source"} & held
     routine = {name for toolkit in system.mini.tools.routine for name in toolkit.get_functions()}
     assert {"update_company_task_context", "intake_goal_source"} <= routine
