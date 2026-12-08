@@ -97,10 +97,22 @@ PLATFORM: List[str] = [
 ]
 
 
-# Built-in Company Routines read Goal evidence, maintain status and propose work on Mini Agent.
-ROUTINES: List[str] = [
+# Starting and polling ordinary components takes run and read access. Mini Agent needs a named grant.
+_COMPONENT_RUN_SCOPES: List[str] = [
+    "agents:read",
+    "agents:run",
+    "teams:read",
+    "teams:run",
+    "workflows:read",
+    "workflows:run",
     "agents:miniagent:read",
     "agents:miniagent:run",
+]
+
+
+# Built-in Company Routines read Goal evidence, maintain status and propose work.
+ROUTINES: List[str] = [
+    *_COMPONENT_RUN_SCOPES,
     "goals:read",
     "sources:read",
     "projects:read",
@@ -113,16 +125,8 @@ ROUTINES: List[str] = [
 
 
 # Dispatch ordinary components, poll their runs, and run Company's scheduled checks.
-# Mini Agent is a built-in and needs its own grant even with agents:run.
 SCHEDULER: List[str] = [
-    "agents:read",
-    "agents:run",
-    "teams:read",
-    "teams:run",
-    "workflows:read",
-    "workflows:run",
-    "agents:miniagent:read",
-    "agents:miniagent:run",
+    *_COMPONENT_RUN_SCOPES,
     "schedules:read",
     "schedules:run",
     "goals:read",
