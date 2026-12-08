@@ -1947,7 +1947,8 @@ def get_team_router(
             "**Filtering:** `source=code` lists only teams defined in code, `source=studio` only "
             "stored (Studio-built) components. Default and `source=all`: both.\n\n"
             "**Pagination (opt-in):** pass `page` and/or `limit` to get a `PaginatedResponse` "
-            "(`{data, meta}`). Without them the full list is returned as a plain array."
+            "(`{data, meta}`). Without them the full list is returned as a plain array. At most 1000 "
+            "stored components are listed, so `total_count` stops there."
         ),
         responses={
             200: {

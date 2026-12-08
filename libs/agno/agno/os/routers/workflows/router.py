@@ -4,7 +4,7 @@ import json
 import weakref
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Optional, Union
 from uuid import uuid4
 
 from fastapi import (
@@ -1598,7 +1598,8 @@ def get_workflow_router(
             "**Filtering:** `source=code` lists only workflows defined in code, `source=studio` only "
             "stored (Studio-built) components. Default and `source=all`: both.\n\n"
             "**Pagination (opt-in):** pass `page` and/or `limit` to get a `PaginatedResponse` "
-            "(`{data, meta}`). Without them the full list is returned as a plain array."
+            "(`{data, meta}`). Without them the full list is returned as a plain array. At most 1000 "
+            "stored components are listed, so `total_count` stops there."
         ),
         responses={
             200: {
@@ -1650,9 +1651,10 @@ def get_workflow_router(
         # Code workflows first, then stored ones: one ordered list, filtered by
         # source before slicing, so a page never overlaps or skips across the
         # two and total_count only counts what the tab shows.
-        entries: List[Tuple[Any, bool]] = []
+        workflows: List[WorkflowSummaryResponse] = []
         if source != "studio":
-            entries.extend((workflow, False) for workflow in accessible_workflows)
+            for workflow in accessible_workflows:
+                workflows.append(WorkflowSummaryResponse.from_workflow(workflow=workflow, is_component=False))
 
         if source != "code" and os.db and isinstance(os.db, BaseDb):
             from agno.workflow.workflow import get_workflows
@@ -1677,25 +1679,19 @@ def get_workflow_router(
                 # filters)
                 if getattr(request.state, "authorization_enabled", False):
                     db_workflows = await afilter_resources_by_access(request, db_workflows, "workflows")
-            entries.extend((db_workflow, True) for db_workflow in db_workflows or [])
+            # Summarise before slicing: a skipped workflow must not shorten a page or count.
+            for db_workflow in db_workflows or []:
+                try:
+                    workflows.append(WorkflowSummaryResponse.from_workflow(workflow=db_workflow, is_component=True))
+                except Exception:
+                    workflow_id = getattr(db_workflow, "id", "unknown")
+                    logger.exception(f"Error converting workflow {workflow_id} to response")
+                    continue
 
-        page_entries, meta = paginate_list(entries, page, limit)
-
-        workflows: List[WorkflowSummaryResponse] = []
-        for workflow, is_component in page_entries:
-            if not is_component:
-                workflows.append(WorkflowSummaryResponse.from_workflow(workflow=workflow, is_component=False))
-                continue
-            try:
-                workflows.append(WorkflowSummaryResponse.from_workflow(workflow=workflow, is_component=True))
-            except Exception:
-                workflow_id = getattr(workflow, "id", "unknown")
-                logger.exception(f"Error converting workflow {workflow_id} to response")
-                continue
-
+        page_workflows, meta = paginate_list(workflows, page, limit)
         if meta is None:
-            return workflows
-        return PaginatedResponse(data=workflows, meta=meta)
+            return page_workflows
+        return PaginatedResponse(data=page_workflows, meta=meta)
 
     @router.get(
         "/workflows/{workflow_id}",

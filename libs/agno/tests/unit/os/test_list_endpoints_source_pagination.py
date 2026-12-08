@@ -176,3 +176,22 @@ def test_total_count_excludes_components_the_caller_cannot_see(tmp_path, monkeyp
     p = prefix(route)
     assert f"db-{p}-3" not in ids_of(body["data"])
     assert body["meta"]["total_count"] == 4
+
+
+def test_stored_workflow_that_cannot_be_listed_is_not_counted(client, monkeypatch):
+    from agno.os.schema import WorkflowSummaryResponse
+
+    build = WorkflowSummaryResponse.from_workflow.__func__
+
+    def from_workflow(cls, workflow, is_component=False):
+        if workflow.id == "db-wf-1":
+            raise ValueError("stored config cannot be summarised")
+        return build(cls, workflow, is_component)
+
+    monkeypatch.setattr(WorkflowSummaryResponse, "from_workflow", classmethod(from_workflow))
+
+    body = client.get("/workflows", params={"source": "studio", "page": 1, "limit": 2}).json()
+
+    assert ids_of(body["data"]) == ["db-wf-2", "db-wf-3"]
+    assert body["meta"]["total_count"] == 2
+    assert body["meta"]["total_pages"] == 1
