@@ -9,7 +9,7 @@ selection) and passes them back verbatim.
 import asyncio
 from contextlib import asynccontextmanager
 from copy import deepcopy
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple, Union
 from weakref import WeakValueDictionary
 
 from agno.agent.agent import Agent
@@ -155,6 +155,7 @@ async def _claimed(
     requirements: Optional[List[Dict[str, Any]]],
     expected: Optional[Dict[str, Any]],
     answering: bool,
+    on_claimed: Optional[Callable[[], None]] = None,
 ) -> AsyncIterator[None]:
     """Hold an agent's paused run for this caller while it is continued, so it is continued once.
 
@@ -180,12 +181,16 @@ async def _claimed(
             raise RunAlreadyContinued(f"Run {run_id} is already being continued.")
         # A run that is not paused has no pause to claim, and continues as it always has
         if status != paused or data is None:
+            if on_claimed is not None:
+                on_claimed()
             yield
             return
         if not _answers_this_pause(requirements, _stored_open_ids(data)):
             raise RunAlreadyContinued(f"Run {run_id} is no longer paused on these requirements.")
         if not await _claim_paused(component, data, user_id):
             raise RunAlreadyContinued(f"Run {run_id} is already being continued.")
+        if on_claimed is not None:
+            on_claimed()
         try:
             yield
         except (Exception, asyncio.CancelledError):
@@ -204,6 +209,8 @@ async def _claimed(
         elif answering and stored is not None and _answered_ids(requirements):
             # An answer to a pause the run has already left
             raise RunAlreadyContinued(f"Run {run_id} is no longer paused on these requirements.")
+        if on_claimed is not None:
+            on_claimed()
         yield
 
 
@@ -216,6 +223,7 @@ async def continue_paused_run(
     requirements: Optional[List[Dict[str, Any]]] = None,
     expected: Optional[Dict[str, Any]] = None,
     answering: bool = False,
+    on_claimed: Optional[Callable[[], None]] = None,
 ) -> AnyRunOutput:
     """Resume a paused run on any local component with the client's resolved requirements.
 
@@ -232,7 +240,8 @@ async def continue_paused_run(
 
     An agent's paused run is claimed first (see ``_claimed``), so every caller of this service
     continues it once; ``expected`` is the stored run the caller read, to bind the claim to that
-    pause, and ``answering`` marks a caller answering that pause's questions. Raises
+    pause, and ``answering`` marks a caller answering that pause's questions. ``on_claimed`` is
+    called once the run is this caller's, before it is continued. Raises
     ``RunAlreadyContinued`` when another caller continued it first.
     """
     if isinstance(component, BaseRemote):
@@ -267,7 +276,7 @@ async def continue_paused_run(
             stream=False,
         )
     else:
-        async with _claimed(component, run_id, session_id, user_id, requirements, expected, answering):
+        async with _claimed(component, run_id, session_id, user_id, requirements, expected, answering, on_claimed):
             result = await component.acontinue_run(  # type: ignore[misc]
                 run_id=run_id,
                 session_id=session_id,

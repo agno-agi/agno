@@ -275,6 +275,11 @@ class MCPConfig(BaseModel):
     elicit_on_pause: bool = True
 
 
+    # Run an agent as an MCP task when a 2026-07-28 client asks: the call returns a task id at once,
+    # and the client polls tasks/get and can tasks/cancel. The run is a background run, on the
+    # durable queue when one is configured, and needs a database so any worker can report on it.
+    enable_tasks: bool = False
+
     @model_validator(mode="before")
     @classmethod
     def _map_deprecated_enable_builtin_tools(cls, data: Any) -> Any:
