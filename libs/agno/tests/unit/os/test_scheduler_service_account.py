@@ -64,6 +64,65 @@ async def test_scheduler_true_provisions_a_revocable_role_for_dispatch(tmp_path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind,component_id", [("agent", "research"), ("team", "support"), ("workflow", "report")])
+@pytest.mark.parametrize("user_isolation", [False, True])
+async def test_routine_polls_only_its_service_accounts_runs(tmp_path, kind, component_id, user_isolation):
+    from agno.company import Goal, Routine
+    from agno.os import CompanyConfig
+    from agno.os.authz import ROUTINES, ServiceAccount
+    from agno.team import Team
+    from agno.workflow import Workflow
+
+    db = SqliteDb(db_file=str(tmp_path / "company.db"))
+    role = Role("routines", scopes=ROUTINES)
+    worker = ServiceAccount(name="routine-worker", role=role)
+    routine = Routine(
+        name="review", executor_type=kind, executor_id=component_id, instructions="Review.", service_account=worker
+    )
+    agent = Agent(id="research", model=_FixtureModel())
+    os = AgentOS(
+        id=OS_ID,
+        db=db,
+        agents=[agent],
+        teams=[Team(id="support", members=[agent], model=_FixtureModel())],
+        workflows=[Workflow(id="report", name="Report", steps=[agent])],
+        company=CompanyConfig(goals=[Goal(id="custom", name="Custom", routines=[routine])], model=_FixtureModel()),
+        authorization=Authorization(
+            roles=[role], service_accounts=[worker], verification_keys=[SECRET], algorithm="HS256"
+        ),
+        user_isolation=user_isolation,
+        scheduler=True,
+        scheduler_base_url="http://test",
+        telemetry=False,
+    )
+    app = os.get_app()
+    polls = []
+
+    async def record_poll(request):
+        if request.method == "GET":
+            polls.append(request)
+
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", event_hooks={"request": [record_poll]}
+        ) as client,
+    ):
+        executor = app.state.scheduler_executor
+        executor._client = client
+        executor.poll_interval = 0.01
+        row = db.get_schedule_by_name("custom.review")
+        result = await executor.execute(row, db, release_schedule=False)
+        assert result["status"] == "success", result.get("error")
+        principal = "sa:routine-worker"
+        assert result["user_id"] == principal
+        poll = polls[-1]
+        assert (await client.get("/sessions", headers=poll.headers)).status_code == 403
+        assert db.reassign_session_owner(result["session_id"], previous_user_id=principal, user_id="alice")
+        assert (await client.send(poll)).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_template_routine_and_scheduler_roles_are_both_required(tmp_path):
     from agno.company import Goal, Routine, Source
     from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID

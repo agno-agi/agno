@@ -155,9 +155,16 @@ intake = Routine(
 ```
 
 Pass `authorization` to AgentOS and include `intake` on your Goal. The `ROUTINES` scopes
-grant Mini Agent read and run access, Goal and Source reads, and Project, Task and Wiki reads and writes. For a custom executor, grant both run and read on that component.
-For example, `agents:research:run` starts the run and `agents:research:read` lets the scheduler
-poll for completion. The packaged refresh Routine also needs `projects:delete` and `tasks:delete`
+let the worker run ordinary agents, teams, workflows and Mini Agent, and poll its runs for
+completion. The worker can read Goals and Sources and read and write Projects, Tasks and the Wiki.
+The default role has no session browsing permission. The worker can read run results only for its own
+account, even when user isolation is disabled. Routines using the same account can read each other’s runs.
+
+AgentOS preserves stored role scopes on restart. To enable these executors for an existing
+role, add `agents:read`, `agents:run`, `teams:read`, `teams:run`, `workflows:read` and
+`workflows:run` with `PATCH /authz/roles/{slug}/scopes`.
+
+The packaged refresh Routine also needs `projects:delete` and `tasks:delete`
 to archive old work. Add those scopes to the refresh account's role. Task acceptance has its own policy.
 
 With authorization enabled, AgentOS provisions the account at startup. Scheduled and
