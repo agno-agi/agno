@@ -314,7 +314,12 @@ class S3CheckpointStore:
                         raise
                     self.cache.delete(reference)
                     continue
-                os.utime(target)
+                try:
+                    os.utime(target)
+                except FileNotFoundError:
+                    # A peer evicted the canonical name after this lease was taken; the
+                    # leased hard link is still valid, and the LRU timestamp no longer matters.
+                    pass
                 return stack.pop_all(), path
         raise AssertionError("unreachable")
 
