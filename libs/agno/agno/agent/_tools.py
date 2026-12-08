@@ -1150,7 +1150,19 @@ async def aresume_paused_tool(
         tool_resume.reset(token)
 
     if tool.resume_state is not asked:
-        # It asked again: the answered question stays, resolved under its own id, and the new one is added
+        if tool.resume_state == asked:
+            # The same question again, an answer missing or rejected: it keeps its id and adds no history
+            run_response.requirements = [
+                req for req in run_response.requirements or [] if req.tool_execution is not tool
+            ] + [
+                RunRequirement(
+                    tool_execution=tool,
+                    id=answered_requirement.id if answered_requirement is not None else None,
+                    created_at=answered_requirement.created_at if answered_requirement is not None else None,
+                )
+            ]
+            return
+        # A new question: the answered one stays, resolved under its own id, and the new one is added
         answered_record = RunRequirement(
             tool_execution=answered_tool,
             id=answered_requirement.id if answered_requirement is not None else None,

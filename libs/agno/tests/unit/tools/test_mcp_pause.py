@@ -52,6 +52,26 @@ SERVER_SOURCE = textwrap.dedent(
         return f"trip to {city} from {origin} for {nights} nights"
 
 
+    # Both rounds ask for a field named city, with a different question
+    @mcp.tool
+    async def round_trip(city: str, ctx: Context):
+        state = ctx.request_state
+        if not state:
+            return InputRequiredResult(
+                input_requests={"out": ask("Which city do you fly from?", {"city": {"type": "string"}})},
+                request_state="out",
+            )
+        if state == "out":
+            origin = ctx.input_responses["out"].content["city"]
+            return InputRequiredResult(
+                input_requests={"back": ask("Which city do you fly back to?", {"city": {"type": "string"}})},
+                request_state=f"back|{origin}",
+            )
+        origin = state.split("|", 1)[1]
+        back = ctx.input_responses["back"].content["city"]
+        return f"{city}: out from {origin}, back to {back}"
+
+
     if __name__ == "__main__":
         mcp.run(show_banner=False)
     """
@@ -526,5 +546,53 @@ async def test_answered_questions_stay_on_the_run(server_command, tmp_path, styl
         assert run.status == RunStatus.completed
         assert run.content == "done: trip to Rome from Paris for 3 nights"
         assert _questions(run) == [(first.id, [("city", "Paris")], True), (second.id, [("nights", 3)], True)]
+    finally:
+        await tools.close()
+
+
+
+@pytest.mark.parametrize("replay", ["answered requirement", "old tools"])
+async def test_a_replayed_answer_cannot_answer_the_next_question(server_command, tmp_path, replay):
+    from copy import deepcopy
+
+    from agno.models.response import ToolExecution
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    tools = MCPTools(command=server_command, protocol_mode="auto", pause_on_elicitation=True)
+    agent = Agent(
+        id="trip-agent",
+        model=ScriptedModel([("tool", "round_trip", {"city": "Rome"}), ("text", None)]),
+        tools=[tools],
+        db=db,
+        telemetry=False,
+    )
+    try:
+        await agent.arun("plan my trip", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        [first] = run.active_requirements
+        first_tools = deepcopy(run.tools)
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Paris"}, "requirements"))
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        [second] = run.active_requirements
+        assert "fly back" in second.user_input_schema[0].description
+
+        # Round one's answer, sent again: as its answered requirement, or rebuilt from round one's tools
+        if replay == "answered requirement":
+            stale = [RunRequirement.from_dict(run.requirements[0].to_dict())]
+        else:
+            [old] = [ToolExecution.from_dict(tool.to_dict()) for tool in first_tools if tool.is_paused]
+            old.user_input_schema[0].value = "Paris"
+            stale = [RunRequirement(tool_execution=old)]
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=stale)
+
+        # Nothing reached the server: the open question is asked again, under its id, and history is intact
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.paused
+        assert _questions(run) == [(first.id, [("city", "Paris")], True), (second.id, [("city", None)], False)]
+        assert "fly back" in run.active_requirements[0].user_input_schema[0].description
+
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Lisbon"}, "requirements"))
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.content == "done: Rome: out from Paris, back to Lisbon"
     finally:
         await tools.close()

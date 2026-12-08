@@ -3289,17 +3289,20 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
     A call that already ran, was rejected or was answered keeps the run's own copy. A
     requirement can carry an out-of-date copy of that call (confirmed, no result), for
     example after an earlier pause was resolved from the approvals table; swapping it in
-    would execute or answer the call a second time.
+    would execute or answer the call a second time. A call paused mid-call keeps its stored
+    tool too, and takes only the client's answers (see ``_merge_mid_call_answers``).
     """
-    stored_requirements = run_response.requirements
-    run_response.requirements = _keep_answered_questions(stored_requirements, requirements)
+    run_requirements, requirements = _merge_mid_call_answers(run_response, requirements)
+    # A call paused mid-call keeps its stored tool even when no other tool comes with the continue
+    kept_mid_call = len(run_requirements) > len(requirements)
+    run_response.requirements = run_requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
     if updated_tools and run_response.tools:
         # Checked per tool, not per tool_call_id: ids can repeat across turns (some
         # providers send none and a fallback like call_{i} is used), and a new call
         # sharing an executed call's id must still take its requirement.
-        updated_tools_map = _tools_by_call(stored_requirements, requirements)
-        # The toolkit and a mid-call pause's resume record and marker are the run's own, not a client decision
+        updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
+        # The toolkit and a pause's resume record and marker are the run's own, not a client decision
         for tool in run_response.tools:
             if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
                 updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
@@ -3309,64 +3312,76 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
             updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None and tool.is_paused else tool
             for tool in run_response.tools
         ]
-    else:
+    elif not kept_mid_call:
         for tool in updated_tools:
             tool.resume_state = None
             tool.pause_source = None
         run_response.tools = updated_tools
 
 
-def _open_mid_call_pauses(stored: Optional[List[Any]]) -> Dict[str, Any]:
-    """The stored open requirement of each tool call that paused mid-call (judged by the stored marker)."""
-    return {
-        req.tool_execution.tool_call_id: req
-        for req in stored or []
-        if req.tool_execution is not None and req.tool_execution.pause_source and not req.is_resolved()
+def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) -> Tuple[List[Any], List[Any]]:
+    """Merge a continue's requirements for tool calls the stored run marks as paused mid-call.
+
+    Returns the run's requirements and the requirements whose tools the client may still supply.
+    Such a call can ask several questions in turn, so it keeps its stored tool, its open question
+    and its answered questions, whatever the client sends back. The client supplies only answers:
+    a value lands in a field of the current question with the same name and question text, so an
+    earlier round's answer, replayed by id or rebuilt from old tools, cannot answer a new question.
+    """
+    live = {
+        tool.tool_call_id: tool
+        for tool in run_response.tools or []
+        if tool.result is None and tool.is_paused and tool.pause_source
     }
-
-
-def _keep_answered_questions(stored: Optional[List[Any]], requirements: List[Any]) -> List[Any]:
-    """The continue requirements, keeping the history of a tool call that paused more than once.
-
-    A client may send back rebuilt requirements (the REST continue does, from the paused tools):
-    one for an open mid-call pause takes the stored id, and the questions that call already had
-    answered stay on the run, so a UI can still show them.
-    """
-    open_pauses = _open_mid_call_pauses(stored)
-    stored_ids = {req.id for req in stored or []}
-    for req in requirements:
-        own = open_pauses.get(getattr(req.tool_execution, "tool_call_id", None))
-        if own is not None and req.id not in stored_ids:
-            req.id, req.created_at = own.id, own.created_at
-    sent_ids = {req.id for req in requirements}
+    if not live:
+        return list(requirements), list(requirements)
+    stored = run_response.requirements or []
     answered = [
-        req
-        for req in stored or []
-        if req.id not in sent_ids
-        and req.tool_execution is not None
-        and req.tool_execution.pause_source
-        and req.is_resolved()
+        req for req in stored if req.tool_execution is not None and req.tool_execution.pause_source and req.is_resolved()
     ]
-    return answered + list(requirements)
-
-
-def _tools_by_call(stored: Optional[List[Any]], requirements: List[Any]) -> Dict[Any, Any]:
-    """Each call's tool execution from the continue requirements.
-
-    The last one sent for a call wins, except that an answered question of a call that paused more
-    than once never takes the place of the call's open one.
-    """
-    open_ids = {req.id for req in _open_mid_call_pauses(stored).values()}
-    chosen: Dict[Any, Any] = {}
-    for req in requirements:
-        tool = req.tool_execution
-        if tool is None:
-            continue
-        current = chosen.get(tool.tool_call_id)
-        if current is not None and current[0] in open_ids and req.id not in open_ids:
-            continue
-        chosen[tool.tool_call_id] = (req.id, tool)
-    return {call_id: tool for call_id, (_, tool) in chosen.items()}
+    answered_ids = {req.id for req in answered}
+    open_questions = []
+    for call_id, tool in live.items():
+        own = next(
+            (
+                req
+                for req in stored
+                if req.tool_execution is not None
+                and req.tool_execution.tool_call_id == call_id
+                and not req.is_resolved()
+            ),
+            None,
+        )
+        if own is None:
+            own = RunRequirement(tool_execution=tool)
+        own.tool_execution = tool
+        own.user_input_schema = tool.user_input_schema
+        sent = [
+            req
+            for req in requirements
+            if req.tool_execution is not None
+            and req.tool_execution.tool_call_id == call_id
+            and req.id not in answered_ids
+        ]
+        answer = next((req for req in sent if req.id == own.id), sent[-1] if sent else None)
+        if answer is not None:
+            given = {
+                (field.name, field.description): field.value
+                for field in answer.tool_execution.user_input_schema or []
+                if field.value is not None
+            }
+            for field in tool.user_input_schema or []:
+                if (field.name, field.description) in given:
+                    field.value = given[(field.name, field.description)]
+            if all(field.is_filled for field in tool.user_input_schema or []):
+                tool.answered = True
+        open_questions.append(own)
+    others = [
+        req
+        for req in requirements
+        if req.id not in answered_ids and getattr(req.tool_execution, "tool_call_id", None) not in live
+    ]
+    return answered + open_questions + others, others
 
 
 def continue_run_dispatch(
