@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Iterator, Optional, Tuple
 
@@ -314,7 +314,12 @@ class S3CheckpointStore:
                     raise
                 self.cache.delete(reference)
                 continue
-            os.utime(target)
+            try:
+                with suppress(FileNotFoundError):
+                    os.utime(target)
+            except BaseException:
+                stack.close()
+                raise
             return stack, path
         raise AssertionError("unreachable")
 

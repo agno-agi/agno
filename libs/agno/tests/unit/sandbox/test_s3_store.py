@@ -436,3 +436,45 @@ async def test_a_failing_release_keeps_the_cancellation():
     with pytest.raises(asyncio.CancelledError) as caught:
         await task
     assert isinstance(caught.value.__cause__, OSError)
+
+
+def test_open_cached_survives_concurrent_eviction_and_releases_lease(tmp_path, roots, monkeypatch):
+    """Concurrent eviction before os.utime(target) neither crashes nor leaks the .open-* lease."""
+    s3 = store(cache_dir=tmp_path / "cache")
+    reference = s3.put(capture(tmp_path / "src", roots))
+    with s3.open_archive(reference):  # fill the cache
+        pass
+
+    target = s3.cache.root / reference.sha256
+    verify = s3.cache._verify
+
+    def evict_during_verify(path, ref):
+        verify(path, ref)
+        target.unlink(missing_ok=True)
+
+    monkeypatch.setattr(s3.cache, "_verify", evict_during_verify)
+    with s3.open_archive(reference) as path:
+        assert not target.exists()
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == reference.sha256
+    assert [p.name for p in s3.cache.root.iterdir() if p.name.startswith(".")] == []
+
+
+def test_open_cached_closes_lease_when_utime_raises_oserror(tmp_path, roots, monkeypatch):
+    """Any non-ENOENT error in os.utime(target) closes the ExitStack so the .open-* lease is not leaked."""
+    s3 = store(cache_dir=tmp_path / "cache")
+    reference = s3.put(capture(tmp_path / "src", roots))
+    with s3.open_archive(reference):  # fill the cache
+        pass
+
+    target = s3.cache.root / reference.sha256
+    real_utime = os.utime
+
+    def failing_utime(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(target):
+            raise PermissionError("utime failed")
+        return real_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", failing_utime)
+    with pytest.raises(PermissionError, match="utime failed"):
+        s3._open_cached(reference)
+    assert [p.name for p in s3.cache.root.iterdir() if p.name.startswith(".")] == []
