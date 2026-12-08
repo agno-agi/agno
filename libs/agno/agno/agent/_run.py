@@ -3292,9 +3292,11 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
     would execute or answer the call a second time. A call paused mid-call keeps its stored
     tool too, and takes only the client's answers (see ``_merge_mid_call_answers``).
     """
-    run_requirements, requirements = _merge_mid_call_answers(run_response, requirements)
     # A call paused mid-call keeps its stored tool even when no other tool comes with the continue
-    kept_mid_call = len(run_requirements) > len(requirements)
+    kept_mid_call = any(
+        tool.result is None and tool.is_paused and tool.pause_source for tool in run_response.tools or []
+    )
+    run_requirements, requirements = _merge_mid_call_answers(run_response, requirements)
     run_response.requirements = run_requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
     if updated_tools and run_response.tools:
@@ -3328,18 +3330,20 @@ def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) ->
     a value lands in a field of the current question with the same name and question text, so an
     earlier round's answer, replayed by id or rebuilt from old tools, cannot answer a new question.
     """
+    stored = run_response.requirements or []
+    # Answered mid-call questions stay on the run on every continue, a later ordinary pause's too
+    answered = [
+        req for req in stored if req.tool_execution is not None and req.tool_execution.pause_source and req.is_resolved()
+    ]
+    answered_ids = {req.id for req in answered}
     live = {
         tool.tool_call_id: tool
         for tool in run_response.tools or []
         if tool.result is None and tool.is_paused and tool.pause_source
     }
     if not live:
-        return list(requirements), list(requirements)
-    stored = run_response.requirements or []
-    answered = [
-        req for req in stored if req.tool_execution is not None and req.tool_execution.pause_source and req.is_resolved()
-    ]
-    answered_ids = {req.id for req in answered}
+        others = [req for req in requirements if req.id not in answered_ids]
+        return answered + others, others
     open_questions = []
     for call_id, tool in live.items():
         own = next(
@@ -3363,7 +3367,15 @@ def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) ->
             and req.tool_execution.tool_call_id == call_id
             and req.id not in answered_ids
         ]
-        answer = next((req for req in sent if req.id == own.id), sent[-1] if sent else None)
+        # Only an answer to this round: its requirement id (an SDK client) or its pause id (a rebuilt payload)
+        answer = next(
+            (
+                req
+                for req in reversed(sent)
+                if req.id == own.id or (tool.pause_id is not None and req.tool_execution.pause_id == tool.pause_id)
+            ),
+            None,
+        )
         if answer is not None:
             given = {
                 (field.name, field.description): field.value

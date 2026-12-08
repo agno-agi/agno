@@ -1065,6 +1065,7 @@ async def arun_tool(
                 tool.user_input_schema = paused_tool.user_input_schema
                 tool.resume_state = paused_tool.resume_state
                 tool.pause_source = paused_tool.pause_source
+                tool.pause_id = paused_tool.pause_id
             if call_result.event == ModelResponseEvent.tool_call_completed.value and call_result.tool_executions:
                 tool_execution = call_result.tool_executions[0]
                 tool.result = tool_execution.result

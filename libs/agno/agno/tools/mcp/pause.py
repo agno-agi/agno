@@ -5,6 +5,7 @@ import re
 from collections import Counter
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
+from uuid import uuid4
 from urllib.parse import urlparse
 
 from mcp.types import ElicitRequestFormParams, ElicitResult, InputRequiredResult
@@ -79,12 +80,13 @@ def input_required(tool_name: str, arguments: Dict[str, Any], result: InputRequi
 
     state = {
         "kind": _STATE_KIND,
+        "pause_id": str(uuid4()),
         "tool": tool_name,
         "arguments": arguments,
         "request_state": result.request_state,
         "fields": mapping,
     }
-    return ToolInputRequired(user_input_schema=fields, resume_state=state, source=PAUSE_SOURCE)
+    return ToolInputRequired(user_input_schema=fields, resume_state=state, source=PAUSE_SOURCE, pause_id=state["pause_id"])
 
 
 def _field_names(forms: List[Tuple[str, str, Dict[str, Any], List[str]]]) -> Dict[Tuple[str, str], str]:
@@ -254,4 +256,7 @@ def _ask_again(state: Dict[str, Any], problems: Dict[str, str]) -> ToolInputRequ
         )
         for field_name, field in state["fields"].items()
     ]
-    return ToolInputRequired(user_input_schema=fields, resume_state=dict(state), source=PAUSE_SOURCE)
+    # The same round, asked again: it keeps its pause id
+    return ToolInputRequired(
+        user_input_schema=fields, resume_state=dict(state), source=PAUSE_SOURCE, pause_id=state.get("pause_id")
+    )

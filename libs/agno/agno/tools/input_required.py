@@ -15,10 +15,16 @@ class ToolInputRequired(AgentRunException):
     """Raised by a tool that needs the user's answers before it can finish."""
 
     def __init__(
-        self, user_input_schema: List[UserInputField], resume_state: Dict[str, Any], source: Optional[str] = None
+        self,
+        user_input_schema: List[UserInputField],
+        resume_state: Dict[str, Any],
+        source: Optional[str] = None,
+        pause_id: Optional[str] = None,
     ):
         super().__init__("Tool call needs user input")
         self.user_input_schema = user_input_schema
+        # Names this round of questions: an answer must carry it, so one from an earlier round is refused
+        self.pause_id = pause_id
         # What paused the call, for a UI: such a call can pause again after it is answered
         self.source = source
         # The tool's own record of the paused call, stored with the run and handed back on resume

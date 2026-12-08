@@ -3058,6 +3058,7 @@ class Model(ABC):
                             user_input_schema=function_call_success.user_input_schema,
                             resume_state=function_call_success.resume_state,
                             pause_source=function_call_success.source,
+                            pause_id=function_call_success.pause_id,
                         )
                     ],
                     event=ModelResponseEvent.tool_call_paused.value,

@@ -16,6 +16,7 @@ from agno.models.base import Model  # noqa: E402
 from agno.models.response import ModelResponse, ToolExecution  # noqa: E402
 from agno.run.base import RunStatus  # noqa: E402
 from agno.run.requirement import RunRequirement  # noqa: E402
+from agno.tools.decorator import tool  # noqa: E402
 from agno.tools.mcp import MCPTools  # noqa: E402
 
 # Fixed keys: each worker starts its own server process, and either must open the other's request state
@@ -50,6 +51,29 @@ SERVER_SOURCE = textwrap.dedent(
         origin = state.split("|", 1)[1]
         nights = ctx.input_responses["stay"].content["nights"]
         return f"trip to {city} from {origin} for {nights} nights"
+
+
+    @mcp.tool
+    async def book_hotel(city: str, ctx: Context):
+        if not ctx.request_state:
+            return InputRequiredResult(
+                input_requests={"stay": ask("How many nights?", {"nights": {"type": "integer"}})},
+                request_state="stay",
+            )
+        return f"booked {ctx.input_responses['stay'].content['nights']} nights in {city}"
+
+
+    # Both rounds ask the very same question
+    @mcp.tool
+    async def same_question(ctx: Context):
+        state = ctx.request_state
+        if state in (None, "", "one"):
+            first = ctx.input_responses["q"].content["city"] if state == "one" else None
+            return InputRequiredResult(
+                input_requests={"q": ask("Which city?", {"city": {"type": "string"}})},
+                request_state=f"two|{first}" if state == "one" else "one",
+            )
+        return f"first {state.split('|', 1)[1]}, second {ctx.input_responses['q'].content['city']}"
 
 
     # Both rounds ask for a field named city, with a different question
@@ -596,3 +620,106 @@ async def test_a_replayed_answer_cannot_answer_the_next_question(server_command,
         assert run.content == "done: Rome: out from Paris, back to Lisbon"
     finally:
         await tools.close()
+
+
+
+PAID: List[int] = []
+
+
+@tool(requires_confirmation=True)
+def pay(amount: int) -> str:
+    """Pay an amount.
+
+    Args:
+        amount (int): How much to pay.
+    """
+    PAID.append(amount)
+    return f"paid {amount}"
+
+
+def _rebuilt_from_tools(run: Any) -> List[RunRequirement]:
+    """What the REST continue builds: a new requirement around each paused tool."""
+    from agno.models.response import ToolExecution
+
+    return [RunRequirement(tool_execution=ToolExecution.from_dict(t.to_dict())) for t in run.tools if t.is_paused]
+
+
+@pytest.mark.parametrize("style", ["requirements", "tools"])
+async def test_an_answered_mcp_question_survives_a_later_ordinary_pause(server_command, tmp_path, style):
+    PAID.clear()
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    mcp_tools = MCPTools(command=server_command, protocol_mode="auto", pause_on_elicitation=True)
+    agent = Agent(
+        id="trip-agent",
+        model=ScriptedModel([("tool", "book_hotel", {"city": "Rome"}), ("tool", "pay", {"amount": 100}), ("text", None)]),
+        tools=[mcp_tools, pay],
+        db=db,
+        telemetry=False,
+    )
+    try:
+        await agent.arun("book it", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        [question] = run.active_requirements
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"nights": 3}, style))
+
+        # The run now pauses on an ordinary confirmation
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        [confirmation] = run.active_requirements
+        assert confirmation.needs_confirmation
+        if style == "requirements":
+            sent = RunRequirement.from_dict(confirmation.to_dict())
+            # A resubmitted historical requirement, tampered with, does not replace the stored record
+            replayed = RunRequirement.from_dict(run.requirements[0].to_dict())
+            replayed.user_input_schema[0].value = 99
+            replayed.tool_execution.user_input_schema[0].value = 99
+            payload = [replayed, sent]
+        else:
+            [sent] = _rebuilt_from_tools(run)
+            payload = [sent]
+        sent.confirm()
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=payload)
+
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.completed
+        assert PAID == [100]
+        record = next(req for req in run.requirements if req.id == question.id)
+        assert [(f.name, f.field_type, f.value) for f in record.user_input_schema] == [("nights", int, 3)]
+        assert record.is_resolved()
+    finally:
+        await mcp_tools.close()
+
+
+async def test_an_answer_to_an_earlier_round_cannot_answer_the_same_question_asked_again(server_command, tmp_path):
+    from copy import deepcopy
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    mcp_tools = MCPTools(command=server_command, protocol_mode="auto", pause_on_elicitation=True)
+    agent = Agent(
+        id="trip-agent",
+        model=ScriptedModel([("tool", "same_question", {}), ("text", None)]),
+        tools=[mcp_tools],
+        db=db,
+        telemetry=False,
+    )
+    try:
+        await agent.arun("ask twice", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        round_one = deepcopy(run)
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Paris"}, "tools"))
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        [second] = run.active_requirements
+        assert second.user_input_schema[0].description == round_one.active_requirements[0].user_input_schema[0].description
+
+        # Round one's payload, rebuilt and answered: same field, same question, but not this round
+        [stale] = _rebuilt_from_tools(round_one)
+        stale.provide_user_input({"city": "Oslo"})
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=[stale])
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.paused
+        assert [req.id for req in run.active_requirements] == [second.id]
+
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Lisbon"}, "tools"))
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.content == "done: first Paris, second Lisbon"
+    finally:
+        await mcp_tools.close()
