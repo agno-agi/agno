@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from hashlib import md5
 from pathlib import Path
-from time import sleep, time
+from time import perf_counter, sleep, time
 from types import AsyncGeneratorType, GeneratorType
 from typing import (
     TYPE_CHECKING,
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from agno.offload.store import ResultStore
 from uuid import uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, PydanticUserError
 
 from agno.exceptions import (
     AgentRunException,
@@ -55,6 +55,7 @@ from agno.tools.function import (
     UserInputField,
 )
 from agno.utils.log import log_debug, log_error, log_info, log_warning
+from agno.utils.model_retry import backoff_delay, next_retry_delay
 from agno.utils.timer import Timer
 from agno.utils.tools import get_function_call_for_tool_call, get_function_call_for_tool_execution
 
@@ -83,6 +84,15 @@ class MessageData:
     response_provider_data: Optional[Dict[str, Any]] = None
 
     extra: Optional[Dict[str, Any]] = None
+
+
+def _tool_call_metrics(timer: Timer, clock_offset: float) -> Optional[ToolCallMetrics]:
+    if timer.end_time is None or timer.elapsed <= 0:
+        return None
+    # Timer records monotonic seconds. Use its actual stop time even when the
+    # model receives this result after waiting for other calls in the batch.
+    end_time = clock_offset + timer.end_time
+    return ToolCallMetrics(timer=timer, duration=timer.elapsed, start_time=end_time - timer.elapsed, end_time=end_time)
 
 
 def _log_messages(messages: List[Message]) -> None:
@@ -191,9 +201,16 @@ class Model(ABC):
 
     def _get_retry_delay(self, attempt: int) -> float:
         """Calculate the delay before the next retry attempt."""
-        if self.exponential_backoff:
-            return self.delay_between_retries * (2**attempt)
-        return self.delay_between_retries
+        return backoff_delay(attempt, self.delay_between_retries, self.exponential_backoff)
+
+    def _next_retry_delay(self, error: ModelProviderError, attempt: int) -> float:
+        return next_retry_delay(
+            error,
+            attempt,
+            retries=self.retries,
+            delay=self._get_retry_delay(attempt),
+            is_retryable=self._is_retryable_error,
+        )
 
     def _is_retryable_error(self, error: ModelProviderError) -> bool:
         """Determine if an error is worth retrying. See ModelProviderError.is_retryable."""
@@ -206,28 +223,13 @@ class Model(ABC):
         This method wraps the invoke() call and retries on ModelProviderError
         with optional exponential backoff.
         """
-        last_exception: Optional[ModelProviderError] = None
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
             try:
                 return self.invoke(**kwargs)
             except ModelProviderError as e:
-                last_exception = ModelProviderError.classify(e)
-                # Check if error is non-retryable
-                if not self._is_retryable_error(last_exception):
-                    log_error(f"Non-retryable model provider error: {str(e)}")
-                    raise last_exception from e
-                if attempt < self.retries:
-                    delay = self._get_retry_delay(attempt)
-                    log_warning(
-                        f"Model provider error (attempt {attempt + 1}/{self.retries + 1}): {last_exception}. Retrying in {delay}s...: {e}",
-                    )
-
-                    sleep(delay)
-                else:
-                    if self.retries > 0:
-                        log_error(f"Model provider error after {self.retries + 1} attempts: {str(e)}")
+                sleep(self._next_retry_delay(e, attempt))
             except RetryableModelProviderError as e:
                 current_count = retries_with_guidance_count
                 if current_count >= self.retry_with_guidance_limit:
@@ -244,8 +246,7 @@ class Model(ABC):
 
                 return self._invoke_with_retry(**kwargs, retry_with_guidance=True)
 
-        # If we've exhausted all retries, raise the last exception
-        raise last_exception  # type: ignore
+        raise RuntimeError("Retry loop ended without a result")
 
     async def _ainvoke_with_retry(self, **kwargs) -> ModelResponse:
         """
@@ -254,28 +255,13 @@ class Model(ABC):
         This method wraps the ainvoke() call and retries on ModelProviderError
         with optional exponential backoff.
         """
-        last_exception: Optional[ModelProviderError] = None
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
             try:
                 return await self.ainvoke(**kwargs)
             except ModelProviderError as e:
-                last_exception = ModelProviderError.classify(e)
-                # Check if error is non-retryable
-                if not self._is_retryable_error(last_exception):
-                    log_error(f"Non-retryable model provider error: {str(e)}")
-                    raise last_exception from e
-                if attempt < self.retries:
-                    delay = self._get_retry_delay(attempt)
-                    log_warning(
-                        f"Model provider error (attempt {attempt + 1}/{self.retries + 1}): {last_exception}. Retrying in {delay}s...: {e}",
-                    )
-
-                    await asyncio.sleep(delay)
-                else:
-                    if self.retries > 0:
-                        log_error(f"Model provider error after {self.retries + 1} attempts: {str(e)}")
+                await asyncio.sleep(self._next_retry_delay(e, attempt))
             except RetryableModelProviderError as e:
                 current_count = retries_with_guidance_count
                 if current_count >= self.retry_with_guidance_limit:
@@ -293,8 +279,7 @@ class Model(ABC):
 
                 return await self._ainvoke_with_retry(**kwargs, retry_with_guidance=True)
 
-        # If we've exhausted all retries, raise the last exception
-        raise last_exception  # type: ignore
+        raise RuntimeError("Retry loop ended without a result")
 
     def _invoke_stream_with_retry(self, **kwargs) -> Iterator[ModelResponse]:
         """
@@ -303,7 +288,6 @@ class Model(ABC):
         This method wraps the invoke_stream() call and retries on ModelProviderError
         with optional exponential backoff. Note that retries restart the entire stream.
         """
-        last_exception: Optional[ModelProviderError] = None
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
@@ -311,22 +295,7 @@ class Model(ABC):
                 yield from self.invoke_stream(**kwargs)
                 return  # Success, exit the retry loop
             except ModelProviderError as e:
-                last_exception = ModelProviderError.classify(e)
-                # Check if error is non-retryable (e.g., context window exceeded, auth errors)
-                if not self._is_retryable_error(last_exception):
-                    log_error(f"Non-retryable model provider error: {str(e)}")
-                    raise last_exception from e
-                if attempt < self.retries:
-                    delay = self._get_retry_delay(attempt)
-                    log_warning(
-                        f"Model provider error during stream (attempt {attempt + 1}/{self.retries + 1}): {last_exception}. : {e}"
-                        f"Retrying in {delay}s...: {e}",
-                    )
-
-                    sleep(delay)
-                else:
-                    if self.retries > 0:
-                        log_error(f"Model provider error after {self.retries + 1} attempts: {str(e)}")
+                sleep(self._next_retry_delay(e, attempt))
             except RetryableModelProviderError as e:
                 current_count = retries_with_guidance_count
                 if current_count >= self.retry_with_guidance_limit:
@@ -345,9 +314,6 @@ class Model(ABC):
                 yield from self._invoke_stream_with_retry(**kwargs, retry_with_guidance=True)
                 return  # Success, exit after regeneration
 
-        # If we've exhausted all retries, raise the last exception
-        raise last_exception  # type: ignore
-
     async def _ainvoke_stream_with_retry(self, **kwargs) -> AsyncIterator[ModelResponse]:
         """
         Asynchronously invoke the model stream with retry logic for ModelProviderError.
@@ -355,7 +321,6 @@ class Model(ABC):
         This method wraps the ainvoke_stream() call and retries on ModelProviderError
         with optional exponential backoff. Note that retries restart the entire stream.
         """
-        last_exception: Optional[ModelProviderError] = None
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
@@ -364,22 +329,7 @@ class Model(ABC):
                     yield response
                 return  # Success, exit the retry loop
             except ModelProviderError as e:
-                last_exception = ModelProviderError.classify(e)
-                # Check if error is non-retryable
-                if not self._is_retryable_error(last_exception):
-                    log_error(f"Non-retryable model provider error: {str(e)}")
-                    raise last_exception from e
-                if attempt < self.retries:
-                    delay = self._get_retry_delay(attempt)
-                    log_warning(
-                        f"Model provider error during stream (attempt {attempt + 1}/{self.retries + 1}): {last_exception}. : {e}"
-                        f"Retrying in {delay}s...: {e}",
-                    )
-
-                    await asyncio.sleep(delay)
-                else:
-                    if self.retries > 0:
-                        log_error(f"Model provider error after {self.retries + 1} attempts: {str(e)}")
+                await asyncio.sleep(self._next_retry_delay(e, attempt))
             except RetryableModelProviderError as e:
                 current_count = retries_with_guidance_count
                 if current_count >= self.retry_with_guidance_limit:
@@ -398,9 +348,6 @@ class Model(ABC):
                 async for response in self._ainvoke_stream_with_retry(**kwargs, retry_with_guidance=True):
                     yield response
                 return  # Success, exit after regeneration
-
-        # If we've exhausted all retries, raise the last exception
-        raise last_exception  # type: ignore
 
     def to_dict(self) -> Dict[str, Any]:
         fields = {"name", "id", "provider"}
@@ -441,6 +388,12 @@ class Model(ABC):
 
         def _cache_default(obj: Any) -> Any:
             if isinstance(obj, type):
+                if issubclass(obj, BaseModel):
+                    try:
+                        return obj.model_json_schema()
+                    except PydanticUserError:
+                        # Some models (e.g. arbitrary types, Callable fields) have no JSON schema
+                        return f"{obj.__module__}.{obj.__qualname__}"
                 return obj.__name__
             if hasattr(obj, "model_dump"):
                 return obj.model_dump()
@@ -573,7 +526,7 @@ class Model(ABC):
         _tool_dicts = []
         for tool in tools or []:
             if isinstance(tool, Function):
-                _tool_dicts.append({"type": "function", "function": tool.to_dict()})
+                _tool_dicts.append({"type": "function", "function": self._format_function(tool)})
             else:
                 # If a dict is passed, it is a builtin tool
                 _tool_dicts.append(tool)
@@ -582,6 +535,10 @@ class Model(ABC):
         # caching all require stable request prefixes.
         _tool_dicts.sort(key=self._tool_name)
         return _tool_dicts
+
+    def _format_function(self, function: Function) -> Dict[str, Any]:
+        """The function definition sent in a request."""
+        return function.to_dict()
 
     def _ensure_message_metrics_initialized(self, assistant_message: Message) -> None:
         """
@@ -685,16 +642,22 @@ class Model(ABC):
             assistant_message = Message(role=self.assistant_message_role)
             # Initialize message metrics and start timer before model call
             self._ensure_message_metrics_initialized(assistant_message)
-            self._process_model_response(
-                messages=messages,
-                assistant_message=assistant_message,
-                model_response=model_response,
-                response_format=response_format,
-                tools=_tool_dicts,
-                tool_choice=tool_choice or self._tool_choice,
-                run_response=run_response,
-                compress_tool_results=_compress_tool_results,
-            )
+            try:
+                self._process_model_response(
+                    messages=messages,
+                    assistant_message=assistant_message,
+                    model_response=model_response,
+                    response_format=response_format,
+                    tools=_tool_dicts,
+                    tool_choice=tool_choice or self._tool_choice,
+                    run_response=run_response,
+                    compress_tool_results=_compress_tool_results,
+                )
+            except ModelProviderError as e:
+                # What the tool loop gathered before this call failed. A caller that shrinks the
+                # request and calls again starts a new response, and needs it carried over.
+                e.partial_response = model_response
+                raise
 
             # Accumulate metrics for non-stream responses
             if run_response is not None and model_response.response_usage is not None:
@@ -909,16 +872,22 @@ class Model(ABC):
             assistant_message = Message(role=self.assistant_message_role)
             # Initialize message metrics and start timer before model call
             self._ensure_message_metrics_initialized(assistant_message)
-            await self._aprocess_model_response(
-                messages=messages,
-                assistant_message=assistant_message,
-                model_response=model_response,
-                response_format=response_format,
-                tools=_tool_dicts,
-                tool_choice=tool_choice or self._tool_choice,
-                run_response=run_response,
-                compress_tool_results=_compress_tool_results,
-            )
+            try:
+                await self._aprocess_model_response(
+                    messages=messages,
+                    assistant_message=assistant_message,
+                    model_response=model_response,
+                    response_format=response_format,
+                    tools=_tool_dicts,
+                    tool_choice=tool_choice or self._tool_choice,
+                    run_response=run_response,
+                    compress_tool_results=_compress_tool_results,
+                )
+            except ModelProviderError as e:
+                # What the tool loop gathered before this call failed. A caller that shrinks the
+                # request and calls again starts a new response, and needs it carried over.
+                e.partial_response = model_response
+                raise
 
             # Accumulate metrics for non-stream responses
             if run_response is not None and model_response.response_usage is not None:
@@ -1086,10 +1055,7 @@ class Model(ABC):
         compress_tool_results: bool = False,
     ) -> None:
         """
-        Process a single model response and return the assistant message and whether to continue.
-
-        Returns:
-            Tuple[Message, bool]: (assistant_message, should_continue)
+        Process a single model response, populating the assistant message and the model response.
         """
         # Generate response with retry logic for ModelProviderError
         provider_response = self._invoke_with_retry(
@@ -1134,8 +1100,8 @@ class Model(ABC):
             model_response.extra.update(provider_response.extra)
         if provider_response.provider_data is not None:
             model_response.provider_data = provider_response.provider_data
-        if provider_response.response_usage is not None:
-            model_response.response_usage = provider_response.response_usage
+        # Set on every call, so a call without usage does not re-count the previous call's usage
+        model_response.response_usage = provider_response.response_usage
         # Providers (e.g. GeminiInteractions on the agent path) can produce
         # already-executed ToolExecution records server-side; carry them
         # through so run_response.tools / AgentOS UI sees the audit.
@@ -1156,10 +1122,7 @@ class Model(ABC):
         compress_tool_results: bool = False,
     ) -> None:
         """
-        Process a single async model response and return the assistant message and whether to continue.
-
-        Returns:
-            Tuple[Message, bool]: (assistant_message, should_continue)
+        Process a single async model response, populating the assistant message and the model response.
         """
         # Generate response with retry logic for ModelProviderError
         provider_response = await self._ainvoke_with_retry(
@@ -1204,8 +1167,8 @@ class Model(ABC):
             model_response.extra.update(provider_response.extra)
         if provider_response.provider_data is not None:
             model_response.provider_data = provider_response.provider_data
-        if provider_response.response_usage is not None:
-            model_response.response_usage = provider_response.response_usage
+        # Set on every call, so a call without usage does not re-count the previous call's usage
+        model_response.response_usage = provider_response.response_usage
         # Providers (e.g. GeminiInteractions on the agent path) can produce
         # already-executed ToolExecution records server-side; carry them
         # through so run_response.tools / AgentOS UI sees the audit.
@@ -1550,7 +1513,7 @@ class Model(ABC):
                         log_error(f"after_tool_results callback failed: {e}")
 
                 # If we have any tool calls that require confirmation, break the loop
-                if any(fc.function.requires_confirmation for fc in function_calls_to_run):
+                if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
                     break
 
                 # If we have any tool calls that require external execution, break the loop
@@ -1831,7 +1794,7 @@ class Model(ABC):
                         log_error(f"after_tool_results callback failed: {e}")
 
                 # If we have any tool calls that require confirmation, break the loop
-                if any(fc.function.requires_confirmation for fc in function_calls_to_run):
+                if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
                     break
 
                 # If we have any tool calls that require external execution, break the loop
@@ -1870,6 +1833,8 @@ class Model(ABC):
         if stream_data.response_role is not None:
             assistant_message.role = stream_data.response_role
         if stream_data.response_metrics is not None:
+            # The stream has ended, so stop the timer to set the duration of the request
+            stream_data.response_metrics.stop_timer()
             assistant_message.metrics = stream_data.response_metrics
         if stream_data.response_content:
             assistant_message.content = stream_data.response_content
@@ -2207,6 +2172,7 @@ class Model(ABC):
         result_store: Optional["ResultStore"] = None,
     ) -> Iterator[Union[ModelResponse, RunOutputEvent, TeamRunOutputEvent]]:
         # Start function call
+        clock_offset = time() - perf_counter()
         function_call_timer = Timer()
         function_call_timer.start()
         # Yield a tool_call_started event
@@ -2217,6 +2183,7 @@ class Model(ABC):
                     tool_call_id=function_call.call_id,
                     tool_name=function_call.function.name,
                     tool_args=function_call.arguments,
+                    toolkit=function_call.function.owning_toolkit,
                 )
             ],
             event=ModelResponseEvent.tool_call_started.value,
@@ -2296,6 +2263,10 @@ class Model(ABC):
                 function_call.error = str(e)
                 function_call_success = False
 
+            # For generators, re-stop the timer after consumption
+            # since the tool's work runs during iteration
+            function_call_timer.stop()
+
             # For generators, re-capture updated_session_state after consumption
             # since session_state modifications were made during iteration
             if function_execution_result.updated_session_state is None:
@@ -2327,18 +2298,7 @@ class Model(ABC):
             if function_call.function.show_result and function_call_output is not None:
                 yield ModelResponse(content=function_call_output)
 
-        # Create ToolCallMetrics for the tool execution
-        tool_metrics = None
-        if function_call_timer is not None and function_call_timer.elapsed > 0:
-            from time import time
-
-            tool_metrics = ToolCallMetrics()
-            tool_metrics.timer = function_call_timer
-            tool_metrics.duration = function_call_timer.elapsed
-            # Calculate Unix timestamps (Timer uses perf_counter which is relative)
-            current_time = time()
-            tool_metrics.end_time = current_time
-            tool_metrics.start_time = current_time - function_call_timer.elapsed
+        tool_metrics = _tool_call_metrics(function_call_timer, clock_offset)
 
         # Replace an oversized successful result with its stored envelope
         # BEFORE the tool message (and the ToolExecution derived from it) is
@@ -2365,6 +2325,7 @@ class Model(ABC):
                     tool_call_id=function_call_result.tool_call_id,
                     tool_name=function_call_result.tool_name,
                     tool_args=function_call_result.tool_args,
+                    toolkit=function_call.function.owning_toolkit,
                     tool_call_error=function_call_result.tool_call_error,
                     result=str(function_call_result.content),
                     stop_after_tool_call=function_call_result.stop_after_tool_call,
@@ -2382,6 +2343,31 @@ class Model(ABC):
 
         # Add function call to function call results
         function_call_results.append(function_call_result)
+
+    async def _prepare_confirmation(self, fc: FunctionCall) -> Optional[Message]:
+        """Bind this call to the arguments the person will see and the resumed run will execute."""
+        prepare = fc.function.prepare_confirmation
+        if prepare is None:
+            return None
+        try:
+            result = await prepare(fc.arguments or {}, fc.function._run_context)
+        except RunCancelledException:
+            raise
+        except Exception as exc:
+            log_error(f"Could not prepare confirmation for {fc.function.name}: {exc}")
+            result = "Could not prepare this action for confirmation. Please try again."
+        if isinstance(result, dict):
+            fc.arguments = result
+            return None
+        fc.error = result
+        return Message(
+            role=self.tool_message_role,
+            tool_call_id=fc.call_id,
+            tool_name=fc.function.name,
+            tool_args=fc.arguments,
+            tool_call_error=True,
+            content=result,
+        )
 
     def run_function_calls(
         self,
@@ -2418,11 +2404,19 @@ class Model(ABC):
 
             # The function requires user confirmation (HITL)
             if fc.function.requires_confirmation:
+                if fc.function.prepare_confirmation is not None:
+                    from agno.agents.base import run_coroutine_sync
+
+                    refusal = run_coroutine_sync(self._prepare_confirmation(fc))
+                    if refusal is not None:
+                        function_call_results.append(refusal)
+                        continue
                 paused_tool_executions.append(
                     ToolExecution(
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
                         tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
                         requires_confirmation=True,
                         approval_type=fc.function.approval_type,
                         external_execution_silent=fc.function.external_execution_silent,
@@ -2443,6 +2437,7 @@ class Model(ABC):
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
                         tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
                         requires_user_input=True,
                         approval_type=fc.function.approval_type,
                         user_input_schema=user_input_schema,
@@ -2482,6 +2477,7 @@ class Model(ABC):
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
                         tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
                         requires_user_input=True,
                         user_input_schema=user_input_schema,
                     )
@@ -2511,6 +2507,7 @@ class Model(ABC):
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
                         tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
                         requires_user_input=True,
                         user_feedback_schema=user_feedback_schema,
                     )
@@ -2523,6 +2520,7 @@ class Model(ABC):
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
                         tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
                         external_execution_required=True,
                         approval_type=fc.function.approval_type,
                         external_execution_silent=fc.function.external_execution_silent,
@@ -2630,11 +2628,17 @@ class Model(ABC):
             paused_tool_executions = []
             # The function cannot be executed without user confirmation
             if fc.function.requires_confirmation and not skip_pause_check:
+                if fc.function.prepare_confirmation is not None:
+                    refusal = await self._prepare_confirmation(fc)
+                    if refusal is not None:
+                        function_call_results.append(refusal)
+                        continue
                 paused_tool_executions.append(
                     ToolExecution(
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
                         tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
                         requires_confirmation=True,
                         approval_type=fc.function.approval_type,
                         external_execution_silent=fc.function.external_execution_silent,
@@ -2654,6 +2658,7 @@ class Model(ABC):
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
                         tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
                         requires_user_input=True,
                         approval_type=fc.function.approval_type,
                         user_input_schema=user_input_schema,
@@ -2698,6 +2703,7 @@ class Model(ABC):
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
                         tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
                         requires_user_input=True,
                         user_input_schema=user_input_schema,
                     )
@@ -2732,6 +2738,7 @@ class Model(ABC):
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
                         tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
                         requires_user_input=True,
                         user_feedback_schema=user_feedback_schema,
                     )
@@ -2743,6 +2750,7 @@ class Model(ABC):
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
                         tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
                         external_execution_required=True,
                         approval_type=fc.function.approval_type,
                         external_execution_silent=fc.function.external_execution_silent,
@@ -2764,6 +2772,7 @@ class Model(ABC):
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
                         tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
                     )
                 ],
                 event=ModelResponseEvent.tool_call_started.value,
@@ -2788,6 +2797,7 @@ class Model(ABC):
         # thrown into it, and its task wrapper isolates the tool's contextvars.
         # A bare await loses both; replicating them needs Task.cancelling(),
         # which requires Python 3.11.
+        clock_offset = time() - perf_counter()
         results = await asyncio.gather(
             *(self.arun_function_call(fc) for fc in function_calls_to_run), return_exceptions=True
         )
@@ -2818,6 +2828,10 @@ class Model(ABC):
         async def process_async_generator(result, generator_id):
             function_call_success, function_call_timer, function_call, function_execution_result = result
             function_call_output = ""
+            # For generators, resume the timer before consumption
+            # since the generator is consumed only once every call of the batch returned
+            elapsed_before_consumption = function_call_timer.elapsed
+            function_call_timer.start_time = function_call_timer.start() - elapsed_before_consumption
 
             try:
                 async for item in function_call.result:
@@ -2864,6 +2878,10 @@ class Model(ABC):
             except Exception as e:
                 # Store the exception
                 async_generator_outputs[generator_id] = (result, "", e)
+
+            # For generators, re-stop the timer after consumption
+            # since the tool's work runs during iteration
+            function_call_timer.stop()
 
             # Signal that this generator is done
             await event_queue.put(("GENERATOR_DONE", generator_id))
@@ -2952,6 +2970,10 @@ class Model(ABC):
                 function_call_output = async_function_call_output
                 # Events from async generators were already yielded in real-time above
             elif isinstance(function_call.result, (GeneratorType, collections.abc.Iterator)):
+                # For generators, resume the timer before consumption
+                # since the generator is consumed only once every call of the batch returned
+                elapsed_before_consumption = function_call_timer.elapsed
+                function_call_timer.start_time = function_call_timer.start() - elapsed_before_consumption
                 try:
                     for item in function_call.result:
                         # This function yields agent/team/workflow run events
@@ -2986,6 +3008,10 @@ class Model(ABC):
                     )
                     function_call.error = str(e)
                     function_call_success = False
+
+                # For generators, re-stop the timer after consumption
+                # since the tool's work runs during iteration
+                function_call_timer.stop()
 
             # For generators (sync or async), re-capture updated_session_state after consumption
             # since session_state modifications were made during iteration
@@ -3027,18 +3053,7 @@ class Model(ABC):
                 if function_call.function.show_result and function_call_output is not None:
                     yield ModelResponse(content=function_call_output)
 
-            # Create ToolCallMetrics for the tool execution
-            tool_metrics = None
-            if function_call_timer is not None and function_call_timer.elapsed > 0:
-                from time import time
-
-                tool_metrics = ToolCallMetrics()
-                tool_metrics.timer = function_call_timer
-                tool_metrics.duration = function_call_timer.elapsed
-                # Calculate Unix timestamps (Timer uses perf_counter which is relative)
-                current_time = time()
-                tool_metrics.end_time = current_time
-                tool_metrics.start_time = current_time - function_call_timer.elapsed
+            tool_metrics = _tool_call_metrics(function_call_timer, clock_offset)
 
             # Replace an oversized successful result with its stored envelope
             # BEFORE the tool message (and the ToolExecution derived from it)
@@ -3065,6 +3080,7 @@ class Model(ABC):
                         tool_call_id=function_call_result.tool_call_id,
                         tool_name=function_call_result.tool_name,
                         tool_args=function_call_result.tool_args,
+                        toolkit=function_call.function.owning_toolkit,
                         tool_call_error=function_call_result.tool_call_error,
                         result=str(function_call_result.content),
                         stop_after_tool_call=function_call_result.stop_after_tool_call,

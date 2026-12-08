@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from agno.compaction.compaction import Compaction
     from agno.learn.machine import LearningMachine
     from agno.offload.store import ResultStore
     from agno.team.mode import TeamMode
@@ -28,6 +30,8 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from agno.agent import Agent
+from agno.agent.followup import FollowupConfig, resolve_followup_settings
+from agno.compaction._setup import disable_compaction_without_records, set_compaction
 from agno.compression.manager import CompressionManager
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.eval.base import BaseEval
@@ -120,6 +124,7 @@ def __init__(
     search_knowledge: bool = True,
     add_search_knowledge_instructions: bool = True,
     read_chat_history: bool = False,
+    search_chat_history: bool = False,
     store_media: bool = True,
     media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
     store_tool_messages: bool = True,
@@ -157,12 +162,13 @@ def __init__(
     add_learnings_to_context: bool = True,
     compress_tool_results: bool = False,
     compression_manager: Optional["CompressionManager"] = None,
+    compaction: Optional[Union[bool, "Compaction"]] = None,
     offload_tool_results: Optional[Union[bool, "ResultStore"]] = None,
     metadata: Optional[Dict[str, Any]] = None,
     reasoning_model: Optional[Union[Model, str]] = None,
     reasoning_agent: Optional[Agent] = None,
-    followups: bool = False,
-    num_followups: int = 3,
+    followups: Union[bool, FollowupConfig] = False,
+    num_followups: Optional[int] = None,
     followup_model: Optional[Union[Model, str]] = None,
     stream: Optional[bool] = None,
     stream_events: Optional[bool] = None,
@@ -288,6 +294,7 @@ def __init__(
     team.search_knowledge = search_knowledge
     team.add_search_knowledge_instructions = add_search_knowledge_instructions
     team.read_chat_history = read_chat_history
+    team.search_chat_history = search_chat_history
 
     team.store_media = store_media
     team.media_storage = media_storage
@@ -348,6 +355,9 @@ def __init__(
     team.compress_tool_results = compress_tool_results
     team.compression_manager = compression_manager
 
+    # Compaction settings
+    team.compaction = compaction
+
     # Result offloading settings
     team.offload_tool_results = offload_tool_results
     team._result_store = None
@@ -360,9 +370,7 @@ def __init__(
     team.reasoning_agent = reasoning_agent
 
     team.followups = followups
-    if num_followups < 1:
-        raise ValueError("num_followups must be at least 1")
-    team.num_followups = num_followups
+    team.num_followups = resolve_followup_settings(followups, num_followups, followup_model)
     team.followup_model = followup_model  # type: ignore[assignment]
 
     team.stream = stream
@@ -436,6 +444,7 @@ def __init__(
     _resolve_models(
         team,
     )
+    disable_compaction_without_records(team)
 
 
 def background_executor(team: "Team") -> Any:
@@ -486,6 +495,7 @@ def _set_telemetry(team: "Team") -> None:
 
 
 def _initialize_member(team: "Team", member: Union["Team", Agent], debug_mode: Optional[bool] = None) -> None:
+    from agno.agents.base import BaseExternalAgent
     from agno.team.team import Team
 
     # Set debug mode for all members
@@ -516,6 +526,13 @@ def _initialize_member(team: "Team", member: Union["Team", Agent], debug_mode: O
         if member.model is None and team.model is not None:
             member.model = team.model
             log_info(f"Agent '{member.name or member.id}' inheriting model from Team: {team.model.id}")
+
+    elif isinstance(member, BaseExternalAgent):
+        # A harness agent (Claude Code, Codex) runs its own model and tools. Nothing is set on it:
+        # the same instance can also run on its own, so the team passes its id on each member call.
+        # That makes the member keep its own state, and with a sandbox its own computer binding, in a
+        # session per team session and member.
+        pass
 
     elif isinstance(member, Team):
         member.parent_team_id = team.id
@@ -810,17 +827,41 @@ def _has_async_db(team: "Team") -> bool:
 
 def _resolve_models(team: "Team") -> None:
     """Resolve model strings to Model instances."""
+    from agno.metrics import ModelType
+
     if team.model is not None:
         team.model = get_model(team.model)
+        if team.model is not None:
+            team.model.model_type = ModelType.MODEL
     if team.reasoning_model is not None:
         team.reasoning_model = get_model(team.reasoning_model)
+        if team.reasoning_model is not None:
+            team.reasoning_model.model_type = ModelType.REASONING_MODEL
     if team.parser_model is not None:
         team.parser_model = get_model(team.parser_model)
+        if team.parser_model is not None:
+            team.parser_model.model_type = ModelType.PARSER_MODEL
     if team.output_model is not None:
         team.output_model = get_model(team.output_model)
+        if team.output_model is not None:
+            team.output_model.model_type = ModelType.OUTPUT_MODEL
+
+    # Follow-up slots resolve strings like the siblings but keep the instance's
+    # model_type: follow-up metrics are attributed explicitly at the call site, and
+    # the same instance may also serve as the main model.
+    if team.followup_model is not None:
+        team.followup_model = get_model(team.followup_model)
+    if isinstance(team.followups, FollowupConfig) and isinstance(team.followups.model, str):
+        # Resolve on a copy: one config object may be shared across components.
+        team.followups = replace(team.followups, model=get_model(team.followups.model))
 
     if team.fallback_config is not None:
         team.fallback_config.resolve_models()
+
+    from agno.compaction.compaction import Compaction as _Compaction
+
+    if isinstance(team.compaction, _Compaction) and team.compaction.model is None:
+        team.compaction.model = team.model
 
 
 def set_checkpoint(team: "Team") -> None:
@@ -876,6 +917,8 @@ def initialize_team(team: "Team", debug_mode: Optional[bool] = None) -> None:
         _set_session_summary_manager(team)
     if team.compress_tool_results or team.compression_manager is not None:
         _set_compression_manager(team)
+    if team.compaction is not None:
+        set_compaction(team)
     # Offloading and tool-result compression cannot run together: compression
     # rewrites the tool messages that hold stored-result envelopes. Refuse the
     # combination loudly instead of silently favouring one of them.

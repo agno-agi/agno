@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional, Union
+from copy import copy
+from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union
 
 if TYPE_CHECKING:
     from agno.run.agent import RunOutput
@@ -11,6 +12,8 @@ if TYPE_CHECKING:
     from agno.session.agent import AgentSession
     from agno.session.team import TeamSession
     from agno.session.workflow import WorkflowSession
+
+HistorySessionT = TypeVar("HistorySessionT", bound=Union["AgentSession", "TeamSession"])
 
 
 def resolve_run_index(
@@ -42,3 +45,26 @@ def resolve_run_index(
         if existing_id == target_id:
             return idx
     return None
+
+
+def continue_history_session(
+    session: HistorySessionT,
+    run: Optional[Union["RunOutput", "TeamRunOutput"]],
+) -> HistorySessionT:
+    """Return a copy of ``session`` without the current run and without unfinished checkpoints.
+
+    The current run's messages are its input, so it must not also come back as history, whatever
+    its stored status. A run stored as running by a mid-run checkpoint holds a turn that has not
+    ended: a live concurrent turn, or one whose worker died. Its messages are not history either.
+    The original session and its runs are left untouched, including cached sessions.
+    """
+    from agno.run.base import RunStatus
+
+    history_session = copy(session)
+    history_session.runs = [
+        r
+        for r in session.runs or []
+        if (run is None or r.run_id != run.run_id)
+        and not (r.status == RunStatus.running and getattr(r, "last_checkpoint_at_message_index", None) is not None)
+    ]
+    return history_session
