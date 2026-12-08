@@ -8,7 +8,12 @@ from uuid import NAMESPACE_URL, uuid5
 
 from agno.company.declarations import Goal, Source
 from agno.company.execution import _call
-from agno.company.routines import _approve_source_destinations, _declared_schedule_fields, _require_migrated_routine
+from agno.company.routines import (
+    _approve_source_destinations,
+    _declared_schedule_fields,
+    _link_created_routine,
+    _require_migrated_routine,
+)
 from agno.db.schemas.goals import declaration_value
 from agno.db.schemas.scheduler import Schedule
 from agno.db.utils import is_unique_violation
@@ -300,7 +305,7 @@ async def arehydrate_goal(
                 if candidates
                 else await _call(schedule_db, "get_schedule_by_name", name, user_id=row["user_id"])
             )
-        # Restore keeps the stored Routine, so rotate its account even while the Goal is archived.
+        # Routines left on archived Goals by older deployments still need account rotation.
         # Archived Goals never seed new Routines or claim a name belonging to another Goal.
         if archived and (
             existing is None
@@ -341,7 +346,7 @@ async def arehydrate_goal(
             and schedule.id not in ((row.get("metadata") or {}).get("routine_ids") or [])
             and (schedule.payload or {}).get("metadata", {}).get("deleted_at") is None
         ):
-            row = await _call(db, "add_goal_routine", goal_id, schedule.id)
+            row = await _link_created_routine(db, schedule_db, goal_id, schedule.id)
         if trusted and goal.sync_on_deploy and not archived:
             explicit = routine.model_fields_set & {"cron", "timezone", "instructions", "template"}
             if routine.template is not None:

@@ -14,6 +14,7 @@ from sqlalchemy import and_, func, literal, or_, select, union_all
 from agno.db.schemas.company import validate_company_details
 from agno.db.schemas.goals import (
     _UNSET_OBJECTIVE,
+    GoalUnavailable,
     ObjectiveChanged,
     same_text,
 )
@@ -57,7 +58,7 @@ def lock_goal(sess: Any, goals: Any, goal_id: str) -> None:
     stmt = goals.update().where(goals.c.id == goal_id, goals.c.deleted_at.is_(None))
     row = sess.execute(stmt.values(updated_at=goals.c.updated_at).returning(goals.c.id)).first()
     if row is None:
-        raise ValueError("Goal is missing or archived")
+        raise GoalUnavailable("Goal is missing or archived")
 
 
 def lock_parent(sess: Any, goals: Any, projects: Any, goal_id: Optional[str], project_id: Optional[str] = None) -> None:
@@ -440,15 +441,25 @@ def _refuse_open_tasks(sess: Any, tasks: Any, condition: Any) -> None:
         raise ValueError({"message": "Cannot archive with active Tasks", "tasks": [dict(row) for row in rows]})
 
 
-def archive_goal(sess: Any, goals: Any, projects: Any, tasks: Any, goal_id: str, user_id: Optional[str]) -> bool:
+def archive_goal(
+    sess: Any, goals: Any, projects: Any, tasks: Any, goal_id: str, user_id: Optional[str], schedule_db: Any
+) -> bool:
+    from agno.db.sql.goal_routines import delete_goal_schedules
+
     stmt = goals.update().where(goals.c.id == goal_id, goals.c.deleted_at.is_(None))
     if user_id is not None:
         stmt = stmt.where(goals.c.user_id == user_id)
     now = int(time.time())
     # Lock and change the parent first; a refusal rolls back the whole transaction.
-    if sess.execute(stmt.values(deleted_at=now, updated_at=now).returning(goals.c.id)).first() is None:
+    row = sess.execute(stmt.values(deleted_at=now, updated_at=now).returning(goals.c.metadata)).first()
+    if row is None:
         return False
     _refuse_open_tasks(sess, tasks, tasks.c.goal_id == goal_id)
+    if schedule_db is not None:
+        delete_goal_schedules(sess.connection(), schedule_db, goal_id)
+    metadata = dict(row[0] or {})
+    if "routine_ids" in metadata:
+        sess.execute(goals.update().where(goals.c.id == goal_id).values(metadata={**metadata, "routine_ids": []}))
     parent = {"type": "goal", "id": goal_id}
     _archive_children(sess, projects, projects.c.goal_id == goal_id, parent, now)
     _archive_children(sess, tasks, tasks.c.goal_id == goal_id, parent, now)

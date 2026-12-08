@@ -6,6 +6,10 @@ from typing import Any, Dict, Optional, Tuple, cast
 _UNSET_OBJECTIVE = cast(Optional[str], object())
 
 
+class GoalUnavailable(ValueError):
+    """A hierarchy write lost its parent Goal before it acquired the lock."""
+
+
 class ObjectiveChanged(ValueError):
     """A Goal no longer holds the objective the caller read. Nothing was written."""
 

@@ -158,18 +158,48 @@ async def test_disabled_on_demand_routine_recovers_through_resume_without_runnin
 
 
 @pytest.mark.asyncio
-async def test_disabled_on_demand_routine_stays_disabled_when_its_goal_is_archived(system):
+async def test_delete_goal_removes_disabled_on_demand_routine(system):
     client, db, _, _, _ = system
     routine = await create_routine(client)
     path = "/company/routines/" + routine["id"]
     await _call(db, "update_schedule", routine["id"], enabled=False)
     goal_id = routine["payload"]["metadata"]["goal_id"]
     assert (await client.delete("/company/goals/" + goal_id)).status_code == 204
-    disabled = await _call(db, "get_schedule", routine["id"])
-    assert disabled["enabled"] is False
+    assert await _call(db, "get_schedule", routine["id"]) is None
     refused = await client.post(path + "/resume")
     assert refused.status_code == 404, refused.text
-    assert await _call(db, "get_schedule", routine["id"]) == disabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_flight", ["claim", "run"])
+async def test_goal_delete_waits_for_routine_work_then_removes_history(system, in_flight):
+    from agno.db.schemas.scheduler import ScheduleRun
+
+    client, db, _, _, _ = system
+    routine = await create_routine(client, cron_expr="0 * * * *")
+    goal_path = "/company/goals/" + routine["payload"]["metadata"]["goal_id"]
+    schedule_id = routine["id"]
+    if in_flight == "claim":
+        claimed = await claim_routine(db, schedule_id)
+    else:
+        await _call(
+            db,
+            "create_schedule_run",
+            ScheduleRun(id="live", schedule_id=schedule_id, triggered_at=int(time.time())).to_dict(),
+        )
+    refused = await client.delete(goal_path)
+    assert refused.status_code == 409 and schedule_id in refused.json()["detail"]
+    assert (await client.get(goal_path)).json()["metadata"]["routine_ids"] == [schedule_id]
+    assert await _call(db, "get_schedule", schedule_id)
+    if in_flight == "claim":
+        await _call(
+            db, "release_schedule", schedule_id, next_run_at=None, worker_id="worker", locked_at=claimed["locked_at"]
+        )
+    else:
+        await _call(db, "update_schedule_run", "live", status="success", completed_at=int(time.time()))
+    assert (await client.delete(goal_path)).status_code == 204
+    assert await _call(db, "get_schedule", schedule_id) is None
+    assert await _call(db, "get_schedule_runs", schedule_id) == ([], 0)
 
 
 @pytest.mark.asyncio
@@ -520,7 +550,6 @@ async def test_user_edit_during_run_survives_release(system, clock):
     [
         ("endpoint_drift", "endpoint_drift:/agents/other/runs!=agent:writer"),
         ("invalid_cron", None),
-        ("archived_goal", "company_goal_archived"),
     ],
 )
 async def test_automatic_disable_leaves_routine_updated_at(system, clock, cause, reason):
@@ -533,15 +562,6 @@ async def test_automatic_disable_leaves_routine_updated_at(system, clock, cause,
     claimed = await claim_routine(db, routine["id"])
     edited = await stored_updated_at(db, routine["id"])
     clock[0] += 1000
-    if cause == "archived_goal":
-        # The Goal is deleted while the scheduler holds the Routine. The delete pauses it at once,
-        # and the run that was already claimed is refused by the scheduler's own check.
-        goal_id = claimed["payload"]["metadata"]["goal_id"]
-        assert (await client.delete("/company/goals/" + goal_id)).status_code == 204
-        paused = await _call(db, "get_schedule", routine["id"])
-        assert paused["enabled"] is False and paused["disabled_reason"] == reason
-        assert paused["updated_at"] == edited
-        clock[0] += 1000
     await (await company_executor(system)).execute(claimed, db)
     saved = await _call(db, "get_schedule", routine["id"])
     assert saved["enabled"] is False and saved["disabled_reason"] == reason
