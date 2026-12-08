@@ -3057,6 +3057,7 @@ class Model(ABC):
                             requires_user_input=True,
                             user_input_schema=function_call_success.user_input_schema,
                             resume_state=function_call_success.resume_state,
+                            pause_source=function_call_success.source,
                         )
                     ],
                     event=ModelResponseEvent.tool_call_paused.value,

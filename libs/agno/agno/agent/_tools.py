@@ -1064,6 +1064,7 @@ async def arun_tool(
                 tool.answered = None
                 tool.user_input_schema = paused_tool.user_input_schema
                 tool.resume_state = paused_tool.resume_state
+                tool.pause_source = paused_tool.pause_source
             if call_result.event == ModelResponseEvent.tool_call_completed.value and call_result.tool_executions:
                 tool_execution = call_result.tool_executions[0]
                 tool.result = tool_execution.result
@@ -1128,10 +1129,17 @@ async def aresume_paused_tool(
     stream_events: bool = False,
 ) -> AsyncIterator[RunOutputEvent]:
     """Resume a tool that paused mid-call, handing it its stored record and the user's answers."""
+    from copy import deepcopy
+
     from agno.run.requirement import RunRequirement
 
     answers = {field.name: field.value for field in tool.user_input_schema or []}
     asked = tool.resume_state
+    # The question as asked and answered: the tool's own fields are replaced if it asks again
+    answered_requirement = next((req for req in run_response.requirements or [] if req.tool_execution is tool), None)
+    answered_tool = deepcopy(tool)
+    answered_tool.answered = True
+    answered_tool.resume_state = None
     token = tool_resume.set(ToolResume(state=asked or {}, answers=answers))
     try:
         async for event in arun_tool(
@@ -1142,8 +1150,13 @@ async def aresume_paused_tool(
         tool_resume.reset(token)
 
     if tool.resume_state is not asked:
-        # It asked again: the new questions replace the answered requirement
-        run_response.requirements = [
+        # It asked again: the answered question stays, resolved under its own id, and the new one is added
+        answered_record = RunRequirement(
+            tool_execution=answered_tool,
+            id=answered_requirement.id if answered_requirement is not None else None,
+            created_at=answered_requirement.created_at if answered_requirement is not None else None,
+        )
+        kept = [
             req
             for req in run_response.requirements or []
             if req.tool_execution is not tool
@@ -1151,8 +1164,10 @@ async def aresume_paused_tool(
                 req.tool_execution is not None
                 and req.tool_execution.tool_call_id == tool.tool_call_id
                 and req.tool_execution.tool_name == tool.tool_name
+                and not req.is_resolved()
             )
-        ] + [RunRequirement(tool_execution=tool)]
+        ]
+        run_response.requirements = kept + [answered_record, RunRequirement(tool_execution=tool)]
         return
     tool.requires_user_input = False
     tool.answered = True

@@ -8,6 +8,7 @@ Answer an MCP server's request for user input, mid tool call, with `elicitation_
 - `agent.py` — an agent that connects to the server and answers on the console.
 - `pause_server.py` — a local MCP server whose `plan_trip` tool asks two questions in turn, on the 2026-07-28 protocol.
 - `pause_run.py` — an agent whose run pauses on each question and continues with the answer.
+- `pause_agentos.py` — the same agent served by AgentOS, so each question shows as a form in the AgentOS UI.
 
 ## How it works
 
@@ -84,5 +85,11 @@ while response.is_paused:
 ```bash
 .venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/pause_run.py
 ```
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/pause_agentos.py
+```
+
+Then connect `http://localhost:7777` at https://os.agno.com, open Trip Agent, and ask "Plan me a trip to Lisbon."
 
 Requires `OPENAI_API_KEY`.

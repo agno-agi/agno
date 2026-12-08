@@ -14,9 +14,13 @@ from agno.tools.function import UserInputField
 class ToolInputRequired(AgentRunException):
     """Raised by a tool that needs the user's answers before it can finish."""
 
-    def __init__(self, user_input_schema: List[UserInputField], resume_state: Dict[str, Any]):
+    def __init__(
+        self, user_input_schema: List[UserInputField], resume_state: Dict[str, Any], source: Optional[str] = None
+    ):
         super().__init__("Tool call needs user input")
         self.user_input_schema = user_input_schema
+        # What paused the call, for a UI: such a call can pause again after it is answered
+        self.source = source
         # The tool's own record of the paused call, stored with the run and handed back on resume
         self.resume_state = resume_state
 

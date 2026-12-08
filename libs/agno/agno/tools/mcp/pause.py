@@ -15,6 +15,9 @@ from agno.tools.input_required import ToolInputRequired, ToolResume
 # Marks the resume record this module writes, so another tool's record is never read as ours
 _STATE_KIND = "mcp_input_required"
 
+# Marks a pause an MCP server's question made: the same tool call can pause again once answered
+PAUSE_SOURCE = "mcp_elicitation"
+
 _FIELD_TYPES: Dict[str, type] = {"string": str, "integer": int, "number": float, "boolean": bool}
 
 # The limits an MCP form can put on a field, kept with the paused call and checked before answering
@@ -81,7 +84,7 @@ def input_required(tool_name: str, arguments: Dict[str, Any], result: InputRequi
         "request_state": result.request_state,
         "fields": mapping,
     }
-    return ToolInputRequired(user_input_schema=fields, resume_state=state)
+    return ToolInputRequired(user_input_schema=fields, resume_state=state, source=PAUSE_SOURCE)
 
 
 def _field_names(forms: List[Tuple[str, str, Dict[str, Any], List[str]]]) -> Dict[Tuple[str, str], str]:
@@ -251,4 +254,4 @@ def _ask_again(state: Dict[str, Any], problems: Dict[str, str]) -> ToolInputRequ
         )
         for field_name, field in state["fields"].items()
     ]
-    return ToolInputRequired(user_input_schema=fields, resume_state=dict(state))
+    return ToolInputRequired(user_input_schema=fields, resume_state=dict(state), source=PAUSE_SOURCE)

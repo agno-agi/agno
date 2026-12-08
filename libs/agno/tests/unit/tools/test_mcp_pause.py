@@ -165,6 +165,9 @@ async def test_pause_resume_on_another_worker_and_pause_again(server_command, tm
         assert [t.tool_name for t in run.tools] == ["plan_trip"]
         [first] = run.active_requirements
         assert [f.name for f in first.user_input_schema] == ["city"]
+        # Marked for a UI, and kept through the round trip a client's requirement makes
+        assert first.tool_execution.pause_source == "mcp_elicitation"
+        assert RunRequirement.from_dict(first.to_dict()).tool_execution.pause_source == "mcp_elicitation"
         assert first.tool_execution.tool_args == {"city": "Rome"}
 
         # Worker B: answers the first question; the tool asks again, and the same run pauses again
@@ -174,6 +177,7 @@ async def test_pause_resume_on_another_worker_and_pause_again(server_command, tm
         [second] = run.active_requirements
         assert second.id != first.id
         assert [f.name for f in second.user_input_schema] == ["nights"]
+        assert second.tool_execution.pause_source == "mcp_elicitation"
 
         # Worker A: answers the second question, and the run completes with the original destination
         await _continue(agent_a, run.run_id, _from_client(run, {"nights": 3}), stream)
@@ -442,3 +446,85 @@ def test_a_label_that_names_another_choice_is_read_as_that_value():
     assert responses["r"].content == {"pick": "b"}
     with pytest.raises(ToolInputRequired):
         pause.resume_call("pick", ToolResume(state=paused.resume_state, answers={"pick": "Same"}))
+
+
+def test_an_ordinary_pause_has_no_pause_source():
+    from agno.models.response import ToolExecution
+
+    assert ToolExecution(tool_name="t", requires_user_input=True).pause_source is None
+    assert "pause_source" in ToolExecution(tool_name="t").to_dict()
+
+
+@pytest.mark.parametrize(
+    "stored_source, client_source",
+    [("mcp_elicitation", None), ("mcp_elicitation", "other"), (None, "mcp_elicitation")],
+)
+def test_continue_keeps_the_stored_pause_source(stored_source, client_source):
+    from agno.agent._run import _apply_requirement_tools
+    from agno.models.response import ToolExecution
+    from agno.run.agent import RunOutput
+
+    stored = ToolExecution(tool_call_id="c1", tool_name="t", requires_user_input=True, pause_source=stored_source)
+    run = RunOutput(run_id="r", tools=[stored])
+    # The client's copy dropped the marker, changed it, or added it to an ordinary pause
+    sent = ToolExecution(tool_call_id="c1", tool_name="t", requires_user_input=True, pause_source=client_source)
+    _apply_requirement_tools(run, [RunRequirement(tool_execution=sent)])
+    assert [tool.pause_source for tool in run.tools] == [stored_source]
+
+
+def test_continue_without_stored_tools_takes_no_pause_source_from_the_client():
+    from agno.agent._run import _apply_requirement_tools
+    from agno.models.response import ToolExecution
+    from agno.run.agent import RunOutput
+
+    run = RunOutput(run_id="r", tools=None)
+    sent = ToolExecution(tool_call_id="c1", tool_name="t", requires_user_input=True, pause_source="mcp_elicitation")
+    _apply_requirement_tools(run, [RunRequirement(tool_execution=sent)])
+    assert run.tools[0].pause_source is None
+
+
+def _answer(run: Any, answers: dict, style: str) -> List[RunRequirement]:
+    """Answer the open question as an SDK client (requirements) or the REST continue (rebuilt from tools)."""
+    if style == "requirements":
+        [requirement] = run.active_requirements
+        requirement = RunRequirement.from_dict(requirement.to_dict())
+    else:
+        from agno.models.response import ToolExecution
+
+        # The REST continue takes the paused tools and wraps each in a new requirement, with a new id
+        [paused] = [tool for tool in run.tools if tool.is_paused]
+        requirement = RunRequirement(tool_execution=ToolExecution.from_dict(paused.to_dict()))
+    requirement.provide_user_input(answers)
+    return [requirement]
+
+
+def _questions(run: Any) -> List[tuple]:
+    return [
+        (requirement.id, [(f.name, f.value) for f in requirement.user_input_schema or []], requirement.is_resolved())
+        for requirement in run.requirements or []
+    ]
+
+
+@pytest.mark.parametrize("style", ["requirements", "tools"])
+async def test_answered_questions_stay_on_the_run(server_command, tmp_path, style):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _worker(server_command, db)
+    try:
+        await agent.arun("plan my trip", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        [first] = run.active_requirements
+
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Paris"}, style))
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        [second] = run.active_requirements
+        # The answered question stays, resolved under the id the UI first saw, next to the new one
+        assert _questions(run) == [(first.id, [("city", "Paris")], True), (second.id, [("nights", None)], False)]
+        assert run.requirements[0].tool_execution.pause_source == "mcp_elicitation"
+
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"nights": 3}, style))
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.completed
+        assert run.content == "done: trip to Rome from Paris for 3 nights"
+        assert _questions(run) == [(first.id, [("city", "Paris")], True), (second.id, [("nights", 3)], True)]
+    finally:
+        await tools.close()

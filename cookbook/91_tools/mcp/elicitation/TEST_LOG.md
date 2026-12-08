@@ -19,3 +19,13 @@
 **Result:** The run paused on "Which city do you fly from?", continued with `Porto`, paused again on "How many nights do you stay?", continued with `4`, and finished: "Your Lisbon trip is planned for 4 nights, flying from Porto." The string `4` from the console reached the server as the integer its form asks for.
 
 ---
+
+### pause_agentos.py
+
+**Status:** PASS
+
+**Description:** AgentOS serves the trip agent (`gpt-5.6-luna`) with `MCPTools(protocol_mode="auto", pause_on_elicitation=True)` on `pause_server.py`. Driven through the REST endpoints the AgentOS UI uses: `POST /agents/trip-agent/runs`, then `POST /agents/trip-agent/runs/{run_id}/continue` with the paused tools and their filled `user_input_schema`. Run on 2026-12-08.
+
+**Result:** The run paused with a `city` (str) field, "Planning a trip to Lisbon. Which city do you fly from?"; continued with `Porto`, it paused again with a `nights` (int) field; continued with `4`, it completed with a 4-night Lisbon plan departing from Porto. No errors in the server log. The form itself was not checked in the UI.
+
+---

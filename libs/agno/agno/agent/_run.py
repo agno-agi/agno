@@ -3291,18 +3291,20 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
     example after an earlier pause was resolved from the approvals table; swapping it in
     would execute or answer the call a second time.
     """
-    run_response.requirements = requirements
+    stored_requirements = run_response.requirements
+    run_response.requirements = _keep_answered_questions(stored_requirements, requirements)
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
     if updated_tools and run_response.tools:
         # Checked per tool, not per tool_call_id: ids can repeat across turns (some
         # providers send none and a fallback like call_{i} is used), and a new call
         # sharing an executed call's id must still take its requirement.
-        updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
-        # The toolkit and a mid-call pause's resume record are the run's own, not a client decision
+        updated_tools_map = _tools_by_call(stored_requirements, requirements)
+        # The toolkit and a mid-call pause's resume record and marker are the run's own, not a client decision
         for tool in run_response.tools:
             if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
                 updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
                 updated_tools_map[tool.tool_call_id].resume_state = tool.resume_state
+                updated_tools_map[tool.tool_call_id].pause_source = tool.pause_source
         run_response.tools = [
             updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None and tool.is_paused else tool
             for tool in run_response.tools
@@ -3310,7 +3312,61 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
     else:
         for tool in updated_tools:
             tool.resume_state = None
+            tool.pause_source = None
         run_response.tools = updated_tools
+
+
+def _open_mid_call_pauses(stored: Optional[List[Any]]) -> Dict[str, Any]:
+    """The stored open requirement of each tool call that paused mid-call (judged by the stored marker)."""
+    return {
+        req.tool_execution.tool_call_id: req
+        for req in stored or []
+        if req.tool_execution is not None and req.tool_execution.pause_source and not req.is_resolved()
+    }
+
+
+def _keep_answered_questions(stored: Optional[List[Any]], requirements: List[Any]) -> List[Any]:
+    """The continue requirements, keeping the history of a tool call that paused more than once.
+
+    A client may send back rebuilt requirements (the REST continue does, from the paused tools):
+    one for an open mid-call pause takes the stored id, and the questions that call already had
+    answered stay on the run, so a UI can still show them.
+    """
+    open_pauses = _open_mid_call_pauses(stored)
+    stored_ids = {req.id for req in stored or []}
+    for req in requirements:
+        own = open_pauses.get(getattr(req.tool_execution, "tool_call_id", None))
+        if own is not None and req.id not in stored_ids:
+            req.id, req.created_at = own.id, own.created_at
+    sent_ids = {req.id for req in requirements}
+    answered = [
+        req
+        for req in stored or []
+        if req.id not in sent_ids
+        and req.tool_execution is not None
+        and req.tool_execution.pause_source
+        and req.is_resolved()
+    ]
+    return answered + list(requirements)
+
+
+def _tools_by_call(stored: Optional[List[Any]], requirements: List[Any]) -> Dict[Any, Any]:
+    """Each call's tool execution from the continue requirements.
+
+    The last one sent for a call wins, except that an answered question of a call that paused more
+    than once never takes the place of the call's open one.
+    """
+    open_ids = {req.id for req in _open_mid_call_pauses(stored).values()}
+    chosen: Dict[Any, Any] = {}
+    for req in requirements:
+        tool = req.tool_execution
+        if tool is None:
+            continue
+        current = chosen.get(tool.tool_call_id)
+        if current is not None and current[0] in open_ids and req.id not in open_ids:
+            continue
+        chosen[tool.tool_call_id] = (req.id, tool)
+    return {call_id: tool for call_id, (_, tool) in chosen.items()}
 
 
 def continue_run_dispatch(

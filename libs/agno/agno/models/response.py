@@ -71,6 +71,9 @@ class ToolExecution:
     # A tool's own record of a call it paused mid-call to ask the user, handed back on resume.
     # Owned by the run: continue keeps the stored copy, never a client's.
     resume_state: Optional[Dict[str, Any]] = None
+    # What paused the call mid-way, such as "mcp_elicitation". Such a call can pause again after it is
+    # answered, each time with a new requirement id, so a UI keys its forms on the requirement id.
+    pause_source: Optional[str] = None
 
     @property
     def is_paused(self) -> bool:
@@ -117,6 +120,7 @@ class ToolExecution:
             approval_type=data.get("approval_type"),
             approval_id=data.get("approval_id"),
             resume_state=data.get("resume_state"),
+            pause_source=data.get("pause_source"),
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )
