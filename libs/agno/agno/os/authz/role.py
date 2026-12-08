@@ -97,7 +97,8 @@ PLATFORM: List[str] = [
 ]
 
 
-# Starting and polling ordinary components takes run and read access. Mini Agent needs a named grant.
+# Use run scopes to start agents, teams, and workflows, and read scopes to poll their results.
+# Mini Agent is a protected built-in, so its scopes must name it explicitly.
 _COMPONENT_RUN_SCOPES: List[str] = [
     "agents:read",
     "agents:run",
@@ -110,7 +111,7 @@ _COMPONENT_RUN_SCOPES: List[str] = [
 ]
 
 
-# Built-in Company Routines read Goal evidence, maintain status and propose work.
+# Company Routines read Goals and Sources, update Projects and the Wiki, and propose Tasks.
 ROUTINES: List[str] = [
     *_COMPONENT_RUN_SCOPES,
     "goals:read",
@@ -124,7 +125,7 @@ ROUTINES: List[str] = [
 ]
 
 
-# Dispatch ordinary components, poll their runs, and run Company's scheduled checks.
+# The scheduler also runs schedules and checks Company Goals, Projects, and Tasks.
 SCHEDULER: List[str] = [
     *_COMPONENT_RUN_SCOPES,
     "schedules:read",

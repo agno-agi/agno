@@ -139,8 +139,8 @@ def get_scoped_user_id(request: Request) -> Optional[str]:
     debugging token mints one with the admin scope.
     """
     user_id = getattr(request.state, "user_id", None)
-    # The scheduler authenticates the request, but the forwarded owner owns the run.
-    # Machine owners always self-scope, including on deployments with isolation off.
+    # The scheduler sends the run owner's ID in a header. When a service account owns
+    # the run, use its ID to filter session reads even if user isolation is off.
     if user_id == INTERNAL_SCHEDULER_USER_ID:
         user_id = _schedule_owner_from_header(request)
         if user_id is None or user_id.startswith(SERVICE_ACCOUNT_PRINCIPAL_PREFIX):
