@@ -81,6 +81,7 @@ from agno.session.workflow import WorkflowSession
 from agno.team import Team
 from agno.utils.log import log_debug, log_warning, logger, use_agent_logger, use_team_logger, use_workflow_logger
 from agno.utils.merge_dict import merge_dictionaries
+from agno.utils.message import dict_to_json_content, is_message_dict
 from agno.workflow.types import (
     ErrorRequirement,
     ExecutorType,
@@ -2849,10 +2850,28 @@ class Step:
             last_output = list(previous_step_outputs.values())[-1] if previous_step_outputs else None
             if last_output:
                 deepest_content = self._get_deepest_content_from_step_output(last_output)
-                if deepest_content:
-                    return deepest_content
+                # An empty dict is still the previous step's result, not a missing one
+                if deepest_content or isinstance(deepest_content, dict):
+                    return self._serialize_dict_for_executor(deepest_content)
 
-        # If no previous step outputs, return the original message unchanged
+        # If no previous step outputs, use the original message
+        return self._serialize_dict_for_executor(message)
+
+    def _serialize_dict_for_executor(self, message: Any) -> Any:
+        """Serialize a dict of data to JSON before it reaches an agent or team.
+
+        The message is later joined with workflow history and HITL context as text,
+        so a dict left as is would reach the model as a Python repr. A dict that is
+        a valid chat message, or one going to an executor with an input_schema, is kept
+        as a dict.
+        """
+        if (
+            isinstance(message, dict)
+            and self._executor_type in ["agent", "team"]
+            and getattr(self.active_executor, "input_schema", None) is None
+            and not is_message_dict(message)
+        ):
+            return dict_to_json_content(message)
         return message
 
     def _create_executor_step_requirement(

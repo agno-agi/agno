@@ -20,6 +20,13 @@ def same_text(sent: Optional[str], stored: Optional[str]) -> bool:
     return (sent or "").split() == (stored or "").split()
 
 
+def declaration_value(field: str, value: Optional[str]) -> Optional[str]:
+    """Compare objectives across YAML and editor line endings, retaining meaningful Markdown whitespace."""
+    if field == "objective":
+        return (value or "").replace("\r\n", "\n").rstrip("\n")
+    return value
+
+
 def validate_goal_fields(fields: Dict[str, Any]) -> None:
     """Accept only descriptive edits; identity and lifecycle use dedicated methods."""
     unknown = set(fields) - {"name", "objective", "metadata"}

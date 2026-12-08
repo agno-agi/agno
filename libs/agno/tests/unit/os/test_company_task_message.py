@@ -2,14 +2,16 @@
 
 import asyncio
 import json
+import threading
 
 import pytest
 from fastapi import HTTPException
 
 from agno.company.execution import _automatic_task, _review_feedback, _task_input
 from agno.company.manager import CompanyManager
+from agno.company.routines import _CompanyScheduleExecutor
 from agno.db.schemas.scheduler import SCHEDULED_RUN_METADATA_KEY
-from agno.db.schemas.tasks import task_run_id
+from agno.db.schemas.tasks import task_needs_input, task_run_id
 from agno.os.manager import company_tasks
 from agno.os.manager.company_tasks import CompanyTaskTools, _user_isolation
 from agno.os.manager.linked_work import _LISTED, LINKED_WORK_KEY, LinkedWork, _task_phase
@@ -946,3 +948,277 @@ def _chat_headers():
     from tests.unit.os.test_mini_agent_tasks import headers as chat_headers
 
     return chat_headers()
+
+
+# ----------------------------------------------------------------- an answer to a Task that needs input
+
+
+def asks(db, queue, task_id, attempt, question):
+    """Settle the Task's queued run of this attempt as one that ended with a question for a person."""
+    run_id = task_run_id(task_id, attempt)
+
+    async def settle():
+        job = await queue.store.claim_job(queue.worker_id, queue.config.lock_grace_seconds)
+        assert job is not None and job["id"] == run_id
+        assert await queue.store.complete_job(run_id, queue.worker_id, job["attempt"], "completed")
+
+    asyncio.run(settle())
+    db.complete_task_run(
+        task_id,
+        run_id,
+        {"run_id": run_id, "status": "COMPLETED", "content": question, "needs_input": question},
+        expected_transitions=db.get_task(task_id)["transitions"],
+    )
+    assert task_needs_input(db.get_task(task_id))["attempt"] == attempt
+
+
+def test_an_answer_goes_to_the_attempt_that_asked_with_its_question(system):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    started(client, task["id"])
+    asks(db, queue, task["id"], 1, "Which guide should I use?")
+
+    # A message that names no attempt may not be an answer to this question: nothing is sent.
+    unbound = message(agent_os, context(), task["id"], "the staging guide")
+    assert unbound.startswith(
+        "Not sent: 'Draft' needs input. It now asks, in attempt 1: Which guide should I use? If the person's "
+        "message answers that question, send it again with attempt 1."
+    ), unbound
+    assert db.get_task(task["id"])["status"] == "in_review" and len(jobs(queue)) == 1
+
+    reply = message(agent_os, context(), task["id"], "the staging guide", attempt=1)
+    assert reply.startswith("Sent the message to 'Draft' as attempt 2"), reply
+    # The history keeps the answer with the question and the attempt it answers.
+    answer = [entry for entry in db.get_task(task["id"])["transitions"] if entry.get("answers")][-1]
+    assert answer["reason"] == "the staging guide"
+    assert answer["answers"] == {"attempt": 1, "question": "Which guide should I use?"}
+    # The next executor receives both.
+    _, payload = sent_input(db, queue, task["id"])
+    assert payload["review_feedback"] == "the staging guide"
+    assert payload["answered_question"] == {"question": "Which guide should I use?", "answer": "the staging guide"}
+    assert payload["previous_result"]["needs_input"] == "Which guide should I use?"
+    # The mark is cleared once the next attempt is started.
+    assert task_needs_input(db.get_task(task["id"])) is None
+    assert CompanyManager(db).attention()["needs_input"] == 0
+
+
+def test_a_late_answer_to_an_earlier_attempt_does_not_answer_a_later_question(system):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    started(client, task["id"])
+    asks(db, queue, task["id"], 1, "Which guide should I use?")
+    assert message(agent_os, context(), task["id"], "the staging guide", attempt=1).startswith("Sent the message")
+    asks(db, queue, task["id"], 2, "Which section of the staging guide?")
+
+    # A second person answers the first question after the Task has asked another.
+    late = message(agent_os, context(user="bob"), task["id"], "use the production guide", attempt=1)
+    assert late.startswith(
+        "Not sent: the message answers attempt 1 of 'Draft', which is on attempt 2. It now asks, in attempt 2: "
+        "Which section of the staging guide? Tell the person where the Task stands; nothing was sent."
+    ), late
+    over_http = client.post(
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "ready", "reason": "use the production guide", "attempt": 1},
+        headers=headers(),
+    )
+    assert over_http.status_code == 409, over_http.text
+    assert over_http.json()["detail"] == (
+        "This answers attempt 1 of the Task, which is on attempt 2. Read the Task again."
+    )
+    # A page that read the Task before it asked sends no attempt: it is told to read the Task again.
+    unbound = client.post(
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "ready", "reason": "use the production guide"},
+        headers=headers(),
+    )
+    assert unbound.status_code == 409, unbound.text
+    assert unbound.json()["detail"] == (
+        "This Task needs input: attempt 2 asked a question, and this reason is recorded as its answer. "
+        "Read the Task again and send the attempt it shows."
+    )
+    # Nothing moved: the Task still asks its second question, and no run was queued.
+    now = db.get_task(task["id"])
+    assert now["status"] == "in_review" and len(jobs(queue)) == 2
+    assert task_needs_input(now)["question"] == "Which section of the staging guide?"
+    assert not any(entry.get("reason") == "use the production guide" for entry in now["transitions"])
+
+    # An answer to the question it asks now goes through.
+    bound = client.post(
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "ready", "reason": "the deploy section", "attempt": 2},
+        headers=headers(),
+    )
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["transitions"][-1]["answers"] == {
+        "attempt": 2,
+        "question": "Which section of the staging guide?",
+    }
+
+
+def test_the_question_and_its_answer_stay_with_the_task_through_a_run_that_failed(system):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    started(client, task["id"])
+    asks(db, queue, task["id"], 1, "Which guide should I use?")
+    assert message(agent_os, context(), task["id"], "the staging guide", attempt=1).startswith("Sent the message")
+    fail(db, queue, task["id"], 2)
+    # The failed run answered nothing, so a retry is given the question and the answer again.
+    assert client.post(f"/company/tasks/{task['id']}/runs", headers=headers()).status_code == 202
+    _, payload = sent_input(db, queue, task["id"])
+    assert payload["review_feedback"] == "the staging guide"
+    assert payload["answered_question"] == {"question": "Which guide should I use?", "answer": "the staging guide"}
+    assert "needs_input" not in payload["previous_result"]
+
+
+def test_a_decision_that_is_not_an_answer_needs_no_attempt(system):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    # A send-back of finished work is an ordinary review: it names no attempt.
+    in_review(client, db, queue, task["id"])
+    sent_back = client.post(
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "ready", "reason": "Add a section on permissions"},
+        headers=headers(),
+    )
+    assert sent_back.status_code == 200, sent_back.text
+    assert "answers" not in sent_back.json()["transitions"][-1]
+    assert client.post(f"/company/tasks/{task['id']}/runs", headers=headers()).status_code == 202
+    asks(db, queue, task["id"], 2, "Which guide should I use?")
+    # Closing a Task that asks records no answer, so it names no attempt either.
+    closed = client.post(
+        f"/company/tasks/{task['id']}/transitions",
+        json={"target": "cancelled", "reason": "No longer needed"},
+        headers=headers(),
+    )
+    assert closed.status_code == 200, closed.text
+    assert closed.json()["needs_input"] is None
+
+
+# ----------------------------------------------------------------- a Task that changes under a request
+
+
+class Held:
+    """One HTTP transition, held after the handler read the Task and before it writes."""
+
+    def __init__(self, monkeypatch, agent_os, send):
+        manager = type(_TaskStarter(agent_os).manager)
+        write = manager.transition_task
+        self.reached, self.go, self.response = threading.Event(), threading.Event(), None
+        first = []
+
+        def waiting(inner, **fields):
+            # Only the first write waits: the ones that change the Task meanwhile go straight through.
+            if not first:
+                first.append(True)
+                self.reached.set()
+                assert self.go.wait(30)
+            return write(inner, **fields)
+
+        monkeypatch.setattr(manager, "transition_task", waiting)
+        self.thread = threading.Thread(target=lambda: setattr(self, "response", send()))
+        self.thread.start()
+        assert self.reached.wait(30), "the request never reached its write"
+
+    def release(self):
+        self.go.set()
+        self.thread.join(30)
+        assert self.response is not None
+        return self.response
+
+
+def tick(agent_os):
+    """One Company automation tick, as the scheduler runs it."""
+    app, token = agent_os._company_app, agent_os._internal_service_token
+    app.state.internal_service_token = token
+    executor = _CompanyScheduleExecutor(agent_os, app, base_url="http://test", internal_service_token=token)
+    return asyncio.run(executor._tick())
+
+
+def test_answer_in_flight_when_answered_task_returns_to_review(system, monkeypatch):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    started(client, task["id"])
+    asks(db, queue, task["id"], 1, "Which guide?")
+    path = f"/company/tasks/{task['id']}/transitions"
+
+    def answer(reason):
+        return client.post(path, json={"target": "ready", "reason": reason, "attempt": 1}, headers=headers())
+
+    late = Held(monkeypatch, agent_os, lambda: answer("Use draft"))
+    try:
+        assert answer("Use published guide").status_code == 200
+        reopened = client.post(path, json={"target": "in_review", "reason": "Review the answer"}, headers=headers())
+        assert reopened.status_code == 200, reopened.text
+        before = db.get_task(task["id"])
+    finally:
+        response = late.release()
+    assert response.status_code == 409, response.text
+    assert answer("Use draft").status_code == 409
+    assert db.get_task(task["id"]) == before
+    assert [step["reason"] for step in before["transitions"] if step.get("answers")] == ["Use published guide"]
+
+
+def test_a_send_back_read_before_a_later_attempt_asked_does_not_answer_it(system, monkeypatch):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    in_review(client, db, queue, task["id"])
+    path = f"/company/tasks/{task['id']}"
+    # An ordinary send-back of attempt 1, which finished and asked nothing: it names no attempt.
+    stale = Held(
+        monkeypatch,
+        agent_os,
+        lambda: client.post(
+            path + "/transitions", json={"target": "ready", "reason": "Please fix the typo"}, headers=headers()
+        ),
+    )
+    # Meanwhile someone else sends attempt 1 back, and attempt 2 ends in review with a question.
+    other = client.post(
+        path + "/transitions", json={"target": "ready", "reason": "Add the upgrade steps"}, headers=headers()
+    )
+    assert other.status_code == 200, other.text
+    assert client.post(path + "/runs", headers=headers()).status_code == 202
+    asks(db, queue, task["id"], 2, "Which deployment environment?")
+    before, queued = db.get_task(task["id"]), jobs(queue)
+    assert before["status"] == "in_review"
+
+    refused = stale.release()
+    assert refused.status_code == 409 and refused.json()["detail"] == "Task changed while transitioning"
+    # The status is the one the request read. The run is not, and the write is bound to both.
+    saved = db.get_task(task["id"])
+    assert saved == before and jobs(queue) == queued
+    asked = task_needs_input(saved)
+    assert (asked["attempt"], asked["question"]) == (2, "Which deployment environment?")
+    assert all(entry.get("reason") != "Please fix the typo" for entry in saved["transitions"])
+    assert not any(entry.get("answers", {}).get("attempt") == 2 for entry in saved["transitions"])
+
+
+def test_a_withdrawal_read_before_its_run_asked_does_not_answer_it(system, monkeypatch):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    started(client, task["id"])
+    assert db.get_task(task["id"])["status"] == "in_progress"
+    path = f"/company/tasks/{task['id']}"
+    stale = Held(
+        monkeypatch,
+        agent_os,
+        lambda: client.post(
+            path + "/transitions", json={"target": "ready", "reason": "Withdraw this attempt"}, headers=headers()
+        ),
+    )
+    # Meanwhile that same run finishes and asks a person.
+    asks(db, queue, task["id"], 1, "Which pricing source is approved?")
+    before, queued = db.get_task(task["id"]), jobs(queue)
+
+    refused = stale.release()
+    assert refused.status_code == 409 and refused.json()["detail"] == "Task changed while transitioning"
+    # The run is the one the request read. The status is not.
+    assert db.get_task(task["id"]) == before
+    # An automation tick starts nothing: the Task waits in review for its answer.
+    tick(agent_os)
+    saved = db.get_task(task["id"])
+    assert saved == before and saved["status"] == "in_review"
+    asked = task_needs_input(saved)
+    assert (asked["attempt"], asked["question"]) == (1, "Which pricing source is approved?")
+    assert not any("answers" in entry for entry in saved["transitions"])
+    assert all(entry.get("reason") != "Withdraw this attempt" for entry in saved["transitions"])
+    assert jobs(queue) == queued and asyncio.run(queue.store.get_job(task_run_id(task["id"], 2))) is None
