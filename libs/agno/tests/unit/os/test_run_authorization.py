@@ -127,7 +127,7 @@ def test_manager_can_dispatch_only_an_authorized_target(tmp_path, allowed, ident
     model = ScriptedModel("run_agent", {"agent_id": "Friendly target", "message": "hello"})
     scopes = ["teams:superagent:run"] + (["agents:allowed:run"] if allowed else [])
     token_headers = headers(scopes)
-    auth = Authorization(verification_keys=[SECRET], algorithm="HS256", audience="test")
+    auth = Authorization(verification_keys=[SECRET], algorithm="HS256", audience="test", trust_token_scopes=False)
     if identity == "managed_role":
         auth.define_role("caller", scopes)
         auth.assign("alice", "caller")
@@ -289,6 +289,32 @@ def test_stored_authority_uses_current_provider_and_keeps_pat_plane():
     snapshot = authority(["agents:restricted:run"]).snapshot()
     snapshot["service_account"] = True
     restore_authorization(app, snapshot).require("agents", "run", "restricted")
+
+
+def test_carried_roles_decide_for_the_member_and_survive_the_snapshot(tmp_path):
+    """An application can hand a run its roles, such as an interface's default role: the member stays
+    the principal, the carried roles decide, and the snapshot keeps them only when set."""
+    from agno.os.auth import resolve_authorization_provider
+    from agno.run.authorization import RunAuthorization
+
+    authz = Authorization(verification_keys=[SECRET], algorithm="HS256")
+    authz.define_role("slack-member", ["tasks:write"])
+    db = SqliteDb(db_file=str(tmp_path / "carried.db"))
+    app = AgentOS(id="carried-roles", db=db, agents=[Agent(id="a")], authorization=authz, telemetry=False).get_app()
+    provider = resolve_authorization_provider(app)
+
+    member = RunAuthorization(provider, AuthorizationContext(principal_id="member@co", roles=["slack-member"]))
+    member.require("tasks", "write")
+    with pytest.raises(PermissionError):
+        member.require("goals", "write")
+    # The same member without carried roles holds nothing
+    with pytest.raises(PermissionError):
+        RunAuthorization(provider, AuthorizationContext(principal_id="member@co")).require("tasks", "write")
+
+    restored = restore_authorization(app, member.snapshot())
+    assert (restored.context.principal_id, restored.context.roles) == ("member@co", ["slack-member"])
+    restored.require("tasks", "write")
+    assert "roles" not in RunAuthorization(provider, AuthorizationContext(principal_id="other")).snapshot()["context"]
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -538,8 +564,10 @@ def test_manager_run_discovery_and_session_permissions_remain_separate(tmp_path)
     assert client.get(f"/teams/{manager_id}", headers=run_headers).status_code == 403
     assert client.get(f"/sessions/{session_id}", headers=run_headers).status_code == 403
 
-    read_headers = headers(["teams:read"])
+    # Super Agent is read through its own scope: a type-wide teams:read does not reach it
+    read_headers = headers([f"teams:{manager_id}:read"])
     assert client.get(f"/teams/{manager_id}", headers=read_headers).status_code == 200
+    assert client.get(f"/teams/{manager_id}", headers=headers(["teams:read"])).status_code == 403
     assert client.get(f"/sessions/{session_id}", headers=read_headers).status_code == 403
     assert client.post(f"/teams/{manager_id}/runs", headers=read_headers, data={"message": "hi"}).status_code == 403
 
@@ -555,7 +583,9 @@ def _leader_permission_os(tmp_path, scopes, identity="jwt", tool="read_file", ar
     root.mkdir()
     (root / "example.py").write_text("READABLE_SOURCE_SENTINEL = 42\n")
     (root / ".env").write_text("SECRET_SENTINEL_NEVER_RETURN=synthetic\n")
-    auth = Authorization(verification_keys=[SECRET], algorithm="HS256", audience="test", verify_audience=True)
+    auth = Authorization(
+        verification_keys=[SECRET], algorithm="HS256", audience="test", verify_audience=True, trust_token_scopes=False
+    )
     request_headers = headers(scopes)
     if identity == "managed":
         auth.define_role("caller", scopes)
@@ -587,14 +617,15 @@ def _leader_permission_os(tmp_path, scopes, identity="jwt", tool="read_file", ar
 @pytest.mark.parametrize("identity", ["jwt", "managed", "pat"])
 @pytest.mark.parametrize("allowed", [False, True])
 @pytest.mark.parametrize(
-    "tool,args,grant,marker",
+    "tool,args,grant,marker,refusal",
     [
-        ("read_file", {"path": "example.py"}, "filesystem:read", "READABLE_SOURCE_SENTINEL"),
-        ("run_diagnostics", {}, "config:read", "checks"),
-        ("get_run_activity", {}, "agent_os:admin", "window_days"),
+        ("read_file", {"path": "example.py"}, "filesystem:read", "READABLE_SOURCE_SENTINEL", None),
+        ("run_diagnostics", {}, "config:read", "checks", None),
+        # It reads the whole platform, so a caller without the grant is not offered it
+        ("get_run_activity", {}, "agent_os:admin", "window_days", "The requested tool does not exist"),
     ],
 )
-def test_leader_action_grants(tmp_path, identity, allowed, tool, args, grant, marker):
+def test_leader_action_grants(tmp_path, identity, allowed, tool, args, grant, marker, refusal):
     scopes = [f"teams:{MANAGER_TEAM_ID}:run"]
     if allowed:
         scopes.append(grant)
@@ -606,7 +637,7 @@ def test_leader_action_grants(tmp_path, identity, allowed, tool, args, grant, ma
         assert "Permission required:" not in content, content
         assert marker in content, content
     else:
-        assert "Permission required: " + grant in content, content
+        assert (refusal or "Permission required: " + grant) in content, content
         assert marker not in content, content
 
 
@@ -987,7 +1018,8 @@ async def test_mcp_preserves_ordinary_studio_access_and_enforces_manager_tools(t
             authorization_enabled=True,
             user_id="alice",
             claims={"sub": "alice"},
-            scopes=["agents:run", "teams:run"],
+            # The built-ins are named: a plain agents:run or teams:run does not reach them
+            scopes=["agents:run", "teams:run", f"agents:{builder.id}:run", f"teams:{MANAGER_TEAM_ID}:run"],
         ),
     )
     monkeypatch.setattr(dependencies, "get_http_request", lambda: request)

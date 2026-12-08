@@ -15,6 +15,7 @@ from agno.workflow import RemoteWorkflow, Workflow
 
 if TYPE_CHECKING:
     from agno.os.interfaces.slack.company import TaskDelivery
+    from agno.os.interfaces.slack.delivery import ReplyDelivery
 
 # SlackContext fields that hold the interface's state rather than a Slack(...) setting
 _RUNTIME_FIELDS = {
@@ -65,6 +66,9 @@ class Slack(BaseInterface):
         unfurl_media: bool = True,
         approvers: Optional[List[str]] = None,
         users: Optional[Dict[str, str]] = None,
+        default_role: Optional[str] = None,
+        authorize_senders: bool = False,
+        reply_to_thread_after_mention: bool = False,
     ):
         """
         Initialize the Slack interface.
@@ -76,6 +80,11 @@ class Slack(BaseInterface):
             prefix: Custom prefix for the router (e.g., "/slack/v1", defaults to "/slack")
             tags: Custom tags for the router (e.g., ["Slack", "Chat"], defaults to ["Slack"])
             reply_to_mentions_only: In channels, answer only messages that mention the bot; DMs are always answered
+            reply_to_thread_after_mention: Answer untagged human replies in mention-only mode once this bot has
+                been mentioned in the thread or has posted in it. Invite the bot to the conversation and add the
+                bot event and scope for its type: message.channels with channels:history, message.groups with
+                groups:history, or message.mpim with mpim:history. A thread with no cached answer is read with
+                conversations.replies; a thread found without the bot is read again after a minute.
             token: The Slack bot token (defaults to SLACK_TOKEN)
             signing_secret: The Slack signing secret (defaults to SLACK_SIGNING_SECRET)
             streaming: Stream the reply as it is generated
@@ -86,13 +95,20 @@ class Slack(BaseInterface):
             ssl: SSL context for Slack API calls and file downloads
             buffer_size: Characters buffered before a streamed update is flushed
             max_file_size: Largest attached file downloaded, in bytes
-            resolve_user_identity: Use the sender's Slack email as the run's user_id
+            resolve_user_identity: Use the sender's confirmed Slack email as the run's user_id
             respond_to_other_apps: Answer messages posted by other bots
             markdown: Format replies as Slack mrkdwn
             unfurl_links: Let Slack expand link previews in replies
             unfurl_media: Let Slack expand media previews in replies
             approvers: Slack member IDs (e.g., "U0123ABC") who may decide on or stop anyone's run; the owner always can
-            users: Slack member ID to AgentOS principal; unmapped users are refused, and runs use the principal's access
+            users: Slack member ID to AgentOS principal; unmapped users are refused unless default_role covers them
+            default_role: Managed role a user not in users gets, under authorization; the user still acts as themselves
+            authorize_senders: Run each message as its sender's own user in the user directory. The user is
+                created on their first message, as on a first sign-in, and their role and disabled switch are
+                read on every message. With resolve_user_identity the user is the sender's confirmed email,
+                so one person is one user in Slack and on the web. A sender whose role does not cover the
+                agent, team or workflow gets a private reply. Under it, default_role is the role of a
+                sender who holds none.
         """
         self.agent = agent
         self.team = team
@@ -100,6 +116,7 @@ class Slack(BaseInterface):
         self.prefix = prefix
         self.tags = tags or ["Slack"]
         self.reply_to_mentions_only = reply_to_mentions_only
+        self.reply_to_thread_after_mention = reply_to_thread_after_mention
         self.token = token
         self.signing_secret = signing_secret
         self.streaming = streaming
@@ -117,12 +134,15 @@ class Slack(BaseInterface):
         self.unfurl_media = unfurl_media
         self.approvers = approvers
         self.users = users
+        self.default_role = default_role
+        self.authorize_senders = authorize_senders
 
         if not (self.agent or self.team or self.workflow):
             raise ValueError("Slack requires an agent, team, or workflow")
 
         self.ctx: SlackContext = self._build_context()
         self._task_delivery: Optional["TaskDelivery"] = None
+        self._reply_delivery: Optional["ReplyDelivery"] = None
 
     @property
     def company(self) -> Any:
@@ -140,6 +160,7 @@ class Slack(BaseInterface):
             token=self.token,
             signing_secret=self.signing_secret,
             reply_to_mentions_only=self.reply_to_mentions_only,
+            reply_to_thread_after_mention=self.reply_to_thread_after_mention,
             streaming=self.streaming,
             loading_messages=self.loading_messages,
             task_display_mode=self.task_display_mode,
@@ -155,6 +176,8 @@ class Slack(BaseInterface):
             unfurl_media=self.unfurl_media,
             approvers=self.approvers,
             users=self.users,
+            default_role=self.default_role,
+            authorize_senders=self.authorize_senders,
         )
 
     def get_router(self, use_async: bool = True, **kwargs) -> APIRouter:
@@ -179,12 +202,19 @@ class Slack(BaseInterface):
         if self.ctx.company is None or not self.ctx.company.deliver or self._task_delivery is not None:
             return
         from agno.os.interfaces.slack.company import TaskDelivery
+        from agno.os.interfaces.slack.delivery import ReplyDelivery
 
         self._task_delivery = TaskDelivery(self.ctx)
         await self._task_delivery.start()
+        # Only a durable queue runs a turn past the process that accepted it
+        queue = getattr(getattr(self.ctx.company, "agent_os", None), "queue", None)
+        if getattr(queue, "durable", False):
+            self._reply_delivery = ReplyDelivery(self.ctx)
+            await self._reply_delivery.start()
 
     async def aclose(self) -> None:
-        if self._task_delivery is not None:
-            await self._task_delivery.stop()
-            self._task_delivery = None
+        for delivery in (self._task_delivery, self._reply_delivery):
+            if delivery is not None:
+                await delivery.stop()
+        self._task_delivery = self._reply_delivery = None
         await aclose_runs(self.ctx)
