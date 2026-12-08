@@ -99,6 +99,9 @@ class GitHubSubscription(Subscription):
             ]
         return {"title": clip(item.get("title"), 200) or f"Issue #{item['number']}", "brief": "\n".join(lines)}
 
+    def project_name(self, source: Dict[str, Any]) -> str:
+        return f"Issues on {source['reference']}"
+
     def activity_header(self, occurrence: Occurrence) -> str:
         return (
             f"# GitHub activity: {occurrence.reference}#{occurrence.item['number']}\n\n"

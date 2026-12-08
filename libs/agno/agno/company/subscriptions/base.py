@@ -11,6 +11,11 @@ item its events are about: an issue for GitHub, a thread for a chat channel. One
 An event that ends the item cancels a Task nobody accepted yet, and one that resumes it returns
 such a Task to Backlog. Accepted work is left for a person.
 
+A proposed Task waits in Backlog for a person. The exception is a Source that a Routine's auto-accept
+policy names in its source_ids: that policy is a person's decision that proposals from the Source
+run with no one in between, so the Task is proposed under the Routine, in a Project of its own, and
+the policy accepts and runs it as it does the Routine's own proposals.
+
 A subclass names its Source type and its events, and says how one of its events maps to an item.
 """
 
@@ -64,8 +69,8 @@ class Occurrence:
 class Subscription(ABC):
     """Give the events of one system to the Goals whose Sources subscribe to them.
 
-    ``db`` is the Company database. ``ahandle`` takes the system's own event, so it is the handler
-    its interface calls.
+    ``db`` is the Company database, and ``schedule_db`` the one that stores Routines when it is another.
+    ``ahandle`` takes the system's own event, so it is the handler its interface calls.
     """
 
     # The Source type whose Sources this subscription serves.
@@ -80,8 +85,10 @@ class Subscription(ABC):
     # The file in a Task's folder that keeps what the system sent about its item.
     activity_file: str
 
-    def __init__(self, db: Any):
+    def __init__(self, db: Any, schedule_db: Any = None):
         self.db = db
+        # Where Routines are stored, when it is not the Company database.
+        self.schedule_db = schedule_db if schedule_db is not None else db
 
     @abstractmethod
     def occurrence(self, event: Any) -> Optional[Occurrence]:
@@ -114,6 +121,10 @@ class Subscription(ABC):
     @abstractmethod
     def activity_header(self, occurrence: Occurrence) -> str:
         """The first lines of a Task's activity file."""
+
+    def project_name(self, source: Dict[str, Any]) -> str:
+        """The Project that holds the Source's Tasks when a Routine's policy accepts them."""
+        return str(source["reference"])
 
     def _manager(self) -> Any:
         from agno.company.manager import AsyncCompanyManager, CompanyManager
@@ -166,6 +177,62 @@ class Subscription(ABC):
         )
         return rows[0] if rows else None
 
+    async def _routine(self, source: Dict[str, Any]) -> Optional[str]:
+        """The Routine of the Source's Goal whose auto-accept policy names the Source, or None."""
+        from agno.company.execution import _call
+
+        page = 1
+        while True:
+            rows, total = await _call(self.schedule_db, "get_schedules", enabled=True, limit=_SOURCE_PAGE, page=page)
+            for row in sorted(rows, key=lambda row: row["id"]):
+                metadata = (row.get("payload") or {}).get("metadata") or {}
+                named = (metadata.get("auto_accept") or {}).get("source_ids") or []
+                if (
+                    row.get("managed_by") == "company"
+                    and metadata.get("goal_id") == source["goal_id"]
+                    and source["id"] in named
+                ):
+                    return row["id"]
+            if not rows or page * _SOURCE_PAGE >= total:
+                return None
+            page += 1
+
+    async def _project(self, source: Dict[str, Any], routine_id: str) -> Optional[str]:
+        """The Routine's Project for this Source, proposed on first use. None when it was archived.
+
+        A policy accepts nothing in the Default Project, so the Tasks it is to accept need a Project.
+        It takes the id a Project the Routine proposes under this name has, which is what lets the
+        policy approve it.
+        """
+        import time
+
+        from agno.company.execution import _call
+        from agno.company.manager import _routine_project_id
+
+        name = self.project_name(source)
+        project_id = _routine_project_id(source["goal_id"], routine_id, name)
+        project = await _call(self.db, "get_project", project_id, include_deleted=True)
+        if project is None:
+            project = await _call(
+                self.db,
+                "create_project",
+                {
+                    "id": project_id,
+                    "name": name,
+                    "outcome": None,
+                    "target_date": None,
+                    "goal_id": source["goal_id"],
+                    "status": "proposed",
+                    "user_id": source.get("user_id"),
+                    "transitions": [],
+                    "created_at": int(time.time()),
+                    "updated_at": None,
+                    "deleted_at": None,
+                },
+                reuse=True,
+            )
+        return None if project.get("deleted_at") is not None else project_id
+
     async def _propose(self, source: Dict[str, Any], occurrence: Occurrence) -> Dict[str, Any]:
         from agno.company.sources import aread_source
 
@@ -175,10 +242,17 @@ class Subscription(ABC):
         run_id = f"{self.type}:{occurrence.delivery_id}"
         self.remember(source, run_id, occurrence)
         evidence = await aread_source(source, run_id, links=[occurrence.link])
+        # With no Routine whose policy names the Source, the Task waits in Backlog for a person.
+        routine_id = await self._routine(source)
+        project_id = await self._project(source, routine_id) if routine_id else None
+        if project_id is None:
+            routine_id = None
         task = await self._manage(
             "intake",
             source_id=source["id"],
             run_id=run_id,
+            routine_id=routine_id,
+            project_id=project_id,
             proposal={
                 **self.proposal(occurrence),
                 "proposal_key": occurrence.path,

@@ -1335,7 +1335,9 @@ class AgentOS:
                     )
                 from agno.company.subscriptions import GitHubSubscription
 
-                interface.handler = GitHubSubscription(self._company_db).ahandle  # type: ignore[attr-defined]
+                interface.handler = GitHubSubscription(  # type: ignore[attr-defined]
+                    self._company_db, schedule_db=self.db
+                ).ahandle
             interface_router = interface.get_router()
             if getattr(interface, "authenticates_own_requests", False):
                 self._public_interface_routes.extend(

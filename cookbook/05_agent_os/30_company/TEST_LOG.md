@@ -1544,3 +1544,23 @@ The first wording let a Task be added without a look at the Projects, so the bra
 **Result:** `issues.opened` for issue 1 proposed one Backlog Task with origin `subscription` and the issue's link as evidence. The same issue opened again answered `exists`, with one Task still. An issue labelled `question` was skipped by the Source's label filter. A comment by bob was recorded in `tasks/<task-id>/github.md`, read back through `/company/tasks/<task-id>/files/github.md`. A comment on an issue with no Task was skipped. `issues.closed` cancelled the Task, and `issues.reopened` returned it to Backlog. Not covered: a real GitHub App or repository webhook, PostgreSQL, a Routine reading the same Source, and Super Agent adding a subscribed Source from chat.
 
 ---
+
+### 24_github_subscription_triage.py
+
+**Status:** PASS
+
+**Description:** On December 8, 2026 the flow this example declares was run from a working copy with the same Goal, Source and Issue Triager agent, against a private repository with a repository webhook through ngrok, PostgreSQL, `gpt-5.6-luna` and the AgentOS UI at os.agno.com. The example file itself was then loaded with the same environment: its app builds, Issue Triager is registered and `read_issue` read an issue of the repository. The file was not served for a webhook.
+
+**Result:** Opening issue 7 was answered 202 with `proposed`, and the Task appeared in the Default Project's Backlog with origin `subscription`. A comment was answered `recorded` and appeared in the Task's `github.md`; closing the issue answered `cancelled` and reopening answered `reopened`. `issues.status_changed`, which GitHub sends beside these, was ignored with a 200. A person moved the Task to To do with Issue Triager as executor and then to In progress; the agent posted one triage comment on the issue and the Task ended In review. That comment, posted with the person's token, came back as `issue_comment.created` and was recorded on the Task. A second sender, a GitHub App with another secret that pointed at the same URL, was refused with 403 on every event. Not covered: a GitHub App as the sender and as the identity that comments, events on a Task that is Done, and SQLite.
+
+---
+
+### 25_github_subscription_auto_accept.py
+
+**Status:** PASS
+
+**Description:** On December 8, 2026 the flow this example declares was run from a working copy with the same Goal, Source, Routine and policy, `AutoAccept(default_executor="issue-triager", source_ids=[<the Source's id>], max_open=3)`, with the automation check every minute. It was run twice: served for a private repository with a repository webhook, authorization on (JWT verification) and the AgentOS UI; and on a fresh PostgreSQL schema with authorization off, a signed delivery that carried a real issue of the repository, and the agent's comment replaced by a stand-in. The example file itself was then loaded with the same environment: its app builds, Issue Triager is registered and `read_issue` read an issue. The file was not served for a webhook.
+
+**Result:** With authorization on, the declared Routine's scheduled runs were refused with "Insufficient permissions for scheduled target" until a person sent Super Agent "Turn on auto-accept for the issue-intake Routine." and confirmed. Issue 9 was then opened at 10:37:35 UTC: its Task was proposed with origin `subscription` under the Routine, in the Project "Issues on <repository>", which was proposed with it. The next check approved the Project, accepted the Task and started it on Issue Triager; the triage comment was on the issue at 10:38:10 UTC and the Task ended In review. With authorization off, no person acted and the Task was In review 65 seconds after the delivery. A delivery whose issue did not match what GitHub returned was not accepted: "Required automatic acceptance check failed: has_source_evidence". An issue last updated four weeks before was skipped by the Source's 7-day window. Not covered: `max_open` holding back a fourth Task, the Routine run by hand, a second Routine whose policy names the same Source, and SQLite.
+
+---

@@ -268,3 +268,74 @@ def test_a_subscribed_source_needs_a_github_interface_and_the_interface_needs_co
         _agent_os(tmp_path, [GitHub(webhook_secret=SECRET)], company=False).get_app()
     with pytest.raises(ValueError, match="owner/name"):
         GitHub(lambda event: None, webhook_secret=SECRET)
+
+
+# ----------------------------------------------------------------- a Routine's policy names the Source
+def policy_routine(system, source):
+    """A stored Routine of the Goal whose auto-accept policy names the Source."""
+    import time
+
+    from agno.company.declarations import AutoAccept
+
+    now = int(time.time())
+    row = {
+        "id": "routine-1",
+        "name": "intake",
+        "description": None,
+        "method": "POST",
+        "endpoint": "/agents/miniagent/runs",
+        "payload": {
+            "metadata": {
+                "goal_id": system.goal["id"],
+                "auto_accept": AutoAccept(source_ids=[source["id"]]).model_dump(),
+            }
+        },
+        "cron_expr": "0 9 * * *",
+        "timezone": "UTC",
+        "timeout_seconds": 3600,
+        "max_retries": 0,
+        "retry_delay_seconds": 60,
+        "enabled": True,
+        "next_run_at": now + 3600,
+        "locked_by": None,
+        "locked_at": None,
+        "managed_by": "company",
+        "created_at": now,
+        "updated_at": None,
+    }
+    created = system.db.create_schedule(row)
+    return asyncio.run(created) if system.asynchronous else created
+
+
+def test_a_source_a_policy_names_proposes_under_that_routine(system):
+    from agno.company.manager import _routine_project_id
+
+    source = system.subscribe()
+    routine = policy_routine(system, source)
+    opened = deliver(system.client, payload(), "d-1")
+    assert opened["tasks"][0]["action"] == "proposed"
+    (task,) = system.tasks()
+    # The Task is still a subscription's, and the Routine's policy is what may accept it.
+    assert (task["origin"], task["routine_id"], task["status"]) == ("subscription", routine["id"], "backlog")
+    # A policy accepts nothing in the Default Project, so the Task is in a Project the Routine owns.
+    project = system.call("get_project", task["project_id"])
+    assert project["id"] == _routine_project_id(system.goal["id"], routine["id"], f"Issues on {REPOSITORY}")
+    assert (project["name"], project["status"], project["goal_id"]) == (
+        f"Issues on {REPOSITORY}",
+        "proposed",
+        system.goal["id"],
+    )
+    # A second issue joins the same Project.
+    deliver(system.client, payload(number=8), "d-2")
+    assert {row["project_id"] for row in system.tasks()} == {project["id"]}
+
+
+def test_a_policy_that_names_another_source_leaves_the_task_for_a_person(system):
+    from agno.db.schemas.projects import is_default_project
+
+    source = system.subscribe()
+    policy_routine(system, {"id": "another-source"})
+    deliver(system.client, payload(), "d-1")
+    (task,) = system.tasks()
+    assert (task["origin"], task["routine_id"]) == ("subscription", None)
+    assert is_default_project(task["project_id"]) and source["id"] != "another-source"

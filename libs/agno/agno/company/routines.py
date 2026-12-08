@@ -1145,7 +1145,8 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                         outcomes.append({"task_id": task["id"], **recovered})
                         continue
                 if task["status"] == "backlog":
-                    if task.get("origin") != "routine" or not task.get("routine_id"):
+                    # A subscription proposes under a Routine only when its policy names the Source.
+                    if task.get("origin") not in ("routine", "subscription") or not task.get("routine_id"):
                         continue
                     task = await self._accept(task)
                     outcomes.append({"task_id": task["id"], "status": "accepted"})

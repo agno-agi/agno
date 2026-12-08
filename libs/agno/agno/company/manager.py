@@ -1324,7 +1324,8 @@ class CompanyManager:
         the Default Project when none is named. context lists what a run of the Task is given beside
         its brief; a proposal that already exists keeps the context it has.
         origin names what proposed the Task when it is neither a Routine nor a person's agent,
-        such as "subscription" for an event a connected system sent.
+        such as "subscription" for an event a connected system sent. With routine_id as well, the
+        Task is one that Routine's auto-accept policy may accept.
         """
         from agno.company.declarations import IntakeProposal
         from agno.company.sources import _proposal_fields
@@ -1367,7 +1368,7 @@ class CompanyManager:
                 "executor_type": executor_type,
                 "executor_id": executor_id,
                 "project_id": project_id,
-                "origin": "routine" if routine_id else (origin or "product_manager"),
+                "origin": origin or ("routine" if routine_id else "product_manager"),
                 "routine_id": routine_id,
                 "session_id": str(uuid4()),
                 "user_id": user_id,
@@ -2557,7 +2558,8 @@ class AsyncCompanyManager:
         the Default Project when none is named. context lists what a run of the Task is given beside
         its brief; a proposal that already exists keeps the context it has.
         origin names what proposed the Task when it is neither a Routine nor a person's agent,
-        such as "subscription" for an event a connected system sent.
+        such as "subscription" for an event a connected system sent. With routine_id as well, the
+        Task is one that Routine's auto-accept policy may accept.
         """
         from agno.company.declarations import IntakeProposal
         from agno.company.sources import _proposal_fields
@@ -2600,7 +2602,7 @@ class AsyncCompanyManager:
                 "executor_type": executor_type,
                 "executor_id": executor_id,
                 "project_id": project_id,
-                "origin": "routine" if routine_id else (origin or "product_manager"),
+                "origin": origin or ("routine" if routine_id else "product_manager"),
                 "routine_id": routine_id,
                 "session_id": str(uuid4()),
                 "user_id": user_id,
