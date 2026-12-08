@@ -1539,6 +1539,11 @@ class Model(ABC):
                 function_call_results: List[Message] = []
 
                 # Execute function calls
+                # Track whether this batch really paused for human input. A call that is
+                # only *declared* as requiring confirmation/external execution/user input
+                # can still be skipped by `tool_call_limit` and gets a regular error
+                # result, which must go back to the model instead of ending the run.
+                tool_call_paused = False
                 for function_call_response in self.run_function_calls(
                     function_calls=function_calls_to_run,
                     function_call_results=function_call_results,
@@ -1546,6 +1551,11 @@ class Model(ABC):
                     function_call_limit=tool_call_limit,
                     result_store=result_store,
                 ):
+                    if (
+                        isinstance(function_call_response, ModelResponse)
+                        and function_call_response.event == ModelResponseEvent.tool_call_paused.value
+                    ):
+                        tool_call_paused = True
                     if self.cache_response and isinstance(function_call_response, ModelResponse):
                         streaming_responses.append(function_call_response)
                     yield function_call_response
@@ -1599,16 +1609,9 @@ class Model(ABC):
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
 
-                # If we have any tool calls that require confirmation, break the loop
-                if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
-                    break
-
-                # If we have any tool calls that require external execution, break the loop
-                if any(fc.function.external_execution for fc in function_calls_to_run):
-                    break
-
-                # If we have any tool calls that require user input, break the loop
-                if any(fc.function.requires_user_input for fc in function_calls_to_run):
+                # If a tool call actually paused for human input, break the loop. Calls the
+                # limit skipped never paused, so the run keeps going, as in `response`.
+                if tool_call_paused:
                     break
 
                 # Check if run_response has requirements (e.g., from member agent HITL)
@@ -1820,6 +1823,10 @@ class Model(ABC):
                 function_call_results: List[Message] = []
 
                 # Execute function calls
+                # Track whether this batch really paused for human input. A call that is
+                # only *declared* as requiring confirmation/external execution/user input
+                # can still be skipped by `tool_call_limit` and gets a regular error
+                # result, which must go back to the model instead of ending the run.
                 tool_call_paused = False
                 async for function_call_response in self.arun_function_calls(
                     function_calls=function_calls_to_run,
@@ -1886,16 +1893,9 @@ class Model(ABC):
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
 
-                # If we have any tool calls that require confirmation, break the loop
-                if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
-                    break
-
-                # If we have any tool calls that require external execution, break the loop
-                if any(fc.function.external_execution for fc in function_calls_to_run):
-                    break
-
-                # If we have any tool calls that require user input, break the loop
-                if any(fc.function.requires_user_input for fc in function_calls_to_run):
+                # If a tool call actually paused for human input, break the loop. Calls the
+                # limit skipped never paused, so the run keeps going, as in `aresponse`.
+                if tool_call_paused:
                     break
 
                 # A tool paused mid-call to ask the user
