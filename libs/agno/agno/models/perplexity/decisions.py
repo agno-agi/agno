@@ -9,12 +9,12 @@ class PerplexityDecisions(DecisionModel):
     """Perplexity's Decider decision model, served by the Perplexity Decisions API.
 
     Attributes:
-        id (str): The model id. Defaults to "pplx-decider-v1.1-27b".
+        id (str): The model id. Defaults to "pplx-decider-latest".
         api_key (Optional[str]): The API key. Read from PERPLEXITY_API_KEY when not set.
         base_url (str): Defaults to "https://api.perplexity.ai".
     """
 
-    id: str = "pplx-decider-v1.1-27b"
+    id: str = "pplx-decider-latest"
     name: str = "PerplexityDecisions"
     provider: Optional[str] = "Perplexity"
 

@@ -1,0 +1,21 @@
+# Test Log
+
+### agent.py
+
+**Status:** PASS
+
+**Description:** Agent (`gpt-5.6-luna`) calls `generate_report` on the local `server.py`, which runs it as a task taking about 20 seconds. `MCPTools` uses `protocol_mode="auto"`, `enable_tasks=True`, `timeout_seconds=10` and `task_timeout_seconds=120`. Run with fastmcp 4.2.6 and fastmcp-tasks 4.2.6.
+
+**Result:** The call outlived the 10 second request timeout and returned the report; the agent summarized it (response in 29.3s). Also checked against `@modelcontextprotocol/server-everything`: `trigger-elicitation-request-async`, a task that asks for user input, returns the answer for accept, decline and cancel through `elicitation_handler`, and `trigger-long-running-operation` completes.
+
+---
+
+### task_with_input.py
+
+**Status:** PASS
+
+**Description:** Agent (`gpt-5.6-luna`) calls `quarterly_report` on the local `server.py` with `enable_tasks=True` and a console `elicitation_handler`. The task first returns `InputRequiredResult` asking which quarter to cover, then takes about 15 seconds. Run in a pseudo-terminal with answers typed after a pause. fastmcp 4.2.6 and fastmcp-tasks 4.2.6.
+
+**Result:** Debug log shows `MCP tool 'quarterly_report' is running as task ...` before the question. Answering `Q3` returned the Q3 report and the agent summarized it (29s). An invalid answer (`third`) printed "Please choose one of Q1, Q2, Q3, Q4." and asked again; `Q2` then returned the Q2 report. An empty answer declined, the task returned "No report was generated", and the agent said the quarter selection was declined. `agent.py` still calls `generate_report` after the new tool was added to `server.py`.
+
+---

@@ -10,8 +10,10 @@ export OPENAI_API_KEY=***
 
 ### 2. Install libraries
 
+The Decisions API needs `openai>=3.26.0`.
+
 ```shell
-uv pip install -U openai agno
+uv pip install -U "agno[openai-decisions]"
 ```
 
 ### 3. Ask typed questions

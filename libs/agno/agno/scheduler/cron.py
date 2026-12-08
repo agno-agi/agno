@@ -2,7 +2,7 @@
 
 import time
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 try:
     from croniter import croniter  # type: ignore[import-untyped]
@@ -25,8 +25,20 @@ def _require_pytz() -> None:
         raise ImportError("`pytz` not installed. Please install it using `pip install agno[scheduler]`")
 
 
+CRON_NAMES_DIFFER = "cron and cron_expr are two names for the same value. Send one of them, or the same value in both."
+
+
+def one_cron(cron: Any, cron_expr: Any) -> Any:
+    """Return the value given as cron or as cron_expr, its earlier name; None means not given."""
+    if cron_expr is None or cron_expr == cron:
+        return cron
+    if cron is None:
+        return cron_expr
+    raise ValueError(CRON_NAMES_DIFFER)
+
+
 def validate_cron_expr(cron_expr: str) -> bool:
-    """Validate a cron expression.
+    """Validate a cron expression, accepting an empty string for on-demand schedules.
 
     Args:
         cron_expr: Cron expression string (5-field).
@@ -34,6 +46,8 @@ def validate_cron_expr(cron_expr: str) -> bool:
     Returns:
         True if valid, False otherwise.
     """
+    if is_on_demand(cron_expr):
+        return True
     _require_croniter()
     return croniter.is_valid(cron_expr)
 
@@ -92,3 +106,13 @@ def compute_next_run(
     # Monotonicity guard: never schedule in the past
     minimum = int(time.time()) + 1
     return max(computed, minimum)
+
+
+def is_on_demand(cron: str) -> bool:
+    """Whether a schedule runs only when explicitly triggered."""
+    return cron == ""
+
+
+def next_run_for(cron: str, timezone: str = "UTC") -> Optional[int]:
+    """Return the next scheduled time, or None for an on-demand schedule."""
+    return None if is_on_demand(cron) else compute_next_run(cron, timezone)

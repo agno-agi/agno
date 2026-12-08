@@ -2,10 +2,10 @@
 
 ### basic.py
 
-**Status:** NOT RUN
+**Status:** PASS
 
-**Description:** Ticket triage on OpenAI's Decisions API, sync and async.
+**Description:** Ticket triage on OpenAI's Decisions API (`gpt-6-luna`, `openai` 3.26.0), sync and async, against the live API.
 
-**Result:** Needs `OPENAI_API_KEY` and `openai>=3.26.0`; the translation to and from OpenAI's format is covered by unit tests through the real SDK against a mocked transport.
+**Result:** Returned urgent=True, area=technical and a severity score of 1.85, with per-option probabilities.
 
 ---

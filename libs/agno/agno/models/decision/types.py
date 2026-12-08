@@ -45,7 +45,7 @@ class BinaryQuestion(BaseModel):
             raise ValueError(f"{type(self).__name__} needs both `yes` and `no`, or neither")
         return self
 
-    def answer(self, probability: float) -> "BinaryAnswer":
+    def answer(self, probability: float, confidence: Optional[float] = None) -> "BinaryAnswer":
         raise NotImplementedError
 
 
@@ -54,8 +54,8 @@ class Noul(BinaryQuestion):
 
     type: Literal["noul"] = "noul"
 
-    def answer(self, probability: float) -> "NoulAnswer":
-        return NoulAnswer(probability=probability, value=probability >= self.threshold)
+    def answer(self, probability: float, confidence: Optional[float] = None) -> "NoulAnswer":
+        return NoulAnswer(probability=probability, value=probability >= self.threshold, confidence=confidence)
 
 
 class Predicate(BinaryQuestion):
@@ -63,8 +63,8 @@ class Predicate(BinaryQuestion):
 
     type: Literal["predicate"] = "predicate"
 
-    def answer(self, probability: float) -> "PredicateAnswer":
-        return PredicateAnswer(probability=probability, value=probability >= self.threshold)
+    def answer(self, probability: float, confidence: Optional[float] = None) -> "PredicateAnswer":
+        return PredicateAnswer(probability=probability, value=probability >= self.threshold, confidence=confidence)
 
 
 class Choice(BaseModel):
@@ -117,6 +117,7 @@ Question = Annotated[Union[Noul, Predicate, Choice, Score], Field(discriminator=
 class BinaryAnswer(BaseModel):
     probability: float
     value: bool
+    confidence: Optional[float] = None
 
 
 class NoulAnswer(BinaryAnswer):
@@ -148,6 +149,39 @@ class RefusalAnswer(BaseModel):
 
     type: Literal["refusal"] = "refusal"
     value: None = None
+
+
+def choice_answer(
+    question: Choice, value: Any, probabilities: Mapping[str, float], confidence: Optional[float] = None
+) -> ChoiceAnswer:
+    """Build a ChoiceAnswer, raising ValueError when it does not match the question's options."""
+    options = set(question.options or {})
+    if value not in options:
+        raise ValueError(f"choice {value!r} is not one of the options {sorted(options)}")
+    if set(probabilities) != options:
+        raise ValueError(f"probabilities are keyed by {sorted(probabilities)}, expected {sorted(options)}")
+    return ChoiceAnswer(value=value, probabilities=dict(probabilities), confidence=confidence)
+
+
+def score_answer(
+    question: Score, score: float, probabilities: Mapping[int, float], confidence: Optional[float] = None
+) -> ScoreAnswer:
+    """Build a ScoreAnswer from per-level-index probabilities, raising ValueError when a level is missing or extra."""
+    labels = list(question.levels or {})
+    if set(probabilities) != set(range(len(labels))):
+        raise ValueError(
+            f"probabilities are keyed by {sorted(probabilities)}, expected level indices 0-{len(labels) - 1}"
+        )
+    if not 0 <= score <= len(labels) - 1:
+        raise ValueError(f"score {score} is outside the level range 0-{len(labels) - 1}")
+    level = max(range(len(labels)), key=lambda i: probabilities[i])
+    return ScoreAnswer(
+        value=score,
+        level=level,
+        label=labels[level],
+        probabilities={label: probabilities[i] for i, label in enumerate(labels)},
+        confidence=confidence,
+    )
 
 
 Answer = Annotated[

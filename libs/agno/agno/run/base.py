@@ -1,5 +1,5 @@
 from copy import copy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional, Type, Union
 
@@ -10,6 +10,7 @@ from agno.media import Audio, File, Image, Video
 from agno.metrics import RunMetrics
 from agno.models.message import Citations, Message, MessageReferences
 from agno.reasoning.step import ReasoningStep
+from agno.run.authorization import current_authorization
 from agno.utils.log import log_error
 
 
@@ -27,6 +28,9 @@ class RunContext:
     metadata: Optional[Dict[str, Any]] = None
     session_state: Optional[Dict[str, Any]] = None
     output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None
+
+    # Runtime-only caller authority. Never reconstructed from persisted run metadata.
+    authorization: Any = field(default_factory=current_authorization, repr=False, compare=False)
 
     # Live reference to the current run's message list. Available in tool hooks
     # via run_context.messages. Hooks receive a shallow copy (via _safe_hook_call)
@@ -445,6 +449,33 @@ class CancellationStage(str, Enum):
         return value
 
 
+class RunErrorCause(str, Enum):
+    """Why an ERROR run failed, when AgentOS failed it instead of the run failing by itself.
+
+    ``worker_lost``: the durable queue failed the run because the worker executing it stopped
+    renewing its lease (a crash, a kill) and no attempt was left to run it again.
+
+    ``worker_shutdown``: the worker executing the run was shut down, the run did not finish in
+    the time a shutdown waits, and no attempt was left to run it again.
+
+    Absent (``None``) means the run failed on its own or the cause was not recorded.
+    Values are a wire contract: extend, never rename.
+    """
+
+    worker_lost = "worker_lost"
+    worker_shutdown = "worker_shutdown"
+
+    @classmethod
+    def coerce(cls, value: Any) -> Any:
+        """A stored value as the enum when it is a known member, else as is."""
+        if isinstance(value, str) and not isinstance(value, cls):
+            try:
+                return cls(value)
+            except ValueError:
+                return value
+        return value
+
+
 # Canonical set of run statuses excluded when rebuilding message history/context.
 # Single source of truth: session.get_messages (agent + team) and the DB-level
 # bounded-history read (agno.db.utils.HISTORY_SKIP_STATUSES) both derive from this,
@@ -455,4 +486,11 @@ HISTORY_SKIP_STATUSES: list["RunStatus"] = [
     RunStatus.cancelled,
     RunStatus.error,
     RunStatus.regenerated,
+]
+
+# Statuses that end a run's metrics: a run in one of them is counted, a paused run only once it ends.
+METRICS_FINAL_STATUSES: list["RunStatus"] = [
+    RunStatus.completed,
+    RunStatus.error,
+    RunStatus.cancelled,
 ]

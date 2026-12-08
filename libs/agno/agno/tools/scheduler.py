@@ -20,15 +20,64 @@ Example:
 
 import asyncio
 import json
+import posixpath
 import time
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from urllib.parse import unquote, urlsplit
 
-from agno.db.schemas.scheduler import RUN_ENDPOINT_RE, Schedule, match_run_endpoint
+from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE, Schedule, match_run_endpoint
+from agno.registry._reserved import RESERVED_MEMBER_IDS
 from agno.run import RunContext
+from agno.run.authorization import public_payload, requires_permission
 from agno.scheduler.manager import ScheduleManager
 from agno.tools.toolkit import Toolkit
 from agno.utils.log import log_debug, logger
+
+
+def _manager_member_refusal(endpoint: str) -> Optional[str]:
+    """Validate the path the HTTP server will resolve, including encoded IDs and queries."""
+    path = posixpath.normpath(unquote(urlsplit(endpoint).path))
+    parts = path.strip("/").split("/")
+    if len(parts) >= 2 and parts[0] in ("agents", "teams", "workflows") and parts[1] in RESERVED_MEMBER_IDS:
+        return "Manager specialists are internal. Schedule Super Agent instead."
+    return None
+
+
+def _company_routine_refusal(schedule: Any) -> Optional[str]:
+    """Company Routines stay linked to their Goal, so only Company may change them."""
+    if (
+        schedule is None
+        or getattr(schedule, "managed_by", None) != "company"
+        or schedule.id == COMPANY_AUTOMATION_SCHEDULE_ID
+    ):
+        return None
+    return json.dumps(
+        {
+            "error": (
+                f"Schedule {schedule.id} is a Company Routine, so it is not changed as a plain schedule. It is "
+                "paused, resumed and deleted through the Company Routine API, by a person with the Routine "
+                "permissions or by an administrator."
+            ),
+            "error_type": "company_routine",
+        }
+    )
+
+
+def _not_owner_refusal(schedule: Any, owner: Optional[str]) -> Optional[str]:
+    """A schedule that exists and is another user's is not "not found": it is not the asker's to change."""
+    if schedule is None or owner is None or schedule.user_id == owner:
+        return None
+    belongs = f"user {schedule.user_id}" if schedule.user_id else "no user"
+    return json.dumps(
+        {
+            "error": (
+                f"Schedule {schedule.id} exists and belongs to {belongs}, so it is not yours to read or change. "
+                "Its owner can change it, and so can an administrator."
+            ),
+            "error_type": "not_owner",
+        }
+    )
 
 
 def _parse_target_archived_reason(disabled_reason: Optional[str]) -> Optional[Tuple[str, str]]:
@@ -128,7 +177,11 @@ def _archived_component_refusal(
     different answer for another owner's archived component than for an id that
     does not exist, which discloses that the component exists.
     """
-    if db is None:
+    from agno.registry._reserved import RESERVED_MANAGER_IDS
+
+    # Reserved managers resolve only from AgentOS, never from archived catalog
+    # rows left by an older deployment. Their availability is checked by the owner.
+    if db is None or target_id in RESERVED_MANAGER_IDS:
         return None
     get_component = getattr(db, "get_component", None)
     if get_component is None:
@@ -155,7 +208,11 @@ async def _aarchived_component_refusal(
     db: Any, target_type: str, target_id: str, user_id: Optional[str] = None
 ) -> Optional[Tuple[str, str]]:
     """Async variant of ``_archived_component_refusal``; same predicate."""
-    if db is None:
+    from agno.registry._reserved import RESERVED_MANAGER_IDS
+
+    # Reserved managers resolve only from AgentOS, never from archived catalog
+    # rows left by an older deployment. Their availability is checked by the owner.
+    if db is None or target_id in RESERVED_MANAGER_IDS:
         return None
     get_component = getattr(db, "get_component", None)
     if get_component is None:
@@ -435,6 +492,8 @@ class SchedulerTools(Toolkit):
             owner is taken from the run's ``user_id`` (injected via
             ``run_context``), so each user's agent only sees and edits that
             user's schedules.
+        user_isolation: Keep an owner-scoped miss private. Set False on a shared deployment
+            to identify the owner of a schedule the caller cannot manage through this toolkit.
         include_agents: Optional live list (e.g. ``agent_os.agents``) of the
             code-defined agents this process serves. Schedules aimed at one are
             exempt from the draft-only refusal: run routes resolve code-defined
@@ -458,6 +517,7 @@ class SchedulerTools(Toolkit):
         include_teams: Optional[Sequence[Any]] = None,
         include_workflows: Optional[Sequence[Any]] = None,
         db_resolver: Optional[Callable[[], Any]] = None,
+        user_isolation: Union[bool, Callable[[], bool]] = True,
         **kwargs: Any,
     ):
         # With a resolver and no db yet, the manager is built lazily on first
@@ -472,6 +532,7 @@ class SchedulerTools(Toolkit):
         # resolver-backed one tracks the resolver.
         self._manager_pinned = self._manager is not None
         self.user_id = user_id
+        self._user_isolation = user_isolation
         self.default_endpoint = default_endpoint
         self.default_method = default_method
         self.default_timezone = default_timezone
@@ -530,6 +591,42 @@ class SchedulerTools(Toolkit):
         return run_context.user_id if run_context is not None else None
 
     @property
+    def _isolated(self) -> bool:
+        return self._user_isolation() if callable(self._user_isolation) else self._user_isolation
+
+    def _not_found(
+        self, schedule_id: str, run_context: Optional[RunContext], missing: str = "Schedule not found"
+    ) -> str:
+        """Describe an owner-scoped miss, respecting the deployment's isolation setting."""
+        if self._isolated:
+            return json.dumps({"error": f"{missing}: {schedule_id}"})
+        try:
+            stored = self.manager.get(schedule_id)
+        except Exception:
+            stored = None
+        return (
+            _company_routine_refusal(stored)
+            or _not_owner_refusal(stored, self._owner(run_context))
+            or json.dumps({"error": f"{missing}: {schedule_id}"})
+        )
+
+    async def _anot_found(
+        self, schedule_id: str, run_context: Optional[RunContext], missing: str = "Schedule not found"
+    ) -> str:
+        """Async version of _not_found."""
+        if self._isolated:
+            return json.dumps({"error": f"{missing}: {schedule_id}"})
+        try:
+            stored = await self.manager.aget(schedule_id)
+        except Exception:
+            stored = None
+        return (
+            _company_routine_refusal(stored)
+            or _not_owner_refusal(stored, self._owner(run_context))
+            or json.dumps({"error": f"{missing}: {schedule_id}"})
+        )
+
+    @property
     def _code_defined(self) -> Optional[CodeDefinedProbe]:
         """Probe over this toolkit's in-process components, or None when it has none.
 
@@ -563,6 +660,7 @@ class SchedulerTools(Toolkit):
         self._manager = value
         self._manager_pinned = True
 
+    @requires_permission("schedules", "write")
     def create_schedule(
         self,
         name: str,
@@ -591,6 +689,9 @@ class SchedulerTools(Toolkit):
         resolved_endpoint = endpoint or self.default_endpoint
         if not resolved_endpoint:
             return json.dumps({"error": "No endpoint provided and no default_endpoint configured"})
+        private_target = _manager_member_refusal(resolved_endpoint)
+        if private_target:
+            return json.dumps({"error": private_target, "error_type": "target_internal"})
 
         resolved_payload = self.default_payload
         if payload is not None:
@@ -663,13 +764,13 @@ class SchedulerTools(Toolkit):
                 if_exists="update",
                 user_id=self._owner(run_context),
             )
-            log_debug(f"Schedule created: {schedule.name} ({schedule.cron_expr})")
+            log_debug(f"Schedule created: {schedule.name} ({schedule.cron})")
             return json.dumps(
                 {
                     "status": "created",
                     "id": schedule.id,
                     "name": schedule.name,
-                    "cron": schedule.cron_expr,
+                    "cron": schedule.cron,
                     "endpoint": schedule.endpoint,
                     "timezone": schedule.timezone,
                     "enabled": schedule.enabled,
@@ -680,6 +781,7 @@ class SchedulerTools(Toolkit):
             logger.exception("Failed to create schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "read")
     def list_schedules(self, enabled_only: bool = False, run_context: Optional[RunContext] = None) -> str:
         """List all existing schedules.
 
@@ -696,7 +798,7 @@ class SchedulerTools(Toolkit):
                 {
                     "id": s.id,
                     "name": s.name,
-                    "cron": s.cron_expr,
+                    "cron": s.cron,
                     "endpoint": s.endpoint,
                     "timezone": s.timezone,
                     "enabled": s.enabled,
@@ -709,6 +811,7 @@ class SchedulerTools(Toolkit):
             logger.exception("Failed to list schedules")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "read")
     def get_schedule(self, schedule_id: str, run_context: Optional[RunContext] = None) -> str:
         """Get details of a specific schedule by its ID.
 
@@ -721,24 +824,25 @@ class SchedulerTools(Toolkit):
         try:
             schedule = self.manager.get(schedule_id, user_id=self._owner(run_context))
             if schedule is None:
-                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+                return self._not_found(schedule_id, run_context)
             return json.dumps(
                 {
                     "id": schedule.id,
                     "name": schedule.name,
-                    "cron": schedule.cron_expr,
+                    "cron": schedule.cron,
                     "endpoint": schedule.endpoint,
                     "method": schedule.method,
                     "timezone": schedule.timezone,
                     "enabled": schedule.enabled,
                     "description": schedule.description,
-                    "payload": schedule.payload,
+                    "payload": public_payload(schedule.payload),
                 }
             )
         except Exception as e:
             logger.exception("Failed to get schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "delete")
     def delete_schedule(self, schedule_id: str, run_context: Optional[RunContext] = None) -> str:
         """Delete a schedule by its ID. This permanently removes the schedule.
 
@@ -749,14 +853,18 @@ class SchedulerTools(Toolkit):
             str: JSON string confirming deletion.
         """
         try:
+            routine_refusal = _company_routine_refusal(self.manager.get(schedule_id, user_id=self._owner(run_context)))
+            if routine_refusal:
+                return routine_refusal
             deleted = self.manager.delete(schedule_id, user_id=self._owner(run_context))
             if deleted:
                 return json.dumps({"status": "deleted", "id": schedule_id})
-            return json.dumps({"error": f"Schedule not found or could not be deleted: {schedule_id}"})
+            return self._not_found(schedule_id, run_context, "Schedule not found or could not be deleted")
         except Exception as e:
             logger.exception("Failed to delete schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "write")
     def enable_schedule(self, schedule_id: str, run_context: Optional[RunContext] = None) -> str:
         """Enable a disabled schedule so it starts running again.
 
@@ -769,7 +877,13 @@ class SchedulerTools(Toolkit):
         try:
             existing = self.manager.get(schedule_id, user_id=self._owner(run_context))
             if existing is None:
-                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+                return self._not_found(schedule_id, run_context)
+            routine_refusal = _company_routine_refusal(existing)
+            if routine_refusal:
+                return routine_refusal
+            private_target = _manager_member_refusal(existing.endpoint)
+            if private_target:
+                return json.dumps({"error": private_target, "error_type": "target_internal"})
             # A schedule aimed at an archived component can only 404 at fire
             # time; restoring the component is the way to turn it back on. A
             # target without a catalog row is a live code-defined component.
@@ -823,7 +937,7 @@ class SchedulerTools(Toolkit):
                 )
             schedule = self.manager.enable(schedule_id, user_id=self._owner(run_context))
             if schedule is None:
-                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+                return self._not_found(schedule_id, run_context)
             return json.dumps(
                 {
                     "status": "enabled",
@@ -836,6 +950,7 @@ class SchedulerTools(Toolkit):
             logger.exception("Failed to enable schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "write")
     def disable_schedule(self, schedule_id: str, run_context: Optional[RunContext] = None) -> str:
         """Disable a schedule so it stops running. Can be re-enabled later.
 
@@ -846,9 +961,12 @@ class SchedulerTools(Toolkit):
             str: JSON string with the updated schedule details.
         """
         try:
+            routine_refusal = _company_routine_refusal(self.manager.get(schedule_id, user_id=self._owner(run_context)))
+            if routine_refusal:
+                return routine_refusal
             schedule = self.manager.disable(schedule_id, user_id=self._owner(run_context))
             if schedule is None:
-                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+                return self._not_found(schedule_id, run_context)
             return json.dumps(
                 {
                     "status": "disabled",
@@ -861,6 +979,7 @@ class SchedulerTools(Toolkit):
             logger.exception("Failed to disable schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "write")
     def trigger_schedule(self, schedule_id: str, run_context: Optional[RunContext] = None) -> str:
         """Queue an enabled schedule to run now.
 
@@ -878,7 +997,10 @@ class SchedulerTools(Toolkit):
             owner = self._owner(run_context)
             schedule = self.manager.get(schedule_id, user_id=owner)
             if schedule is None:
-                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+                return self._not_found(schedule_id, run_context)
+            private_target = _manager_member_refusal(schedule.endpoint)
+            if private_target:
+                return json.dumps({"error": private_target, "error_type": "target_internal"})
             if not schedule.enabled:
                 return json.dumps(
                     {"error": f"Schedule is disabled: {schedule_id}. Call enable_schedule first, then trigger it."}
@@ -895,6 +1017,7 @@ class SchedulerTools(Toolkit):
             logger.exception("Failed to trigger schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "read")
     def get_schedule_runs(self, schedule_id: str, limit: int = 10, run_context: Optional[RunContext] = None) -> str:
         """Get the run history for a schedule.
 
@@ -906,7 +1029,10 @@ class SchedulerTools(Toolkit):
             str: JSON string with the list of runs.
         """
         try:
-            runs = self.manager.get_runs(schedule_id, limit=limit, user_id=self._owner(run_context))
+            owner = self._owner(run_context)
+            if self._isolated and self.manager.get(schedule_id, user_id=owner) is None:
+                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+            runs = self.manager.get_runs(schedule_id, limit=limit, user_id=owner)
             result = [
                 {
                     "id": r.id,
@@ -926,6 +1052,7 @@ class SchedulerTools(Toolkit):
     # Async tools
     # ------------------------------------------------------------------
 
+    @requires_permission("schedules", "write")
     async def acreate_schedule(
         self,
         name: str,
@@ -954,6 +1081,9 @@ class SchedulerTools(Toolkit):
         resolved_endpoint = endpoint or self.default_endpoint
         if not resolved_endpoint:
             return json.dumps({"error": "No endpoint provided and no default_endpoint configured"})
+        private_target = _manager_member_refusal(resolved_endpoint)
+        if private_target:
+            return json.dumps({"error": private_target, "error_type": "target_internal"})
 
         resolved_payload = self.default_payload
         if payload is not None:
@@ -1026,13 +1156,13 @@ class SchedulerTools(Toolkit):
                 if_exists="update",
                 user_id=self._owner(run_context),
             )
-            log_debug(f"Schedule created: {schedule.name} ({schedule.cron_expr})")
+            log_debug(f"Schedule created: {schedule.name} ({schedule.cron})")
             return json.dumps(
                 {
                     "status": "created",
                     "id": schedule.id,
                     "name": schedule.name,
-                    "cron": schedule.cron_expr,
+                    "cron": schedule.cron,
                     "endpoint": schedule.endpoint,
                     "timezone": schedule.timezone,
                     "enabled": schedule.enabled,
@@ -1043,6 +1173,7 @@ class SchedulerTools(Toolkit):
             logger.exception("Failed to create schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "read")
     async def alist_schedules(self, enabled_only: bool = False, run_context: Optional[RunContext] = None) -> str:
         """List all existing schedules.
 
@@ -1059,7 +1190,7 @@ class SchedulerTools(Toolkit):
                 {
                     "id": s.id,
                     "name": s.name,
-                    "cron": s.cron_expr,
+                    "cron": s.cron,
                     "endpoint": s.endpoint,
                     "timezone": s.timezone,
                     "enabled": s.enabled,
@@ -1072,6 +1203,7 @@ class SchedulerTools(Toolkit):
             logger.exception("Failed to list schedules")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "read")
     async def aget_schedule(self, schedule_id: str, run_context: Optional[RunContext] = None) -> str:
         """Get details of a specific schedule by its ID.
 
@@ -1084,24 +1216,25 @@ class SchedulerTools(Toolkit):
         try:
             schedule = await self.manager.aget(schedule_id, user_id=self._owner(run_context))
             if schedule is None:
-                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+                return await self._anot_found(schedule_id, run_context)
             return json.dumps(
                 {
                     "id": schedule.id,
                     "name": schedule.name,
-                    "cron": schedule.cron_expr,
+                    "cron": schedule.cron,
                     "endpoint": schedule.endpoint,
                     "method": schedule.method,
                     "timezone": schedule.timezone,
                     "enabled": schedule.enabled,
                     "description": schedule.description,
-                    "payload": schedule.payload,
+                    "payload": public_payload(schedule.payload),
                 }
             )
         except Exception as e:
             logger.exception("Failed to get schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "delete")
     async def adelete_schedule(self, schedule_id: str, run_context: Optional[RunContext] = None) -> str:
         """Delete a schedule by its ID. This permanently removes the schedule.
 
@@ -1112,14 +1245,20 @@ class SchedulerTools(Toolkit):
             str: JSON string confirming deletion.
         """
         try:
+            routine_refusal = _company_routine_refusal(
+                await self.manager.aget(schedule_id, user_id=self._owner(run_context))
+            )
+            if routine_refusal:
+                return routine_refusal
             deleted = await self.manager.adelete(schedule_id, user_id=self._owner(run_context))
             if deleted:
                 return json.dumps({"status": "deleted", "id": schedule_id})
-            return json.dumps({"error": f"Schedule not found or could not be deleted: {schedule_id}"})
+            return await self._anot_found(schedule_id, run_context, "Schedule not found or could not be deleted")
         except Exception as e:
             logger.exception("Failed to delete schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "write")
     async def aenable_schedule(self, schedule_id: str, run_context: Optional[RunContext] = None) -> str:
         """Enable a disabled schedule so it starts running again.
 
@@ -1132,7 +1271,13 @@ class SchedulerTools(Toolkit):
         try:
             existing = await self.manager.aget(schedule_id, user_id=self._owner(run_context))
             if existing is None:
-                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+                return await self._anot_found(schedule_id, run_context)
+            routine_refusal = _company_routine_refusal(existing)
+            if routine_refusal:
+                return routine_refusal
+            private_target = _manager_member_refusal(existing.endpoint)
+            if private_target:
+                return json.dumps({"error": private_target, "error_type": "target_internal"})
             # A schedule aimed at an archived component can only 404 at fire
             # time; restoring the component is the way to turn it back on. A
             # target without a catalog row is a live code-defined component.
@@ -1186,7 +1331,7 @@ class SchedulerTools(Toolkit):
                 )
             schedule = await self.manager.aenable(schedule_id, user_id=self._owner(run_context))
             if schedule is None:
-                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+                return await self._anot_found(schedule_id, run_context)
             return json.dumps(
                 {
                     "status": "enabled",
@@ -1199,6 +1344,7 @@ class SchedulerTools(Toolkit):
             logger.exception("Failed to enable schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "write")
     async def adisable_schedule(self, schedule_id: str, run_context: Optional[RunContext] = None) -> str:
         """Disable a schedule so it stops running. Can be re-enabled later.
 
@@ -1209,9 +1355,14 @@ class SchedulerTools(Toolkit):
             str: JSON string with the updated schedule details.
         """
         try:
+            routine_refusal = _company_routine_refusal(
+                await self.manager.aget(schedule_id, user_id=self._owner(run_context))
+            )
+            if routine_refusal:
+                return routine_refusal
             schedule = await self.manager.adisable(schedule_id, user_id=self._owner(run_context))
             if schedule is None:
-                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+                return await self._anot_found(schedule_id, run_context)
             return json.dumps(
                 {
                     "status": "disabled",
@@ -1224,6 +1375,7 @@ class SchedulerTools(Toolkit):
             logger.exception("Failed to disable schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "write")
     async def atrigger_schedule(self, schedule_id: str, run_context: Optional[RunContext] = None) -> str:
         """Queue an enabled schedule to run now.
 
@@ -1241,7 +1393,10 @@ class SchedulerTools(Toolkit):
             owner = self._owner(run_context)
             schedule = await self.manager.aget(schedule_id, user_id=owner)
             if schedule is None:
-                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+                return await self._anot_found(schedule_id, run_context)
+            private_target = _manager_member_refusal(schedule.endpoint)
+            if private_target:
+                return json.dumps({"error": private_target, "error_type": "target_internal"})
             if not schedule.enabled:
                 return json.dumps(
                     {"error": f"Schedule is disabled: {schedule_id}. Call enable_schedule first, then trigger it."}
@@ -1258,6 +1413,7 @@ class SchedulerTools(Toolkit):
             logger.exception("Failed to trigger schedule")
             return json.dumps({"error": str(e)})
 
+    @requires_permission("schedules", "read")
     async def aget_schedule_runs(
         self, schedule_id: str, limit: int = 10, run_context: Optional[RunContext] = None
     ) -> str:
@@ -1271,7 +1427,10 @@ class SchedulerTools(Toolkit):
             str: JSON string with the list of runs.
         """
         try:
-            runs = await self.manager.aget_runs(schedule_id, limit=limit, user_id=self._owner(run_context))
+            owner = self._owner(run_context)
+            if self._isolated and await self.manager.aget(schedule_id, user_id=owner) is None:
+                return json.dumps({"error": f"Schedule not found: {schedule_id}"})
+            runs = await self.manager.aget_runs(schedule_id, limit=limit, user_id=owner)
             result = [
                 {
                     "id": r.id,

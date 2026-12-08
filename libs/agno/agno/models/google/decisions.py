@@ -1,0 +1,68 @@
+import json
+from dataclasses import dataclass
+from typing import Any, ClassVar, Dict, Optional, Union
+
+from agno.metrics import MessageMetrics
+from agno.models.decision.base import DecisionModel
+from agno.models.decision.types import BinaryQuestion, Choice, Score, State
+
+
+@dataclass
+class GeminiDecisions(DecisionModel):
+    """Google's Gemini Decisions API.
+
+    Attributes:
+        id (str): The model id. Defaults to "gemini-decision-1".
+        api_key (Optional[str]): The API key. Read from GOOGLE_API_KEY when not set.
+        base_url (str): Defaults to "https://generativelanguage.googleapis.com".
+    """
+
+    id: str = "gemini-decision-1"
+    name: str = "GeminiDecisions"
+    provider: Optional[str] = "Google"
+
+    base_url: Optional[str] = "https://generativelanguage.googleapis.com"
+    path: str = "/v1beta/decisions"
+
+    api_key_env: ClassVar[Optional[str]] = "GOOGLE_API_KEY"
+
+    def _headers(self) -> Dict[str, str]:
+        headers = dict(self.default_headers or {})
+        api_key = self._get_api_key()
+        if api_key:
+            headers["x-goog-api-key"] = api_key
+        return headers
+
+    def _build_request(
+        self, state: State, questions: Dict[str, Union[BinaryQuestion, Choice, Score]]
+    ) -> Dict[str, Any]:
+        return {
+            "model": self.id,
+            "input": _state_to_input(state),
+            "questions": {name: self._question_to_wire(q) for name, q in questions.items()},
+        }
+
+    def _question_to_wire(self, question: Union[BinaryQuestion, Choice, Score]) -> Dict[str, Any]:
+        wire = super()._question_to_wire(question)
+        if isinstance(question, BinaryQuestion):
+            if question.yes is not None and question.no is not None:
+                wire["criteria"] = {"true_description": question.yes, "false_description": question.no}
+        elif isinstance(question, Choice):
+            wire["criteria"] = {option: description or "" for option, description in (question.options or {}).items()}
+        return wire
+
+    def _usage_to_metrics(self, usage: Optional[Dict[str, Any]]) -> MessageMetrics:
+        metrics = MessageMetrics()
+        if usage:
+            metrics.input_tokens = usage.get("total_input_tokens") or 0
+            metrics.output_tokens = usage.get("total_output_tokens") or 0
+            metrics.total_tokens = usage.get("total_tokens") or metrics.input_tokens + metrics.output_tokens
+        return metrics
+
+
+def _state_to_input(state: State) -> str:
+    if isinstance(state, str):
+        return state
+    if isinstance(state, dict):
+        return json.dumps(state, indent=2, default=str)
+    return "\n".join(state)

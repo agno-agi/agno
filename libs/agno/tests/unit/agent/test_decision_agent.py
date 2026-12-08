@@ -233,6 +233,7 @@ def lookup(query: str) -> str:
         ({"followups": True, "followup_model": OpenAIResponses(id="gpt-5.6-luna", api_key="k")}, "`followups`"),
         ({"enable_session_summaries": True}, "`session summaries`"),
         ({"compress_tool_results": True}, "`compression`"),
+        ({"compaction": True}, "`compaction`"),
         ({"add_history_to_context": True}, "`add_history_to_context`"),
         ({"introduction": "Hi"}, "`introduction`"),
     ],

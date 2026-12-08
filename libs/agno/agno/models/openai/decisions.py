@@ -6,15 +6,16 @@ import httpx
 
 from agno.exceptions import ModelAuthenticationError
 from agno.metrics import MessageMetrics
-from agno.models.decision.base import AnswerType, DecisionModel, _score_answer
+from agno.models.decision.base import AnswerType, DecisionModel
 from agno.models.decision.types import (
     BinaryQuestion,
     Choice,
-    ChoiceAnswer,
     DecisionResult,
     RefusalAnswer,
     Score,
     State,
+    choice_answer,
+    score_answer,
 )
 
 try:
@@ -37,6 +38,8 @@ class OpenAIDecisions(DecisionModel):
     Attributes:
         id (str): The model id. Defaults to "gpt-6-luna".
         api_key (Optional[str]): The API key. Read from OPENAI_API_KEY when not set.
+
+    Requires `openai>=3.26.0`: `pip install "agno[openai-decisions]"`.
         organization (Optional[str]): The OpenAI organization.
         max_retries (Optional[int]): Retries performed by the OpenAI client itself.
     """
@@ -132,20 +135,16 @@ class OpenAIDecisions(DecisionModel):
             return RefusalAnswer()
         try:
             if isinstance(question, BinaryQuestion):
-                probability = float(answer["probability"])
-                return question.answer(probability)
+                return question.answer(float(answer["probability"]))
             if isinstance(question, Choice):
-                return ChoiceAnswer(
-                    value=str(answer["choice"]),
-                    probabilities={str(p["value"]): float(p["probability"]) for p in answer["probabilities"]},
-                    confidence=answer.get("confidence"),
-                )
-            labels = list(question.levels or {})
+                probabilities = {str(p["value"]): float(p["probability"]) for p in answer["probabilities"]}
+                return choice_answer(question, answer["choice"], probabilities, answer.get("confidence"))
             by_index = {int(p["value"]): float(p["probability"]) for p in answer["probabilities"]}
-            probabilities = [by_index.get(i, 0.0) for i in range(len(labels))]
-            return _score_answer(labels, probabilities, float(answer["score"]), answer.get("confidence"))
-        except (KeyError, TypeError, ValueError) as e:
-            raise self._provider_error(f"Malformed answer for question '{name}': {answer}") from e
+            return score_answer(question, float(answer["score"]), by_index, answer.get("confidence"))
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            raise self._provider_error(
+                f"Answer for question '{name}' does not match the question ({e}): {answer}"
+            ) from e
 
     def _openai_usage(self, usage: Optional[Dict[str, Any]]) -> MessageMetrics:
         metrics = self._usage_to_metrics(usage)
@@ -159,7 +158,8 @@ class OpenAIDecisions(DecisionModel):
 
     def _request(self, body: Dict[str, Any]) -> Dict[str, Any]:
         try:
-            return self.get_client().decisions.create(**body).model_dump()
+            decisions: Any = self.get_client().decisions  # type: ignore[attr-defined, unused-ignore]
+            return decisions.create(**body).model_dump()
         except (AuthenticationError, PermissionDeniedError) as e:
             raise ModelAuthenticationError(
                 message=_openai_message(e), status_code=e.status_code, model_name=self.name
@@ -171,7 +171,8 @@ class OpenAIDecisions(DecisionModel):
 
     async def _arequest(self, body: Dict[str, Any]) -> Dict[str, Any]:
         try:
-            response = await self.get_async_client().decisions.create(**body)
+            decisions: Any = self.get_async_client().decisions  # type: ignore[attr-defined, unused-ignore]
+            response = await decisions.create(**body)
             return response.model_dump()
         except (AuthenticationError, PermissionDeniedError) as e:
             raise ModelAuthenticationError(

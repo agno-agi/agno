@@ -3,7 +3,7 @@ from copy import deepcopy
 from dataclasses import dataclass, fields
 from os import getenv
 from time import perf_counter, sleep
-from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Mapping, Optional, TypeVar, Union
+from typing import Any, Awaitable, Callable, ClassVar, Dict, Mapping, Optional, TypeVar, Union
 
 import httpx
 from pydantic import TypeAdapter
@@ -21,8 +21,12 @@ from agno.models.decision.types import (
     Score,
     ScoreAnswer,
     State,
+    choice_answer,
+    score_answer,
 )
-from agno.utils.log import log_debug, log_warning
+from agno.utils.http import get_default_async_client, get_default_sync_client
+from agno.utils.log import log_debug
+from agno.utils.model_retry import backoff_delay, next_retry_delay
 
 T = TypeVar("T")
 
@@ -156,19 +160,16 @@ class DecisionModel:
             return RefusalAnswer()
         try:
             if isinstance(question, BinaryQuestion):
-                probability = float(answer["noul"])
-                return question.answer(probability)
+                return question.answer(float(answer["noul"]), answer.get("confidence"))
             if isinstance(question, Choice):
-                return ChoiceAnswer(
-                    value=answer["choice"],
-                    probabilities={str(k): float(v) for k, v in answer["probabilities"].items()},
-                    confidence=answer.get("confidence"),
-                )
-            labels = list(question.levels or {})
-            probabilities = [float(answer["probabilities"].get(str(i), 0.0)) for i in range(len(labels))]
-            return _score_answer(labels, probabilities, float(answer["score"]), answer.get("confidence"))
-        except (KeyError, TypeError, ValueError) as e:
-            raise self._provider_error(f"Malformed answer for question '{name}': {answer}") from e
+                probabilities = {str(k): float(v) for k, v in answer["probabilities"].items()}
+                return choice_answer(question, answer["choice"], probabilities, answer.get("confidence"))
+            by_index = {int(k): float(v) for k, v in answer["probabilities"].items()}
+            return score_answer(question, float(answer["score"]), by_index, answer.get("confidence"))
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            raise self._provider_error(
+                f"Answer for question '{name}' does not match the question ({e}): {answer}"
+            ) from e
 
     def _usage_to_metrics(self, usage: Optional[Dict[str, Any]]) -> MessageMetrics:
         metrics = MessageMetrics()
@@ -201,15 +202,19 @@ class DecisionModel:
     def get_client(self) -> httpx.Client:
         if isinstance(self.http_client, httpx.Client):
             return self.http_client
+        if not self.client_params:
+            return get_default_sync_client()
         if self.client is None or self.client.is_closed:
-            self.client = httpx.Client(**(self.client_params or {}))
+            self.client = httpx.Client(**self.client_params)
         return self.client
 
     def get_async_client(self) -> httpx.AsyncClient:
         if isinstance(self.http_client, httpx.AsyncClient):
             return self.http_client
+        if not self.client_params:
+            return get_default_async_client()
         if self.async_client is None or self.async_client.is_closed:
-            self.async_client = httpx.AsyncClient(**(self.client_params or {}))
+            self.async_client = httpx.AsyncClient(**self.client_params)
         return self.async_client
 
     # ------------------------------------------------------------------
@@ -280,42 +285,29 @@ class DecisionModel:
             result.metrics.duration = perf_counter() - start
         return result
 
-    def _get_retry_delay(self, attempt: int) -> float:
-        if self.exponential_backoff:
-            return self.delay_between_retries * (2**attempt)
-        return self.delay_between_retries
+    def _next_retry_delay(self, error: ModelProviderError, attempt: int) -> float:
+        return next_retry_delay(
+            error,
+            attempt,
+            retries=self.retries,
+            delay=backoff_delay(attempt, self.delay_between_retries, self.exponential_backoff),
+        )
 
     def _with_retry(self, call: Callable[[], T]) -> T:
-        last_error: Optional[ModelProviderError] = None
         for attempt in range(self.retries + 1):
             try:
                 return call()
             except ModelProviderError as e:
-                last_error = ModelProviderError.classify(e)
-                if not ModelProviderError.is_retryable(last_error) or attempt == self.retries:
-                    if last_error is e:
-                        raise
-                    raise last_error from e
-                delay = self._get_retry_delay(attempt)
-                log_warning(f"{self.get_provider()} error (attempt {attempt + 1}): {e}. Retrying in {delay}s")
-                sleep(delay)
-        raise last_error  # type: ignore[misc]
+                sleep(self._next_retry_delay(e, attempt))
+        raise RuntimeError("Retry loop ended without a result")
 
     async def _awith_retry(self, call: Callable[[], Awaitable[T]]) -> T:
-        last_error: Optional[ModelProviderError] = None
         for attempt in range(self.retries + 1):
             try:
                 return await call()
             except ModelProviderError as e:
-                last_error = ModelProviderError.classify(e)
-                if not ModelProviderError.is_retryable(last_error) or attempt == self.retries:
-                    if last_error is e:
-                        raise
-                    raise last_error from e
-                delay = self._get_retry_delay(attempt)
-                log_warning(f"{self.get_provider()} error (attempt {attempt + 1}): {e}. Retrying in {delay}s")
-                await asyncio.sleep(delay)
-        raise last_error  # type: ignore[misc]
+                await asyncio.sleep(self._next_retry_delay(e, attempt))
+        raise RuntimeError("Retry loop ended without a result")
 
 
 def _check_complete(name: str, question: Union[BinaryQuestion, Choice, Score]) -> None:
@@ -325,19 +317,6 @@ def _check_complete(name: str, question: Union[BinaryQuestion, Choice, Score]) -
         raise ValueError(f"Choice question '{name}' needs `options`")
     if isinstance(question, Score) and question.levels is None:
         raise ValueError(f"Score question '{name}' needs `levels`")
-
-
-def _score_answer(
-    labels: List[str], probabilities: List[float], score: float, confidence: Optional[float]
-) -> ScoreAnswer:
-    level = max(range(len(labels)), key=lambda i: probabilities[i])
-    return ScoreAnswer(
-        value=score,
-        level=level,
-        label=labels[level],
-        probabilities=dict(zip(labels, probabilities)),
-        confidence=confidence,
-    )
 
 
 def _error_message(response: httpx.Response) -> str:

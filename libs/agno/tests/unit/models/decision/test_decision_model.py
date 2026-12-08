@@ -23,6 +23,7 @@ from agno.models.decision import (
 )
 from agno.models.perplexity import PerplexityDecisions
 from agno.models.typesafe import Jev
+from agno.utils.http import get_default_async_client, get_default_sync_client
 
 TRIAGE_QUESTIONS = {
     "urgent": Noul(instructions="Customer is losing money", yes="Money or a deadline today", no="Can wait"),
@@ -180,7 +181,7 @@ def test_missing_answer_raises():
 
 def test_malformed_answer_raises():
     model, _ = make_model([ok({"answers": {"q": {"type": "noul"}}})])
-    with pytest.raises(ModelProviderError, match="Malformed answer"):
+    with pytest.raises(ModelProviderError, match="does not match the question"):
         model.decide("x", {"q": Noul(instructions="i")})
 
 
@@ -267,7 +268,7 @@ def test_provider_defaults():
     )
     perplexity = PerplexityDecisions(api_key="k")
     assert (perplexity.id, perplexity.provider, perplexity._url()) == (
-        "pplx-decider-v1.1-27b",
+        "pplx-decider-latest",
         "Perplexity",
         "https://api.perplexity.ai/v1/decisions",
     )
@@ -304,16 +305,24 @@ def test_missing_api_key_raises():
             Jev()._headers()
 
 
-def test_client_is_cached_and_rebuilt_after_close():
+def test_shared_client_is_used_without_client_params():
     model = Jev(api_key="k")
+    assert model.get_client() is get_default_sync_client()
+    assert model.get_async_client() is get_default_async_client()
+    assert model.client is None and model.async_client is None
+
+
+def test_dedicated_client_is_cached_and_rebuilt_after_close():
+    model = Jev(api_key="k", client_params={"timeout": 5})
     client = model.get_client()
+    assert client is not get_default_sync_client()
     assert model.get_client() is client
     client.close()
     assert model.get_client() is not client
 
 
 def test_deepcopy_drops_cached_clients():
-    model = Jev(api_key="k")
+    model = Jev(api_key="k", client_params={"timeout": 5})
     model.get_client()
     copied = deepcopy(model)
     assert copied.client is None
@@ -374,3 +383,54 @@ def test_questions_accept_predicate_dicts():
 def test_predicate_validation_matches_noul():
     with pytest.raises(ValidationError):
         Predicate(instructions="i", no="only no")
+
+
+# ---------------------------------------------------------------------------
+# Answers that do not match the question
+# ---------------------------------------------------------------------------
+
+CHOICE = Choice(instructions="Which team", options=["billing", "technical"])
+SCORE = Score(instructions="How bad", levels=["Cosmetic", "Degraded", "Outage"])
+
+
+@pytest.mark.parametrize(
+    "question, answer, message",
+    [
+        (
+            CHOICE,
+            {"type": "choice", "choice": "marketing", "probabilities": {"billing": 0.5, "technical": 0.5}},
+            "'marketing' is not one of the options",
+        ),
+        (
+            CHOICE,
+            {"type": "choice", "choice": "billing", "probabilities": {"billing": 1.0}},
+            "probabilities are keyed by",
+        ),
+        (
+            SCORE,
+            {"type": "score", "score": 2.0, "probabilities": {"Cosmetic": 0.05, "Degraded": 0.1, "Outage": 0.85}},
+            "does not match the question",
+        ),
+        (
+            SCORE,
+            {"type": "score", "score": 1.0, "probabilities": {"0": 0.5, "1": 0.5}},
+            "expected level indices 0-2",
+        ),
+        (
+            SCORE,
+            {"type": "score", "score": 5.0, "probabilities": {"0": 0.1, "1": 0.1, "2": 0.8}},
+            "outside the level range",
+        ),
+    ],
+)
+def test_answer_that_does_not_match_the_question_raises(question, answer, message):
+    model, _ = make_model([ok({"answers": {"q": answer}})])
+    with pytest.raises(ModelProviderError, match=message):
+        model.decide("x", {"q": question})
+
+
+def test_noul_confidence_is_kept_when_reported():
+    model, _ = make_model([ok({"answers": {"q": {"type": "noul", "noul": 0.03, "confidence": 0.97}}})])
+    assert model.decide("x", {"q": Noul(instructions="i")})["q"] == NoulAnswer(
+        probability=0.03, value=False, confidence=0.97
+    )

@@ -76,7 +76,8 @@ def validate_decision_agent(agent: "Agent", output_schema: Optional[Any], requir
         "memory": agent.update_memory_on_run or agent.enable_agentic_memory or agent.memory_manager is not None,
         "session summaries": agent.enable_session_summaries or agent.session_summary_manager is not None,
         "compression": agent.compress_tool_results or agent.compression_manager is not None,
-        "followups": agent.followups,
+        "followups": bool(agent.followups),
+        "compaction": bool(agent.compaction),
         "add_history_to_context": agent.add_history_to_context,
     }
     for setting, used in unsupported.items():
