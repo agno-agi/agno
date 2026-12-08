@@ -1070,3 +1070,41 @@ async def test_provider_threads_run_context_into_sub_agents(tmp_path: Path):
         "metadata": {"action_token": "xoxa-x"},
         "dependencies": {"tenant": "acme"},
     }
+
+
+@pytest.mark.asyncio
+async def test_git_ops_run_kills_reaps_and_closes_pipes_on_cancel(tmp_path: Path, monkeypatch):
+    """Cancelling git_ops.run() must kill and reap the child and close its transport."""
+    import asyncio
+    import sys
+
+    from agno.context.wiki import git_ops
+
+    spawned: list[asyncio.subprocess.Process] = []
+    real_exec = asyncio.create_subprocess_exec
+
+    async def slow_exec(*_args, **kwargs):
+        proc = await real_exec(
+            sys.executable,
+            "-c",
+            "import time; time.sleep(30)",
+            **{k: v for k, v in kwargs.items() if k in ("cwd", "stdout", "stderr", "env")},
+        )
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", slow_exec)
+    task = asyncio.create_task(git_ops.run(["status"], cwd=tmp_path, timeout=30.0))
+    while not spawned:
+        await asyncio.sleep(0.02)
+    await asyncio.sleep(0.05)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    proc = spawned[0]
+    assert proc.returncode is not None
+    transport = getattr(proc, "_transport", None)
+    if transport is not None:
+        assert transport.is_closing()
