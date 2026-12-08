@@ -1,4 +1,5 @@
 import json
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, Generic, List, Literal, Optional, Tuple, TypeVar, Union
@@ -1354,6 +1355,14 @@ class PaginatedResponse(BaseModel, Generic[T]):
 
 
 ListSource = Literal["code", "studio", "all"]
+
+
+@dataclass
+class StoredComponentRef:
+    """A stored component a list route may show, before it is rebuilt from its config."""
+
+    id: str
+    row: Dict[str, Any]
 
 
 def paginate_list(

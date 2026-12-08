@@ -90,6 +90,7 @@ from agno.os.schema import (
     ListSource,
     NotFoundResponse,
     PaginatedResponse,
+    StoredComponentRef,
     UnauthenticatedResponse,
     ValidationErrorResponse,
     paginate_list,
@@ -2179,36 +2180,47 @@ def get_agent_router(
         # Code agents first, then stored ones: one ordered list, filtered by
         # source before slicing, so a page never overlaps or skips across the
         # two and total_count only counts what the tab shows.
-        entries: List[Tuple[Any, bool]] = []
+        entries: List[Any] = []
         if source != "studio":
-            entries.extend((agent, False) for agent in accessible_agents)
+            entries.extend(accessible_agents)
 
         if source != "code" and os.db and isinstance(os.db, BaseDb):
-            from agno.agent.agent import get_agents
+            from agno.agent.agent import list_agent_components
 
             # Exclude the ids this OS serves, which is what the code half
             # above renders. The registry is a superset - it also carries
             # rehydration context this route never lists - so subtracting it
             # would drop a stored agent with nothing left to list it back.
             exclude_ids = {aid for a in os.agents or [] if (aid := getattr(a, "id", None)) is not None}
-            db_agents = get_agents(
-                db=os.db,
-                registry=registry,
-                exclude_component_ids=exclude_ids or None,
-                user_id=get_scoped_user_id(request),
-            )
-            if db_agents:
-                # Apply the same RBAC filtering to DB-loaded agents
-                if getattr(request.state, "authorization_enabled", False):
-                    db_agents = await afilter_resources_by_access(request, db_agents, "agents")
-                entries.extend((db_agent, True) for db_agent in db_agents)
+            stored = [
+                StoredComponentRef(id=row["component_id"], row=row)
+                for row in list_agent_components(
+                    db=os.db,
+                    exclude_component_ids=exclude_ids or None,
+                    user_id=get_scoped_user_id(request),
+                )
+            ]
+            # Apply the same RBAC filtering to stored agents
+            if stored and getattr(request.state, "authorization_enabled", False):
+                stored = await afilter_resources_by_access(request, stored, "agents")
+            entries.extend(stored)
 
-        # Slice before building responses: from_agent is async and a RemoteAgent
-        # fetches its config over the network.
+        # Slice before rebuilding or building responses: a stored agent costs a
+        # config read and a rehydration, and a RemoteAgent a network fetch.
         page_entries, meta = paginate_list(entries, page, limit)
 
+        page_agents: List[Tuple[Any, bool]] = [
+            (entry, False) for entry in page_entries if not isinstance(entry, StoredComponentRef)
+        ]
+        page_rows = [entry.row for entry in page_entries if isinstance(entry, StoredComponentRef)]
+        if page_rows and isinstance(os.db, BaseDb):
+            from agno.agent.agent import get_agents_from_components
+
+            db_agents = get_agents_from_components(db=os.db, components=page_rows, registry=registry)
+            page_agents.extend((db_agent, True) for db_agent in db_agents)
+
         agents: List[AgentResponse] = []
-        for agent, is_component in page_entries:
+        for agent, is_component in page_agents:
             if isinstance(agent, Agent):
                 agents.append(await AgentResponse.from_agent(agent=agent, is_component=is_component))
             elif isinstance(agent, AgentFactory):
