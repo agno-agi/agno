@@ -1,5 +1,21 @@
 # Test Log
 
+### nano_banana_tools.py (Nano Banana 3 default, reference images)
+
+**Status:** PASS
+
+**Description:** Ran all four agents against the live Gemini API with the new
+`gemini-nano-banana-3` default. Example 4 attaches a public photo to the run;
+the tool receives it through the injected `images` parameter and sends it to
+Gemini alongside the prompt.
+
+**Result:** Text-to-image generation saved `generated_image.png`. The
+reference-image run saved `banana_scene.png`, which keeps the source photo's
+composition and restyles it as requested, confirming the image reached the
+model.
+
+---
+
 ### sixtydb_tools.py
 
 **Status:** PASS (local HTTP and cookbook checks); live agent run pending
