@@ -294,6 +294,9 @@ class S3CheckpointStore:
         removed is reported missing even while a copy lingers here. The lease checks the
         cached bytes against the digest, once; an entry that fails that check is dropped
         and fetched again, and one evicted between the fill and the lease is fetched again.
+        One evicted after the lease, by a peer sharing this cache_dir, is left alone: the
+        lease already holds a verified hard link, and touching the now-gone canonical name
+        for the LRU clock is pointless for an entry that is already gone.
         The returned stack holds the lease; closing it releases the lease, never the object.
         """
         assert self.cache is not None
