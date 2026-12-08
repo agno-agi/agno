@@ -78,15 +78,16 @@ def input_required(tool_name: str, arguments: Dict[str, Any], result: InputRequi
                 "constraints": constraints,
             }
 
+    pause_id = str(uuid4())
     state = {
         "kind": _STATE_KIND,
-        "pause_id": str(uuid4()),
+        "pause_id": pause_id,
         "tool": tool_name,
         "arguments": arguments,
         "request_state": result.request_state,
         "fields": mapping,
     }
-    return ToolInputRequired(user_input_schema=fields, resume_state=state, source=PAUSE_SOURCE, pause_id=state["pause_id"])
+    return ToolInputRequired(user_input_schema=fields, resume_state=state, source=PAUSE_SOURCE, pause_id=pause_id)
 
 
 def _field_names(forms: List[Tuple[str, str, Dict[str, Any], List[str]]]) -> Dict[Tuple[str, str], str]:
