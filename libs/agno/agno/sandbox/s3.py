@@ -302,20 +302,20 @@ class S3CheckpointStore:
         for attempt in range(2):
             if not target.exists():
                 self._fill(reference)
-            stack = ExitStack()
-            try:
-                path = stack.enter_context(self.cache.open_archive(reference))
-            except CheckpointObjectNotFound:
-                if attempt:
-                    raise
-                continue
-            except SandboxError:
-                if attempt:
-                    raise
-                self.cache.delete(reference)
-                continue
-            os.utime(target)
-            return stack, path
+            with ExitStack() as stack:
+                try:
+                    path = stack.enter_context(self.cache.open_archive(reference))
+                except CheckpointObjectNotFound:
+                    if attempt:
+                        raise
+                    continue
+                except SandboxError:
+                    if attempt:
+                        raise
+                    self.cache.delete(reference)
+                    continue
+                os.utime(target)
+                return stack.pop_all(), path
         raise AssertionError("unreachable")
 
     def _fill(self, reference: CheckpointRef) -> None:
