@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("openai.resources.decisions", reason="requires openai>=3.26.0, the first release with Decisions")
 
-from agno.exceptions import ModelAuthenticationError, ModelRateLimitError
+from agno.exceptions import ModelAuthenticationError, ModelProviderError, ModelRateLimitError
 from agno.models.decision import Choice, Noul, NoulAnswer, Predicate, PredicateAnswer, RefusalAnswer, Score
 from agno.models.openai import OpenAIDecisions
 
@@ -163,3 +163,25 @@ def test_noul_and_predicate_both_map_to_predicate():
     }
     assert noul_result["damaged"] == NoulAnswer(probability=0.92, value=True)
     assert predicate_result["damaged"] == PredicateAnswer(probability=0.92, value=True)
+
+
+def _with_answer(index: int, **changes: Any) -> Dict[str, Any]:
+    answers = [dict(a) for a in RESPONSE["answers"]]
+    answers[index].update(changes)
+    return dict(RESPONSE, answers=answers)
+
+
+@pytest.mark.parametrize(
+    "response, message",
+    [
+        (_with_answer(1, choice="marketing"), "'marketing' is not one of the options"),
+        (
+            _with_answer(2, probabilities=[{"label": "Cosmetic", "value": 0, "probability": 1.0}]),
+            "expected level indices",
+        ),
+    ],
+)
+def test_answer_that_does_not_match_the_question_raises(response, message):
+    model, _ = make_model([httpx.Response(200, json=response)])
+    with pytest.raises(ModelProviderError, match=message):
+        model.decide("x", QUESTIONS)

@@ -121,6 +121,7 @@ mistral = [
 ]
 ollama = ["ollama"]
 openai = ["openai>=1.106.0"]  # >=1.106.0: callable api_key (sync+async token provider), openai/openai-python#2588
+openai-decisions = ["openai>=3.26.0"]  # >=3.26.0: first release with client.decisions
 portkey = ["portkey-ai"]
 
 # Dependencies for Token Counting
