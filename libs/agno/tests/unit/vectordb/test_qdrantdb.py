@@ -1,5 +1,6 @@
+import asyncio
 from typing import List
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -133,6 +134,87 @@ def test_insert_documents(qdrant_db, sample_documents, mock_qdrant_client):
         assert kwargs["collection_name"] == "test_collection"
         assert kwargs["wait"] is False
         assert len(kwargs["points"]) == 3
+
+
+def test_insert_respects_batch_size(qdrant_db, mock_qdrant_client):
+    """Documents are upserted in batches no larger than batch_size"""
+    documents = [Document(content=f"Document {i}", name=f"doc_{i}") for i in range(5)]
+    with patch.object(qdrant_db.embedder, "get_embedding", return_value=[0.1] * 768):
+        qdrant_db.insert(documents=documents, content_hash="test_hash", batch_size=2)
+
+    batches = [call.kwargs["points"] for call in mock_qdrant_client.upsert.call_args_list]
+    assert [len(points) for points in batches] == [2, 2, 1]
+
+
+def test_insert_default_sends_single_upsert(qdrant_db, mock_qdrant_client):
+    """Without batch_size, all points go in one upsert"""
+    documents = [Document(content=f"Document {i}", name=f"doc_{i}") for i in range(25)]
+    with patch.object(qdrant_db.embedder, "get_embedding", return_value=[0.1] * 768):
+        qdrant_db.insert(documents=documents, content_hash="test_hash")
+
+    mock_qdrant_client.upsert.assert_called_once()
+    assert len(mock_qdrant_client.upsert.call_args.kwargs["points"]) == 25
+
+
+@pytest.mark.parametrize("batch_size", [0, -1])
+def test_insert_rejects_non_positive_batch_size(qdrant_db, mock_qdrant_client, batch_size):
+    """A non-positive batch_size raises before embedding or upserting"""
+    documents = [Document(content="Document", name="doc")]
+    with patch.object(qdrant_db.embedder, "get_embedding_and_usage", return_value=([0.1] * 768, None)) as mock_embed:
+        with pytest.raises(ValueError, match="batch_size"):
+            qdrant_db.insert(documents=documents, content_hash="test_hash", batch_size=batch_size)
+
+    mock_embed.assert_not_called()
+    mock_qdrant_client.upsert.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_async_insert_respects_batch_size(qdrant_db):
+    """Async insert upserts in batches no larger than batch_size"""
+    async_client = AsyncMock()
+    qdrant_db._async_client = async_client
+    documents = [Document(content=f"Document {i}", name=f"doc_{i}", embedding=[0.1] * 768) for i in range(5)]
+    with (
+        patch.object(qdrant_db, "_ensure_user_id_payload_index_async", AsyncMock()),
+        patch.object(qdrant_db.embedder, "async_get_embedding_and_usage", AsyncMock(return_value=([0.1] * 768, None))),
+    ):
+        await qdrant_db.async_insert(documents=documents, content_hash="test_hash", batch_size=2)
+
+    batches = [call.kwargs["points"] for call in async_client.upsert.call_args_list]
+    assert [len(points) for points in batches] == [2, 2, 1]
+
+
+@pytest.mark.asyncio
+async def test_async_insert_default_sends_single_upsert(qdrant_db):
+    """Without batch_size, async insert sends all points in one upsert"""
+    async_client = AsyncMock()
+    qdrant_db._async_client = async_client
+    documents = [Document(content=f"Document {i}", name=f"doc_{i}", embedding=[0.1] * 768) for i in range(25)]
+    with (
+        patch.object(qdrant_db, "_ensure_user_id_payload_index_async", AsyncMock()),
+        patch.object(qdrant_db.embedder, "async_get_embedding_and_usage", AsyncMock(return_value=([0.1] * 768, None))),
+    ):
+        await qdrant_db.async_insert(documents=documents, content_hash="test_hash")
+
+    async_client.upsert.assert_called_once()
+    assert len(async_client.upsert.call_args.kwargs["points"]) == 25
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch_size", [0, -1])
+async def test_async_insert_rejects_non_positive_batch_size(qdrant_db, batch_size):
+    """Async insert raises on a non-positive batch_size before embedding or upserting"""
+    async_client = AsyncMock()
+    qdrant_db._async_client = async_client
+    mock_embed = AsyncMock(return_value=([0.1] * 768, None))
+    with patch.object(qdrant_db.embedder, "async_get_embedding_and_usage", mock_embed):
+        with pytest.raises(ValueError, match="batch_size"):
+            await qdrant_db.async_insert(
+                documents=[Document(content="Document")], content_hash="test_hash", batch_size=batch_size
+            )
+
+    mock_embed.assert_not_awaited()
+    async_client.upsert.assert_not_called()
 
 
 def test_name_exists(qdrant_db, mock_qdrant_client):
@@ -429,3 +511,113 @@ def test_delete_by_metadata_complex(qdrant_db, mock_qdrant_client):
         result = qdrant_db.delete_by_metadata({"spicy": False})
         assert result is True
         mock_delete_by_metadata.assert_called_once_with({"spicy": False})
+
+
+@pytest.fixture
+def tracking_embedder():
+    """
+    Mock embedder that tracks whether sync or async methods are called.
+
+    This is used to verify that async search methods properly use
+    async_get_embedding() instead of blocking get_embedding().
+    """
+    mock = Mock()
+    mock.dimensions = 1024
+    mock_embedding = [0.1] * 1024
+
+    # Track call counts
+    mock.sync_call_count = 0
+    mock.async_call_count = 0
+
+    def sync_get_embedding(text: str):
+        mock.sync_call_count += 1
+        return mock_embedding
+
+    mock.get_embedding = sync_get_embedding
+
+    async def async_get_embedding(text: str):
+        mock.async_call_count += 1
+        return mock_embedding
+
+    mock.async_get_embedding = async_get_embedding
+
+    return mock
+
+
+@pytest.mark.asyncio
+async def test_async_search_uses_async_embedder(tracking_embedder):
+    """
+    Verify async_search uses async embedder, not sync.
+    """
+    db = Qdrant(embedder=tracking_embedder, collection="test_collection")
+
+    # Mock the async client
+    mock_async_client = AsyncMock()
+    query_response = Mock()
+    query_response.points = []
+    mock_async_client.query_points.return_value = query_response
+    db._async_client = mock_async_client
+
+    # Call the internal async vector search method
+    await db._run_vector_search_async("test query", limit=5, formatted_filters=None)
+
+    # Verify async embedder was called, not sync
+    assert tracking_embedder.async_call_count == 1, "async_get_embedding should be called once"
+    assert tracking_embedder.sync_call_count == 0, "sync get_embedding should NOT be called"
+
+
+@pytest.mark.asyncio
+async def test_async_hybrid_search_uses_async_embedder(tracking_embedder):
+    """
+    Verify async hybrid search uses async embedder, not sync.
+    """
+    db = Qdrant(embedder=tracking_embedder, collection="test_collection")
+
+    # Mock the sparse encoder
+    mock_sparse_embedding = Mock()
+    mock_sparse_embedding.as_object.return_value = {"indices": [1, 2, 3], "values": [0.1, 0.2, 0.3]}
+    mock_sparse_encoder = Mock()
+    mock_sparse_encoder.embed.return_value = iter([mock_sparse_embedding])
+    db.sparse_encoder = mock_sparse_encoder
+    db.sparse_vector_name = "sparse"
+    db.dense_vector_name = "dense"
+
+    # Mock the async client
+    mock_async_client = AsyncMock()
+    query_response = Mock()
+    query_response.points = []
+    mock_async_client.query_points.return_value = query_response
+    db._async_client = mock_async_client
+
+    # Call the internal async hybrid search method
+    await db._run_hybrid_search_async("test query", limit=5, formatted_filters=None)
+
+    # Verify async embedder was called, not sync
+    assert tracking_embedder.async_call_count == 1, "async_get_embedding should be called once"
+    assert tracking_embedder.sync_call_count == 0, "sync get_embedding should NOT be called"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_async_searches_no_blocking(tracking_embedder):
+    """
+    Verify concurrent async searches don't block each other.
+
+    When multiple async searches run concurrently, they should all use
+    async embedder and not serialize due to blocking sync calls.
+    """
+    db = Qdrant(embedder=tracking_embedder, collection="test_collection")
+
+    # Mock the async client
+    mock_async_client = AsyncMock()
+    query_response = Mock()
+    query_response.points = []
+    mock_async_client.query_points.return_value = query_response
+    db._async_client = mock_async_client
+
+    # Run multiple concurrent searches
+    tasks = [db._run_vector_search_async(f"query {i}", limit=5, formatted_filters=None) for i in range(5)]
+    await asyncio.gather(*tasks)
+
+    # All should use async embedder
+    assert tracking_embedder.async_call_count == 5, "async_get_embedding should be called 5 times"
+    assert tracking_embedder.sync_call_count == 0, "sync get_embedding should NOT be called"

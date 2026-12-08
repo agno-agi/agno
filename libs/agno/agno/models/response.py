@@ -4,9 +4,9 @@ from time import time
 from typing import Any, Dict, List, Optional
 
 from agno.media import Audio, File, Image, Video
+from agno.metrics import MessageMetrics, ToolCallMetrics
 from agno.models.message import Citations
-from agno.models.metrics import Metrics
-from agno.tools.function import UserInputField
+from agno.tools.function import UserFeedbackQuestion, UserInputField
 
 
 class ModelResponseEvent(str, Enum):
@@ -16,6 +16,11 @@ class ModelResponseEvent(str, Enum):
     tool_call_started = "ToolCallStarted"
     tool_call_completed = "ToolCallCompleted"
     assistant_response = "AssistantResponse"
+    compression_started = "CompressionStarted"
+    compression_completed = "CompressionCompleted"
+    model_request_started = "ModelRequestStarted"
+    model_request_completed = "ModelRequestCompleted"
+    fallback_model_activated = "FallbackModelActivated"
 
 
 @dataclass
@@ -27,7 +32,10 @@ class ToolExecution:
     tool_args: Optional[Dict[str, Any]] = None
     tool_call_error: Optional[bool] = None
     result: Optional[str] = None
-    metrics: Optional[Metrics] = None
+    metrics: Optional[ToolCallMetrics] = None
+
+    # Name of the Toolkit the called function came from, if any
+    toolkit: Optional[str] = None
 
     # In the case where a tool call creates a run of an agent/team/workflow
     child_run_id: Optional[str] = None
@@ -44,9 +52,21 @@ class ToolExecution:
 
     requires_user_input: Optional[bool] = None
     user_input_schema: Optional[List[UserInputField]] = None
+    user_feedback_schema: Optional[List[UserFeedbackQuestion]] = None
     answered: Optional[bool] = None
 
     external_execution_required: Optional[bool] = None
+
+    # If True (and external_execution_required=True), suppresses verbose paused messages
+    external_execution_silent: Optional[bool] = None
+
+    # Approval type: "required" (blocking) or "audit" (non-blocking audit trail).
+    approval_type: Optional[str] = None
+    # ID of the approval record created for this tool (set when the run pauses).
+    approval_id: Optional[str] = None
+
+    # Enclosing tool invocation, when an external harness delegates work to a subagent.
+    parent_tool_call_id: Optional[str] = None
 
     @property
     def is_paused(self) -> bool:
@@ -60,14 +80,19 @@ class ToolExecution:
         if self.user_input_schema is not None:
             _dict["user_input_schema"] = [field.to_dict() for field in self.user_input_schema]
 
+        if self.user_feedback_schema is not None:
+            _dict["user_feedback_schema"] = [q.to_dict() for q in self.user_feedback_schema]
+
         return _dict
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ToolExecution":
         return cls(
             tool_call_id=data.get("tool_call_id"),
+            parent_tool_call_id=data.get("parent_tool_call_id"),
             tool_name=data.get("tool_name"),
             tool_args=data.get("tool_args"),
+            toolkit=data.get("toolkit"),
             tool_call_error=data.get("tool_call_error"),
             result=data.get("result"),
             child_run_id=data.get("child_run_id"),
@@ -76,13 +101,57 @@ class ToolExecution:
             confirmed=data.get("confirmed"),
             confirmation_note=data.get("confirmation_note"),
             requires_user_input=data.get("requires_user_input"),
-            user_input_schema=[UserInputField.from_dict(field) for field in data.get("user_input_schema") or []]
-            if "user_input_schema" in data
+            user_input_schema=[UserInputField.from_dict(field) for field in data["user_input_schema"]]
+            if data.get("user_input_schema") is not None
             else None,
+            user_feedback_schema=[UserFeedbackQuestion.from_dict(q) for q in data["user_feedback_schema"]]
+            if data.get("user_feedback_schema") is not None
+            else None,
+            answered=data.get("answered"),
             external_execution_required=data.get("external_execution_required"),
-            metrics=Metrics(**(data.get("metrics", {}) or {})),
+            external_execution_silent=data.get("external_execution_silent"),
+            approval_type=data.get("approval_type"),
+            approval_id=data.get("approval_id"),
+            metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )
+
+
+def merge_tool_executions(current: Optional[List[ToolExecution]], incoming: List[ToolExecution]) -> List[ToolExecution]:
+    """Merge tool executions into a run's list.
+
+    An incoming entry replaces the stored one in place and a new one is appended. Entries the
+    incoming list does not carry stay: a streamed run and a continued run hold executions the
+    model response never saw. A stored child_run_id is kept when the incoming entry has none.
+
+    Matched on the call, not on tool_call_id alone: ids can repeat across turns (some providers
+    send none and a fallback like call_{i} is used), and each stored entry is matched at most once.
+    """
+    if current is None:
+        return list(incoming)
+    unmatched = list(range(len(current)))
+    for tool in incoming:
+        index = next((i for i in unmatched if _is_same_call(current[i], tool)), None)
+        if index is None:
+            current.append(tool)
+            continue
+        unmatched.remove(index)
+        if tool.child_run_id is None:
+            tool.child_run_id = current[index].child_run_id
+        current[index] = tool
+    return current
+
+
+def _is_same_call(stored: ToolExecution, incoming: ToolExecution) -> bool:
+    """Whether two tool executions are the same call."""
+    if stored is incoming:
+        return True
+    return (
+        bool(incoming.tool_call_id)
+        and stored.tool_call_id == incoming.tool_call_id
+        and stored.tool_name == incoming.tool_name
+        and stored.tool_args == incoming.tool_args
+    )
 
 
 @dataclass
@@ -116,13 +185,25 @@ class ModelResponse:
 
     citations: Optional[Citations] = None
 
-    response_usage: Optional[Metrics] = None
+    response_usage: Optional[MessageMetrics] = None
 
-    created_at: int = int(time())
+    created_at: int = field(default_factory=lambda: int(time()))
 
     extra: Optional[Dict[str, Any]] = None
 
     updated_session_state: Optional[Dict[str, Any]] = None
+
+    # Compression stats
+    compression_stats: Optional[Dict[str, Any]] = None
+
+    # Model request metrics (for model_request_completed events)
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    time_to_first_token: Optional[float] = None
+    reasoning_tokens: Optional[int] = None
+    cache_read_tokens: Optional[int] = None
+    cache_write_tokens: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize ModelResponse to dictionary for caching."""
@@ -187,9 +268,9 @@ class ModelResponse:
 
         # Reconstruct response usage (Metrics)
         if data.get("response_usage") and isinstance(data["response_usage"], dict):
-            from agno.models.metrics import Metrics
+            from agno.metrics import MessageMetrics as _MessageMetrics
 
-            data["response_usage"] = Metrics(**data["response_usage"])
+            data["response_usage"] = _MessageMetrics.from_dict(data["response_usage"])
 
         return cls(**data)
 
@@ -199,3 +280,5 @@ class FileType(str, Enum):
     GIF = "gif"
     MP3 = "mp3"
     WAV = "wav"
+    PNG = "png"
+    JPG = "jpg"

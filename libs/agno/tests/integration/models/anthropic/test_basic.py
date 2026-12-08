@@ -9,7 +9,7 @@ from agno.models.anthropic import Claude
 @pytest.fixture(scope="module")
 def claude_model():
     """Fixture that provides a Claude model and reuses it across all tests in the module."""
-    return Claude(id="claude-3-5-haiku-20241022")
+    return Claude(id="claude-sonnet-5-5")
 
 
 def _assert_metrics(response: RunOutput):
@@ -22,6 +22,14 @@ def _assert_metrics(response: RunOutput):
     assert output_tokens > 0
     assert total_tokens > 0
     assert total_tokens == input_tokens + output_tokens
+
+
+def _assert_text_stream(chunks):
+    """Current Claude models think by default, so a stream also carries hidden-thinking and
+    signature chunks with no text. Check that the text chunks are strings that add up to a reply."""
+    text_chunks = [chunk.content for chunk in chunks if chunk.content is not None]
+    assert all(isinstance(text, str) for text in text_chunks)
+    assert "".join(text_chunks)
 
 
 def test_basic(claude_model):
@@ -41,8 +49,7 @@ def test_basic_stream(claude_model):
     agent = Agent(model=claude_model, markdown=True, telemetry=False)
 
     run_stream = agent.run("Say 'hi'", stream=True)
-    for chunk in run_stream:
-        assert chunk.content is not None
+    _assert_text_stream(list(run_stream))
 
 
 @pytest.mark.asyncio
@@ -63,8 +70,8 @@ async def test_async_basic(claude_model):
 async def test_async_basic_stream(claude_model):
     agent = Agent(model=claude_model, markdown=True, telemetry=False)
 
-    async for response in agent.arun("Share a 2 sentence horror story", stream=True):
-        assert response.content is not None
+    chunks = [chunk async for chunk in agent.arun("Share a 2 sentence horror story", stream=True)]
+    _assert_text_stream(chunks)
 
 
 def test_with_memory(claude_model):
@@ -138,6 +145,7 @@ def test_history(claude_model):
         model=claude_model,
         db=SqliteDb(db_file="tmp/anthropic/test_basic.db"),
         add_history_to_context=True,
+        store_history_messages=True,
         telemetry=False,
     )
     run_output = agent.run("Hello")
@@ -200,3 +208,70 @@ async def test_async_client_persistence(claude_model):
     third_client = claude_model.async_client
     assert third_client is not None
     assert first_client is third_client, "Async client should still be the same instance"
+
+
+def test_count_tokens(claude_model):
+    from agno.models.message import Message
+
+    messages = [
+        Message(role="user", content="Hello world, this is a test message for token counting"),
+    ]
+
+    tokens = claude_model.count_tokens(messages)
+
+    assert isinstance(tokens, int)
+    assert tokens > 0
+    assert tokens < 100
+
+
+def test_count_tokens_with_tools(claude_model):
+    from agno.models.message import Message
+    from agno.tools.calculator import CalculatorTools
+
+    messages = [
+        Message(role="user", content="What is 2 + 2?"),
+    ]
+
+    calculator = CalculatorTools()
+
+    tokens_without_tools = claude_model.count_tokens(messages)
+    tokens_with_tools = claude_model.count_tokens(messages, tools=list(calculator.functions.values()))
+
+    assert isinstance(tokens_with_tools, int)
+    assert tokens_with_tools > tokens_without_tools, "Token count with tools should be higher"
+
+
+@pytest.mark.asyncio
+async def test_acount_tokens(claude_model):
+    from agno.models.message import Message
+
+    messages = [
+        Message(role="user", content="Hello world, this is a test message for token counting"),
+    ]
+
+    sync_tokens = claude_model.count_tokens(messages)
+    async_tokens = await claude_model.acount_tokens(messages)
+
+    assert isinstance(async_tokens, int)
+    assert async_tokens > 0
+    assert async_tokens == sync_tokens
+
+
+@pytest.mark.asyncio
+async def test_acount_tokens_with_tools(claude_model):
+    from agno.models.message import Message
+    from agno.tools.calculator import CalculatorTools
+
+    messages = [
+        Message(role="user", content="What is 2 + 2?"),
+    ]
+
+    calculator = CalculatorTools()
+    tools = list(calculator.functions.values())
+
+    sync_tokens = claude_model.count_tokens(messages, tools=tools)
+    async_tokens = await claude_model.acount_tokens(messages, tools=tools)
+
+    assert isinstance(async_tokens, int)
+    assert async_tokens == sync_tokens
+    assert async_tokens > claude_model.count_tokens(messages), "Token count with tools should be higher"

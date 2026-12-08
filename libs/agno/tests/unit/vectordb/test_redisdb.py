@@ -101,12 +101,12 @@ def stub_redisvl(monkeypatch):
 
 @pytest.fixture()
 def import_redisdb(stub_redisvl):
-    """Import RedisVectorDb after stubbing dependencies and return (RedisVectorDb, search_idx_mock)."""
+    """Import RedisDb after stubbing dependencies and return (RedisDb, search_idx_mock)."""
     # Delayed import to ensure patches are in place
-    from agno.vectordb.redis import RedisVectorDb  # type: ignore
+    from agno.vectordb.redis import RedisDb  # type: ignore
 
     search_idx_mock, async_idx_mock = stub_redisvl
-    return RedisVectorDb, search_idx_mock, async_idx_mock
+    return RedisDb, search_idx_mock, async_idx_mock
 
 
 @pytest.fixture()
@@ -120,9 +120,9 @@ def sample_documents() -> List[Document]:
 
 @pytest.fixture()
 def redis_db(import_redisdb, mock_embedder):
-    RedisVectorDb, _search_idx_mock, _ = import_redisdb
+    RedisDb, _search_idx_mock, _ = import_redisdb
 
-    db = RedisVectorDb(
+    db = RedisDb(
         index_name="test_index",
         redis_url="redis://localhost:6379/0",
         embedder=mock_embedder,
@@ -161,10 +161,10 @@ def create_knowledge(import_knowledge, redis_db):
     return knowledge
 
 
-def test_knowlwedge_add_content(create_knowledge):
+def test_knowlwedge_insert(create_knowledge):
     knowledge = create_knowledge
     try:
-        result = knowledge.add_content(
+        result = knowledge.insert(
             name="Recipes",
             url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf",
             metadata={"doc_type": "recipe_book"},
@@ -174,7 +174,7 @@ def test_knowlwedge_add_content(create_knowledge):
         assert result is None or result is not False
 
     except Exception as e:
-        pytest.fail(f"add_content raised an unexpected exception: {e}")
+        pytest.fail(f"insert raised an unexpected exception: {e}")
 
 
 def test_create_and_exists(redis_db):
@@ -276,6 +276,17 @@ def test_search_vector_keyword_hybrid(redis_db):
     assert len(docs) == 1 and docs[0].name == "doc_a"
 
 
+def test_keyword_search_passes_the_limit_to_redisvl(redis_db):
+    """TextQuery defaults to num_results=10, so an unpassed limit is silently ignored."""
+    db, idx = redis_db
+    idx.query.return_value = []
+
+    db.search_type = SearchType.keyword
+    db.search("curry", limit=3)
+
+    assert idx.query.call_args[0][0]._num_results == 3
+
+
 def test_delete_by_name_and_metadata_and_content_id(redis_db):
     db, idx = redis_db
 
@@ -312,3 +323,30 @@ def test_update_metadata_writes_to_hash(redis_db):
     assert redis_client.hset.call_count == 2
     for call in redis_client.hset.call_args_list:
         assert "mapping" in call.kwargs and call.kwargs["mapping"]["status"] == "updated"
+
+
+def test_update_metadata_drops_reserved_fields(redis_db):
+    """Caller metadata must not overwrite the fields the adapter owns."""
+    db, idx = redis_db
+    idx.query.return_value = [{"id": "test_index:k1"}]
+    redis_client = db.redis_client
+
+    db.update_metadata(
+        "content-xyz",
+        {"user_id": "bob", "id": "hijacked", "embedding": "junk", "status": "updated"},
+    )
+
+    assert redis_client.hset.call_count == 1
+    mapping = redis_client.hset.call_args.kwargs["mapping"]
+    assert mapping == {"status": "updated"}
+
+
+def test_update_metadata_skips_write_when_only_reserved_fields_given(redis_db):
+    """Stripping the reserved keys can empty the mapping, and hset rejects an empty one."""
+    db, idx = redis_db
+    idx.query.return_value = [{"id": "test_index:k1"}]
+    redis_client = db.redis_client
+
+    db.update_metadata("content-xyz", {"user_id": "bob"})
+
+    assert not redis_client.hset.called
