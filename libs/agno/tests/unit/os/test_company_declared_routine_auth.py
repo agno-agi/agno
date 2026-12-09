@@ -21,7 +21,7 @@ from .test_built_in_wildcards import _FixtureModel, _System
 
 routines = Role("routines", scopes=[*ROUTINES])
 routine_worker = ServiceAccount(name="routine-worker", role=routines)
-research_role = Role("research-routines", scopes=[*ROUTINES, "agents:research:read", "agents:research:run"])
+research_role = Role("research-routines", scopes=[*ROUTINES])
 research_worker = ServiceAccount(name="research-worker", role=research_role)
 
 
@@ -165,6 +165,8 @@ async def test_existing_declared_routine_runs_under_sign_in(tmp_path, goals, nam
     assert task["status"] == "backlog" and task["goal_id"] == goal_id
     for resource, action, target in [
         ("teams", "run", "superagent"),
+        ("sessions", "read", None),
+        ("sessions", "write", None),
         ("schedules", "write", None),
         ("agent_os", "admin", None),
     ]:
@@ -319,11 +321,12 @@ async def test_manual_trigger_uses_bound_account(tmp_path, goals):
 
 
 @pytest.mark.asyncio
-async def test_custom_target_needs_explicit_role_permission(tmp_path, goals):
+async def test_custom_target_needs_role_permission(tmp_path, goals):
     system = authorized_system(tmp_path)
     goals[2].routines[0].service_account = routine_worker.name
     system.os.company.goals = goals
     async with system.app.router.lifespan_context(system.app):
+        system.authz.set_role_scopes("routines", ["agents:miniagent:read", "agents:miniagent:run"])
         row = system.db.get_schedule_by_name("custom.research")
         result = await fire(system, row)
         assert (result["status_code"], result["user_id"]) == (403, "sa:routine-worker")
@@ -391,6 +394,8 @@ async def test_rotation_while_goal_is_archived(tmp_path):
     async with system.app.router.lifespan_context(system.app):
         assert system.db.get_schedule_by_name("docs.extra") is None
         assert system.client.post("/company/goals/docs/restore", headers=admin).status_code == 200
+        # The Routine returns with its Goal under the same id, paused for a person to resume.
+        assert routine(system)[0]["id"] == row["id"]
         assert system.client.post(url + "/resume", headers=admin).status_code == 200
         run = await fire(system, routine(system)[0])
         assert (run["user_id"], run["status"]) == ("sa:research-worker", "success")

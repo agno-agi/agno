@@ -4,7 +4,7 @@ from collections import Counter
 from typing import Any, Dict, List, Literal, Optional, Tuple, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError, field_validator
 
 from agno.company.attention import DecisionKind, decision_kind
 from agno.company.execution import _call, _executor, _ExecutorAuthorization
@@ -47,6 +47,20 @@ def _created_by(row: Dict[str, Any]) -> AttentionCreator:
     return AttentionCreator(type="unknown")
 
 
+class AttentionSource(BaseModel):
+    """One Source record a Routine proposed the Task from."""
+
+    source_id: str
+    type: Optional[str] = None
+    reference: Optional[str] = None
+    link: Optional[str] = None
+
+    @field_validator("link", mode="before")
+    @classmethod
+    def _web_link(cls, link: Any) -> Optional[str]:
+        return link if isinstance(link, str) and link.startswith(("http://", "https://")) else None
+
+
 class AttentionItem(BaseModel):
     kind: DecisionKind
     record_type: Literal["project", "task"]
@@ -57,6 +71,7 @@ class AttentionItem(BaseModel):
     question: Optional[str]
     reason: Optional[str]
     created_by: AttentionCreator
+    sources: List[AttentionSource] = []
     waiting_on_user_id: Optional[str]
     waiting_since: int
     actions: List[AttentionAction]
@@ -192,6 +207,31 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         data = []
         authority = request_authorization(request)
         can_write = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "tasks", "write")
+        can_read_sources = await _allowed(authority, "sources", "read")
+        # Each Source is read once for the page, however many Tasks were proposed from it.
+        known: Dict[str, Dict[str, Any]] = {}
+
+        async def sources(row: Dict[str, Any]) -> List[AttentionSource]:
+            # Only a Routine saves evidence the OS wrote. A person can write evidence on their own Task by hand.
+            if not can_read_sources or row.get("origin") != "routine":
+                return []
+            task = await _call(agent_os._company_db, "get_task", row["id"]) or {}
+            found_sources = []
+            for record in task.get("evidence") or []:
+                try:
+                    source = AttentionSource.model_validate(record)
+                except ValidationError:
+                    continue
+                if source.source_id not in known:
+                    # An archived Source keeps its name on the work it proposed.
+                    known[source.source_id] = (
+                        await _call(agent_os._company_db, "get_source", source.source_id, include_deleted=True) or {}
+                    )
+                saved = known[source.source_id]
+                source.type, source.reference = saved.get("type"), saved.get("reference")
+                found_sources.append(source)
+            return found_sources
+
         for kind, row, attempt, since, creator, recipient in found[(page - 1) * limit : page * limit]:
             project = kind == "project_proposed"
             result = row.get("result") or {}
@@ -218,6 +258,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                     question=result.get("needs_input") if kind == "needs_input" else None,
                     reason=reason,
                     created_by=creator,
+                    sources=[] if project else await sources(row),
                     waiting_on_user_id=recipient,
                     waiting_since=since,
                     actions=actions,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from io import BytesIO
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Sequence
 from uuid import uuid4
 
 from agno.media import Image
@@ -34,14 +34,14 @@ except ImportError as exc:
 
 
 # Note: Expand this list as new models become supported by the Google Content Generation API.
-ALLOWED_MODELS = ["gemini-2.5-flash-image"]
+ALLOWED_MODELS = ["gemini-nano-banana-3", "gemini-2.5-flash-image"]
 ALLOWED_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"]
 
 
 class NanoBananaTools(Toolkit):
     def __init__(
         self,
-        model: str = "gemini-2.5-flash-image",
+        model: str = "gemini-nano-banana-3",
         aspect_ratio: str = "1:1",
         api_key: Optional[str] = None,
         enable_create_image: bool = True,
@@ -67,11 +67,23 @@ class NanoBananaTools(Toolkit):
 
         super().__init__(name="nano_banana", tools=tools, **kwargs)
 
-    def create_image(self, prompt: str) -> ToolResult:
-        """Generate an image from a text prompt."""
+    def create_image(self, prompt: str, images: Optional[Sequence[Image]] = None) -> ToolResult:
+        """Generate an image from a text prompt. Any images attached to the user's message are passed along as reference images.
+
+        Args:
+            prompt (str): Description of the image to generate, or how to transform the reference images.
+        """
         try:
             client = genai.Client(**inject_agno_client_header({"api_key": self.api_key}))
             log_debug(f"NanoBanana generating image with prompt: {prompt}")
+
+            contents: List[Any] = [prompt]
+            for input_image in images or []:
+                image_bytes = input_image.get_content_bytes()
+                if image_bytes:
+                    contents.append(
+                        types.Part.from_bytes(data=image_bytes, mime_type=input_image.mime_type or "image/png")
+                    )
 
             cfg = types.GenerateContentConfig(
                 response_modalities=["IMAGE"],
@@ -80,7 +92,7 @@ class NanoBananaTools(Toolkit):
 
             response = client.models.generate_content(
                 model=self.model,
-                contents=[prompt],  # type: ignore
+                contents=contents,
                 config=cfg,
             )
 

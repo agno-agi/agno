@@ -23,6 +23,10 @@ The routes are `GET` and `POST /company/goals`, `GET`, `PATCH` and
 `DELETE /company/goals/{id}`, and `POST /company/goals/{id}/restore`.
 Lists return `{data, meta}` with `limit` and `page`; reads accept
 `include_deleted=true`. Restore requires `goals:delete`, like deletion.
+Deleting a Goal archives its Routines with it and keeps their run history. It returns 409 while one
+of them is running. Restoring the Goal brings back its Projects, Tasks and those Routines. A Routine
+that was already archived stays archived. A scheduled Routine that was enabled comes back paused;
+resume it with `POST /company/routines/{id}/resume`.
 Read and create/update require `goals:read` and `goals:write` respectively.
 
 `CompanyManager` takes a sync database; `AsyncCompanyManager` takes an async
@@ -152,9 +156,16 @@ intake = Routine(
 ```
 
 Pass `authorization` to AgentOS and include `intake` on your Goal. The `ROUTINES` scopes
-grant Mini Agent read and run access, Goal and Source reads, and Project, Task and Wiki reads and writes. For a custom executor, grant both run and read on that component.
-For example, `agents:research:run` starts the run and `agents:research:read` lets the scheduler
-poll for completion. The packaged refresh Routine also needs `projects:delete` and `tasks:delete`
+let the worker run ordinary agents, teams, workflows and Mini Agent, and poll its runs for
+completion. The worker can read Goals and Sources and read and write Projects, Tasks and the Wiki.
+The default role has no session browsing permission. The worker can read run results only for its own
+account, even when user isolation is disabled. Routines using the same account can read each other’s runs.
+
+AgentOS preserves stored role scopes on restart. To enable these executors for an existing
+role, add `agents:read`, `agents:run`, `teams:read`, `teams:run`, `workflows:read` and
+`workflows:run` with `PATCH /authz/roles/{slug}/scopes`.
+
+The packaged refresh Routine also needs `projects:delete` and `tasks:delete`
 to archive old work. Add those scopes to the refresh account's role. Task acceptance has its own policy.
 
 With authorization enabled, AgentOS provisions the account at startup. Scheduled and
@@ -1847,9 +1858,7 @@ agent-added website Sources; local files remain human-configured Sources.
 Team executors record the team's injected id in `config.metadata.agent_id`.
 Routine authority is bound to its Goal even with isolation disabled. Ordinary
 schedule mutation routes refuse Company-managed rows; use `/company/routines`.
-An archived Goal cannot dispatch its Routine: the scheduler records the refusal
-and disables the schedule. Owners can still pause it; restore the Goal before
-explicitly resuming the Routine.
+The scheduler also checks the Goal before dispatching a Routine left enabled on an archived Goal by an older deployment.
 
 Repeated Routine Project proposals reuse an identity derived from Goal,
 Routine and proposal name, preserving human edits and archives. Intake's Task

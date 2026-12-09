@@ -252,6 +252,7 @@ class TestQueuedTurn:
         event_context = harness.event_context()
         turn = asyncio.create_task(run_event(event_context, harness.client, harness.ctx))
         await harness.wait_for_ticket(event_context.run_id, "queued")
+        await harness.wait_for_stored(event_context)
         # A worker of another replica claims the ticket; this replica's in-memory stream never sees its events
         other = QueueWorker(
             store=harness.store,
