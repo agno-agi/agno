@@ -136,3 +136,13 @@ class QueuedJob:
         }
         filtered = {k: v for k, v in dict(data).items() if k in valid_keys}
         return cls(**filtered)
+
+
+def job_is_editable(job: Dict[str, Any]) -> bool:
+    """True while a run ticket's input can still be replaced: queued, never claimed, never continued."""
+    return (
+        job.get("job_type", "run") == "run"
+        and job.get("status") == "queued"
+        and not job.get("attempt")
+        and not (job.get("payload") or {}).get("continue")
+    )

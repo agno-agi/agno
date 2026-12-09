@@ -758,6 +758,34 @@ class AgentOSClient:
         async for event in self._parse_sse_events(raw_stream, run_output_event_from_dict):
             yield event
 
+    async def edit_queued_agent_run(
+        self,
+        agent_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Replace the message of an agent run that is still waiting in the durable queue.
+
+        Args:
+            agent_id: ID of the agent
+            run_id: ID of the queued run
+            message: The new input message
+            session_id: Session the run belongs to (required for non-admin JWT users)
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            The run's id, session id and status
+
+        Raises:
+            HTTPStatusError: On HTTP errors (409 once the run has started)
+        """
+        data: Dict[str, Any] = {"message": message}
+        if session_id:
+            data["session_id"] = session_id
+        return await self._apost(f"/agents/{agent_id}/runs/{run_id}/edit", data, headers=headers, as_form=True)
+
     async def cancel_agent_run(self, agent_id: str, run_id: str, headers: Optional[Dict[str, str]] = None) -> None:
         """Cancel an agent run.
 
@@ -938,6 +966,34 @@ class AgentOSClient:
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
         async for event in self._parse_sse_events(raw_stream, team_run_output_event_from_dict):
             yield event
+
+    async def edit_queued_team_run(
+        self,
+        team_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Replace the message of a team run that is still waiting in the durable queue.
+
+        Args:
+            team_id: ID of the team
+            run_id: ID of the queued run
+            message: The new input message
+            session_id: Session the run belongs to (required for non-admin JWT users)
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            The run's id, session id and status
+
+        Raises:
+            HTTPStatusError: On HTTP errors (409 once the run has started)
+        """
+        data: Dict[str, Any] = {"message": message}
+        if session_id:
+            data["session_id"] = session_id
+        return await self._apost(f"/teams/{team_id}/runs/{run_id}/edit", data, headers=headers, as_form=True)
 
     async def cancel_team_run(self, team_id: str, run_id: str, headers: Optional[Dict[str, str]] = None) -> None:
         """Cancel a team run.
@@ -1321,6 +1377,34 @@ class AgentOSClient:
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
         async for event in self._parse_sse_events(raw_stream, workflow_run_output_event_from_dict):
             yield event
+
+    async def edit_queued_workflow_run(
+        self,
+        workflow_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Replace the message of a workflow run that is still waiting in the durable queue.
+
+        Args:
+            workflow_id: ID of the workflow
+            run_id: ID of the queued run
+            message: The new input message
+            session_id: Session the run belongs to (required for non-admin JWT users)
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            The run's id, session id and status
+
+        Raises:
+            HTTPStatusError: On HTTP errors (409 once the run has started)
+        """
+        data: Dict[str, Any] = {"message": message}
+        if session_id:
+            data["session_id"] = session_id
+        return await self._apost(f"/workflows/{workflow_id}/runs/{run_id}/edit", data, headers=headers, as_form=True)
 
     async def cancel_workflow_run(
         self, workflow_id: str, run_id: str, headers: Optional[Dict[str, str]] = None

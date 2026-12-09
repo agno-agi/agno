@@ -591,6 +591,24 @@ async def test_run_workflow():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
+async def test_edit_queued_run_posts_the_new_message_as_a_form(kind):
+    client = AgentOSClient(base_url="http://localhost:7777")
+    body = {"run_id": "run-123", "session_id": "s1", "status": "PENDING"}
+    with patch.object(client, "_apost", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = body
+        edit = getattr(client, f"edit_queued_{kind}_run")
+        assert await edit(f"{kind}-1", "run-123", "final wording", session_id="s1") == body
+
+        mock_post.assert_called_once_with(
+            f"/{kind}s/{kind}-1/runs/run-123/edit",
+            {"message": "final wording", "session_id": "s1"},
+            headers=None,
+            as_form=True,
+        )
+
+
+@pytest.mark.asyncio
 async def test_cancel_agent_run():
     """Verify cancel_agent_run cancels a run."""
     client = AgentOSClient(base_url="http://localhost:7777")

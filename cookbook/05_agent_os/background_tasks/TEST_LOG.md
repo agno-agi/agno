@@ -112,3 +112,13 @@ scenario, or live streaming exercise was performed in this smoke check.
 **Result:** PASS. One run per session in acceptance order (the second answer named the city the first run chose), concurrency across sessions, waiting_on on the poll, paused-head hold with continue and cancel, and /config discovery behave as the docstring describes on both stores.
 
 ---
+
+### edit_queued_run.py
+
+**Status:** PASS (2026-12-08, cookbook app as written with gpt-5.6-luna, DATABASE_URL pointed at a disposable database on local Postgres localhost:5532)
+
+**Description:** Started the app and sent three messages to one session back to back. While the first ran, the second polled PENDING with waiting_on naming the first. Edited the second through POST /agents/editable-agent/runs/{run_id}/edit, deleted the third through the cancel route, then edited a second queued message in another session through AgentOSClient.edit_queued_agent_run.
+
+**Result:** PASS. The edit answered 200 with the same run_id and PENDING, and the poll showed the new input while the run still waited. The run then executed in its original place and answered in Spanish (the edited request), not French. The deleted message read CANCELLED with cancellation_stage PENDING and never ran. Editing the run after it completed answered 409. The client-edited message answered "blue" (the edited request).
+
+---

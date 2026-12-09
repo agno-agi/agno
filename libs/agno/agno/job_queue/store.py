@@ -13,12 +13,16 @@ Persistent stores may provide an optional ``ensure_jobs_table()`` hook (sync or
 async, matching their other methods). Workers call it before polling when
 auto-provisioning is enabled; failures are reported and lazy enqueue remains
 available. Third-party stores without the hook keep read-only startup priming.
+
+``edit_job(job_id, input)`` is optional too: a store without it cannot edit a
+queued run, and the edit routes answer 501.
 """
 
 import asyncio
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from agno.db.schemas.jobs import job_is_editable
 from agno.job_queue.session import is_serialized, next_session_seq, session_blocked, session_blocker, with_session_seq
 
 
@@ -395,6 +399,17 @@ class InMemoryQueueStore:
                 updated_at=now,
             )
             return {"outcome": "queued", "job": dict(job)}
+
+    async def edit_job(self, job_id: str, input: Any) -> Optional[Dict[str, Any]]:
+        """Replace the input of a ticket no worker has claimed. Returns the
+        updated row, or None when the ticket is missing or no longer editable.
+        Optional capability: the ticket keeps its place in its session."""
+        async with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or not job_is_editable(job):
+                return None
+            job.update(payload={**(job.get("payload") or {}), "input": input}, updated_at=int(time.time()))
+            return dict(job)
 
     async def queue_stats(self) -> Dict[str, Any]:
         async with self._lock:

@@ -514,6 +514,7 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "POST /agents/*/runs": ["agents:run"],
         "POST /agents/*/runs/*/continue": ["agents:run"],
         "POST /agents/*/runs/*/cancel": ["agents:run"],
+        "POST /agents/*/runs/*/edit": ["agents:run"],
         # Team endpoints
         "GET /teams": ["teams:read"],
         "GET /teams/*": ["teams:read"],
@@ -523,6 +524,7 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "POST /teams/*/runs": ["teams:run"],
         "POST /teams/*/runs/*/continue": ["teams:run"],
         "POST /teams/*/runs/*/cancel": ["teams:run"],
+        "POST /teams/*/runs/*/edit": ["teams:run"],
         # Workflow endpoints
         "GET /workflows": ["workflows:read"],
         "GET /workflows/*": ["workflows:read"],
@@ -532,6 +534,7 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "POST /workflows/*/runs": ["workflows:run"],
         "POST /workflows/*/runs/*/continue": ["workflows:run"],
         "POST /workflows/*/runs/*/cancel": ["workflows:run"],
+        "POST /workflows/*/runs/*/edit": ["workflows:run"],
         # Session endpoints
         "GET /sessions": ["sessions:read"],
         "GET /sessions/*": ["sessions:read"],

@@ -7000,6 +7000,38 @@ class AsyncPostgresDb(AsyncBaseDb):
                     job["available_at"], job["updated_at"] = stamped[0], stamped[1]
                 return {"outcome": "queued", "job": job}
 
+    async def edit_job(self, job_id: str, input: Any) -> Optional[Dict[str, Any]]:
+        """Replace the input of a ticket no worker has claimed (row-locked read
+        + update in one transaction). Returns the updated row, or None when the
+        ticket is missing or no longer editable. Exceptions propagate: a DB
+        failure must never read as "not editable"."""
+        from agno.db.schemas.jobs import job_is_editable
+
+        table = await self._get_table(table_type="jobs")
+        if table is None:
+            return None  # no table yet means no ticket
+        async with self.async_session_factory() as sess:
+            async with sess.begin():
+                row = (await sess.execute(select(table).where(table.c.id == job_id).with_for_update())).fetchone()
+                if row is None:
+                    return None
+                job = dict(row._mapping)
+                if not job_is_editable(job):
+                    return None
+                payload = {**(job.get("payload") or {}), "input": input}
+                stamped = (
+                    await sess.execute(
+                        update(table)
+                        .where(table.c.id == job_id)
+                        .values(payload=payload, updated_at=_db_epoch())
+                        .returning(table.c.updated_at)
+                    )
+                ).fetchone()
+                job["payload"] = payload
+                if stamped is not None:
+                    job["updated_at"] = stamped[0]
+                return job
+
     async def queue_stats(self) -> Dict[str, Any]:
         try:
             table = await self._get_table(table_type="jobs")

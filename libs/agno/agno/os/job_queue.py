@@ -1643,6 +1643,52 @@ class QueueWorker:
         self._notify_requester(prior, "cancelled")
         return True
 
+    async def aedit_queued(self, run_id: str, input: Any) -> Optional[Dict[str, Any]]:
+        """Replace the input of a run no worker has claimed: run row first, ticket second.
+
+        Returns the updated ticket, or None when the run can no longer be
+        edited. The ticket's compare-and-set decides the edit: when a claim
+        wins it, the run executes its original input and its own saves put
+        that input back on the row."""
+        from agno.db.schemas.jobs import job_is_editable
+
+        edit = getattr(self.store, "edit_job", None)
+        if not callable(edit):
+            return None
+        prior = await self.store.get_job(run_id)
+        # A Company Task's run takes its input from the Task, not from an edit.
+        if prior is None or not job_is_editable(prior) or (prior.get("payload") or {}).get("company_task_id"):
+            return None
+        component = await self._aresolve_job_component(prior)
+        if component is None:
+            return None
+        validate_seam_input(component, input)
+        await self._ashow_edited_input(component, prior, input)
+        return await edit(run_id, input)
+
+    @staticmethod
+    async def _ashow_edited_input(component: Any, job: Dict[str, Any], input: Any) -> None:
+        """Put an edited input on the PENDING run row, fenced so a claimed run keeps its row."""
+        from agno.run.base import RunStatus
+        from agno.run.status_persist import apersist_run_transition
+
+        run = await component.aget_run_output(job["id"], job["session_id"], user_id=job.get("user_id"))
+        if run is None or run.status != RunStatus.pending:
+            return
+        if hasattr(run.input, "input_content"):
+            run.input.input_content = input
+        else:
+            run.input = input
+        await apersist_run_transition(
+            component,
+            job["component_type"],
+            job["session_id"],
+            run,
+            user_id=job.get("user_id"),
+            extra_fields={"input": run.to_dict().get("input")},
+            expected_attempt=0,
+        )
+
     async def _execute_streaming(self, component: Any, job: Dict[str, Any]) -> Any:
         """Execute a queued STREAMING run: iterate the component's stream and
         publish every event to the event stream (buffer + live tails on any
@@ -3652,6 +3698,66 @@ async def aaccept_queued_run(
     return result
 
 
+def ticket_matches_caller(
+    job: Dict[str, Any],
+    component_type: str,
+    component_id: Optional[str],
+    session_id: Optional[str],
+    user_id: Optional[str],
+    *,
+    user_scoped: bool,
+) -> bool:
+    """Whether a run ticket belongs to the path component, the named session and, when scoped, the caller."""
+    if job.get("job_type", "run") != "run" or job.get("component_type") != component_type:
+        return False
+    if component_id is not None and job.get("component_id") != component_id:
+        return False
+    if session_id is not None and job.get("session_id") != session_id:
+        return False
+    # Same visibility predicate as the session read: (user_id == scoped) OR
+    # row user is NULL. A ticket owned by a DIFFERENT user stays hidden.
+    # Unscoped mode applies no user filter, exactly like the session read.
+    return not (user_scoped and job.get("user_id") is not None and job.get("user_id") != user_id)
+
+
+async def aedit_queued_run(
+    queue_worker: Any,
+    component_type: str,
+    component_id: str,
+    run_id: str,
+    input: Any,
+    session_id: Optional[str],
+    user_id: Optional[str],
+    *,
+    user_scoped: bool,
+) -> Dict[str, Any]:
+    """Edit a queued run for the run routes, or raise the HTTP error that says why not.
+
+    404 for a run with no ticket the caller can see, 409 once the run has
+    started or settled, 501 when the queue store cannot edit a ticket."""
+    from fastapi import HTTPException
+
+    if user_scoped and not session_id:
+        from agno.os.middleware.user_scope import SESSION_ID_REQUIRED
+
+        raise HTTPException(status_code=400, detail=SESSION_ID_REQUIRED)
+    job = None
+    if queue_worker is not None:
+        job = await queue_worker.store.get_job(run_id)
+    if job is None or not ticket_matches_caller(
+        job, component_type, component_id, session_id, user_id, user_scoped=user_scoped
+    ):
+        raise HTTPException(status_code=404, detail="Queued run not found")
+    if not callable(getattr(queue_worker.store, "edit_job", None)):
+        raise HTTPException(status_code=501, detail="The queue store does not support editing a queued run")
+    if not payload_is_queueable(input):
+        raise HTTPException(status_code=400, detail="Input must be JSON-serializable")
+    edited = await queue_worker.aedit_queued(run_id, input)
+    if edited is None:
+        raise HTTPException(status_code=409, detail="Run is no longer waiting in the queue and cannot be edited")
+    return {"run_id": run_id, "session_id": edited["session_id"], "status": "PENDING"}
+
+
 async def aticket_poll_fallback(
     queue_worker: Any,
     run_id: str,
@@ -3691,18 +3797,12 @@ async def aticket_poll_fallback(
     job = None
     with contextlib.suppress(Exception):
         job = await queue_worker.store.get_job(run_id)
-    if job is None or job.get("job_type", "run") != "run":
-        return None
-    if job.get("component_type") != component_type:
-        return None
-    if component_id is not None and job.get("component_id") != component_id:
-        return None
-    if job.get("session_id") != session_id:
-        return None
-    # Same visibility predicate as the session read: (user_id == scoped) OR
-    # row user is NULL. A ticket owned by a DIFFERENT user stays a 404.
-    # Unscoped mode applies no user filter, exactly like the session read.
-    if user_scoped and job.get("user_id") is not None and job.get("user_id") != user_id:
+    # The poll always names its session: a missing one fails closed here.
+    if (
+        job is None
+        or session_id is None
+        or not ticket_matches_caller(job, component_type, component_id, session_id, user_id, user_scoped=user_scoped)
+    ):
         return None
     status = ticket_status_to_api(job.get("status", ""))
     if status is None:
