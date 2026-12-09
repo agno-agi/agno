@@ -4,7 +4,7 @@ Serve a Support Team on Microsoft Teams
 
 Route requests to a technical specialist and a communications specialist.
 Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md
-Run: python cookbook/05_agent_os/32_msteams/team.py
+Run: python cookbook/05_agent_os/33_msteams/team.py
 Try: Ask for a troubleshooting checklist and a short customer update.
 """
 
@@ -14,6 +14,10 @@ from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.interfaces.msteams import MSTeams
 from agno.team import Team
+
+# ---------------------------------------------------------------------------
+# Create the Teams AgentOS
+# ---------------------------------------------------------------------------
 
 technical_specialist = Agent(
     name="Technical Specialist",
@@ -41,6 +45,10 @@ agent_os = AgentOS(
     interfaces=[MSTeams(team=support_team)],
 )
 app = agent_os.get_app()
+
+# ---------------------------------------------------------------------------
+# Run the Teams Server
+# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     agent_os.serve(app=app)

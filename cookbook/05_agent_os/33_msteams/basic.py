@@ -7,7 +7,7 @@ the inbound Bot Framework JWT, scopes sessions by conversation and user,
 and posts the Agent's response back through the Bot Connector API.
 
 Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md
-Run: python cookbook/05_agent_os/32_msteams/basic.py
+Run: python cookbook/05_agent_os/33_msteams/basic.py
 Try: GET http://localhost:7777/msteams/status, then message the bot from Teams
 """
 

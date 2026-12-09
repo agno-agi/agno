@@ -4,7 +4,7 @@ Mount Multiple Microsoft Teams Bots
 
 Use two app registrations with separate credentials and callback prefixes.
 Prerequisites: OPENAI_API_KEY and the six bot-specific variables in README.md
-Run: python cookbook/05_agent_os/32_msteams/multiple_instances.py
+Run: python cookbook/05_agent_os/33_msteams/multiple_instances.py
 Try: Message both bots and verify that their histories remain separate.
 """
 
@@ -16,6 +16,10 @@ from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.interfaces.msteams import MSTeams
 from agno.tools.websearch import WebSearchTools
+
+# ---------------------------------------------------------------------------
+# Create the Teams AgentOS
+# ---------------------------------------------------------------------------
 
 # The same database is safe here because each bot has a distinct entity id.
 db = SqliteDb(id="msteams-multiple-db", db_file="tmp/msteams_multiple.db")
@@ -57,6 +61,10 @@ agent_os = AgentOS(
     ],
 )
 app = agent_os.get_app()
+
+# ---------------------------------------------------------------------------
+# Run the Teams Server
+# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     agent_os.serve(app=app)

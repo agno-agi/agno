@@ -72,7 +72,7 @@ export MICROSOFT_APP_PASSWORD="..."       # the secret Value, not the Secret ID
 export MICROSOFT_APP_TENANT_ID="..."       # required
 export OPENAI_API_KEY="..."
 
-python cookbook/05_agent_os/32_msteams/basic.py
+python cookbook/05_agent_os/33_msteams/basic.py
 ```
 
 Verify the credentials before sending a message. This is the same client-credentials
@@ -143,9 +143,8 @@ within the same millisecond still use the random suffix as their tie-break.
 The bot's own mention is removed from the message; other mentions appear as
 `@Name`. An addressed command such as `@bot /new` still resets the session. A
 bot-only mention with no attachments gets a greeting without invoking the entity.
-Lookup scans the latest 50 sessions for that user and entity. If an older reset
-falls outside this window, the conversation falls back to its base scope, never
-to a different conversation.
+Lookup pages through sessions for that user and entity until it finds the latest
+session in this conversation. If it finds none, it uses the base scope.
 
 ## Proactive Alerts
 
@@ -188,16 +187,7 @@ it and the channel-scoped `from.id` otherwise:
 
 1. Start `basic.py` (or any bot backed by the same database).
 2. Ask the target user to send one **personal-chat** message to the bot from Teams.
-3. In the server logs, look for a line of the form:
-
-   ```text
-   INFO Processing Teams message from user <id-prefix>
-   ```
-
-   The trailing identifier is a prefix of the run's `user_id`; message text is
-   not logged, including at debug level.
-
-4. Read the full identifier out of that example's session database. Each example
+3. Read the identifier out of that example's session database. Each example
    writes its own: `basic.py` uses `tmp/teams_basic.db`, `proactive_alert.py`
    uses `tmp/teams_alerts.db`. Query the one the bot you messaged was running.
 
@@ -208,11 +198,11 @@ it and the channel-scoped `from.id` otherwise:
       ORDER BY updated_at DESC LIMIT 1;"
    ```
 
-5. Export that value and start `proactive_alert.py`:
+4. Export that value and start `proactive_alert.py`:
 
    ```bash
    export ALERT_USER_ID="<full-user-id-from-the-query-above>"
-   python cookbook/05_agent_os/32_msteams/proactive_alert.py
+   python cookbook/05_agent_os/33_msteams/proactive_alert.py
    ```
 
    The two examples register different agent ids against different databases, so
@@ -227,8 +217,6 @@ works is rejected by the Bot Connector, which surfaces as a raised
 ends. The same clause also catches a transport failure, which is not a dead
 address but is not worth a retry every fifteen seconds either.
 `proactive_alert.py` catches the raise, logs which user it was for, and stops.
-References captured from a real Teams client outlast ones from a Web Chat test
-window, so prefer them for anything you want to keep working.
 
 ## Webhook Security
 
@@ -241,13 +229,15 @@ Signing-key endorsements are checked against the activity's `channelId` when
 both are present. Teams routes authenticate themselves and are therefore outside
 AgentOS's central authorization middleware.
 
-JWT validation authenticates Microsoft delivery for this bot. Access is controlled
-through Teams admin and Azure application settings; this interface adds no tenant
-or user allow-list. Set those platform permissions for the intended audience.
+After JWT validation, the webhook accepts only the `msteams` channel and requires
+`channelData.tenant.id` to match the configured tenant. Web Chat, Direct Line,
+and missing or mismatched tenants receive HTTP 403 before dispatch. Set Teams
+admin and Azure permissions to control who can reach the bot in that tenant.
 
-MSTeams logs never include message text, attachment URLs, tokens, secrets,
-attachment names or arbitrary exception text. Logs retain shortened user ids,
-run ids/status, HTTP status codes, exception classes and Microsoft error codes.
+The Teams interface never logs message text, but Agno core logs run content at
+debug level. Enable debug logging only where that is acceptable. Teams failure
+logs use exception types and safe diagnostics such as HTTP status, method, host
+and Microsoft error code, not full URLs, user IDs, or response bodies.
 
 For local development against the Bot Framework Emulator, the library
 supports:
@@ -260,6 +250,7 @@ The bypass applies **only when neither credential is configured**. With an app i
 set there is a real audience to verify against, so the flag is ignored and inbound
 activities are validated as usual — the variable cannot downgrade a configured
 deployment, and setting one credential without the other is refused at startup.
+In credential-free bypass mode, both JWT and channel/tenant checks are skipped.
 Replies in this mode are posted without an `Authorization` header and without
 fetching a bot token. Tenant id is not required. Use this only against a local
 emulator; live Teams delivery in bypass mode has not been verified.
@@ -269,7 +260,9 @@ emulator; live Teams delivery in bypass mode has not been verified.
 Inbound images and supported documents are downloaded with a 1 GB cap
 (`max_file_size`, default `1_073_741_824` bytes). Downloads exceeding the cap are
 skipped with a notice; the text is still sent. Archives are skipped. An
-`application/octet-stream` response is resolved from the attachment's filename.
+`application/octet-stream` document response is resolved from the filename.
+For pasted images with no concrete declared image type, the interface checks the
+bytes, then the download's image type. If neither identifies an image, it skips it.
 There is no aggregate attachment-size cap across a message. The model provider
 may impose a lower upload limit.
 
@@ -291,11 +284,19 @@ a later part fails.
 
 ## Delivery and Resource Ownership
 
-Duplicate detection is per-process and per mounted interface, after JWT
-validation and before dispatch. The tracker remembers `activity.id` values for
-600 seconds, with at most 4,096 entries. Capacity eviction can admit an earlier
-retry; a retry reaching another worker or replica can run again. The TTL follows
-Slack's pattern, not a verified Microsoft retry schedule.
+Duplicate detection is per-process and per mounted interface, after authorization
+and before dispatch. The tracker remembers each `(conversation.id, activity.id)`
+pair for 600 seconds, with at most 4,096 entries. Activities missing either ID
+are not deduplicated. Capacity eviction can admit an earlier retry; a retry
+reaching another worker or replica can run again.
+
+Connector activity POSTs retry only HTTP 429 and 412, up to three times per
+request. The wait follows `Retry-After` (seconds or HTTP-date); a requested wait
+above 30 seconds stops retries. Without a valid header, waits are 1, 2, and 4
+seconds with jitter. Server errors, timeouts, and dropped connections are not
+retried. If the final reply cannot be delivered, the bot attempts one non-retried
+notice: “Sorry, I couldn't deliver my reply. Please ask again.” It never replays
+parts already sent, and model errors still get the existing error reply.
 
 Accepted work runs in-process in a background task and can be lost at shutdown.
 Overlapping runs in a scope are allowed. An in-flight run finishes on its old

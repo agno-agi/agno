@@ -4,7 +4,7 @@ Serve a Sequential Workflow on Microsoft Teams
 
 Research a topic, then write a concise brief using the research output.
 Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md
-Run: python cookbook/05_agent_os/32_msteams/workflow.py
+Run: python cookbook/05_agent_os/33_msteams/workflow.py
 Try: Ask for a short adoption brief about passkeys.
 """
 
@@ -15,6 +15,10 @@ from agno.os import AgentOS
 from agno.os.interfaces.msteams import MSTeams
 from agno.tools.websearch import WebSearchTools
 from agno.workflow import Step, Workflow
+
+# ---------------------------------------------------------------------------
+# Create the Teams AgentOS
+# ---------------------------------------------------------------------------
 
 researcher = Agent(
     name="Researcher",
@@ -41,6 +45,10 @@ agent_os = AgentOS(
     interfaces=[MSTeams(workflow=content_workflow)],
 )
 app = agent_os.get_app()
+
+# ---------------------------------------------------------------------------
+# Run the Teams Server
+# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     agent_os.serve(app=app)
