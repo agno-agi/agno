@@ -826,3 +826,72 @@ async def test_a_call_cancelled_while_its_claim_returns(tmp_path, monkeypatch, c
         # Another worker's claim is not this call's to undo
         assert status == RunStatus.running
         assert DELETED == []
+
+
+WIPED: List[str] = []
+
+
+@tool(requires_confirmation=True)
+def wipe_disk(disk: str) -> str:
+    """Wipe a disk.
+
+    Args:
+        disk (str): The disk to wipe.
+    """
+    WIPED.append(disk)
+    return f"wiped {disk}"
+
+
+class TwoCallsModel(ScriptedModel):
+    """Calls delete_file and wipe_disk in one turn, so one pause waits on both."""
+
+    def _next(self, messages: Any = None) -> ModelResponse:
+        self._turn += 1
+        response = ModelResponse(role="assistant", response_usage=MessageMetrics())
+        if self._turn == 1:
+            response.tool_calls = [
+                {"id": "call-a", "type": "function", "function": {"name": "delete_file", "arguments": '{"path": "a.txt"}'}},
+                {"id": "call-b", "type": "function", "function": {"name": "wipe_disk", "arguments": '{"disk": "d1"}'}},
+            ]
+        else:
+            response.content = "done"
+        return response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_pause_answered_in_part_is_returned_as_stored(monkeypatch, tmp_path, mode):
+    from agno.db.sqlite import SqliteDb
+    from agno.os.services import runs as run_service
+
+    WIPED.clear()
+    agent = _agent(monkeypatch, [("text", None)], [delete_file, wipe_disk])
+    agent.model = TwoCallsModel([("text", None)])
+    agent.db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    os = AgentOS(agents=[agent], mcp_server=True, telemetry=False)
+
+    async def handler(message, response_type, params, context):
+        # The user allows delete_file and cancels wipe_disk
+        if "delete_file" in message:
+            return {"confirm": True}
+        return ElicitResult(action="cancel")
+
+    result = await _run(os, handler, mode)
+
+    # The run is returned as stored: both questions still open, nothing run
+    assert _status(result) == "PAUSED"
+    listed = [req["tool_execution"]["tool_name"] for req in result.structured_content["requirements"]]
+    assert sorted(listed) == ["delete_file", "wipe_disk"]
+    run_id, session_id = result.structured_content["run_id"], result.structured_content["session_id"]
+    stored = await agent.aget_run_output(run_id=run_id, session_id=session_id)
+    assert sorted(req.tool_execution.tool_name for req in stored.active_requirements) == ["delete_file", "wipe_disk"]
+    assert DELETED == [] and WIPED == []
+
+    # Following the PAUSED result: both requirements resolved together, each tool runs once
+    requirements = []
+    for requirement in stored.active_requirements:
+        requirement.confirm()
+        requirements.append(requirement.to_dict())
+    run = await run_service.continue_paused_run(agent, run_id=run_id, session_id=session_id, requirements=requirements)
+    assert run.status.value == "COMPLETED"
+    assert DELETED == ["a.txt"] and WIPED == ["d1"]

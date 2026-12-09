@@ -1524,6 +1524,10 @@ async def _finish_agent_run(
             asked = mcp_elicitation.questions(stored)
             if asked is None:
                 break
+        # Answers go on a copy: a pause answered only in part is returned as stored, every question open
+        asked = mcp_elicitation.questions(deepcopy(run_output))
+        if asked is None:
+            break
         try:
             if not await mcp_elicitation.ask_now(ctx, asked):
                 break
@@ -1579,7 +1583,8 @@ async def _answer_paused_agent_run(
         stored, data = await _read_paused_run(agent, run_id, session_id, user_id)
         if stored is None:
             raise Exception(f"Run {run_id} was not found.")
-        asked = mcp_elicitation.questions(stored)
+        # Answers go on a copy: a pause answered only in part is returned as stored, every question open
+        asked = mcp_elicitation.questions(deepcopy(stored))
         # A repeated answer finds the run already continued: return where it is instead of running it again
         if asked is None or not mcp_elicitation.apply_responses(asked, responses):
             return stored, False
