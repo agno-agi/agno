@@ -1,6 +1,9 @@
 import asyncio
+import ipaddress
+import socket
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
+from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 from pydantic import BaseModel, field_validator, model_validator
@@ -9,8 +12,58 @@ from agno.media.reference import MediaReference
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
 from agno.utils.log import log_error, log_warning
 
+_MAX_MEDIA_URL_BYTES = 50 * 1024 * 1024
+_MAX_MEDIA_REDIRECTS = 5
 
-def bytes_and_mime_from_url(url: str) -> Tuple[Optional[bytes], Optional[str]]:
+
+def _validate_public_media_url(url: str):
+    """Validate that ``url`` is an http(s) URL without credentials or non-public hosts/IPs."""
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
+        raise ValueError("Media URL must be a public http(s) URL without embedded credentials")
+    host = parts.hostname.rstrip(".").lower()
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("Media URL cannot target local or internal network addresses")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return parts
+    if not address.is_global:
+        raise ValueError("Media URL cannot target non-public IP addresses")
+    return parts
+
+
+def _resolve_pinned_media_url(url: str) -> Tuple[str, str, str]:
+    """Resolve ``url`` and pin its validated global IP to prevent DNS rebinding."""
+    parts = _validate_public_media_url(url)
+    assert parts.hostname is not None
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    addresses = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+    ips = [str(item[4][0]) for item in addresses]
+    if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
+        raise ValueError("Media URL cannot resolve to non-public IP addresses")
+    ip = ips[0]
+    authority = f"[{ip}]" if ":" in ip else ip
+    if parts.port is not None:
+        authority = f"{authority}:{parts.port}"
+    pinned = parts._replace(netloc=authority, fragment="").geturl()
+    return pinned, parts.netloc, parts.hostname
+
+
+def _extract_content_type(headers: Any) -> Optional[str]:
+    content_type = headers.get("content-type", "").split(";")[0].strip()
+    return content_type or None
+
+
+def _check_content_length(headers: Any, max_bytes: int) -> None:
+    length = headers.get("content-length")
+    if length is not None and int(length) > max_bytes:
+        raise ValueError(f"Media URL response exceeds maximum download limit of {max_bytes} bytes")
+
+
+def bytes_and_mime_from_url(
+    url: str, max_bytes: int = _MAX_MEDIA_URL_BYTES
+) -> Tuple[Optional[bytes], Optional[str]]:
     """Read bytes from an http(s) URL along with the type the server declared.
 
     No ``file://`` support: every ``url`` reaching here is caller-supplied, so honouring one
@@ -20,21 +73,58 @@ def bytes_and_mime_from_url(url: str) -> Tuple[Optional[bytes], Optional[str]]:
     """
     import httpx
 
-    resp = httpx.get(url, follow_redirects=True)
-    resp.raise_for_status()
-    content_type = resp.headers.get("content-type", "").split(";")[0].strip()
-    return resp.content, content_type or None
+    current = url
+    with httpx.Client(trust_env=False, follow_redirects=False) as client:
+        for _ in range(_MAX_MEDIA_REDIRECTS):
+            pinned, host_header, sni_hostname = _resolve_pinned_media_url(current)
+            with client.stream(
+                "GET",
+                pinned,
+                headers={"Host": host_header},
+                extensions={"sni_hostname": sni_hostname},
+            ) as resp:
+                if resp.is_redirect:
+                    current = urljoin(current, resp.headers["location"])
+                    continue
+                resp.raise_for_status()
+                _check_content_length(resp.headers, max_bytes)
+                body = bytearray()
+                for chunk in resp.iter_raw():
+                    if len(body) + len(chunk) > max_bytes:
+                        raise ValueError(f"Media URL response exceeds maximum download limit of {max_bytes} bytes")
+                    body.extend(chunk)
+                return bytes(body), _extract_content_type(resp.headers)
+    raise ValueError("Media URL exceeded maximum number of redirects")
 
 
-async def abytes_and_mime_from_url(url: str) -> Tuple[Optional[bytes], Optional[str]]:
+async def abytes_and_mime_from_url(
+    url: str, max_bytes: int = _MAX_MEDIA_URL_BYTES
+) -> Tuple[Optional[bytes], Optional[str]]:
     """Async variant of bytes_and_mime_from_url."""
     import httpx
 
-    async with httpx.AsyncClient(follow_redirects=True) as client:
-        resp = await client.get(url)
-        resp.raise_for_status()
-        content_type = resp.headers.get("content-type", "").split(";")[0].strip()
-        return resp.content, content_type or None
+    current = url
+    async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
+        for _ in range(_MAX_MEDIA_REDIRECTS):
+            pinned, host_header, sni_hostname = _resolve_pinned_media_url(current)
+            async with client.stream(
+                "GET",
+                pinned,
+                headers={"Host": host_header},
+                extensions={"sni_hostname": sni_hostname},
+            ) as resp:
+                if resp.is_redirect:
+                    current = urljoin(current, resp.headers["location"])
+                    continue
+                resp.raise_for_status()
+                _check_content_length(resp.headers, max_bytes)
+                body = bytearray()
+                async for chunk in resp.aiter_raw():
+                    if len(body) + len(chunk) > max_bytes:
+                        raise ValueError(f"Media URL response exceeds maximum download limit of {max_bytes} bytes")
+                    body.extend(chunk)
+                return bytes(body), _extract_content_type(resp.headers)
+    raise ValueError("Media URL exceeded maximum number of redirects")
 
 
 def _bytes_from_url(url: str) -> Optional[bytes]:
