@@ -1689,8 +1689,11 @@ class Function(BaseModel):
             name=function_name,
             description=get_entrypoint_docstring(entrypoint=c),
             parameters=parameters,
+            strict=True if strict else None,
             entrypoint=entrypoint,
         )
+        if strict:
+            func.process_schema_for_strict()
         # process_entrypoint sets this on the paths that run it; from_callable does not,
         # so set it here or the injection guard is inert for framework-typed params.
         func._framework_params = resolved_framework_params
@@ -1930,8 +1933,14 @@ class Function(BaseModel):
             # Make a copy to avoid modifying the original
             result = schema.copy()
 
-            # If this is an object schema, ensure additionalProperties: false
-            if result.get("type") == "object" or "properties" in result:
+            # If this is an object schema, ensure additionalProperties: false and complete required
+            if "properties" in result and isinstance(result["properties"], dict):
+                result["additionalProperties"] = False
+                existing_req = set(result.get("required", []))
+                all_props = [k for k in result["properties"].keys() if k not in ("return", "self")]
+                if any(p not in existing_req for p in all_props):
+                    result["required"] = all_props
+            elif result.get("type") == "object" and not isinstance(result.get("additionalProperties"), dict):
                 result["additionalProperties"] = False
 
             # If schema has no type but has other schema properties, give it a type
@@ -1951,6 +1960,8 @@ class Function(BaseModel):
                 elif key == "items" and isinstance(value, dict):
                     # This handles array items like List[KnowledgeFilter]
                     result[key] = make_nested_strict(value)
+                elif key in ("anyOf", "oneOf", "allOf", "prefixItems") and isinstance(value, list):
+                    result[key] = [make_nested_strict(item) for item in value]
                 elif isinstance(value, dict):
                     result[key] = make_nested_strict(value)
 
