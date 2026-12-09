@@ -15,6 +15,7 @@ from agno.os.interfaces.slack.helpers import (
     post_ephemeral,
     set_suggested_prompts,
     should_respond,
+    slack_error_code,
 )
 from agno.os.interfaces.slack.security import authorize_run, authorize_sender, authorize_unmapped
 from agno.utils.log import log_debug, log_warning
@@ -138,10 +139,10 @@ async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: Sla
             cursor = (response.get("response_metadata") or {}).get("next_cursor")
             if not cursor:
                 break
-    except Exception as e:
+    except Exception as exc:
         # A failed lookup is not cached, so the next reply asks again; warned once, not per reply
         if "thread_lookup" not in ctx.failing:
-            log_warning(f"Failed to read the Slack thread: {str(e)}")
+            log_warning(f"Slack thread lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")
         ctx.failing.add("thread_lookup")
         return False
     ctx.failing.discard("thread_lookup")
