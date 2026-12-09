@@ -12,6 +12,7 @@ from slack_sdk.errors import SlackApiError
 
 from agno.agent import Agent
 from agno.db.json import JsonDb
+from agno.db.schemas import tasks as tasks_schema
 from agno.db.schemas.tasks import task_run_id
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS, CompanyConfig
@@ -416,9 +417,12 @@ async def test_sweep_posts_result_committed_late(tmp_path, monkeypatch):
     slack = FakeSlack()
     delivery = _delivery(_company_os(db), db, slack)
     await delivery.sweep()
-    # The result lands with an updated_at before the first sweep started, and is first seen on the second.
-    _complete_attempt(db, db.get_task(task["id"]))
-    assert db.get_task(task["id"])["updated_at"] < int(ahead)
+    # The result lands inside the first sweep's overlap, before that sweep started; only the second sees it.
+    committed = int(ahead) - delivery_module._MARK_OVERLAP // 2
+    with monkeypatch.context() as clock:
+        clock.setattr(tasks_schema, "time", SimpleNamespace(time=lambda: committed))
+        _complete_attempt(db, db.get_task(task["id"]))
+    assert db.get_task(task["id"])["updated_at"] == committed
     await delivery.sweep()
     assert len(slack.posted()) == 1
 
