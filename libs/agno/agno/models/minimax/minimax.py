@@ -3,6 +3,7 @@ from os import getenv
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 from agno.exceptions import ModelAuthenticationError
+from agno.models.message import Message
 from agno.models.openai.like import OpenAILike
 from agno.models.response import ModelResponse
 
@@ -61,6 +62,13 @@ class MiniMax(OpenAILike):
         if self.client_params:
             client_params.update(self.client_params)
         return client_params
+
+    def _format_message(self, message: Message, compress_tool_results: bool = False) -> Dict[str, Any]:
+        formatted = super()._format_message(message, compress_tool_results)
+        # M4 requires the previous assistant reasoning when resuming after a tool call.
+        if self.id == "MiniMax-M4" and message.role == "assistant" and message.reasoning_content is not None:
+            formatted["reasoning_content"] = message.reasoning_content
+        return formatted
 
     # MiniMax-M2.x and MiniMax-M3 stream thinking via BOTH the structured
     # ``reasoning_content`` field (auto-handled by

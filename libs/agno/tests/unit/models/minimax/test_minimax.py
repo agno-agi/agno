@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 
 from agno.exceptions import ModelAuthenticationError
+from agno.models.message import Message
 from agno.models.minimax import MiniMax
 
 
@@ -79,3 +80,20 @@ def test_minimax_custom_base_url():
 def test_minimax_does_not_support_native_structured_outputs():
     model = MiniMax(api_key="test-api-key")
     assert model.supports_native_structured_outputs is False
+
+
+@pytest.mark.parametrize("model_id", ["MiniMax-M4", "MiniMax-M3"])
+def test_minimax_reasoning_in_tool_history(model_id):
+    model = MiniMax(id=model_id, api_key="test-key")
+    call = {"id": "call_check", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    assistant = Message(role="assistant", content=None, reasoning_content="Check the record.", tool_calls=[call])
+    tool = Message(role="tool", content="found", tool_call_id="call_check")
+    request = model._format_all_messages([assistant, tool])
+
+    assert request[0]["tool_calls"] == [call]
+    assert request[1]["tool_call_id"] == call["id"]
+    if model_id == "MiniMax-M4":
+        assert request[0]["reasoning_content"] == "Check the record."
+    else:
+        assert "reasoning_content" not in request[0]
+    assert "reasoning_content" not in request[1]
