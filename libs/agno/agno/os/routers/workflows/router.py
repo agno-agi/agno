@@ -1597,7 +1597,8 @@ def get_workflow_router(
             "- Step sequence and execution flow\n"
             "- Associated agents and teams\n\n"
             "**Filtering:** `source=code` lists only workflows defined in code, `source=studio` only "
-            "stored (Studio-built) components. Default and `source=all`: both.\n\n"
+            "stored (Studio-built) components. Default and `source=all`: both. `published_only=true` leaves "
+            "out stored components that have no published version.\n\n"
             "**Pagination (opt-in):** pass `page` and/or `limit` to get a `PaginatedResponse` "
             "(`{data, meta}`). Without them the full list is returned as a plain array. At most 1000 "
             "stored components are listed, so `total_count` stops there."
@@ -1627,6 +1628,9 @@ def get_workflow_router(
         ),
         page: Optional[int] = Query(default=None, ge=1, description="Page number (1-indexed). Opt-in pagination."),
         limit: Optional[int] = Query(default=None, ge=1, le=100, description="Workflows per page. Opt-in pagination."),
+        published_only: bool = Query(
+            default=False, description="Leave out stored components that have no published version."
+        ),
     ) -> Union[List[WorkflowSummaryResponse], PaginatedResponse[WorkflowSummaryResponse]]:
         # Filter workflows based on user's scopes (only if authorization is enabled)
         if getattr(request.state, "authorization_enabled", False):
@@ -1668,6 +1672,7 @@ def get_workflow_router(
             # subtracting it instead would drop a stored workflow with nothing
             # left to list it back.
             exclude_ids = {wid for w in os.workflows or [] if (wid := getattr(w, "id", None)) is not None}
+            # A stored component is published once it has a current version; code ones always list.
             stored = [
                 StoredComponentRef(id=row["component_id"], row=row)
                 for row in list_workflow_components(
@@ -1675,6 +1680,7 @@ def get_workflow_router(
                     exclude_component_ids=exclude_ids or None,
                     user_id=scoped_user_id,
                 )
+                if not published_only or row.get("current_version") is not None
             ]
             # Apply the same RBAC filtering to stored workflows: without it, a
             # caller whose scope excludes a workflow still saw its config here

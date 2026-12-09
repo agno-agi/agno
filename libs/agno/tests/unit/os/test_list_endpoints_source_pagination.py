@@ -3,7 +3,8 @@
 Without page/limit the endpoints keep returning a bare array, so existing clients
 are unaffected. With either one they return a PaginatedResponse ({data, meta})
 that pages over code-defined components followed by DB-loaded ones. ``source``
-narrows the list to one of the two before paging, so total_count matches the tab.
+narrows the list to one of the two before paging, so total_count matches the tab, and
+``published_only`` leaves out stored components that have no published version.
 """
 
 import pytest
@@ -32,7 +33,10 @@ def build_client(tmp_path, monkeypatch, authorization=False, db_calls=None, rebu
         def list_components(db, exclude_component_ids=None, user_id=None):
             if db_calls is not None:
                 db_calls.append(route)
-            return [{"component_id": f"db-{prefix(route)}-{i}"} for i in (1, 2, 3)]
+            # The third stored component is a draft: it has no published version yet
+            return [
+                {"component_id": f"db-{prefix(route)}-{i}", "current_version": None if i == 3 else i} for i in (1, 2, 3)
+            ]
 
         def from_components(db, components, registry=None, user_id=None):
             if rebuilt is not None:
@@ -129,6 +133,28 @@ class TestOptInPagination:
     def test_rejects_limit_above_the_cap(self, client, route):
         assert client.get(route, params={"limit": 101}).status_code == 422
         assert client.get(route, params={"limit": 100}).status_code == 200
+
+
+@pytest.mark.parametrize("route", ROUTES)
+class TestPublishedOnly:
+    def test_lists_drafts_by_default(self, client, route):
+        body = client.get(route).json()
+
+        assert f"db-{prefix(route)}-3" in ids_of(body)
+
+    def test_leaves_out_stored_components_without_a_published_version(self, client, route):
+        body = client.get(route, params={"published_only": "true"}).json()
+
+        p = prefix(route)
+        assert ids_of(body) == [f"code-{p}-1", f"code-{p}-2", f"db-{p}-1", f"db-{p}-2"]
+
+    def test_total_count_follows_the_filter(self, client, route):
+        params = {"published_only": "true", "source": "studio", "page": 1, "limit": 1}
+        body = client.get(route, params=params).json()
+
+        assert ids_of(body["data"]) == [f"db-{prefix(route)}-1"]
+        assert body["meta"]["total_count"] == 2
+        assert body["meta"]["total_pages"] == 2
 
 
 @pytest.mark.parametrize("route", ROUTES)
