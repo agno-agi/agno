@@ -12,6 +12,7 @@ from slack_sdk.errors import SlackApiError
 
 from agno.agent import Agent
 from agno.db.json import JsonDb
+from agno.db.schemas import tasks as tasks_schema
 from agno.db.schemas.tasks import task_run_id
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS, CompanyConfig
@@ -239,8 +240,7 @@ async def test_sweep_posts_result_once_to_thread(company):
     assert post["text"].startswith(f"'Investigate' (Task {task['id']}, attempt 1): finished, waiting for review")
     assert "Found it: the old IAM role." in post["text"]
     # The marker read starts at the attempt, so a long thread does not hide it.
-    transitions = db.get_task(task["id"])["transitions"]
-    attempt_start = [entry for entry in transitions if entry.get("attempt")][-1]["created_at"]
+    attempt_start = [t for t in db.get_task(task["id"])["transitions"] if t.get("attempt")][-1]["created_at"]
     assert slack.marker_reads()[0]["oldest"] == str(attempt_start)
     assert db.get_session(SESSION_ID, None, deserialize=False)["session_data"] == before
 
@@ -411,15 +411,18 @@ async def test_sweep_posts_result_committed_late(tmp_path, monkeypatch):
     db = SqliteDb(db_file=db_file)
     _start_attempt(db, task, "slack-run", "U_ALICE")
     _save_turn(db, "slack-run", "U_ALICE")
-    # The sweeps run a few seconds ahead of the database clock.
-    ahead = time.time() + 5
+    # The sweeps run ahead of the database clock, by less than the mark overlap.
+    ahead = time.time() + delivery_module._MARK_OVERLAP // 2
     monkeypatch.setattr(delivery_module, "time", SimpleNamespace(time=lambda: ahead, monotonic=time.monotonic))
     slack = FakeSlack()
     delivery = _delivery(_company_os(db), db, slack)
     await delivery.sweep()
-    # The result lands with an updated_at before the first sweep started, and is first seen on the second.
-    _complete_attempt(db, db.get_task(task["id"]))
-    assert db.get_task(task["id"])["updated_at"] < int(ahead)
+    # The result lands inside the first sweep's overlap, before that sweep started; only the second sees it.
+    committed = int(ahead) - delivery_module._MARK_OVERLAP // 2
+    with monkeypatch.context() as clock:
+        clock.setattr(tasks_schema, "time", SimpleNamespace(time=lambda: committed))
+        _complete_attempt(db, db.get_task(task["id"]))
+    assert db.get_task(task["id"])["updated_at"] == committed
     await delivery.sweep()
     assert len(slack.posted()) == 1
 
