@@ -1574,8 +1574,7 @@ async def _finish_agent_run(
         if asked is None:
             break
         if mcp_elicitation.is_modern_protocol(ctx):
-            state = mcp_elicitation.build_state(run_output, agent_id, user_id, round_number)
-            return mcp_elicitation.input_required_result(asked, state)
+            return mcp_elicitation.input_required_result(asked, run_output, agent_id, round_number)
         if not mcp_elicitation.can_ask_now(ctx):
             break
         await _enforce_run_continuation_allowed(os.db, run_output.run_id)
@@ -1598,23 +1597,45 @@ async def _finish_agent_run(
     return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
 
 
+def _answers_for(ctx: Context, agent_id: str) -> Optional[Dict[str, Any]]:
+    """The answers a run tool call carries for this agent's paused run, or None for a fresh run.
+
+    A reply that cannot be read, or that names another agent's run, is an error: taking it for a
+    fresh call would run the original message a second time.
+    """
+    try:
+        answered = mcp_elicitation.read_answers(ctx)
+    except mcp_elicitation.InvalidAnswer as e:
+        raise ToolError(str(e)) from None
+    if answered is not None and answered["agent_id"] != agent_id:
+        raise ToolError("This reply answers another agent's run.")
+    return answered
+
+
 async def _answer_paused_agent_run(
     ctx: Context,
     os: "AgentOS",
     agent_id: str,
-    state: Dict[str, Any],
+    answered: Dict[str, Any],
     result_mode: str,
+    caller_user_id: Optional[str] = None,
     continue_run_available: bool = True,
 ) -> Any:
-    """Continue the paused run a 2026-07-28 client answered, then return its result or ask again."""
-    run_id = state["run_id"]
-    session_id = state.get("session_id")
-    user_id = _resolve_user_id(state.get("user_id"))
+    """Continue the paused run a 2026-07-28 client answered, then return its result or ask again.
+
+    The run the answers name comes from keys the client echoed, so it is checked as continue_run
+    checks a call: the caller's scopes, that they own the run's session, and the approval gate. The
+    user is the caller's own, from the token or this call's arguments, never from the keys.
+    """
+    run_id = answered["run_id"]
+    session_id = answered["session_id"]
+    user_id = _resolve_user_id(caller_user_id)
     await _require_tool_scopes("POST", f"/agents/{agent_id}/runs/{run_id}/continue")
+    # The checks continue_run makes: session ownership and the approval gate
     agent = await _resolve_paused_run_component(
         os, "agents", agent_id, run_id=run_id, session_id=session_id, user_id=user_id
     )
-    responses = ctx.input_responses
+    responses = answered["answers"]
 
     async def resume() -> Tuple[Any, bool]:
         # The lock lives in the run's own task: a disconnect ends the call, not the continuation,
@@ -1646,7 +1667,7 @@ async def _answer_paused_agent_run(
         user_id,
         result_mode,
         continue_run_available,
-        round_number=int(state.get("round", 0)) + 1,
+        round_number=answered["round"] + 1,
     )
 
 
@@ -2337,10 +2358,16 @@ def _make_exposed_run_tool(
     ) -> ToolResult:
         if kind == "agents":
             # A 2026-07-28 client retries with its answers to the run this call paused
-            state = mcp_elicitation.read_state(ctx)
-            if state is not None and state["agent_id"] == component_id:
+            answered = _answers_for(ctx, component_id)
+            if answered is not None:
                 return await _answer_paused_agent_run(
-                    ctx, os, component_id, state, result_mode, continue_run_available=continue_run_available
+                    ctx,
+                    os,
+                    component_id,
+                    answered,
+                    result_mode,
+                    caller_user_id=user_id,
+                    continue_run_available=continue_run_available,
                 )
         await _require_tool_scopes("POST", f"/{kind}/{component_id}/runs")
         resolved_user_id = _resolve_user_id(user_id)
@@ -3021,18 +3048,11 @@ def build_mcp_server(
     server_name = (mcp_config.name if mcp_config is not None else None) or os.name or "AgentOS"
     server_version = (mcp_config.version if mcp_config is not None else None) or getattr(os, "version", None)
     server_instructions = mcp_config.instructions if mcp_config is not None else None
-    request_state_security = None
-    if mcp_config is not None and mcp_config.request_state_keys:
-        from mcp.server.request_state import RequestStateSecurity
-
-        # Shared keys let another worker decrypt the state a client echoes back after answering
-        request_state_security = RequestStateSecurity(keys=mcp_config.request_state_keys)
     mcp = FastMCP(
         server_name,
         instructions=server_instructions,
         version=server_version,
         auth=os._get_mcp_auth_provider(),
-        request_state_security=request_state_security,
     )
     from fastmcp.server.middleware import Middleware
 
@@ -3250,9 +3270,9 @@ def build_mcp_server(
         session_id: _RunSessionId = None,
     ) -> ToolResult:
         # A 2026-07-28 client retries with its answers to the run this call paused
-        state = mcp_elicitation.read_state(ctx)
-        if state is not None and state["agent_id"] == agent_id:
-            return await _answer_paused_agent_run(ctx, os, agent_id, state, result_mode)
+        answered = _answers_for(ctx, agent_id)
+        if answered is not None:
+            return await _answer_paused_agent_run(ctx, os, agent_id, answered, result_mode, caller_user_id=user_id)
         await _require_tool_scopes("POST", f"/agents/{agent_id}/runs")
         user_id = _resolve_user_id(user_id)
         agent = await _resolve_run_component(os, "agents", agent_id, user_id=user_id, session_id=session_id)

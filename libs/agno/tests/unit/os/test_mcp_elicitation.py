@@ -282,12 +282,20 @@ async def test_repeated_answer_does_not_continue_the_run_twice(monkeypatch):
     session_id = result.structured_content["session_id"]
 
     # The same answer arrives again, as a client retrying its last request would send it
-    state = {"kind": "agno_paused_run", "run_id": run_id, "session_id": session_id, "agent_id": "demo-agent"}
-    retry_ctx = SimpleNamespace(input_responses={"any": ElicitResult(action="accept", content={"confirm": True})})
+    state = _answered(run_id, session_id, "any")
+    retry_ctx = SimpleNamespace()
     again = await mcp_mod._answer_paused_agent_run(retry_ctx, os, "demo-agent", state, "trimmed")
 
     assert DELETED == ["a.txt"]
     assert again.structured_content["status"] == "COMPLETED"
+
+
+def _answered(run_id: str, session_id: str, requirement_id: str, confirm: bool = True) -> Any:
+    """The answer a 2026-07-28 client sends back, read the way the run tools read it."""
+    run = SimpleNamespace(run_id=run_id, session_id=session_id)
+    key = mcp_elicitation.answer_key(run, "demo-agent", 0, requirement_id)
+    answer = ElicitResult(action="accept", content={"confirm": confirm})
+    return mcp_elicitation.read_answers(SimpleNamespace(input_responses={key: answer}))
 
 
 class SlowAnswerModel(ScriptedModel):
@@ -306,8 +314,8 @@ async def test_retry_after_a_disconnect_does_not_run_the_tool_again(monkeypatch)
     os = AgentOS(agents=[agent], mcp_server=True, telemetry=False)
     paused = await agent.arun("go", session_id="s1")
     requirement = paused.active_requirements[0]
-    state = {"kind": "agno_paused_run", "run_id": paused.run_id, "session_id": "s1", "agent_id": "demo-agent"}
-    ctx = SimpleNamespace(input_responses={requirement.id: ElicitResult(action="accept", content={"confirm": True})})
+    state = _answered(paused.run_id, "s1", requirement.id)
+    ctx = SimpleNamespace()
 
     # The client disconnects while the continued run is still going
     first = asyncio.ensure_future(mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"))
@@ -333,8 +341,8 @@ async def _stored_paused_run(monkeypatch, tmp_path):
     os = AgentOS(agents=[agent], mcp_server=True, telemetry=False)
     paused = await agent.arun("go", session_id="s1")
     requirement = paused.active_requirements[0]
-    state = {"kind": "agno_paused_run", "run_id": paused.run_id, "session_id": "s1", "agent_id": "demo-agent"}
-    ctx = SimpleNamespace(input_responses={requirement.id: ElicitResult(action="accept", content={"confirm": True})})
+    state = _answered(paused.run_id, "s1", requirement.id)
+    ctx = SimpleNamespace()
     # Each worker has its own process-local lock, so the lock cannot keep two workers apart
     monkeypatch.setattr(mcp_mod, "_paused_run_lock", lambda run_id: asyncio.Lock())
     return os, paused, state, ctx
@@ -527,13 +535,162 @@ def test_external_execution_is_not_asked():
     assert mcp_elicitation.question(requirement) is None
 
 
-def test_request_state_keys_are_passed_to_the_server():
-    os = AgentOS(
-        agents=[Agent(id="a", model=ScriptedModel([("text", None)]), telemetry=False)],
-        mcp=MCPConfig(default_tools=True, request_state_keys=["k" * 32]),
+def test_question_keys_name_the_run_and_nothing_else_is_read():
+    run = SimpleNamespace(run_id="r1", session_id="s1")
+    key = mcp_elicitation.answer_key(run, "demo-agent", 2, "req-1")
+    answer = ElicitResult(action="accept", content={"confirm": True})
+
+    read = mcp_elicitation.read_answers(SimpleNamespace(input_responses={key: answer}))
+    assert read == {"agent_id": "demo-agent", "run_id": "r1", "session_id": "s1", "round": 2, "answers": {"req-1": answer}}
+
+    # No reply at all: a fresh run
+    assert mcp_elicitation.read_answers(SimpleNamespace(input_responses=None)) is None
+    assert mcp_elicitation.read_answers(SimpleNamespace()) is None
+
+    # Answers that do not name one paused run are an error, never a fresh run
+    other = mcp_elicitation.answer_key(SimpleNamespace(run_id="r2", session_id="s1"), "demo-agent", 0, "req-2")
+    for responses in (
+        {},  # an explicit reply with no answers
+        {"req-1": answer},  # not an AgentOS question
+        {"agno:not-base64!:req-1": answer},
+        {"agno:W10:req-1": answer},  # JSON, but not a run reference
+        {key.rsplit(":", 1)[0] + ":": answer},  # no requirement id
+        {key: answer, other: answer},  # two runs in one answer
+    ):
+        with pytest.raises(mcp_elicitation.InvalidAnswer):
+            mcp_elicitation.read_answers(SimpleNamespace(input_responses=responses))
+
+
+# ---------------------------------------------------------------------------
+# Answers on another worker, with nothing shared but the database
+# ---------------------------------------------------------------------------
+
+
+def _stored_worker(db: Any, script: Optional[list] = None, **os_kwargs: Any) -> AgentOS:
+    """One worker: its own agent instance, the shared database."""
+    agent = Agent(
+        id="demo-agent",
+        model=ScriptedModel(script or [("tool", "delete_file", {"path": "a.txt"}), ("text", None)]),
+        tools=[delete_file],
+        db=db,
         telemetry=False,
     )
+    return AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True), telemetry=False, **os_kwargs)
 
-    server = build_mcp_server(os)
 
-    assert server._request_state_security is not None
+def _confirm(result: Any, confirm: bool = True) -> dict:
+    from mcp_types import ElicitResult as Answer
+
+    return {key: Answer(action="accept", content={"confirm": confirm}) for key in result.input_requests}
+
+
+@pytest.mark.asyncio
+async def test_an_answer_continues_the_run_on_another_worker_with_no_keys(tmp_path):
+    from agno.db.sqlite import SqliteDb
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    arguments = {"agent_id": "demo-agent", "message": "go"}
+    async with Client(build_mcp_server(_stored_worker(db)), mode="auto", elicitation_handler=lambda *a: None) as a:
+        # Worker B's model picks up where the run is: after the tool, it answers
+        worker_b = _stored_worker(db, script=[("text", None)])
+        async with Client(build_mcp_server(worker_b), mode="auto", elicitation_handler=lambda *a: None) as b:
+            asked = await a.session.call_tool("run_agent", arguments, allow_input_required=True)
+            assert asked.request_state is None
+
+            # The answer reaches worker B, whose server never saw the question
+            done = await b.session.call_tool("run_agent", arguments, allow_input_required=True, input_responses=_confirm(asked))
+    assert DELETED == ["a.txt"]
+    assert done.structured_content["status"] == "COMPLETED"
+
+
+_JWT_SECRET = "test-jwt-secret-of-at-least-32-bytes"
+
+
+def _token(sub: str) -> str:
+    import time
+
+    import jwt
+
+    claims = {"sub": sub, "scopes": ["agents:run", "agents:read"], "exp": int(time.time()) + 3600}
+    return jwt.encode(claims, _JWT_SECRET, algorithm="HS256")
+
+
+@pytest.mark.asyncio
+async def test_a_key_edited_to_name_another_users_run_is_refused(tmp_path):
+    import httpx
+    from fastmcp.client.transports import StreamableHttpTransport
+
+    from agno.db.sqlite import SqliteDb
+    from agno.os.authz import Authorization
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent_os = _stored_worker(
+        db, authorization=Authorization(verification_keys=[_JWT_SECRET], algorithm="HS256"), user_isolation=True
+    )
+    app = agent_os.get_app()
+
+    def http_client(headers: Any = None, timeout: Any = None, auth: Any = None, **kwargs: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost", headers=headers, timeout=timeout, auth=auth
+        )
+
+    def client_for(user: str) -> Client:
+        transport = StreamableHttpTransport(
+            "http://localhost/mcp", headers={"Authorization": f"Bearer {_token(user)}"}, httpx_client_factory=http_client
+        )
+        return Client(transport, mode="auto", elicitation_handler=lambda *a: None)
+
+    arguments = {"agent_id": "demo-agent", "message": "go"}
+    async with app.router.lifespan_context(app):
+        async with client_for("alice") as alice:
+            asked = await alice.session.call_tool("run_agent", arguments, allow_input_required=True)
+        # Bob sends alice's question keys back as his own answer
+        async with client_for("bob") as bob:
+            refused = await bob.session.call_tool(
+                "run_agent", arguments, allow_input_required=True, input_responses=_confirm(asked)
+            )
+        assert refused.is_error
+        assert DELETED == []
+
+        # Alice's answer still continues her run
+        async with client_for("alice") as alice:
+            done = await alice.session.call_tool(
+                "run_agent", arguments, allow_input_required=True, input_responses=_confirm(asked)
+            )
+    assert not done.is_error
+    assert DELETED == ["a.txt"]
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["malformed", "another agent", "empty"])
+async def test_a_reply_that_cannot_be_read_starts_no_new_run(tmp_path, reply):
+    from agno.db.sqlite import SqliteDb
+    from mcp_types import ElicitResult as Answer
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    worker = _stored_worker(db)
+    other = Agent(id="other-agent", model=ScriptedModel([("text", None)]), db=db, telemetry=False)
+    worker.agents.append(other)
+    arguments = {"agent_id": "demo-agent", "message": "go"}
+    async with Client(build_mcp_server(worker), mode="auto", elicitation_handler=lambda *a: None) as client:
+        asked = await client.session.call_tool("run_agent", arguments, allow_input_required=True)
+        if reply == "malformed":
+            responses = {"not-our-key": Answer(action="accept", content={"confirm": True})}
+        elif reply == "empty":
+            responses = {}
+        else:
+            # A valid answer to demo-agent's question, sent to another agent
+            responses = _confirm(asked)
+            arguments = {"agent_id": "other-agent", "message": "go"}
+        refused = await client.session.call_tool(
+            "run_agent", arguments, allow_input_required=True, input_responses=responses
+        )
+    assert refused.is_error
+    # Only the run that asked exists: the reply started nothing
+    import sqlite3
+
+    with sqlite3.connect(str(tmp_path / "runs.db")) as connection:
+        [(runs,)] = connection.execute("select count(*) from agno_runs").fetchall()
+    assert runs == 1
+    assert DELETED == []

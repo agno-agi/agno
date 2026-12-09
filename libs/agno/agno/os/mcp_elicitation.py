@@ -1,5 +1,7 @@
 """Resolve a paused agent run by asking the MCP client's user, through MCP elicitation."""
 
+import base64
+import binascii
 import json
 import types
 from typing import Any, Dict, List, Optional, Tuple, Union, get_args, get_origin
@@ -9,8 +11,9 @@ from agno.utils.log import log_debug
 # How many times one run tool call asks before it returns the paused result instead.
 MAX_ELICITATION_ROUNDS = 5
 
-# Marks the request_state this module writes, so another tool's state is not read as ours.
-_STATE_KIND = "agno_paused_run"
+# Marks the question keys this module writes, so another tool's answers are not read as ours
+_KEY_PREFIX = "agno:"
+_KEY_VERSION = 1
 
 # How much of a tool call's arguments a confirmation question quotes.
 _ARGS_LIMIT = 300
@@ -131,49 +134,82 @@ def answered_requirements(asked: List[Tuple[Any, str, Dict[str, Any]]]) -> List[
     return [requirement.to_dict() for requirement, _, _ in asked]
 
 
-def build_state(run_output: Any, agent_id: str, user_id: Optional[str], round_number: int) -> str:
-    """The request_state a 2026-07-28 client echoes back with its answers."""
-    return json.dumps(
-        {
-            "kind": _STATE_KIND,
-            "run_id": run_output.run_id,
-            "session_id": run_output.session_id,
-            "agent_id": agent_id,
-            "user_id": user_id,
-            "round": round_number,
-        }
-    )
+def answer_key(run_output: Any, agent_id: str, round_number: int, requirement_id: str) -> str:
+    """A question's key: names the paused run, so the client's answers find it on any worker.
+
+    The key is echoed back by the client and so is untrusted: the answer is checked as continue_run
+    checks a call, against the caller and the stored run, never against what the key claims.
+    """
+    reference = {
+        "v": _KEY_VERSION,
+        "agent": agent_id,
+        "run": run_output.run_id,
+        "session": run_output.session_id,
+        "round": round_number,
+    }
+    encoded = base64.urlsafe_b64encode(json.dumps(reference, separators=(",", ":")).encode()).decode().rstrip("=")
+    return f"{_KEY_PREFIX}{encoded}:{requirement_id}"
 
 
-def read_state(ctx: Any) -> Optional[Dict[str, Any]]:
-    """The paused-run state echoed by the client, or None when this call is not an answer to one."""
+class InvalidAnswer(Exception):
+    """A reply to an AgentOS question whose keys do not name one paused run."""
+
+
+def read_answers(ctx: Any) -> Optional[Dict[str, Any]]:
+    """The paused run a 2026-07-28 client's answers name, with the answers by requirement id.
+
+    None only for a call that carries no reply at all: a fresh run. A run tool asks nothing but these
+    questions, so any other reply is one this cannot read, and raises ``InvalidAnswer`` instead
+    of being taken for a fresh call that would run the original message again.
+    """
     try:
-        raw = ctx.request_state
+        responses = ctx.input_responses
     except Exception:
         return None
-    if not raw:
+    if responses is None:
         return None
+    # An explicit reply with no answers is still a reply, not a fresh call
+    if not responses:
+        raise InvalidAnswer("This reply carries no answers.")
+    reference: Optional[str] = None
+    answers: Dict[str, Any] = {}
+    for key, response in responses.items():
+        if not isinstance(key, str) or not key.startswith(_KEY_PREFIX):
+            raise InvalidAnswer("This reply does not answer a question this server asked.")
+        encoded, _, requirement_id = key[len(_KEY_PREFIX) :].partition(":")
+        if not requirement_id or (reference is not None and encoded != reference):
+            raise InvalidAnswer("This reply's answers do not name one paused run.")
+        reference = encoded
+        answers[requirement_id] = response
     try:
-        state = json.loads(raw)
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(state, dict) or state.get("kind") != _STATE_KIND:
-        return None
-    if not state.get("run_id") or not state.get("agent_id"):
-        return None
-    return state
+        data = json.loads(base64.urlsafe_b64decode(reference + "=" * (-len(reference) % 4)))  # type: ignore[operator]
+    except (binascii.Error, ValueError, TypeError, UnicodeDecodeError):
+        raise InvalidAnswer("This reply's answers do not name a paused run.") from None
+    if not isinstance(data, dict) or data.get("v") != _KEY_VERSION:
+        raise InvalidAnswer("This reply's answers do not name a paused run.")
+    if not all(isinstance(data.get(name), str) and data[name] for name in ("agent", "run", "session")):
+        raise InvalidAnswer("This reply's answers do not name a paused run.")
+    round_number = data.get("round")
+    return {
+        "agent_id": data["agent"],
+        "run_id": data["run"],
+        "session_id": data["session"],
+        "round": round_number if isinstance(round_number, int) else 0,
+        "answers": answers,
+    }
 
 
-def input_required_result(asked: List[Tuple[Any, str, Dict[str, Any]]], state: str) -> Any:
-    """An InputRequiredResult asking every question at once, keyed by requirement id."""
+def input_required_result(asked: List[Tuple[Any, str, Dict[str, Any]]], run_output: Any, agent_id: str, round_number: int) -> Any:
+    """An InputRequiredResult asking every question at once. It carries no request state: the keys name the run."""
     from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
 
     return InputRequiredResult(
         input_requests={
-            requirement.id: ElicitRequest(params=ElicitRequestFormParams(message=message, requested_schema=schema))
+            answer_key(run_output, agent_id, round_number, requirement.id): ElicitRequest(
+                params=ElicitRequestFormParams(message=message, requested_schema=schema)
+            )
             for requirement, message, schema in asked
-        },
-        request_state=state,
+        }
     )
 
 

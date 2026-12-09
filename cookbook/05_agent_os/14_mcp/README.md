@@ -322,39 +322,21 @@ agent_os = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, elicit_paus
 
 ### Multi-worker deployment
 
-On `2026-07-28` the answer arrives in a new request, with the continuation state the
-client echoes back. That state is sealed with a per-process key by default, so a retry
-that reaches another worker is rejected. Give every worker the same keys so any worker
-can read it:
+Nothing to configure. On `2026-07-28` each question's key names the paused run, and the
+client sends the keys back with its answers, so any worker that shares the database can
+take the answer. The keys come from the client, so they are not trusted: an answer is
+checked as `continue_run` checks a call, against the caller's scopes and session ownership
+and the approval gate, and an answer naming someone else's run is refused.
 
-```python
-import os
-
-from agno.os import AgentOS
-from agno.os.config import MCPConfig
-
-# Comma-separated, set by your secret manager (a Kubernetes Secret, AWS Secrets Manager,
-# Vault, ...) in every worker's environment. Generate a key with:
-#   python -c "import secrets; print(secrets.token_urlsafe(32))"
-state_keys = [key for key in os.environ["MCP_REQUEST_STATE_KEYS"].split(",") if key]
-
-agent_os = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, request_state_keys=state_keys))
-```
-
-- The first key seals new state; every configured key can open it. To rotate without
-  rejecting answers, roll out each step to every worker before the next:
-  1. `old,new`: every worker can open state sealed with the new key.
-  2. `new,old`: workers seal with the new key and still open the old.
-  3. `new`, after state sealed with the old key has expired (10 minutes).
 - An answered run is claimed before it continues, on both protocols: on Postgres and
   SQLite the run moves from PAUSED to RUNNING in one atomic write, so only one worker
   continues it and a concurrent answer on another worker finds it already running. The MCP
   `continue_run` tool claims an agent's run the same way, so an answer and a manual
-  `continue_run` cannot both continue it. Other databases serialize answers within one worker only, so concurrent answers on
-  different workers can still continue the same run twice. The REST `/continue` route does
-  not claim.
+  `continue_run` cannot both continue it. Other databases serialize answers within one
+  worker only, so concurrent answers on different workers can still continue the same run
+  twice. The REST `/continue` route does not claim.
 - Legacy clients (`2025-11-25` and earlier) answer over the open call on the worker that
-  asked, so they need no keys.
+  asked.
 
 ## Stateless transport
 

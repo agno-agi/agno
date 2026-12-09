@@ -274,10 +274,6 @@ class MCPConfig(BaseModel):
     # the paused result for continue_run, as before.
     elicit_paused_runs: bool = True
 
-    # Shared keys for the state a 2026-07-28 client echoes back, so any worker can open it (first key
-    # seals, all unseal). Postgres and SQLite claim an answered run atomically; on other databases,
-    # concurrent answers on different workers can still continue a run twice.
-    request_state_keys: Optional[List[str]] = None
 
     @model_validator(mode="before")
     @classmethod
