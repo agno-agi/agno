@@ -3,7 +3,7 @@ import json
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import jwt
 import pytest
@@ -13,6 +13,113 @@ from fastapi.testclient import TestClient
 
 from agno.os.interfaces.msteams import security
 from agno.os.interfaces.msteams.router import attach_routes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "no-store",
+        "read-only",
+        "guest-existing",
+        "guest-new",
+        "member-existing",
+        "slug",
+        "race",
+        "with-role",
+        "new",
+        "grant-failure",
+    ],
+)
+async def test_teams_sender_provisioning(mode, caplog):
+    principal = "private-principal"
+    row = {"disabled": False}
+    existing = row if mode in {"guest-existing", "member-existing", "read-only"} else None
+    users = SimpleNamespace(
+        aget=AsyncMock(return_value=existing),
+        aset_disabled=AsyncMock(),
+        aupsert=AsyncMock(return_value={"disabled": True}),
+        aprovision_from_claims=AsyncMock(return_value=(row, mode != "race")),
+    )
+    roles = SimpleNamespace(
+        aget_roles=AsyncMock(return_value=[]),
+        aroles_of=AsyncMock(return_value=["admin"] if mode == "with-role" else []),
+        adefault_role=AsyncMock(return_value="member"),
+        aassign=AsyncMock(side_effect=RuntimeError("private-error") if mode == "grant-failure" else None),
+    )
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            user_store=None if mode == "no-store" else users, role_store=roles, user_auto_provision=mode != "read-only"
+        )
+    )
+    outsider = mode.startswith("guest")
+    with patch.object(security, "_ais_role_slug", return_value=mode == "slug"):
+        result = await security.get_or_provision_sender(
+            app, principal, email="user@example.com", name="User", outsider=outsider
+        )
+    assert result == (None if mode in {"no-store", "slug"} else {"disabled": True} if mode == "guest-new" else row)
+    assert users.aprovision_from_claims.await_count == int(mode in {"race", "with-role", "new", "grant-failure"})
+    assert roles.aassign.await_count == int(mode in {"new", "grant-failure"})
+    if mode == "guest-new":
+        assert [call[0] for call in users.aset_disabled.await_args_list] == [(principal, True)]
+        users.aupsert.assert_awaited_once_with(principal, email="user@example.com", name="User", actor="system:jit")
+    if mode == "grant-failure":
+        assert "could not grant default role" in caplog.text and "RuntimeError" in caplog.text
+    assert principal not in caplog.text and "private-error" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["off", "allow", "deny", "disabled", "fail-open", "fail-closed"])
+async def test_teams_sender_authority(mode, caplog):
+    principal = "private-principal"
+    state = SimpleNamespace(
+        user_store=SimpleNamespace(
+            ais_disabled=AsyncMock(
+                return_value=mode == "disabled",
+                side_effect=RuntimeError("private-error") if mode.startswith("fail-") else None,
+            )
+        ),
+        user_directory_fail_closed=mode == "fail-closed",
+        role_store=SimpleNamespace(aroles_of=AsyncMock(return_value=["operator"] if mode == "allow" else [])),
+    )
+    app = SimpleNamespace(state=state)
+    grant = AsyncMock(side_effect=PermissionError("private-error") if mode == "deny" else None)
+    expected_errors = {
+        "deny": PermissionError,
+        "disabled": "UserDisabledError",
+        "fail-closed": "UserDirectoryUnavailableError",
+    }
+    with (
+        patch.object(security, "_authorization_enforced", return_value=mode != "off"),
+        patch("agno.run.authorization.RunAuthorization.arequire", grant),
+    ):
+        roles = await security.sender_roles(app, "member", principal)
+        assert roles == (None if mode == "allow" else ["member"])
+        assert await security.sender_roles(app, None, principal) is None
+        if mode in expected_errors:
+            error = expected_errors[mode]
+            with pytest.raises(getattr(security, error) if isinstance(error, str) else error):
+                await security.resolve_principal_authorization(app, principal, "agents", "example", roles)
+        else:
+            authority = await security.resolve_principal_authorization(app, principal, "agents", "example", roles)
+            assert (authority is None) == (mode == "off")
+        assert grant.await_count == int(mode in {"allow", "deny", "fail-open"})
+    assert principal not in caplog.text and "private-error" not in caplog.text
+
+
+def test_teams_sender_security_import_without_slack():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.modules['agno.os.interfaces.slack'] = None; from agno.os.interfaces.msteams.security import resolve_principal_authorization",
+        ],
+        check=True,
+    )
+
 
 APP_ID = "test-app-id"
 SERVICE_URL = "https://svc/"

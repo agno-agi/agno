@@ -1,11 +1,20 @@
 import asyncio
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import HTTPException
 
+from agno.os.auth import (
+    _ais_role_slug,
+    _aroles_of,
+    _astore_default_role,
+    _authorization_enforced,
+    resolve_authorization_provider,
+)
+from agno.os.authz.provider import AuthorizationContext
 from agno.os.interfaces.msteams.helpers import _format_exception
+from agno.run.authorization import RunAuthorization
 from agno.utils.log import log_warning
 
 try:
@@ -94,3 +103,84 @@ async def validate_bot_framework_jwt(
     except Exception as e:
         log_warning(f"Bot Framework JWT validation failed: {_format_exception(e)}", exc_info=False)
         return None
+
+
+class UserDisabledError(PermissionError):
+    pass
+
+
+class UserDirectoryUnavailableError(PermissionError):
+    pass
+
+
+def principal_authorization(app: Any, principal_id: str, roles: Optional[List[str]] = None) -> RunAuthorization:
+    return RunAuthorization(
+        resolve_authorization_provider(app),
+        AuthorizationContext(principal_id=principal_id, claims={"sub": principal_id}, roles=roles),
+        enforce_tools=False,
+    )
+
+
+async def resolve_principal_authorization(
+    app: Any, principal_id: str, resource: str, resource_id: str, roles: Optional[List[str]] = None
+) -> Optional[RunAuthorization]:
+    """Check the directory independently of whether AgentOS enforces roles."""
+    state = app.state
+    user_store = getattr(state, "user_store", None)
+    if user_store is not None:
+        try:
+            disabled = await user_store.ais_disabled(principal_id)
+        except Exception as e:
+            log_warning(f"Teams directory check failed: {_format_exception(e)}")
+            if getattr(state, "user_directory_fail_closed", False):
+                raise UserDirectoryUnavailableError from e
+        else:
+            if disabled:
+                raise UserDisabledError
+    if not _authorization_enforced(app):
+        return None
+    authority = principal_authorization(app, principal_id, roles)
+    await authority.arequire(resource, "run", resource_id)
+    return authority
+
+
+async def sender_roles(app: Any, default_role: Optional[str], principal: str) -> Optional[List[str]]:
+    if default_role is None:
+        return None
+    role_store = getattr(app.state, "role_store", None)
+    if role_store is not None and await _aroles_of(role_store, principal):
+        return None
+    return [default_role]
+
+
+async def get_or_provision_sender(
+    app: Any, principal: str, *, email: Optional[str], name: Optional[str], outsider: bool
+) -> Optional[dict]:
+    state = app.state
+    users = getattr(state, "user_store", None)
+    if users is None:
+        return None
+    existing = await users.aget(principal)
+    if existing is not None or not getattr(state, "user_auto_provision", False):
+        return existing
+    if outsider:
+        await users.aset_disabled(principal, True, actor="system:jit")
+        return await users.aupsert(principal, email=email, name=name, actor="system:jit")
+
+    role_store = getattr(state, "role_store", None)
+    if await _ais_role_slug(role_store, principal):
+        log_warning("Teams sender not provisioned: role slug")
+        return None
+    user, created = await users.aprovision_from_claims(principal, {"email": email, "name": name})
+    if created and role_store is not None and not await _aroles_of(role_store, principal):
+        role = await _astore_default_role(role_store)
+        if role:
+            try:
+                aassign = getattr(role_store, "aassign", None)
+                if callable(aassign):
+                    await aassign(principal, role, actor="system:jit")
+                else:
+                    await asyncio.to_thread(role_store.assign, principal, role, actor="system:jit")
+            except Exception as e:
+                log_warning(f"Teams sender: could not grant default role: {_format_exception(e)}")
+    return user
