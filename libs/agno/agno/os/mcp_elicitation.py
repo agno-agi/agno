@@ -181,8 +181,10 @@ def read_answers(ctx: Any) -> Optional[Dict[str, Any]]:
             raise InvalidAnswer("This reply's answers do not name one paused run.")
         reference = encoded
         answers[requirement_id] = response
+    if reference is None:
+        raise InvalidAnswer("This reply's answers do not name a paused run.")
     try:
-        data = json.loads(base64.urlsafe_b64decode(reference + "=" * (-len(reference) % 4)))  # type: ignore[operator]
+        data = json.loads(base64.urlsafe_b64decode(reference + "=" * (-len(reference) % 4)))
     except (binascii.Error, ValueError, TypeError, UnicodeDecodeError):
         raise InvalidAnswer("This reply's answers do not name a paused run.") from None
     if not isinstance(data, dict) or data.get("v") != _KEY_VERSION:
