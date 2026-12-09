@@ -1863,12 +1863,22 @@ def _make_task_methods(os: "AgentOS", result_mode: str, verify_run_ownership: An
                     on_claimed=claimed.set,
                 )
             )
-        # Reply once the claim has landed, so the next tasks/get no longer asks; a repeated answer
-        # loses the claim and ends at once. The run goes on after this reply, and tasks/get reports it
-        claim_landed = asyncio.ensure_future(claimed.wait())
-        await asyncio.wait({continuation, claim_landed}, return_when=asyncio.FIRST_COMPLETED)
-        claim_landed.cancel()
+        # The run goes on after this reply, and tasks/get reports it, whatever happens to this call
         _keep_until_done(continuation)
+        # Reply once the claim has landed, so the next tasks/get no longer asks. A repeated answer loses
+        # the claim and ends at once, which is acknowledged like the first one
+        claim_landed = asyncio.ensure_future(claimed.wait())
+        try:
+            await asyncio.wait({continuation, claim_landed}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            claim_landed.cancel()
+        if not claimed.is_set() and continuation.done() and continuation.exception() is not None:
+            # It failed before the claim landed: the run still waits on its questions, so say so
+            from mcp.shared.exceptions import MCPError
+            from mcp_types import INTERNAL_ERROR
+
+            logger.warning("Could not continue run %s: %s", handle.run_id, continuation.exception())
+            raise MCPError(code=INTERNAL_ERROR, message=f"Run {handle.run_id} could not take this answer; retry it.")
         return mcp_tasks.UpdateTaskResult()
 
     async def cancel(ctx: Any, params: mcp_tasks.GetTaskParams) -> mcp_tasks.CancelTaskResult:

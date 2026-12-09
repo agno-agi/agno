@@ -602,3 +602,37 @@ async def test_a_pause_the_task_cannot_ask_about_keeps_it_working_until_continue
         await agent.acontinue_run(run_id=handle.run_id, session_id=handle.session_id, requirements=run.requirements)
         await _wait_for(task, "completed")
         assert "done: invoice sent" in _text(await task.result())
+
+
+async def test_an_answer_that_fails_before_its_claim_is_reported(db, monkeypatch):
+    from fastmcp_tasks.client import _send_update
+    from mcp.shared.exceptions import MCPError
+
+    from agno.os.services import runs as run_service
+
+    worker = _hitl_worker(db)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+        asking = await _wait_for(task, "input_required")
+        [key] = asking.input_requests
+        answer = {key: {"action": "accept", "content": {"confirm": True}}}
+
+        # The claim's write fails: the answer is not taken, and the caller is told so
+        move = run_service._move_paused_run
+
+        async def failing_claim(agent: Any, data: Any, user_id: Any, to: str, frm: str) -> bool:
+            if to == "RUNNING":
+                raise RuntimeError("database unavailable")
+            return await move(agent, data, user_id, to=to, frm=frm)
+
+        monkeypatch.setattr(run_service, "_move_paused_run", failing_claim)
+        with pytest.raises(MCPError, match="could not take this answer"):
+            await _send_update(client.session, task.task_id, answer)
+        assert (await task.status()).status == "input_required"
+        assert DELETED == []
+
+        # Once the write works again, the same answer continues the run, once
+        monkeypatch.setattr(run_service, "_move_paused_run", move)
+        await _send_update(client.session, task.task_id, answer)
+        await _wait_for(task, "completed")
+    assert DELETED == ["a.txt"]
