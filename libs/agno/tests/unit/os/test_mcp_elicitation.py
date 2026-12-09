@@ -895,3 +895,22 @@ async def test_a_pause_answered_in_part_is_returned_as_stored(monkeypatch, tmp_p
     run = await run_service.continue_paused_run(agent, run_id=run_id, session_id=session_id, requirements=requirements)
     assert run.status.value == "COMPLETED"
     assert DELETED == ["a.txt"] and WIPED == ["d1"]
+
+
+@pytest.mark.asyncio
+async def test_an_optional_number_is_asked_as_a_number_on_legacy_with_stored_runs(monkeypatch, tmp_path):
+    from agno.db.sqlite import SqliteDb
+
+    # Legacy asks from the run read back from storage; place_order's quantity is Optional[int]
+    agent = _order_agent(monkeypatch)
+    agent.db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    asked = []
+
+    async def handler(message, response_type, params, context):
+        asked.append(params.requested_schema["properties"]["quantity"]["type"])
+        return {"quantity": 3}
+
+    result = await _run(AgentOS(agents=[agent], mcp_server=True, telemetry=False), handler, "legacy")
+    assert asked == ["integer"]
+    assert _status(result) == "COMPLETED"
+    assert ORDERED == ["3 x widget"]
