@@ -307,6 +307,14 @@ class BaseDb(ABC):
     # We assume the database to be up to date with the 2.0.0 release
     default_schema_version = "2.0.0"
 
+    # True when ``upsert_run`` numbers a run that arrives without a ``run_index`` itself, as the
+    # session's MAX(run_index) + 1 (and keeps the stored index when the run already exists).
+    # A session read with a ``runs_limit`` holds only its most recent runs, so a run's position in
+    # ``session.runs`` is not its index in the session; a bounded read (``Agent(bounded_session_read=True)``)
+    # is used only on adapters that declare this. Adapters that store the index they are given must
+    # leave it False.
+    assigns_run_index: bool = False
+
     def __init__(
         self,
         session_table: Optional[str] = None,
@@ -2961,6 +2969,9 @@ class BaseDb(ABC):
 
 class AsyncBaseDb(ABC):
     """Base abstract class for all our async database implementations."""
+
+    # See BaseDb.assigns_run_index.
+    assigns_run_index: bool = False
 
     def __init__(
         self,

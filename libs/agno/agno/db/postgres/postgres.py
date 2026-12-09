@@ -191,6 +191,8 @@ def _db_clock_epoch() -> Any:
 
 
 class PostgresDb(BaseDb):
+    # upsert_run numbers a run without a run_index as MAX(run_index) + 1 for its session
+    assigns_run_index: bool = True
     serializes_sessions: bool = True
 
     def __init__(

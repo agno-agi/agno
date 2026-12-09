@@ -32,7 +32,9 @@ from agno.models.message import Message
 from agno.registry._reserved import RESERVED_MANAGER_IDS, _reserved_manager_id_message
 from agno.registry.registry import Registry, _memory_manager_resource_name
 from agno.run.agent import RunOutput
+from agno.run.base import RunStatus
 from agno.session import AgentSession, TeamSession, WorkflowSession
+from agno.session._utils import BoundedRunsRead
 from agno.tools.function import Function
 from agno.tools.toolkit import Toolkit
 from agno.utils.agent import (
@@ -611,10 +613,21 @@ def update_metadata(agent: Agent, session: AgentSession):
 
 
 def update_session_metrics(agent: Agent, session: AgentSession) -> None:
-    """Calculate session metrics from the session's runs, so a run saved more than once is counted once."""
-    # A manual compaction with no finished run to carry its usage keeps it apart from the runs
-    session_metrics = SessionMetrics.from_dict((session.session_data or {}).get("compaction_metrics") or {})
-    for run in session.runs or []:
+    """Calculate session metrics from the session's runs, so a run saved more than once is counted once.
+
+    A session read with a ``runs_limit`` holds only its most recent runs, so summing them would
+    drop every older run from the total. It starts from the metrics stored when it was read, which
+    already count the runs that were read, and adds only the runs made since.
+    """
+    bounded = getattr(session, "_bounded_read", None)
+    if bounded is not None:
+        session_metrics = SessionMetrics.from_dict(bounded.session_metrics)
+        runs = [run for run in session.runs or [] if run.run_id not in bounded.loaded_run_ids]
+    else:
+        # A manual compaction with no finished run to carry its usage keeps it apart from the runs
+        session_metrics = SessionMetrics.from_dict((session.session_data or {}).get("compaction_metrics") or {})
+        runs = list(session.runs or [])
+    for run in runs:
         if run.metrics is not None:
             session_metrics.accumulate_from_run(run.metrics)
 
@@ -622,11 +635,149 @@ def update_session_metrics(agent: Agent, session: AgentSession) -> None:
         session.session_data["session_metrics"] = session_metrics.to_dict()
 
 
+def _media_tools_blocker(agent: Agent) -> Optional[str]:
+    """Why the tools force a full read, or None.
+
+    A tool whose entrypoint takes ``images``, ``videos``, ``audios`` or ``files`` is handed the media of the
+    run's input and of every run in ``session.runs`` (collect_joint_images and its siblings), which a read
+    of only the most recent runs would silently shrink. Tools produced by a factory are resolved after the
+    session is read, so they cannot be checked in time.
+    """
+    from agno.tools.function import entrypoint_accepts_media
+    from agno.utils.callables import is_callable_factory
+
+    tools = agent.tools
+    if tools is None:
+        return None
+    if is_callable_factory(tools, excluded_types=(Toolkit, Function)):
+        return "tools come from a factory that is resolved after the session is read"
+
+    entrypoints: List[Any] = []
+    for tool in cast(List[Any], tools):
+        if isinstance(tool, Toolkit):
+            entrypoints.extend(f.entrypoint for f in tool.get_async_functions().values())
+            entrypoints.extend(f.entrypoint for f in tool.get_functions().values())
+        elif isinstance(tool, Function):
+            entrypoints.append(tool.entrypoint)
+        elif callable(tool):
+            entrypoints.append(tool)
+        # A dict is a built-in tool of the model provider: nothing of ours runs
+    for entrypoint in entrypoints:
+        if entrypoint is None:
+            continue
+        try:
+            accepts_media = entrypoint_accepts_media(entrypoint)
+        except Exception:
+            return "a tool's signature could not be inspected for media parameters"
+        if accepts_media:
+            return "a tool takes media, which is collected from every run of the session"
+    return None
+
+
+def _bounded_read_blocker(agent: Agent, add_history_to_context: Optional[bool]) -> Optional[str]:
+    """Why this agent must read its session in full, or None when a bounded read is safe.
+
+    Every check names something that walks the whole ``session.runs`` (or numbers a run by its
+    position in it), which a read of only the most recent runs would get wrong.
+    """
+    if agent.db is None or agent.team_id is not None or agent.workflow_id is not None:
+        # Only a standalone agent with a database reads its session; a member's runs belong to the team or workflow
+        return "agent has no database, or is a team member or workflow step"
+    if getattr(agent.db, "assigns_run_index", False) is not True:
+        # Other adapters store the run_index they are given, which would be a position in the tail
+        return f"{type(agent.db).__name__} does not number new runs itself"
+    if agent.cache_session:
+        return "cache_session serves the session from memory"
+    if agent.read_chat_history or agent.search_chat_history or agent.read_tool_call_history:
+        # _default_tools: these tools read every run of the session they are given
+        return "a chat or tool call history tool reads every run of the session"
+    if agent.enable_session_summaries or agent.session_summary_manager is not None:
+        # The summary manager summarizes the messages of every run in the session
+        return "session summaries read every run of the session"
+    if agent.compaction not in (None, False):
+        # Compaction anchors its folds on the stored messages of the whole session
+        return "compaction reads the whole session"
+    media_blocker = _media_tools_blocker(agent)
+    if media_blocker is not None:
+        return media_blocker
+    history = agent.add_history_to_context if add_history_to_context is None else add_history_to_context
+    if history and agent.num_history_runs is None:
+        # num_history_messages cannot be turned into a number of runs
+        return "history is bounded by messages, not runs"
+    return None
+
+
+def bounded_runs_limit(agent: Agent, add_history_to_context: Optional[bool] = None) -> Optional[int]:
+    """The ``runs_limit`` for the session read of a new run, or None to read the whole session.
+
+    None unless the agent opted in with ``bounded_session_read`` and nothing reads the whole
+    session (see ``_bounded_read_blocker``). Continuations, forks, background and queued runs do
+    not call this: they read the session in full.
+
+    ``add_history_to_context`` is the value resolved for this run (None means the agent's own).
+    """
+    if not agent.bounded_session_read:
+        return None
+    blocker = _bounded_read_blocker(agent, add_history_to_context)
+    if blocker is not None:
+        log_debug(f"Reading the whole session, bounded_session_read does not apply: {blocker}")
+        return None
+    history = agent.add_history_to_context if add_history_to_context is None else add_history_to_context
+    if not history or agent.num_history_runs is None or agent.num_history_runs <= 0:
+        # No history is added, so no run is needed; a limit must stay positive ([-0:] slices everything)
+        return 1
+    # Exactly the history window. The database read already leaves out the runs history skips
+    # (paused, cancelled, errored, regenerated, member sub-runs). A run still pending or running
+    # in the window needs no spare slot: _mark_bounded_read sends such a session to a full read.
+    return agent.num_history_runs
+
+
+def bounded_read_kwargs(agent: Agent, add_history_to_context: Optional[bool] = None) -> Dict[str, int]:
+    """``bounded_runs_limit`` as keyword arguments for ``read_or_create_session``: empty unless the read is bounded.
+
+    The default read is then called exactly as it was before the setting existed.
+    """
+    runs_limit = bounded_runs_limit(agent, add_history_to_context)
+    return {} if runs_limit is None else {"runs_limit": runs_limit}
+
+
+def _mark_bounded_read(session: Any) -> bool:
+    """Mark a session read with a ``runs_limit`` as bounded. False when it must be read in full instead.
+
+    The mark makes resolve_run_index defer to the database and makes session metrics add to the
+    stored ones. Both need the stored session to be what a full read would have seen:
+
+    - A session that has runs but no stored session metrics would start from nothing, understating
+      its totals.
+    - A run that is pending or running is one a queue, a checkpoint or a concurrent turn is still
+      writing. This turn may save it again, and its earlier metrics are already in the stored total.
+    """
+    if not isinstance(session, AgentSession):
+        return False
+    runs = session.runs or []
+    stored_metrics = (session.session_data or {}).get("session_metrics")
+    if runs and stored_metrics is None:
+        return False
+    if any(run.status in (RunStatus.pending, RunStatus.running) for run in runs):
+        return False
+    session._bounded_read = BoundedRunsRead(
+        loaded_run_ids=frozenset(run.run_id for run in runs if run.run_id is not None),
+        session_metrics=dict(stored_metrics or {}),
+    )
+    return True
+
+
 def read_or_create_session(
     agent: Agent,
     session_id: str,
     user_id: Optional[str] = None,
+    runs_limit: Optional[int] = None,
 ) -> AgentSession:
+    """Read the agent's session, or create it.
+
+    ``runs_limit`` reads only the most recent runs (see ``bounded_runs_limit``, which decides
+    whether that is safe) and marks the session as bounded. The default reads every run.
+    """
     from time import time
     from uuid import uuid4
 
@@ -640,7 +791,12 @@ def read_or_create_session(
     if agent.db is not None and agent.team_id is None and agent.workflow_id is None:
         log_debug(f"Reading AgentSession: {session_id}")
 
-        agent_session = cast(AgentSession, read_session(agent, session_id=session_id, user_id=user_id))
+        agent_session = cast(
+            AgentSession, read_session(agent, session_id=session_id, user_id=user_id, runs_limit=runs_limit)
+        )
+        if agent_session is not None and runs_limit is not None and not _mark_bounded_read(agent_session):
+            log_debug(f"Reading the whole session {session_id}: the bounded read is not safe for it")
+            agent_session = cast(AgentSession, read_session(agent, session_id=session_id, user_id=user_id))
 
     if agent_session is None:
         # Creating new session if none found
@@ -694,7 +850,9 @@ async def aread_or_create_session(
     agent: Agent,
     session_id: str,
     user_id: Optional[str] = None,
+    runs_limit: Optional[int] = None,
 ) -> AgentSession:
+    """Async twin of :func:`read_or_create_session`."""
     from time import time
     from uuid import uuid4
 
@@ -710,9 +868,20 @@ async def aread_or_create_session(
     if agent.db is not None and agent.team_id is None and agent.workflow_id is None:
         log_debug(f"Reading AgentSession: {session_id}")
         if _init.has_async_db(agent):
-            agent_session = cast(AgentSession, await aread_session(agent, session_id=session_id, user_id=user_id))
+            agent_session = cast(
+                AgentSession,
+                await aread_session(agent, session_id=session_id, user_id=user_id, runs_limit=runs_limit),
+            )
         else:
-            agent_session = cast(AgentSession, read_session(agent, session_id=session_id, user_id=user_id))
+            agent_session = cast(
+                AgentSession, read_session(agent, session_id=session_id, user_id=user_id, runs_limit=runs_limit)
+            )
+        if agent_session is not None and runs_limit is not None and not _mark_bounded_read(agent_session):
+            log_debug(f"Reading the whole session {session_id}: the bounded read is not safe for it")
+            if _init.has_async_db(agent):
+                agent_session = cast(AgentSession, await aread_session(agent, session_id=session_id, user_id=user_id))
+            else:
+                agent_session = cast(AgentSession, read_session(agent, session_id=session_id, user_id=user_id))
 
     if agent_session is None:
         # Creating new session if none found
@@ -843,6 +1012,8 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
         config["overwrite_db_session_state"] = agent.overwrite_db_session_state
     if agent.cache_session:
         config["cache_session"] = agent.cache_session
+    if agent.bounded_session_read:
+        config["bounded_session_read"] = agent.bounded_session_read
     if agent.search_past_sessions:
         config["search_past_sessions"] = agent.search_past_sessions
     if agent.num_past_sessions_to_search is not None:
@@ -1450,6 +1621,7 @@ def from_dict(
         enable_agentic_state=config.get("enable_agentic_state", False),
         overwrite_db_session_state=config.get("overwrite_db_session_state", False),
         cache_session=config.get("cache_session", False),
+        bounded_session_read=config.get("bounded_session_read", False),
         search_past_sessions=config.get("search_past_sessions", False),
         num_past_sessions_to_search=config.get("num_past_sessions_to_search"),
         num_past_session_runs_in_search=config.get("num_past_session_runs_in_search"),
