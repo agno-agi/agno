@@ -1,7 +1,9 @@
 # Vercel AI SDK cookbook test log
 
 Tested on 2026-12-08 with Python 3.12, Node.js 25, the development `.venv`,
-and the committed frontend lockfile. No provider API key was configured.
+and the frontend dependencies installed before lockfile removal. No provider API
+key was configured. The entries below record the initial verification; the review
+follow-up records checks rerun after the serialization fix.
 
 ### basic.py
 
@@ -134,3 +136,38 @@ unrelated baseline formatting it produced was restored to keep this PR scoped.
 Validation was rerun afterward and passed, including mypy for agno and agnoctl.
 The new cookbook's Ruff checks, cookbook pattern check (5 files, zero violations),
 and final whitespace check passed.
+
+### Review follow-up: structured member output and SSE serialization
+
+**Status:** PASS
+
+**Description:** Added sync/async regressions for a team member and nested team
+returning a Pydantic output_schema model, and Agent/Team custom events containing
+a datetime. Checked the full serialized stream, balanced spans, finish and [DONE].
+Reran Vercel stream/router/HITL tests and all test_agui*.py interface tests.
+
+**Result:** 189 passed (134 Vercel and 55 AGUI). The first run found two invalid
+test fixtures that used agent_id on a Team event; corrected them to use team_id
+and reran successfully. ./scripts/format.sh passed; unrelated baseline formatting
+was restored. ./scripts/validate.sh passed afterward, including Ruff, mypy and
+cookbook pattern checks. Frontend npm run typecheck, npm run lint and npm test
+passed (4 DOM tests). No frontend runtime source changed. The npm lockfile was
+removed to match the existing frontend cookbook; setup now uses npm install.
+
+---
+
+### Review follow-up: live verification
+
+**Status:** FAIL
+
+**Description:** Checked whether OPENAI_API_KEY is configured and reran
+npm run test:browser in the available environment.
+
+**Result:** No provider key is configured. Playwright stopped before assertions
+because http://127.0.0.1:3001 was already in use. Earlier sandbox browser-launch
+limitations remain recorded above. No successful provider-backed or browser demo
+is claimed. Before shipping, run research_team.py with a real key, run the browser
+suite outside the sandbox on a free port 3001, and record the live demo. Change
+the corresponding results to PASS and check implementation.md only after success.
+
+---

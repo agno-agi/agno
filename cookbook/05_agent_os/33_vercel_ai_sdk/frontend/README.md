@@ -5,7 +5,7 @@ member activity. See the [cookbook README](../README.md) for what it demonstrate
 Python setup, usage, the demo walkthrough, CORS and limits.
 
 ```bash
-npm ci
+npm install
 npm run dev
 ```
 
@@ -14,3 +14,7 @@ The default API is `http://localhost:7777/chat`. Override it with
 Run `npm run typecheck`, `npm run lint`, `npm run build`, and `npm test` for checks.
 For browser tests, install Chromium with `npx playwright install chromium`, then
 run `npm run test:browser`.
+
+The adapted AI Elements components are included so this example works with AI SDK
+v5 without a registry generation step. Their source, changes and upstream notice
+are recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -34,5 +34,5 @@ async def async_stream_agno_response_as_ui_message_parts(
 
 def sse_encode(part: Optional[Dict[str, Any]] = None) -> str:
     """Encode one UI message part as SSE, or the final [DONE] marker when omitted."""
-    data = json.dumps(part, ensure_ascii=False, separators=(",", ":")) if part is not None else "[DONE]"
+    data = json.dumps(part, ensure_ascii=False, separators=(",", ":"), default=str) if part is not None else "[DONE]"
     return f"data: {data}\n\n"

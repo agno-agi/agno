@@ -189,7 +189,8 @@ def on_member_event(chunk: BaseRunOutputEvent) -> List[Dict[str, Any]]:
         "status": statuses[event],
     }
     if event == RunEvent.run_content.value:
-        data["content"] = getattr(chunk, "content", None)
+        content = getattr(chunk, "content", None)
+        data["content"] = get_text_from_message(content) if content is not None else ""
     tool = getattr(chunk, "tool", None)
     if tool is not None:
         data["tool"] = tool.to_dict()

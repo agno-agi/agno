@@ -24,7 +24,7 @@ In another terminal, with Node.js 22.13 LTS or 24+:
 
 ```bash
 cd cookbook/05_agent_os/33_vercel_ai_sdk/frontend
-npm ci
+npm install
 npm run dev
 ```
 
@@ -99,7 +99,9 @@ final `data: [DONE]\n\n` marker.
 Team events share the mapping. Member text and reasoning remain activity rather
 than leader message parts. `onData` collects transient member activity outside
 message history and retains member tools for the current turn. Tool arguments
-arrive whole; there are no `tool-input-delta` parts.
+arrive whole; there are no `tool-input-delta` parts. Member content is text,
+including JSON text for structured outputs. Non-JSON custom or tool values are
+encoded as strings.
 
 ## Tool confirmation
 

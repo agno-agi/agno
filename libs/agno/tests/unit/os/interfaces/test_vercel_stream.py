@@ -1,7 +1,9 @@
 import json
+from datetime import datetime, timezone
 from itertools import count
 
 import pytest
+from pydantic import BaseModel
 
 from agno.models.message import Message
 from agno.models.response import ToolExecution
@@ -282,6 +284,64 @@ async def test_custom_event(events, translate):
     chunk = events.CustomEvent(content={"progress": 1})
     parts = await translate([chunk])
     assert parts == START + [{"type": "data-agno-custom", "data": {"content": {"progress": 1}}}] + END
+    assert_stream(parts)
+
+
+@pytest.mark.asyncio
+async def test_custom_event_with_non_json_value(events, translate):
+    timestamp = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    parts = await translate([events.CustomEvent(content={"timestamp": timestamp})])
+    wire = "".join(sse_encode(part) for part in parts) + sse_encode()
+    decoded = [json.loads(frame[6:]) for frame in wire.split("\n\n")[:-2]]
+    assert decoded == START + [{"type": "data-agno-custom", "data": {"content": {"timestamp": str(timestamp)}}}] + END
+    assert wire.endswith('data: {"type":"finish"}\n\ndata: [DONE]\n\n')
+    assert_stream(decoded)
+
+
+@pytest.mark.asyncio
+async def test_member_with_output_schema(events, translate):
+    class ResearchResult(BaseModel):
+        summary: str
+        price: float
+
+    result = ResearchResult(summary="Research complete", price=42.0)
+    identity = (
+        {"agent_id": "finance", "agent_name": "Finance"}
+        if events is agent
+        else {"team_id": "finance", "team_name": "Finance"}
+    )
+    parts = await translate(
+        [
+            team.RunStartedEvent(run_id="leader"),
+            events.RunContentEvent(
+                content=result,
+                **identity,
+                run_id="member-1",
+                parent_run_id="leader",
+            ),
+            team.RunContentEvent(content="Answer"),
+            team.RunCompletedEvent(),
+        ]
+    )
+    assert (
+        parts
+        == START
+        + [
+            {
+                "type": "data-agno-member",
+                "data": {
+                    "agent_id": "finance",
+                    "agent_name": "Finance",
+                    "run_id": "member-1",
+                    "status": "content",
+                    "content": result.model_dump_json(indent=2, exclude_none=True),
+                },
+                "transient": True,
+            }
+        ]
+        + text_parts("Answer")
+        + END
+    )
     assert_stream(parts)
 
 

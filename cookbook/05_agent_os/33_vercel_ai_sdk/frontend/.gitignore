@@ -10,3 +10,6 @@ test-results/
 !eslint.config.mjs
 !postcss.config.mjs
 !playwright.config.ts
+
+# Frontend cookbooks do not commit npm lockfiles.
+package-lock.json

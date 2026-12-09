@@ -84,7 +84,8 @@ Interleaved member runs, including nested teams, emit `data-agno-member` with
 parts are not stored in message history. The `data` object contains `agent_id`,
 `agent_name`, `run_id` and `status` (`started`, `content`, `reasoning`,
 `tool-started`, `tool-completed`, `tool-error`, `completed`, `error`, `cancelled`
-or `paused`). Content events include `content`; tool events include `tool`.
+or `paused`). Content events include `content` as text, with `output_schema`
+models rendered as JSON text; tool events include `tool`.
 Leader text and reasoning remain normal message parts. Member completion and
 errors do not finish the leader message.
 
@@ -153,6 +154,7 @@ For async runs, use `async_stream_agno_response_as_ui_message_parts` with
 `async for`. Both functions yield dictionaries, not SSE strings. Call
 `sse_encode(part)` for each dictionary and `sse_encode()` once after exhaustion.
 The message ID defaults to the first event's run ID, or a generated UUID.
+SSE encoding converts non-JSON values in custom or tool payloads to strings.
 
 ## Event mapping
 
