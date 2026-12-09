@@ -316,6 +316,17 @@ class TestFormatMessagesEmptyParts:
         roles = [msg.role for msg in formatted]
         assert roles == ["user", "model", "user"]
 
+    def test_trailing_model_turn_gets_user_turn(self):
+        """A request ending with a model turn gets a trailing user turn, because Gemini rejects it otherwise."""
+        model = self._make_model()
+        messages = [
+            Message(role="user", content="What is 12 * 8?"),
+            Message(role="assistant", content="<thinking>\n12 * 8 = 96\n</thinking>"),
+        ]
+        formatted, _ = model._format_messages(messages)
+        assert [msg.role for msg in formatted] == ["user", "model", "user"]
+        assert formatted[-1].parts[0].text == "continue"
+
 
 def test_format_messages_nests_tool_result_media_in_function_response():
     model = Gemini(api_key="test-key")
