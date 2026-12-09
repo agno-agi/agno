@@ -1,0 +1,12 @@
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+.env*.local
+playwright-report/
+test-results/
+
+# The repository ignores *.config* globally; these are required app sources.
+!eslint.config.mjs
+!postcss.config.mjs
+!playwright.config.ts

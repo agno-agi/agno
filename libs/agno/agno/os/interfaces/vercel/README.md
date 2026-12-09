@@ -7,8 +7,10 @@ Importing it through `agno.os` currently requires the existing AgentOS dependenc
 
 This implements the translator and HTTP interface requested in
 [#2978](https://github.com/agno-agi/agno/issues/2978) and
-[#4766](https://github.com/agno-agi/agno/issues/4766). Member activity and paused tool continuation are supported. The Next.js cookbook
-is planned for the next milestone.
+[#4766](https://github.com/agno-agi/agno/issues/4766). Member activity and paused tool continuation are supported. A runnable
+[Next.js cookbook](../../../../../../cookbook/05_agent_os/33_vercel_ai_sdk/README.md)
+includes Agent, Team, reasoning, tools and confirmation examples with useChat
+and AI Elements.
 
 ## AgentOS endpoint
 
@@ -73,7 +75,7 @@ CORS policy with wildcard response headers.
 Known limits: only the latest user turn is executed, including requests with
 `trigger: "regenerate-message"`; this does not roll back stored session history.
 Paused tool continuation requires a local Agent or Team with a database; remote
-continuation, stream reconnection and a runnable frontend are not included yet.
+continuation and stream reconnection are not supported.
 
 ## Teams and tool continuation
 

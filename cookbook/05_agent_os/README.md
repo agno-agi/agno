@@ -136,3 +136,8 @@ agent_os = AgentOS(
 The cookbook teaches those interfaces separately so each example has honest
 credentials and a focused test surface; it deliberately does not ship one
 all-credentials demo.
+
+## Vercel AI SDK
+
+[33_vercel_ai_sdk](33_vercel_ai_sdk/README.md) connects AgentOS to stock useChat
+and AI Elements with reasoning, member tools, history and tool confirmation.
