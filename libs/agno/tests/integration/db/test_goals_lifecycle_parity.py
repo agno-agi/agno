@@ -99,6 +99,55 @@ async def test_lifecycle_and_owner_guards(db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("async_scheduler", [False, True])
+async def test_delete_goal_with_separate_schedule_store(db, tmp_path, async_scheduler):
+    from agno.db.schemas.scheduler import Schedule, ScheduleRun
+
+    scheduler_cls = AsyncSqliteDb if async_scheduler else SqliteDb
+    schedule_db = scheduler_cls(db_file=str(tmp_path / "schedules.db"), schedules_table="custom_schedules")
+    m = (
+        AsyncCompanyManager(db, schedule_db=schedule_db)
+        if isinstance(db, AsyncBaseDb)
+        else CompanyManager(db, schedule_db=schedule_db)
+    )
+    goal = await call(m.create, name="Docs", user_id="alice")
+    routine = Schedule(
+        id="review",
+        name="Review",
+        cron="",
+        endpoint="/agents/reader/runs",
+        managed_by="company",
+        payload={"metadata": {"goal_id": goal["id"]}},
+    ).to_dict()
+    await call(schedule_db.create_schedule, routine)
+    await call(db.add_goal_routine, goal["id"], routine["id"])
+    # An identically named schedule in the Company database belongs to another scheduler.
+    await call(db.create_schedule, routine)
+    try:
+        assert not await call(m.delete, goal["id"], user_id="bob")
+        await call(
+            schedule_db.create_schedule_run,
+            ScheduleRun(id="live", schedule_id="review", triggered_at=int(time.time())).to_dict(),
+        )
+        with pytest.raises(ValueError, match="review is running"):
+            await call(m.delete, goal["id"])
+        assert (await call(m.get, goal["id"]))["metadata"]["routine_ids"] == ["review"]
+        await call(schedule_db.update_schedule_run, "live", status="success")
+        assert await call(m.delete, goal["id"])
+        archived = await call(schedule_db.get_schedule, "review")
+        assert archived["enabled"] is False and archived["payload"]["metadata"]["deleted_at"] is not None
+        assert await call(schedule_db.get_schedule_run, "live")
+        assert (await call(m.get, goal["id"], include_deleted=True))["metadata"]["routine_ids"] == []
+        # The same-named schedule in the Company database is not this Goal's Routine.
+        assert (await call(db.get_schedule, "review"))["payload"] == routine["payload"]
+        assert (await call(m.restore, goal["id"]))["metadata"]["routine_ids"] == ["review"]
+        restored = await call(schedule_db.get_schedule, "review")
+        assert restored["enabled"] is True and restored["payload"] == routine["payload"]
+    finally:
+        await call(schedule_db.close)
+
+
+@pytest.mark.asyncio
 async def test_filters_and_stable_paging(db):
     now = int(time.time())
     for i, owner in enumerate(["alice", "bob", "alice", None, "alice", "bob"]):

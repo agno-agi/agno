@@ -7999,8 +7999,9 @@ class AsyncPostgresDb(AsyncBaseDb):
         async with self.async_session_factory() as sess:
             return await sess.run_sync(goal_counts, goals, projects, tasks, sources, goal_ids)
 
-    async def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
+    async def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
         from agno.db.sql.company import archive_goal
+        from agno.db.sql.goal_routines import archive_external_goal_schedules, shares_goal_transaction
 
         table = await self._get_table(table_type="goals")
         if table is None:
@@ -8008,8 +8009,15 @@ class AsyncPostgresDb(AsyncBaseDb):
         goals = table
         projects = await self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = await self._get_table(table_type="tasks", create_table_if_not_found=True)
+        scheduler = self if schedule_db is None else schedule_db
+        local = shares_goal_transaction(self, scheduler)
         async with self.async_session_factory() as sess, sess.begin():
-            return await sess.run_sync(archive_goal, goals, projects, tasks, goal_id, user_id)
+            archived = await sess.run_sync(
+                archive_goal, goals, projects, tasks, goal_id, user_id, scheduler if local else None
+            )
+            if archived and not local:
+                await archive_external_goal_schedules(scheduler, goal_id)
+            return archived
 
     async def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         from agno.db.sql.company import restore_goal
