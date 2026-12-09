@@ -158,14 +158,13 @@ def test_a_routine_is_paused_by_a_person_with_the_routine_permissions_and_delete
     assert system.db.get_schedule(routine_id) is not None
 
 
-def test_a_routine_of_an_archived_goal_is_paused_and_deleted_and_not_resumed(system):
+def test_a_routine_archived_with_its_goal_is_not_paused_or_resumed_and_can_be_deleted(system):
     goal_id, routine_id = system.routine()
     assert system.client.delete("/company/goals/" + goal_id, headers=headers(ADMIN, user="ada")).status_code == 204
 
-    paused = system.call("pause_schedule", admin(), schedule=routine_id)
-    assert paused.startswith("Paused Routine 'review' of Goal 'Docs', which is archived"), paused
-    refused = system.call("resume_schedule", admin(), schedule=routine_id)
-    assert refused.startswith("Not done") and system.enabled(routine_id) is False, refused
+    for tool in ("pause_schedule", "resume_schedule"):
+        assert system.call(tool, admin(), schedule=routine_id).startswith("Not done")
+    assert system.enabled(routine_id) is False
     assert system.call("delete_schedule", admin(), schedule_id=routine_id, name="review").startswith("Deleted")
 
 
@@ -1101,12 +1100,12 @@ def test_a_paused_routine_is_not_run_and_the_person_is_told_what_paused_it(syste
     assert "A person paused it" in answer and "Resume it only if they ask" in answer
     assert runs.started == [] and system.enabled(routine_id) is False
 
-    # A Routine AgentOS paused with its Goal stays paused when the Goal is restored.
+    # A Routine archived with its Goal comes back paused when the Goal is restored.
     ada = headers(ADMIN, user="ada")
     assert system.call("resume_schedule", admin(), schedule=routine_id).startswith("Resumed")
     assert system.client.delete("/company/goals/" + goal_id, headers=ada).status_code == 204
     archived = system.call("run_routine", admin(), routine=routine_id)
-    assert archived.startswith("Not done") and "does not run while its Goal is archived" in archived, archived
+    assert archived.startswith("Not done") and "is archived, so it was not run" in archived, archived
     assert system.client.post(f"/company/goals/{goal_id}/restore", headers=ada).status_code == 200
     restored = system.call("run_routine", admin(), routine=routine_id)
     assert "is paused" in restored and "AgentOS paused it when its Goal was archived" in restored, restored
