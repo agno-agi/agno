@@ -544,7 +544,12 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
     @router.post("/routines", status_code=201, response_model=RoutineResponse)
     async def create_routine(body: RoutineCreate, request: Request, _: bool = Depends(auth)):
         await goal(body.goal_id)
-        from agno.company.routines import _authorize_auto_accept, _auto_accept_note, _require_sent_executor_type
+        from agno.company.routines import (
+            _authorize_auto_accept,
+            _auto_accept_note,
+            _link_created_routine,
+            _require_sent_executor_type,
+        )
 
         fields = await call(_schedule_fields, body.goal_id, body, agent_os.registry, agent_os=agent_os)
         # A person who creates a Routine and says nothing of auto_accept gets the default policy,
@@ -569,7 +574,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             fields["payload"]["metadata"]["initial_enabled"] = False
         schedule = await call(ScheduleCreate, **fields)
         row = await call(handlers["create_schedule"], schedule, request)
-        await call(db.add_goal_routine, body.goal_id, row["id"])
+        await call(_link_created_routine, db, schedule_db, body.goal_id, row["id"])
         if body.enabled:
             row = await call(handlers["enable_schedule"], row["id"], request)
         else:
@@ -807,6 +812,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         metadata = dict(row["payload"]["metadata"])
         if metadata.pop("deleted_at", None) is None:
             raise HTTPException(409, "Routine is not archived")
+        # Restoring it here also settles a Routine its Goal archived.
+        metadata.pop("archived_by", None)
         changed = await call(
             schedule_db.update_schedule,
             routine_id,
