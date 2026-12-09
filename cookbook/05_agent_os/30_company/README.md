@@ -23,9 +23,10 @@ The routes are `GET` and `POST /company/goals`, `GET`, `PATCH` and
 `DELETE /company/goals/{id}`, and `POST /company/goals/{id}/restore`.
 Lists return `{data, meta}` with `limit` and `page`; reads accept
 `include_deleted=true`. Restore requires `goals:delete`, like deletion.
-Deleting a Goal permanently removes its scheduled, on-demand, paused and archived Routines,
-including their schedules and run history. Restoring the Goal brings back its archived Projects
-and Tasks. A Routine declared in code can be created again on a later deployment.
+Deleting a Goal archives its Routines with it and keeps their run history. It returns 409 while one
+of them is running. Restoring the Goal brings back its Projects, Tasks and those Routines. A Routine
+that was already archived stays archived. A scheduled Routine that was enabled comes back paused;
+resume it with `POST /company/routines/{id}/resume`.
 Read and create/update require `goals:read` and `goals:write` respectively.
 
 `CompanyManager` takes a sync database; `AsyncCompanyManager` takes an async
@@ -1857,7 +1858,7 @@ agent-added website Sources; local files remain human-configured Sources.
 Team executors record the team's injected id in `config.metadata.agent_id`.
 Routine authority is bound to its Goal even with isolation disabled. Ordinary
 schedule mutation routes refuse Company-managed rows; use `/company/routines`.
-The scheduler also checks the Goal before dispatching a Routine left behind by an older deployment.
+The scheduler also checks the Goal before dispatching a Routine left enabled on an archived Goal by an older deployment.
 
 Repeated Routine Project proposals reuse an identity derived from Goal,
 Routine and proposal name, preserving human edits and archives. Intake's Task

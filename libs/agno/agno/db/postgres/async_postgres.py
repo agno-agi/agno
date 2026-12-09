@@ -8001,7 +8001,7 @@ class AsyncPostgresDb(AsyncBaseDb):
 
     async def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
         from agno.db.sql.company import archive_goal
-        from agno.db.sql.goal_routines import delete_external_goal_schedules, shares_goal_transaction
+        from agno.db.sql.goal_routines import archive_external_goal_schedules, shares_goal_transaction
 
         table = await self._get_table(table_type="goals")
         if table is None:
@@ -8016,7 +8016,7 @@ class AsyncPostgresDb(AsyncBaseDb):
                 archive_goal, goals, projects, tasks, goal_id, user_id, scheduler if local else None
             )
             if archived and not local:
-                await delete_external_goal_schedules(scheduler, goal_id)
+                await archive_external_goal_schedules(scheduler, goal_id)
             return archived
 
     async def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:

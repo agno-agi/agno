@@ -9633,7 +9633,7 @@ class SqliteDb(BaseDb):
 
     def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
         from agno.db.sql.company import archive_goal
-        from agno.db.sql.goal_routines import delete_external_goal_schedules, shares_goal_transaction
+        from agno.db.sql.goal_routines import archive_external_goal_schedules, shares_goal_transaction
 
         table = self._get_table(table_type="goals")
         if table is None:
@@ -9648,7 +9648,7 @@ class SqliteDb(BaseDb):
             if archived and not local:
                 from agno.agents.base import run_coroutine_sync
 
-                run_coroutine_sync(delete_external_goal_schedules(scheduler, goal_id))
+                run_coroutine_sync(archive_external_goal_schedules(scheduler, goal_id))
             return archived
 
     def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:

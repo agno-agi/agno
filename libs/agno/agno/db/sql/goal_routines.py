@@ -1,4 +1,4 @@
-"""Delete a Goal's scheduler records while the Goal archive holds its hierarchy lock."""
+"""Archive a Goal's Routines while the Goal archive holds its hierarchy lock."""
 
 import asyncio
 import os
@@ -9,6 +9,7 @@ from sqlalchemy import MetaData, Table, and_, func, inspect, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from agno.db.schemas.goals import routine_archived_with_goal
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID
 
 
@@ -34,8 +35,8 @@ def _require_idle(schedule_id: str, started: Any, timeout: int) -> None:
         )
 
 
-def delete_goal_schedules(conn: Any, db: Any, goal_id: str) -> None:
-    """Remove only Company-owned rows, including archived Routines already unlinked from the Goal."""
+def archive_goal_schedules(conn: Any, db: Any, goal_id: str) -> None:
+    """Archive the Goal's Routines and keep their run history. A Routine a person archived is left as it is."""
     schema = getattr(db, "db_schema", None)
     inspector = inspect(conn)
     if not inspector.has_table(db.schedules_table_name, schema=schema):
@@ -55,13 +56,26 @@ def delete_goal_schedules(conn: Any, db: Any, goal_id: str) -> None:
         schedules.update()
         .where(owned)
         .values(updated_at=schedules.c.updated_at)
-        .returning(schedules.c.id, schedules.c.locked_by, schedules.c.locked_at, schedules.c.timeout_seconds)
+        .returning(
+            schedules.c.id,
+            schedules.c.locked_by,
+            schedules.c.locked_at,
+            schedules.c.timeout_seconds,
+            schedules.c.enabled,
+            schedules.c.payload,
+        )
     ).all()
+    now = int(time.time())
+    writes = {}
+    for row in rows:
+        write = routine_archived_with_goal({"enabled": row.enabled, "payload": row.payload}, goal_id, now)
+        if write is not None:
+            writes[row.id] = write
+    rows = [row for row in rows if row.id in writes]
     if not rows:
         return
     ids = [row.id for row in rows]
     running = {}
-    runs = None
     if inspector.has_table(db.schedule_runs_table_name, schema=schema):
         runs = Table(db.schedule_runs_table_name, metadata, autoload_with=conn)
         running = dict(
@@ -74,38 +88,43 @@ def delete_goal_schedules(conn: Any, db: Any, goal_id: str) -> None:
     for row in rows:
         _require_idle(row.id, row.locked_at if row.locked_by else None, row.timeout_seconds)
         _require_idle(row.id, running.get(row.id), row.timeout_seconds)
-    if runs is not None:
-        conn.execute(runs.delete().where(runs.c.schedule_id.in_(ids)))
-    conn.execute(schedules.delete().where(schedules.c.id.in_(ids)))
+    for row in rows:
+        # Archiving with the Goal is not an edit, so the Routine keeps its updated_at.
+        conn.execute(schedules.update().where(schedules.c.id == row.id).values(**writes[row.id]))
 
 
-async def delete_external_goal_schedules(db: Any, goal_id: str) -> None:
-    """Finish the scheduler-side deletion before the separate Company database commits its archive."""
+async def archive_external_goal_schedules(db: Any, goal_id: str) -> None:
+    """Finish the scheduler-side archive before the separate Company database commits its own."""
     engine = getattr(db, "db_engine", None)
     if isinstance(engine, AsyncEngine):
         async with engine.begin() as conn:
-            await conn.run_sync(delete_goal_schedules, db, goal_id)
+            await conn.run_sync(archive_goal_schedules, db, goal_id)
     elif isinstance(engine, Engine):
 
-        def delete() -> None:
+        def archive() -> None:
             with engine.begin() as conn:
-                delete_goal_schedules(conn, db, goal_id)
+                archive_goal_schedules(conn, db, goal_id)
 
-        await asyncio.to_thread(delete)
+        await asyncio.to_thread(archive)
     else:
         from agno.company.execution import _call
         from agno.scheduler import ScheduleManager
 
         if not await _call(db, "table_exists", db.schedules_table_name):
             return
+        from agno.scheduler.executor import _preserve_updated_at
+
         manager = ScheduleManager(db)
+        now = int(time.time())
         owned = []
         for schedule in await manager.alist_all():
             metadata = (schedule.payload or {}).get("metadata") or {}
+            write = routine_archived_with_goal(schedule.to_dict(), goal_id, now)
             if (
                 schedule.managed_by == "company"
                 and schedule.id != COMPANY_AUTOMATION_SCHEDULE_ID
                 and (metadata.get("goal_id") or metadata.get("product_id")) == goal_id
+                and write is not None
             ):
                 _require_idle(schedule.id, schedule.locked_at if schedule.locked_by else None, schedule.timeout_seconds)
                 page = 1
@@ -117,7 +136,8 @@ async def delete_external_goal_schedules(db: Any, goal_id: str) -> None:
                     if page * 100 >= total:
                         break
                     page += 1
-                owned.append(schedule.id)
-        for schedule_id in owned:
-            if not await manager.adelete(schedule_id):
-                raise RuntimeError(f"Could not delete Routine {schedule_id}")
+                owned.append((schedule, write))
+        for schedule, write in owned:
+            preserve = _preserve_updated_at(db, "update_schedule", schedule)
+            if await _call(db, "update_schedule", schedule.id, **write, **preserve) is None:
+                raise RuntimeError(f"Could not archive Routine {schedule.id}")

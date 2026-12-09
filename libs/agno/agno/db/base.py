@@ -2133,7 +2133,7 @@ class BaseDb(ABC):
         raise NotImplementedError("Company goal counts not supported by the configured database")
 
     def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
-        """Archive the Goal, Projects and Tasks and delete its Routines from the configured schedule database."""
+        """Archive the Goal, Projects and Tasks, and its Routines in the configured schedule database."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
     def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -4405,7 +4405,7 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError("Company goal counts not supported by the configured database")
 
     async def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
-        """Archive the Goal, Projects and Tasks and delete its Routines from the configured schedule database."""
+        """Archive the Goal, Projects and Tasks, and its Routines in the configured schedule database."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
     async def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:

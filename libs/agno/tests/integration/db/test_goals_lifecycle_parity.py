@@ -134,10 +134,15 @@ async def test_delete_goal_with_separate_schedule_store(db, tmp_path, async_sche
         assert (await call(m.get, goal["id"]))["metadata"]["routine_ids"] == ["review"]
         await call(schedule_db.update_schedule_run, "live", status="success")
         assert await call(m.delete, goal["id"])
-        assert await call(schedule_db.get_schedule, "review") is None
-        assert await call(schedule_db.get_schedule_run, "live") is None
-        assert await call(db.get_schedule, "review")
-        assert (await call(m.restore, goal["id"]))["metadata"]["routine_ids"] == []
+        archived = await call(schedule_db.get_schedule, "review")
+        assert archived["enabled"] is False and archived["payload"]["metadata"]["deleted_at"] is not None
+        assert await call(schedule_db.get_schedule_run, "live")
+        assert (await call(m.get, goal["id"], include_deleted=True))["metadata"]["routine_ids"] == []
+        # The same-named schedule in the Company database is not this Goal's Routine.
+        assert (await call(db.get_schedule, "review"))["payload"] == routine["payload"]
+        assert (await call(m.restore, goal["id"]))["metadata"]["routine_ids"] == ["review"]
+        restored = await call(schedule_db.get_schedule, "review")
+        assert restored["enabled"] is True and restored["payload"] == routine["payload"]
     finally:
         await call(schedule_db.close)
 

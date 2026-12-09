@@ -812,6 +812,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         metadata = dict(row["payload"]["metadata"])
         if metadata.pop("deleted_at", None) is None:
             raise HTTPException(409, "Routine is not archived")
+        # Restoring it here also settles a Routine its Goal archived.
+        metadata.pop("archived_by", None)
         changed = await call(
             schedule_db.update_schedule,
             routine_id,

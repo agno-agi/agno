@@ -29,7 +29,8 @@ def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[
         raise ValueError("Adding a Source requires the calling agent or team and run identity")
 
 
-# The scheduler can still encounter Routines left on archived Goals by older deployments.
+# Why a scheduled Routine is paused after its Goal was archived and restored. The scheduler writes the
+# same reason when it meets a Routine left enabled on an archived Goal by an older deployment.
 GOAL_ARCHIVED_REASON = "company_goal_archived"
 
 
@@ -423,17 +424,40 @@ class CompanyManager:
         return self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
     def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and permanently delete its Routines and their schedule history."""
+        """Archive a Goal with its Projects, Tasks and Routines; active Tasks or a running Routine raise ValueError."""
         scheduler = {"schedule_db": self.schedule_db} if self.schedule_db is not self.db else {}
         return self.db.delete_goal(goal_id, user_id=user_id, **scheduler)
 
     def restore(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Restore a Goal and only children archived by it; return None if already active.
 
-        Deleted Routines and their history cannot be restored.
+        A scheduled Routine that was enabled comes back paused. A person resumes it.
         """
         goal = self.db.restore_goal(goal_id, user_id=user_id)
-        return self._prune_routine_links(goal) if goal else goal
+        return self._prune_routine_links(self._restore_goal_routines(goal)) if goal else goal
+
+    def _restore_goal_routines(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Restore and link again the Routines archived with this Goal; one a person archived stays archived.
+
+        A failure is logged and the Goal stays restored: the Routine can still be restored on its own.
+        """
+        from agno.db.schemas.goals import routine_restored_with_goal
+        from agno.scheduler import ScheduleManager
+        from agno.scheduler.executor import _preserve_updated_at
+
+        try:
+            schedules = ScheduleManager(self.schedule_db)
+            for schedule in schedules.list_all(raise_on_error=False):
+                write = routine_restored_with_goal(schedule.to_dict(), goal["id"])
+                if write is None:
+                    continue
+                # Restoring with the Goal is not an edit, so the Routine keeps its updated_at.
+                preserve = _preserve_updated_at(self.schedule_db, "update_schedule", schedule)
+                if schedules._call("update_schedule", schedule.id, **write, **preserve) is not None:
+                    goal = self.db.add_goal_routine(goal["id"], schedule.id) or goal
+        except Exception as exc:
+            log_error(f"Routines of restored Goal {goal['id']} were not restored: {type(exc).__name__}: {exc}")
+        return goal
 
     def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
         """Drop links to Routines archived or deleted while the Goal was archived.
@@ -1630,17 +1654,40 @@ class AsyncCompanyManager:
         return await self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
     async def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and permanently delete its Routines and their schedule history."""
+        """Archive a Goal with its Projects, Tasks and Routines; active Tasks or a running Routine raise ValueError."""
         scheduler = {"schedule_db": self.schedule_db} if self.schedule_db is not self.db else {}
         return await self.db.delete_goal(goal_id, user_id=user_id, **scheduler)
 
     async def restore(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Restore a Goal and only children archived by it; return None if already active.
 
-        Deleted Routines and their history cannot be restored.
+        A scheduled Routine that was enabled comes back paused. A person resumes it.
         """
         goal = await self.db.restore_goal(goal_id, user_id=user_id)
-        return await self._prune_routine_links(goal) if goal else goal
+        return await self._prune_routine_links(await self._restore_goal_routines(goal)) if goal else goal
+
+    async def _restore_goal_routines(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Restore and link again the Routines archived with this Goal; one a person archived stays archived.
+
+        A failure is logged and the Goal stays restored: the Routine can still be restored on its own.
+        """
+        from agno.db.schemas.goals import routine_restored_with_goal
+        from agno.scheduler import ScheduleManager
+        from agno.scheduler.executor import _preserve_updated_at
+
+        try:
+            schedules = ScheduleManager(self.schedule_db)
+            for schedule in await schedules.alist_all(raise_on_error=False):
+                write = routine_restored_with_goal(schedule.to_dict(), goal["id"])
+                if write is None:
+                    continue
+                # Restoring with the Goal is not an edit, so the Routine keeps its updated_at.
+                preserve = _preserve_updated_at(self.schedule_db, "update_schedule", schedule)
+                if await schedules._acall("update_schedule", schedule.id, **write, **preserve) is not None:
+                    goal = await self.db.add_goal_routine(goal["id"], schedule.id) or goal
+        except Exception as exc:
+            log_error(f"Routines of restored Goal {goal['id']} were not restored: {type(exc).__name__}: {exc}")
+        return goal
 
     async def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
         """Drop links to Routines archived or deleted while the Goal was archived.

@@ -305,7 +305,7 @@ async def arehydrate_goal(
                 if candidates
                 else await _call(schedule_db, "get_schedule_by_name", name, user_id=row["user_id"])
             )
-        # Routines left on archived Goals by older deployments still need account rotation.
+        # Restore brings back the stored Routine, so rotate its account even while the Goal is archived.
         # Archived Goals never seed new Routines or claim a name belonging to another Goal.
         if archived and (
             existing is None

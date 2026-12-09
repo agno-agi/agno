@@ -444,7 +444,7 @@ def _refuse_open_tasks(sess: Any, tasks: Any, condition: Any) -> None:
 def archive_goal(
     sess: Any, goals: Any, projects: Any, tasks: Any, goal_id: str, user_id: Optional[str], schedule_db: Any
 ) -> bool:
-    from agno.db.sql.goal_routines import delete_goal_schedules
+    from agno.db.sql.goal_routines import archive_goal_schedules
 
     stmt = goals.update().where(goals.c.id == goal_id, goals.c.deleted_at.is_(None))
     if user_id is not None:
@@ -456,7 +456,7 @@ def archive_goal(
         return False
     _refuse_open_tasks(sess, tasks, tasks.c.goal_id == goal_id)
     if schedule_db is not None:
-        delete_goal_schedules(sess.connection(), schedule_db, goal_id)
+        archive_goal_schedules(sess.connection(), schedule_db, goal_id)
     metadata = dict(row[0] or {})
     if "routine_ids" in metadata:
         sess.execute(goals.update().where(goals.c.id == goal_id).values(metadata={**metadata, "routine_ids": []}))
