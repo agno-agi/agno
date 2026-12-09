@@ -134,10 +134,151 @@ def _make_session_with_ref(service_url="https://svc", conv_id="conv-1"):
             "msteams_conversation_ref": {
                 "service_url": service_url,
                 "conversation_id": conv_id,
-                "bot_identity": {"id": "28:bot", "name": "Bot"},
+                "bot_identity": {"id": "28:app-id", "name": "Bot"},
             }
         },
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "success",
+        "create-403",
+        "first-403",
+        "first-404",
+        "refresh-403",
+        "save-error",
+        "other-bot",
+        "http",
+        "bypass",
+        "off",
+        "same-host",
+    ],
+)
+async def test_create_chat_alert(mode, tmp_path, caplog):
+    import json
+
+    import httpx
+
+    from agno.db.sqlite import SqliteDb
+    from agno.os.interfaces.msteams import MSTeams
+    from agno.session.agent import AgentSession
+
+    db = SqliteDb(db_file=str(tmp_path / "alert.db"))
+    bot = {"id": "28:other" if mode == "other-bot" else "28:app-id"}
+    address = {
+        "service_url": "http://svc" if mode == "http" else "https://svc",
+        "tenant_id": "tenant",
+        "aad_object_id": "oid",
+        "bot_identity": bot,
+    }
+    db.upsert_session(
+        AgentSession(
+            session_id="session",
+            agent_id="agent",
+            user_id="principal",
+            session_data={"msteams_address": address, "keep": True},
+        )
+    )
+    sent = []
+    request_paths = []
+    returned = "https://svc/region" if mode == "same-host" else "https://different.example"
+    first_rejection = int(mode.split("-")[1]) if mode.startswith("first-") else None
+    token_path = "/tenant/oauth2/v2.0/token"
+
+    def connector(request):
+        request_paths.append((request.url.host, request.url.path))
+        if request.url.host == "login.microsoftonline.com":
+            if mode == "refresh-403" and sent:
+                return httpx.Response(403)
+            return httpx.Response(
+                200, json={"access_token": "synthetic", "expires_in": 0 if mode == "refresh-403" else 3600}
+            )
+        body = json.loads(request.content)
+        sent.append((request.url.host, request.url.path, body))
+        assert request.headers["Authorization"] == "Bearer synthetic"
+        if request.url.path == "/v3/conversations":
+            return (
+                httpx.Response(403)
+                if mode == "create-403"
+                else httpx.Response(201, json={"id": "new-chat", "serviceUrl": returned})
+            )
+        if first_rejection and len(sent) == 2:
+            return httpx.Response(first_rejection)
+        return httpx.Response(201, json={"id": "activity"})
+
+    transport = httpx.MockTransport(connector)
+    async_client = httpx.AsyncClient
+    env = (
+        {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true"}
+        if mode == "bypass"
+        else {"MICROSOFT_APP_ID": "app-id", "MICROSOFT_APP_PASSWORD": "synthetic", "MICROSOFT_APP_TENANT_ID": "tenant"}
+    )
+
+    async def send():
+        return await teams.asend_alert("principal", "alert", create_chat=mode != "off")
+
+    def persisted():
+        return db.get_session("session", SessionType.AGENT).session_data
+
+    from agno.db.base import SessionType
+
+    with (
+        patch.dict("os.environ", env, clear=True),
+        patch("httpx.AsyncClient", side_effect=lambda **options: async_client(transport=transport, **options)),
+    ):
+        teams = MSTeams(agent=SimpleNamespace(id="agent", db=db))
+        if mode in {"other-bot", "http", "bypass", "off"}:
+            assert await send() is False
+            assert not request_paths
+            return
+        if mode == "refresh-403":
+            with pytest.raises(httpx.HTTPStatusError) as exc:
+                await send()
+            assert exc.value.response.status_code == 403 and exc.value.request.url.path == token_path
+            assert request_paths == [
+                ("login.microsoftonline.com", token_path),
+                ("svc", "/v3/conversations"),
+                ("login.microsoftonline.com", token_path),
+            ]
+            assert "msteams_conversation_ref" not in persisted()
+            return
+        if mode == "create-403":
+            assert await send() is False
+            assert len(sent) == 1
+            assert "msteams_conversation_ref" not in persisted()
+            return
+        if mode == "save-error":
+            with patch.object(db, "upsert_session", side_effect=RuntimeError("private-error")):
+                assert await send() is True
+            assert "RuntimeError" in caplog.text and "private-error" not in caplog.text
+            assert "msteams_conversation_ref" not in persisted()
+            return
+        if first_rejection:
+            assert await send() is False
+            assert "msteams_conversation_ref" not in persisted()
+        assert await send() is True
+        assert await send() is True
+        assert sum(path == "/v3/conversations" for _, path, _ in sent) == (2 if first_rejection else 1)
+    assert sent[0][2] == {
+        "isGroup": False,
+        "bot": bot,
+        "members": [{"id": "oid"}],
+        "channelData": {"tenant": {"id": "tenant"}},
+    }
+    assert all(host == "svc" for host, _, _ in sent)
+    expected_path = (
+        "/region/v3/conversations/new-chat/activities"
+        if mode == "same-host"
+        else "/v3/conversations/new-chat/activities"
+    )
+    assert all(
+        path == expected_path and payload["from"] == bot for _, path, payload in sent if path != "/v3/conversations"
+    )
+    assert persisted()["keep"] is True
+    assert persisted()["msteams_conversation_ref"]["recipient"] == {"tenant_id": "tenant", "aad_object_id": "oid"}
 
 
 # === Happy path ===
@@ -156,7 +297,7 @@ async def test_send_alert_delivers_when_ref_saved():
         assert kwargs["service_url"] == "https://svc"
         assert kwargs["conversation_id"] == "conv-1"
         assert kwargs["message"] == "Regulatory update: ..."
-        assert kwargs["bot_identity"] == {"id": "28:bot", "name": "Bot"}
+        assert kwargs["bot_identity"] == {"id": "28:app-id", "name": "Bot"}
         # No reply_to_activity_id — proactive messages must not be thread replies
         assert kwargs.get("reply_to_activity_id") is None
     finally:
@@ -164,6 +305,32 @@ async def test_send_alert_delivers_when_ref_saved():
 
 
 # === Missing ref / no history ===
+
+
+@pytest.mark.parametrize("blocking", [False, True], ids=["async", "blocking"])
+@pytest.mark.parametrize("create_chat", [False, True], ids=["saved-chat-only", "create-chat"])
+def test_unmounted_alert_without_trusted_destination_does_not_require_credentials(tmp_path, blocking, create_chat):
+    import asyncio
+
+    from agno.db.sqlite import SqliteDb
+    from agno.os.interfaces.msteams import MSTeams
+
+    db = SqliteDb(db_file=str(tmp_path / "no-destination.db"))
+    with patch.dict("os.environ", {}, clear=True):
+        teams = MSTeams(agent=SimpleNamespace(id="agent-1", db=db))
+
+        def send():
+            if blocking:
+                return teams.send_alert("user-1", "hi", create_chat=create_chat)
+            return asyncio.run(teams.asend_alert("user-1", "hi", create_chat=create_chat))
+
+        assert send() is False
+        _write_session(db, "s-1", 1_700_000_000, conv_id="conv-1")
+        assert send() is False  # The saved ref cannot be trusted without a configured bot ID.
+
+        with patch.dict("os.environ", {"MICROSOFT_APP_ID": "app-id"}):
+            with pytest.raises(ValueError, match="MICROSOFT_APP_PASSWORD"):
+                send()
 
 
 @pytest.mark.asyncio
@@ -197,7 +364,7 @@ async def test_send_alert_returns_false_when_session_has_no_ref():
 
 
 def _conv_ref(conv_id):
-    return {"service_url": "https://svc", "conversation_id": conv_id, "bot_identity": {"id": "28:bot"}}
+    return {"service_url": "https://svc", "conversation_id": conv_id, "bot_identity": {"id": "28:app-id"}}
 
 
 def _write_session(db, session_id, created_at, conv_id=None, updated_at=None):
@@ -509,7 +676,9 @@ async def test_alert_finds_personal_ref_beyond_sixty_newer_sessions(tmp_path, js
         patch("agno.os.interfaces.msteams.msteams.send_teams_message_async", new_callable=AsyncMock) as send,
     ):
         interface = MSTeams(agent=SimpleNamespace(id="agent-1", db=db))
-        interface._config = SimpleNamespace()
+        from agno.os.interfaces.msteams.helpers import MSTeamsConfig
+
+        interface._config = MSTeamsConfig(app_id="app-id", app_password="synthetic", tenant_id="tenant")
         assert await interface.asend_alert("user-1", "hello") is True
         assert [call.kwargs["page"] for call in lookup.call_args_list] == [1, 2]
         assert send.call_args.kwargs["conversation_id"] == "personal"

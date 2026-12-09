@@ -710,6 +710,7 @@ def test_build_conversation_ref_shape():
         "service_url": "https://svc",
         "conversation_id": "conv-1",
         "bot_identity": {"id": "28:bot", "name": "Bot"},
+        "recipient": None,
     }
 
 
@@ -1287,6 +1288,356 @@ async def test_wildcard_pasted_image_gets_concrete_mime_or_is_skipped(content, m
         assert skipped == []
 
 
+# === Connector retry ===
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "header,delay",
+    [("7", 7), ("future", 9), ("past", 0), ("invalid", 1.25), ("-1", 1.25), ("0", 0)],
+)
+async def test_connector_retry_after(header, delay):
+    from email.utils import formatdate
+
+    import httpx
+
+    now = 1_770_000_000
+    if header in ("future", "past"):
+        header = formatdate(now + (9 if header == "future" else -9), usegmt=True)
+    attempts = []
+
+    def handle(request):
+        attempts.append(request)
+        return httpx.Response(429, headers={"Retry-After": header}) if len(attempts) == 1 else httpx.Response(200)
+
+    cfg = _make_config(app_id="", app_password="")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    with (
+        patch("httpx.AsyncClient", return_value=client),
+        patch("agno.os.interfaces.msteams.helpers.time.time", return_value=now),
+        patch("random.uniform", return_value=0.25),
+        patch("asyncio.sleep", new_callable=AsyncMock) as sleep,
+    ):
+        await _post_activity("https://svc", "c", {"type": "message"}, cfg)
+    sleep.assert_awaited_once_with(delay)
+    assert len(attempts) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [429, 412, 500, 502, 504, "timeout"])
+async def test_connector_retry_limit_and_non_replay(failure):
+    import httpx
+
+    attempts = []
+
+    def handle(request):
+        attempts.append(request)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("no response", request=request)
+        return httpx.Response(failure)
+
+    cfg = _make_config(app_id="", app_password="")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    with (
+        patch("httpx.AsyncClient", return_value=client),
+        patch("random.uniform", return_value=0.5),
+        patch("asyncio.sleep", new_callable=AsyncMock) as sleep,
+        pytest.raises(httpx.ReadTimeout if failure == "timeout" else httpx.HTTPStatusError),
+    ):
+        await _post_activity("https://svc", "c", {"type": "message"}, cfg)
+    assert len(attempts) == (4 if failure in (429, 412) else 1)
+    assert [call.args[0] for call in sleep.await_args_list] == ([1.5, 2.5, 4.5] if failure in (429, 412) else [])
+
+
+@pytest.mark.asyncio
+async def test_multipart_reply_retries_only_the_throttled_part():
+    import json
+
+    import httpx
+
+    texts = []
+    first = "a" * 40_000
+
+    def handle(request):
+        texts.append(json.loads(request.content)["text"])
+        return httpx.Response(429 if len(texts) == 2 else 200)
+
+    cfg = _make_config(app_id="", app_password="")
+    async_client = httpx.AsyncClient
+    transport = httpx.MockTransport(handle)
+    with (
+        patch("httpx.AsyncClient", side_effect=lambda **kwargs: async_client(transport=transport, **kwargs)),
+        patch("asyncio.sleep", new_callable=AsyncMock),
+    ):
+        await send_teams_message_async("https://svc", "c", first + "b", cfg)
+    assert texts == [first, "b", "b"]
+
+
+# === Member lookup ===
+
+
+@pytest.mark.parametrize(
+    "fields,from_id,activity_oid,expected",
+    [
+        ({"aadObjectId": "oid", "objectId": "oid"}, "u", "oid", "oid"),
+        ({"objectId": "oid"}, "u", None, "oid"),
+        ({}, "u", "oid", "oid"),
+        ({"aadObjectId": "oid"}, "wrong", "oid", None),
+        ({"aadObjectId": "oid", "objectId": "other"}, "u", None, None),
+        ({"aadObjectId": "oid"}, "u", "other", None),
+        ({"tenantId": None, "aadObjectId": "oid"}, "u", "oid", None),
+        ({}, "u", None, None),
+        ({"objectId": 42}, "u", "oid", None),
+        ({"objectId": "oid"}, "u", [], None),
+    ],
+)
+def test_validate_member_binds_roster_to_activity(fields, from_id, activity_oid, expected):
+    from agno.os.interfaces.msteams.helpers import validate_member
+
+    member = {"id": "u", "tenantId": "tid", **fields}
+    assert validate_member(member, from_id, activity_oid) == (None if expected is None else ("tid", expected, member))
+
+
+def test_member_cache_keeps_only_validated_roster_data_for_600_seconds():
+    from agno.os.interfaces.msteams.helpers import _MemberCache, validate_member
+
+    cache = _MemberCache()
+    key = ("https://svc", "conv", "u")
+    member = {"id": "u", "tenantId": "tid"}
+    with patch("agno.os.interfaces.msteams.helpers.time.monotonic", return_value=100) as clock:
+        cache.set(key, validate_member({**member, "id": "wrong"}, "u", "oid"))
+        assert cache.get(key) is None
+        cache.set(key, validate_member(member, "u", "oid"))
+        clock.return_value = 699.99
+        cached = cache.get(key)
+        assert cached == member
+        assert validate_member(cached, "u", None) is None
+        assert cache.get(("https://svc", "different-conv", "u")) is None
+        clock.return_value = 700
+        assert cache.get(key) is None
+
+
+def test_member_cache_evicts_oldest_even_when_read():
+    from agno.os.interfaces.msteams.helpers import _MemberCache, validate_member
+
+    cache = _MemberCache()
+    for index in range(4096):
+        uid = str(index)
+        cache.set(("https://svc", "conv", uid), validate_member({"id": uid, "tenantId": "tid"}, uid, "oid"))
+    assert cache.get(("https://svc", "conv", "0")) is not None
+    cache.set(("https://svc", "conv", "new"), validate_member({"id": "new", "tenantId": "tid"}, "new", "oid"))
+    assert cache.get(("https://svc", "conv", "0")) is None
+    assert cache.get(("https://svc", "conv", "1")) is not None
+    assert cache.get(("https://svc", "conv", "new")) is not None
+
+
+@pytest.mark.asyncio
+async def test_get_member_async_retries_encoded_authenticated_get():
+    import httpx
+
+    from agno.os.interfaces.msteams.helpers import get_member_async
+
+    member = {"id": "29:a/b?#", "tenantId": "tid"}
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(429, headers={"Retry-After": "2"})
+        return httpx.Response(200, json=member)
+
+    cfg = _make_config(request_timeout=11)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle), timeout=cfg.request_timeout)
+    with (
+        patch("httpx.AsyncClient", return_value=client) as factory,
+        patch("agno.os.interfaces.msteams.helpers._get_bot_token", return_value="synthetic-token") as token,
+        patch("asyncio.sleep", new_callable=AsyncMock) as sleep,
+    ):
+        assert await get_member_async("https://svc/base/", "19:thread;messageid=1", member["id"], cfg) == member
+    factory.assert_called_once_with(timeout=11)
+    token.assert_awaited_once_with(cfg)
+    sleep.assert_awaited_once_with(2)
+    assert [request.method for request in requests] == ["GET", "GET"]
+    assert all(
+        request.url.raw_path == b"/base/v3/conversations/19%3Athread%3Bmessageid%3D1/members/29%3Aa%2Fb%3F%23"
+        for request in requests
+    )
+    assert all(request.headers["Authorization"] == "Bearer synthetic-token" for request in requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", ["status", "timeout", "bad-json", "not-object", "wrong-id", "missing-tenant", "token"]
+)
+async def test_get_member_async_fails_without_logging_private_values(failure, caplog):
+    import httpx
+
+    from agno.os.interfaces.msteams.helpers import get_member_async
+
+    sentinel = "PRIVATE-SENTINEL"
+
+    def handle(request):
+        if failure == "timeout":
+            raise httpx.ReadTimeout(sentinel, request=request)
+        if failure == "status":
+            return httpx.Response(403, text=sentinel)
+        if failure == "bad-json":
+            return httpx.Response(200, text=sentinel)
+        payloads = {
+            "not-object": [sentinel],
+            "wrong-id": {"id": sentinel, "tenantId": "tid"},
+            "missing-tenant": {"id": "u"},
+        }
+        return httpx.Response(200, json=payloads[failure])
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    with (
+        patch("httpx.AsyncClient", return_value=client),
+        patch(
+            "agno.os.interfaces.msteams.helpers._get_bot_token",
+            return_value=sentinel,
+            side_effect=RuntimeError(sentinel) if failure == "token" else None,
+        ),
+    ):
+        assert await get_member_async("https://svc/PRIVATE-SENTINEL", "conv", "u", _make_config()) is None
+    if failure == "status":
+        assert "403" in caplog.text
+    if failure == "timeout":
+        assert "ReadTimeout" in caplog.text
+    assert sentinel not in caplog.text
+
+
+# === Image replies ===
+
+
+def _png(width=2):
+    from struct import pack
+    from zlib import compress, crc32
+
+    def chunk(kind, data):
+        return pack(">I", len(data)) + kind + data + pack(">I", crc32(kind + data))
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", pack(">IIBBBBB", width, 1, 8, 0, 0, 0, 0))
+        + chunk(b"IDAT", compress(b"\0" * (width + 1)))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _image_bytes(kind):
+    from base64 import b64decode
+
+    jpeg = (
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/"
+        "2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/"
+        "8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABgf/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCLAGVxf//Z"
+    )
+    gif = b64decode("R0lGODdhAgACAIEAAP8AAAAAAAAAAAAAACwAAAAAAgACAAAIBgABCAQQEAA7")
+    return {
+        "png": _png(),
+        "jpeg": b64decode(jpeg),
+        "gif": gif,
+        "oversize": _png(1500),
+        "animated": gif[:-1] + gif[25:],
+        "webp": b64decode(
+            "UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoCAAIAAUAmJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAA="
+        ),
+        "truncated-png": _png()[:-5],
+        "truncated-jpeg": b64decode(jpeg)[:-2],
+        "truncated-gif": gif[:-1],
+    }[kind]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind", ["png", "jpeg", "gif", "oversize", "animated", "webp", "truncated-png", "truncated-jpeg", "truncated-gif"]
+)
+async def test_images_to_attachments_accepts_only_supported_complete_images(kind):
+    from base64 import b64decode
+
+    from agno.media import Image
+    from agno.os.interfaces.msteams.helpers import images_to_attachments
+
+    data = _image_bytes(kind)
+    attachments, skipped = await images_to_attachments(
+        [Image(content=data, mime_type="image/webp")], set(), allow_filepath=True
+    )
+    if kind in ("png", "jpeg", "gif"):
+        assert skipped == 0
+        (attachment,) = attachments
+        assert attachment["name"]
+        assert attachment["contentType"] == f"image/{kind}"
+        prefix, encoded = attachment["contentUrl"].split(",", 1)
+        assert prefix == f"data:image/{kind};base64"
+        assert b64decode(encoded) == data
+    else:
+        assert attachments == [] and skipped == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("oversize", [False, True])
+async def test_images_to_attachments_reads_local_file_off_loop_and_caps_read(tmp_path, oversize):
+    from pathlib import Path
+    from threading import get_ident
+
+    from agno.media import Image
+    from agno.os.interfaces.msteams.helpers import images_to_attachments
+
+    loop_thread = get_ident()
+    path = tmp_path / "test.png"
+    path.write_bytes(b"x" * (1024 * 1024 + 128) if oversize else _png())
+    path_open = Path.open
+    reads = []
+
+    def tracked_open(file, *args, **kwargs):
+        stream = path_open(file, *args, **kwargs)
+        read = stream.read
+
+        def tracked_read(size=-1):
+            reads.append((get_ident(), size))
+            return read(size)
+
+        stream.read = tracked_read
+        return stream
+
+    with patch.object(Path, "open", tracked_open):
+        attachments, skipped = await images_to_attachments([Image(filepath=path)], set(), allow_filepath=True)
+    [(read_thread, size)] = reads
+    assert read_thread != loop_thread and size == 1024 * 1024 + 1
+    assert len(attachments) == int(not oversize) and skipped == int(oversize)
+
+
+@pytest.mark.asyncio
+async def test_image_reply_moves_links_after_text_without_counting_inline_bytes():
+    from agno.os.interfaces.msteams.helpers import plan_activities
+
+    text = "🙂" * 20_000
+    inline = {"name": "inline", "contentType": "image/png", "contentUrl": "data:image/png;base64," + "a" * 90_000}
+    link = {"name": "link", "contentType": "image/png", "contentUrl": "https://example.test/image.png"}
+    assert plan_activities([text], [inline, link]) == [(text, [inline]), ("", [link])]
+
+
+@pytest.mark.asyncio
+async def test_image_reply_sends_attachment_only_batches_and_drops_oversized_link():
+    attachments = [
+        {"name": str(i), "contentType": "image/png", "contentUrl": f"https://example.test/{i}.png"} for i in range(11)
+    ]
+    cfg = _make_config()
+    with patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post:
+        await send_teams_message_async("svc", "conv", None, cfg, attachments=attachments)
+        first, second = [call.args[2] for call in post.await_args_list]
+        assert not first.get("text") and not second.get("text")
+        assert first["attachments"] == attachments[:10] and second["attachments"] == attachments[10:]
+        post.reset_mock()
+        oversized = {**attachments[0], "contentUrl": "https://example.test/" + "🙂" * 20_000}
+        await send_teams_message_async("svc", "conv", "Keep me", cfg, attachments=[oversized])
+        post.assert_awaited_once()
+        payload = post.await_args.args[2]
+        assert payload["text"] == "Keep me\n\n[Some images could not be shown]"
+        assert not payload.get("attachments")
+
+
 # === _post_activity error path ===
 
 
@@ -1304,7 +1655,9 @@ async def test_connector_errors_log_safe_diagnostics(failure, caplog):
         if failure == "transport":
             raise httpx.ReadError(secret_url, request=request)
         if failure == "json":
-            return httpx.Response(403, request=request, json={"error": {"code": "BadArgument", "message": secret_url}})
+            return httpx.Response(
+                403, request=request, json={"error": {"code": "PRIVATE-CODE-SENTINEL", "message": secret_url}}
+            )
         return httpx.Response(403, request=request, text=secret_url)
 
     with (
@@ -1320,7 +1673,7 @@ async def test_connector_errors_log_safe_diagnostics(failure, caplog):
     assert secret_url not in caplog.text
     assert "SECRET123" not in caplog.text
     assert "TOKEN123" not in caplog.text
-    assert "BadArgument" not in caplog.text
+    assert "PRIVATE-CODE-SENTINEL" not in caplog.text
     if failure == "transport":
         assert "ReadError" in caplog.text
     else:
@@ -1412,6 +1765,8 @@ async def test_post_activity_returns_none_when_response_has_no_json():
     cfg._token_expires_at = time.time() + 3600
 
     class FakeResp:
+        status_code = 200
+
         def raise_for_status(self):
             pass
 

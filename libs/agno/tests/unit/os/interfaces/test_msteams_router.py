@@ -57,6 +57,8 @@ def test_sync_session_db_calls_run_off_event_loop(text):
                     "serviceUrl": "https://svc",
                     "from": {"id": "u"},
                     "conversation": {"id": "c", "conversationType": "groupChat"},
+                    "recipient": {"id": "bot"},
+                    "entities": [{"type": "mention", "mentioned": {"id": "bot"}}],
                 },
             )
         assert response.status_code == 200
@@ -133,7 +135,7 @@ def test_agents_and_teams_stream_their_reply_and_workflows_send_one(kind, stream
                     "serviceUrl": "https://svc",
                     # Teams names the sender on every message, so the sender alone never stops streaming
                     "from": {"id": "u", "name": "Priti"},
-                    "conversation": {"id": "c"},
+                    "conversation": {"id": "c", "conversationType": "personal"},
                     "entities": (
                         [{"type": "mention", "text": "<at>Ravi</at>", "mentioned": {"id": "29:ravi", "name": "Ravi"}}]
                         if tagged
@@ -279,8 +281,8 @@ def test_activity_logs_never_include_content_or_exception_text(mode, caplog):
     "second_id,conversation,expected,count",
     [
         ("same", {"id": "c"}, "duplicate", 1),
-        ("different", {"id": "c"}, "processing", 2),
-        ("same", {"id": "other"}, "processing", 2),
+        ("different", {"id": "c", "conversationType": "personal"}, "processing", 2),
+        ("same", {"id": "other", "conversationType": "personal"}, "processing", 2),
         ("same", None, "processing", 1),
     ],
 )
@@ -299,7 +301,7 @@ def test_redelivered_activity_runs_only_once(second_id, conversation, expected, 
         "text": "hello",
         "serviceUrl": "https://svc",
         "from": {"id": "u"},
-        "conversation": {"id": "c"},
+        "conversation": {"id": "c", "conversationType": "personal"},
     }
     try:
         with (
@@ -361,7 +363,7 @@ def test_webhook_treats_wrong_nested_types_as_missing(field, value):
         "id": "malformed",
         "text": "hello",
         "serviceUrl": "https://svc",
-        "conversation": {"id": "c"},
+        "conversation": {"id": "c", "conversationType": "personal"},
         "from": {"id": "u"},
         "recipient": {"id": "bot", "name": "Bot"},
         field: value,
@@ -496,7 +498,7 @@ def _stub_agent_with_db():
     return SimpleNamespace(id="agent-1", name="Stub Agent", db=fake_db)
 
 
-def _build_test_client(agent=None, team=None, workflow=None, *, show_reasoning=False, streaming=True):
+def _build_test_client(agent=None, team=None, workflow=None, *, authorize_senders=False, **options):
     """No credentials plus the bypass flag: the only shape in which the bypass
     applies. Caller must ``env_patch.stop()`` after the request runs, since the
     flag is read lazily inside the webhook."""
@@ -507,10 +509,636 @@ def _build_test_client(agent=None, team=None, workflow=None, *, show_reasoning=F
         clear=True,
     )
     env_patch.start()
-    attach_routes(router, agent=agent, team=team, workflow=workflow, show_reasoning=show_reasoning, streaming=streaming)
+    attach_routes(router, agent=agent, team=team, workflow=workflow, authorize_senders=authorize_senders, **options)
     app = FastAPI()
     app.include_router(router)
     return TestClient(app), env_patch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,reply", [("/new", "Session reset"), ("", "isn't supported")])
+async def test_inflight_typing_ends_with_early_reply(text, reply):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    posts = []
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def handle(request):
+        activity = json.loads(request.content)
+        posts.append(activity)
+        if activity["type"] == "typing":
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        if activity["type"] == "message":
+            await asyncio.wait_for(started.wait(), timeout=1)
+        return httpx.Response(200)
+
+    agent = SimpleNamespace(id="agent", db=None, arun=AsyncMock())
+    mounted, env = _build_test_client(agent=agent)
+    async_client = httpx.AsyncClient
+    transport = httpx.MockTransport(handle)
+    try:
+        async with async_client(transport=httpx.ASGITransport(app=mounted.app), base_url="http://test") as inbound:
+            with patch("httpx.AsyncClient", side_effect=lambda **kwargs: async_client(transport=transport, **kwargs)):
+                response = await inbound.post(
+                    "/messages",
+                    json={
+                        "type": "message",
+                        "text": text,
+                        "serviceUrl": "https://svc",
+                        "from": {"id": "u"},
+                        "conversation": {"id": "c", "conversationType": "personal"},
+                    },
+                )
+        assert response.status_code == 200
+        assert started.is_set() and cancelled.is_set()
+        assert [post["type"] for post in posts].count("typing") == 1
+        messages = [post["text"] for post in posts if post["type"] == "message"]
+        assert len(messages) == 1 and reply in messages[0]
+        agent.arun.assert_not_awaited()
+    finally:
+        env.stop()
+
+
+@pytest.mark.asyncio
+async def test_run_does_not_wait_for_typing_and_typing_repeats():
+    import asyncio
+
+    import httpx
+
+    from agno.run.agent import RunOutput
+
+    events = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay):
+        events.append(delay)
+        await real_sleep(0)
+
+    async def typing(*args, **kwargs):
+        events.append("typing")
+        await real_sleep(0)
+
+    async def run(*args, **kwargs):
+        events.append("run")
+        for _ in range(3):
+            await real_sleep(0)
+        return RunOutput(run_id="run", content="ok")
+
+    agent = SimpleNamespace(id="agent", db=None, arun=run)
+    mounted, env = _build_test_client(agent=agent)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=mounted.app), base_url="http://test") as inbound:
+            with (
+                patch("asyncio.sleep", side_effect=sleep),
+                patch("agno.os.interfaces.msteams.router.typing_indicator_async", side_effect=typing),
+                patch("agno.os.interfaces.msteams.router.send_teams_message_async"),
+            ):
+                response = await inbound.post(
+                    "/messages",
+                    json={
+                        "type": "message",
+                        "text": "hello",
+                        "serviceUrl": "https://svc",
+                        "from": {"id": "u"},
+                        "conversation": {"id": "c", "conversationType": "personal"},
+                    },
+                )
+        assert response.status_code == 200
+        assert events == ["run", "typing", 15, "typing"]
+    finally:
+        env.stop()
+
+
+@pytest.mark.parametrize(
+    "header, show_png",
+    [
+        pytest.param(None, False, id="insecure-url"),
+        pytest.param((8, 0, 0, 0, 0), True, id="valid-png"),
+        pytest.param((0, 0, 0, 0, 0), False, id="zero-bit-depth"),
+        pytest.param((4, 2, 0, 0, 0), False, id="illegal-depth-for-colour-type"),
+        pytest.param((8, 1, 0, 0, 0), False, id="unknown-colour-type"),
+        pytest.param((8, 0, 1, 0, 0), False, id="unknown-compression"),
+        pytest.param((8, 0, 0, 1, 0), False, id="unknown-filter"),
+        pytest.param((8, 0, 0, 0, 2), False, id="unknown-interlace"),
+    ],
+)
+def test_image_reply_excludes_workflow_inputs_and_reports_skips(header, show_png):
+    from base64 import b64encode
+    from struct import pack
+    from unittest.mock import AsyncMock
+    from zlib import compress, crc32
+
+    from agno.media import Image
+    from agno.run.workflow import WorkflowRunOutput
+
+    def chunk(kind, data):
+        return pack(">I", len(data)) + kind + data + pack(">I", crc32(kind + data))
+
+    png = None
+    if header is None:
+        generated = Image(url="http://example.test/skip.png")
+    else:
+        png = (
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", pack(">IIBBBBB", 1, 1, *header))
+            + chunk(b"IDAT", compress(b"\0\0"))
+            + chunk(b"IEND", b"")
+        )
+        generated = Image(content=png)
+
+    async def run(text, images, **kwargs):
+        return WorkflowRunOutput(
+            content="Keep my text",
+            images=[*images, Image(url="https://example.test/result.png"), generated],
+        )
+
+    workflow = SimpleNamespace(id="workflow", name="Workflow", db=None, arun=run)
+    client, env = _build_test_client(workflow=workflow)
+    inbound = Image(url="https://example.test/input.png")
+    try:
+        with (
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async"),
+            patch(
+                "agno.os.interfaces.msteams.router.download_attachments_async", return_value=({"images": [inbound]}, [])
+            ),
+            patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post,
+        ):
+            response = client.post(
+                "/messages",
+                json={
+                    "type": "message",
+                    "text": "hello",
+                    "serviceUrl": "https://svc",
+                    "from": {"id": "u"},
+                    "conversation": {"id": "c", "conversationType": "personal"},
+                },
+            )
+        assert response.status_code == 200
+        post.assert_awaited_once()
+        payload = post.await_args.args[2]
+        expected_urls = ["https://example.test/result.png"]
+        expected_text = "Keep my text"
+        if show_png:
+            expected_urls.append("data:image/png;base64," + b64encode(png).decode("ascii"))
+        else:
+            expected_text += "\n\n[Some images could not be shown]"
+        assert payload["text"] == expected_text
+        assert [att["contentUrl"] for att in payload["attachments"]] == expected_urls
+    finally:
+        env.stop()
+
+
+def test_image_reply_never_opens_remote_result_filepath():
+    from pathlib import Path
+    from unittest.mock import AsyncMock, PropertyMock
+
+    from agno.agent.remote import RemoteAgent
+    from agno.media import Image
+    from agno.run.agent import RunOutput
+
+    agent = RemoteAgent(base_url="https://example.test", agent_id="agent")
+    with (
+        patch.object(RemoteAgent, "name", new_callable=PropertyMock, return_value="Remote"),
+        patch.object(RemoteAgent, "db", new_callable=PropertyMock, return_value=None),
+    ):
+        client, env = _build_test_client(agent=agent)
+    output = RunOutput(content="Original", images=[Image(filepath="must-not-open.png")])
+    try:
+        with (
+            patch.object(agent, "arun", new_callable=AsyncMock, return_value=output),
+            patch.object(
+                Path, "open", autospec=True, side_effect=AssertionError("remote path was opened")
+            ) as path_open,
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async"),
+            patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post,
+        ):
+            response = client.post(
+                "/messages",
+                json={
+                    "type": "message",
+                    "text": "hello",
+                    "serviceUrl": "https://svc",
+                    "from": {"id": "u"},
+                    "conversation": {"id": "c", "conversationType": "personal"},
+                },
+            )
+        assert response.status_code == 200
+        assert not any(call.args[0].name == "must-not-open.png" for call in path_open.call_args_list)
+        post.assert_awaited_once()
+        payload = post.await_args.args[2]
+        assert payload["text"] == "Original\n\n[Some images could not be shown]"
+        assert not payload.get("attachments")
+    finally:
+        env.stop()
+
+
+def _sender_activity(activity_id="msg", sender_id="u", chat="personal", **fields):
+    return {
+        "type": "message",
+        "id": activity_id,
+        "text": "hello",
+        "serviceUrl": "https://svc",
+        "from": {"id": sender_id},
+        "recipient": {"id": "28:test-bot"},
+        "conversation": {"id": "c", "conversationType": chat},
+        "channelId": "msteams",
+        "channelData": {"tenant": {"id": "tenant"}},
+        **fields,
+    }
+
+
+def test_streamed_run_uses_sender_authorization_and_delivers_generated_image():
+    from unittest.mock import AsyncMock
+
+    from agno.agent import Agent
+    from agno.media import Image
+    from agno.run.agent import RunContentEvent, RunOutput
+    from agno.run.authorization import current_authorization
+
+    agent = Agent(id="agent", telemetry=False)
+    client, env = _build_test_client(agent=agent, authorize_senders=True, tenant_id="tenant")
+    client.app.state.authorization_enabled = True
+    client.app.state.authorization_provider = SimpleNamespace(aauthorize_route=AsyncMock(return_value=True))
+    member = {"id": "u", "tenantId": "tenant", "aadObjectId": "object", "userRole": "user"}
+    output_image = Image(url="https://example.com/generated.png")
+
+    async def arun(*args, **kwargs):
+        assert kwargs["stream"] is True
+        assert current_authorization().context.principal_id == "tenant:object"
+        yield RunContentEvent(content="answer")
+        assert current_authorization().context.principal_id == "tenant:object"
+        yield RunOutput(content="answer", images=[output_image])
+
+    async def send_image(*args, **kwargs):
+        assert current_authorization() is None
+
+    try:
+        with (
+            patch.object(agent, "arun", new=arun),
+            patch("agno.os.interfaces.msteams.router.get_member_async", return_value=member),
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async"),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", side_effect=send_image) as send,
+            patch("agno.os.interfaces.msteams.stream._post_activity", return_value={"id": "stream"}) as stream_post,
+        ):
+            assert client.post("/messages", json=_sender_activity()).status_code == 200
+        final_message = stream_post.call_args.args[2]
+        assert final_message["text"] == "answer" and final_message["entities"][0]["streamType"] == "final"
+        send.assert_awaited_once()
+        assert send.await_args.args[2] is None
+        assert send.await_args.kwargs["attachments"][0]["contentUrl"] == output_image.url
+    finally:
+        env.stop()
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "allow",
+        "deny",
+        "directory-only",
+        "neither",
+        "lookup",
+        "reserved",
+        "mapped",
+        "revoked",
+        "fallback",
+        "fail-open",
+        "fail-closed",
+        "guest",
+        "other-tenant",
+        "missing-role",
+    ],
+)
+def test_checked_sender_admission(mode, caplog):
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+    from agno.run.authorization import current_authorization
+
+    oid = "object"
+    principal = "private-sentinel@example.com"
+    authorities = []
+    account = {"id": "u", "tenantId": "tenant", "aadObjectId": oid, "userRole": "user", "userPrincipalName": principal}
+    if mode == "other-tenant":
+        account["tenantId"] = "external"
+    if mode == "guest":
+        account["userRole"] = "guest"
+    if mode == "missing-role":
+        account.pop("userRole")
+    guest = mode in {"guest", "other-tenant", "missing-role"}
+    directory = mode not in {"allow", "deny", "neither", "revoked", "fallback"}
+    denied = mode == "deny"
+    has_role = mode in {"revoked", "fallback"}
+    disabled = False
+    users = SimpleNamespace(
+        aget=AsyncMock(return_value=None),
+        aset_disabled=AsyncMock(),
+        aupsert=AsyncMock(return_value={"disabled": True}),
+        aprovision_from_claims=AsyncMock(return_value=({}, True)),
+        ais_disabled=AsyncMock(side_effect=lambda _: disabled),
+    )
+    if mode.startswith("fail-"):
+        users.aget.side_effect = RuntimeError("private-error")
+
+    async def decide(ctx, scopes):
+        assert ctx.resource_id == "agent" and ctx.action == "run" and scopes == ["agents:run"]
+        return not denied and (mode not in {"revoked", "fallback"} or has_role or ctx.roles == ["member"])
+
+    async def run(*args, **kwargs):
+        authorities.append(current_authorization())
+        return RunOutput(content="ok")
+
+    async def send_reply(service_url, conversation_id, message, *args, **kwargs):
+        if message == "ok":
+            assert current_authorization() is None, "Sender authority must end before Teams reply delivery"
+
+    agent = SimpleNamespace(id="agent", db=None, arun=AsyncMock(side_effect=run))
+    options = {"resolve_user_identity": True, "tenant_id": "tenant"}
+    if mode == "fallback":
+        options["default_role"] = "member"
+    if mode in {"mapped", "reserved"}:
+        options["users"] = {"tenant:object": "__scheduler__" if mode == "reserved" else principal}
+    with patch.dict("os.environ", {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true"}, clear=True):
+        router = attach_routes(APIRouter(), agent=agent, **options)
+        app = FastAPI()
+        app.include_router(router)
+        app.state.authorization_enabled = mode in {"allow", "deny", "revoked", "fallback"}
+        app.state.authorization_provider = SimpleNamespace(aauthorize_route=decide)
+        if directory:
+            app.state.user_store = users
+            app.state.user_auto_provision = True
+        app.state.user_directory_fail_closed = mode == "fail-closed"
+        app.state.role_store = SimpleNamespace(
+            aroles_of=AsyncMock(side_effect=lambda _: ["operator"] if has_role else [])
+        )
+        with (
+            TestClient(app) as client,
+            patch(
+                "agno.os.interfaces.msteams.router.get_member_async", return_value=None if mode == "lookup" else account
+            ) as lookup,
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async"),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", side_effect=send_reply) as send,
+        ):
+            assert client.post("/messages", json=_sender_activity()).status_code == 200
+            refused = mode in {"deny", "lookup", "reserved", "fail-closed"} or guest
+            assert agent.arun.await_count == int(not refused)
+            if not refused:
+                assert send.await_args.args[2] == "ok"
+                assert agent.arun.await_args.kwargs["user_id"] == principal
+                if app.state.authorization_enabled:
+                    assert authorities[-1].context.principal_id == principal
+                else:
+                    assert authorities[-1] is None
+            assert send.await_count == int(mode != "reserved")
+            if mode == "lookup":
+                assert send.await_args.args[2] == "Teams could not be reached to check your account. Please try again."
+            if mode in {"revoked", "fallback", "mapped"} or guest:
+                has_role = False
+                disabled = mode == "mapped"
+                if guest:
+                    users.aget.return_value = {"disabled": False}
+                assert client.post("/messages", json=_sender_activity("next")).status_code == 200
+                assert agent.arun.await_count == {"revoked": 1, "fallback": 2, "mapped": 1}.get(mode, 1)
+                if guest:
+                    assert agent.arun.await_args.kwargs["user_id"] == f"{account['tenantId']}:object"
+                    users.aset_disabled.assert_awaited_once()
+                    users.aprovision_from_claims.assert_not_awaited()
+            lookup.assert_awaited_once()
+    if mode in {"mapped", "reserved", "lookup"}:
+        users.aget.assert_not_awaited()
+        users.aprovision_from_claims.assert_not_awaited()
+    assert current_authorization() is None
+    assert principal[:12] not in caplog.text and "private-error" not in caplog.text
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_checked_sender_group_refusal_is_private_and_deduplicated(registered):
+    from unittest.mock import AsyncMock
+
+    db = MagicMock(spec=BaseDb)
+    db.get_sessions.return_value = [
+        {
+            "session_id": "other",
+            "session_data": {
+                "msteams_conversation_ref": {
+                    "service_url": "https://svc",
+                    "conversation_id": "wrong-person",
+                    "bot_identity": {"id": "28:test-bot"},
+                    "recipient": {"tenant_id": "tenant", "aad_object_id": "another-object"},
+                }
+            },
+        },
+        {
+            "session_id": "match",
+            "session_data": {
+                "msteams_conversation_ref": {
+                    "service_url": "https://svc",
+                    "conversation_id": "right-person",
+                    "bot_identity": {"id": "28:test-bot"},
+                    "recipient": {"tenant_id": "tenant", "aad_object_id": "object"},
+                }
+            },
+        }
+        if registered
+        else {},
+    ]
+    agent = SimpleNamespace(id="agent", db=db, arun=AsyncMock())
+    from agno.os.interfaces.msteams.helpers import MSTeamsConfig
+
+    cfg = MSTeamsConfig(app_id="test-bot", app_password="synthetic", tenant_id="tenant")
+    app = FastAPI()
+    app.state.user_store = SimpleNamespace(ais_disabled=AsyncMock(return_value=True))
+    app.include_router(attach_routes(APIRouter(), agent=agent, config=cfg, users={"tenant:object": "shared"}))
+    with (
+        TestClient(app) as client,
+        patch("agno.os.interfaces.msteams.router.validate_bot_framework_jwt", return_value={}),
+        patch(
+            "agno.os.interfaces.msteams.router.get_member_async",
+            return_value={"id": "u", "tenantId": "tenant", "objectId": "object"},
+        ),
+        patch("agno.os.interfaces.msteams.router.typing_indicator_async"),
+        patch("agno.os.interfaces.msteams.router.send_teams_message_async") as send,
+    ):
+        activity = _sender_activity(
+            chat="groupChat", entities=[{"type": "mention", "mentioned": {"id": "28:test-bot"}, "text": "<at>Bot</at>"}]
+        )
+        assert client.post("/messages", json=activity).status_code == 200
+        assert client.post("/messages", json=activity).json()["status"] == "duplicate"
+    send.assert_awaited_once()
+    assert send.await_args.args[1] == ("right-person" if registered else "c")
+    assert ("disabled" if registered else "Check your private chat") in send.await_args.args[2]
+    agent.arun.assert_not_awaited()
+
+
+def test_checked_sender_private_refusal_saves_created_ref_only_after_send(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from agno.os.interfaces.msteams.helpers import MSTeamsConfig
+
+    db = SqliteDb(db_file=str(tmp_path / "refusal.db"))
+    identity = {"tenant_id": "tenant", "aad_object_id": "object"}
+    address = {**identity, "service_url": "https://svc", "bot_identity": {"id": "28:test-bot"}}
+    db.upsert_session(
+        AgentSession(
+            session_id="session", agent_id="agent", user_id="shared", session_data={"msteams_address": address}
+        )
+    )
+    agent = SimpleNamespace(id="agent", db=db, arun=AsyncMock())
+    cfg = MSTeamsConfig(app_id="test-bot", app_password="synthetic", tenant_id="tenant")
+    app = FastAPI()
+    app.state.user_store = SimpleNamespace(ais_disabled=AsyncMock(return_value=True))
+    app.include_router(attach_routes(APIRouter(), agent=agent, config=cfg, users={"tenant:object": "shared"}))
+    with (
+        TestClient(app) as client,
+        patch("agno.os.interfaces.msteams.router.validate_bot_framework_jwt", return_value={}),
+        patch(
+            "agno.os.interfaces.msteams.router.get_member_async",
+            return_value={"id": "u", "tenantId": "tenant", "objectId": "object"},
+        ),
+        patch("agno.os.interfaces.msteams.router.typing_indicator_async"),
+        patch(
+            "agno.os.interfaces.msteams.router.create_conversation_async", return_value=("new-private", "https://svc")
+        ) as create,
+        patch(
+            "agno.os.interfaces.msteams.router.send_teams_message_async",
+            side_effect=[RuntimeError("rejected"), None, None, None],
+        ) as send,
+    ):
+        activity = _sender_activity(
+            chat="groupChat", entities=[{"type": "mention", "mentioned": {"id": "28:test-bot"}}]
+        )
+        for n in range(3):
+            assert client.post("/messages", json={**activity, "id": str(n)}).status_code == 200
+            data = db.get_session("session", SessionType.AGENT).session_data
+            assert ("msteams_conversation_ref" in data) == (n > 0)
+    assert data["msteams_conversation_ref"]["recipient"] == identity
+    assert create.await_count == 2
+    assert [call.args[1] for call in send.await_args_list] == ["new-private", "c", "new-private", "new-private"]
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_sender_identity_stays_consistent_across_reset_and_saved_ref(checked, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from agno.os.interfaces.msteams import MSTeams
+    from agno.run.agent import RunOutput
+
+    db = SqliteDb(db_file=str(tmp_path / "identity.db"))
+    agent = SimpleNamespace(id="agent", db=db)
+
+    async def run(text, *, session_id, user_id, stream):
+        db.upsert_session(AgentSession(session_id=session_id, user_id=user_id, agent_id="agent"))
+        return RunOutput(session_id=session_id, content="ok")
+
+    agent.arun = AsyncMock(side_effect=run)
+    agent.aget_session = AsyncMock(side_effect=lambda session_id: db.get_session(session_id, SessionType.AGENT))
+    agent.asave_session = AsyncMock(side_effect=db.upsert_session)
+    with patch.dict("os.environ", {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true"}, clear=True):
+        interface = MSTeams(agent=agent, tenant_id="tenant", authorize_senders=checked)
+        app = FastAPI()
+        app.include_router(interface.get_router())
+        with (
+            TestClient(app) as client,
+            patch(
+                "agno.os.interfaces.msteams.router.get_member_async",
+                return_value={"id": "u", "tenantId": "tenant", "objectId": "oid", "userRole": "user"},
+            ) as lookup,
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async"),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async"),
+        ):
+            for i, text in enumerate(["before", "/new", "after"]):
+                request = _sender_activity(str(i), text=text, **{"from": {"id": "u", "aadObjectId": "oid"}})
+                assert client.post("/msteams/messages", json=request).status_code == 200
+            assert lookup.await_count == int(checked)
+    before, after = (call.kwargs for call in agent.arun.await_args_list)
+    principal = "tenant:oid" if checked else "oid"
+    assert before["user_id"] == after["user_id"] == principal
+    assert before["session_id"] == f"msteams:agent:c:{principal}"
+    assert after["session_id"].startswith(before["session_id"] + ":")
+    stored = db.get_session(after["session_id"], SessionType.AGENT, user_id=principal)
+    assert stored.session_data["msteams_conversation_ref"]["recipient"] == (
+        {"tenant_id": "tenant", "aad_object_id": "oid"} if checked else None
+    )
+    assert ("msteams_address" in stored.session_data) == checked
+
+
+@pytest.mark.parametrize("followups", [False, True])
+def test_teams_thread_mention_gate(followups, caplog):
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    entity = SimpleNamespace(id="agent", db=None, arun=AsyncMock(return_value=RunOutput(content="ok")))
+    client, env = _build_test_client(
+        agent=entity, authorize_senders=True, tenant_id="tenant", reply_to_thread_after_mention=followups
+    )
+    mention = [{"type": "mention", "mentioned": {"id": "28:test-bot"}, "text": "<at>Bot</at>"}]
+
+    async def lookup(service_url, conversation_id, sender_id, config):
+        return {"id": sender_id, "tenantId": "tenant", "objectId": sender_id, "userRole": "user"}
+
+    def post(activity_id, kind, conv_id, *, tagged=False, sender_id="u", role="user"):
+        payload = _sender_activity(
+            activity_id,
+            text="private-message",
+            entities=mention if tagged else [],
+            conversation={"conversationType": kind, "id": conv_id},
+        )
+        payload["from"] = {"id": sender_id, "role": role}
+        assert client.post("/messages", json=payload).status_code == 200
+
+    try:
+        with (
+            patch("agno.os.interfaces.msteams.router.get_member_async", side_effect=lookup) as member,
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async") as typing,
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async") as send,
+        ):
+            post("unmentioned-group", "groupChat", "group")
+            post("unmentioned-thread", "channel", "channel;messageid=1")
+            typing.assert_not_awaited()
+            member.assert_not_awaited()
+            entity.arun.assert_not_awaited()
+            send.assert_not_awaited()
+            post("personal", "personal", "dm")
+            post("mention", "channel", "channel;messageid=1", tagged=True)
+            post("followup", "channel", "channel;messageid=1", sender_id="second")
+            post("other-thread", "channel", "channel;messageid=2")
+            post("root", "channel", "channel")
+            post("other-bot", "channel", "channel;messageid=1", tagged=True, role="bot")
+            post("own-bot", "channel", "channel;messageid=1", tagged=True, sender_id="28:test-bot")
+            assert entity.arun.await_count == member.await_count == send.await_count == (3 if followups else 2)
+            if followups:
+                assert entity.arun.await_args.kwargs["user_id"] == "tenant:second"
+        assert "private-message" not in caplog.text
+    finally:
+        env.stop()
+
+
+def test_engaged_threads_expire_and_evict_oldest():
+    from agno.os.interfaces.msteams.router import _EngagedThreads
+
+    with patch("agno.os.interfaces.msteams.router.monotonic", return_value=0) as clock:
+        threads = _EngagedThreads()
+        first = ("https://svc", "0")
+        for i in range(4096):
+            threads.engage(("https://svc", str(i)))
+        assert threads.contains(first)
+        assert not threads.contains(("https://other", "0"))
+        threads.engage(("https://svc", "new"))
+        assert not threads.contains(first)
+        assert threads.contains(("https://svc", "1"))
+        clock.return_value = 24 * 60 * 60
+        assert not threads.contains(("https://svc", "new"))
 
 
 # === attach_routes: required entity guard ===
@@ -677,6 +1305,7 @@ def test_webhook_rejects_malformed_json():
 
 
 def test_throttled_typing_does_not_delay_run_but_reply_retries():
+    import asyncio
     import json
     from unittest.mock import AsyncMock
 
@@ -688,6 +1317,7 @@ def test_throttled_typing_does_not_delay_run_but_reply_retries():
     events = []
 
     async def arun(*args, **kwargs):
+        await asyncio.sleep(0)
         events.append("run")
         return RunOutput(run_id="run", content="answer")
 
@@ -718,7 +1348,7 @@ def test_throttled_typing_does_not_delay_run_but_reply_retries():
                     "text": "hello",
                     "serviceUrl": "https://svc",
                     "from": {"id": "u"},
-                    "conversation": {"id": "c"},
+                    "conversation": {"id": "c", "conversationType": "personal"},
                 },
             )
         assert response.status_code == 200
@@ -767,7 +1397,7 @@ def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(m
                     "text": "hello",
                     "serviceUrl": "https://svc",
                     "from": {"id": "u"},
-                    "conversation": {"id": "c"},
+                    "conversation": {"id": "c", "conversationType": "personal"},
                 },
             )
         assert response.status_code == 200
@@ -813,7 +1443,7 @@ def test_session_lookup_finds_an_older_reset_past_other_chats(tmp_path):
                     "text": "hello",
                     "serviceUrl": "https://svc",
                     "from": {"id": "user"},
-                    "conversation": {"id": "chat"},
+                    "conversation": {"id": "chat", "conversationType": "personal"},
                 },
             )
         assert response.status_code == 200
@@ -838,6 +1468,8 @@ def test_two_same_second_resets_use_the_later_reset(tmp_path):
         "serviceUrl": "https://svc",
         "from": {"id": "user-1"},
         "conversation": {"id": "channel;messageid=root", "conversationType": "channel"},
+        "recipient": {"id": "bot"},
+        "entities": [{"type": "mention", "mentioned": {"id": "bot"}}],
         "text": "/new",
     }
     scope = "msteams:agent-1:channel;messageid=root:user-1"
@@ -921,7 +1553,7 @@ def test_new_session_survives_a_same_second_save_on_the_old_one(tmp_path):
                     "id": "act-1",
                     "serviceUrl": "https://svc/",
                     "from": {"id": "29:u", "aadObjectId": "user-1"},
-                    "conversation": {"id": "conv-1"},
+                    "conversation": {"id": "conv-1", "conversationType": "personal"},
                     "recipient": {"id": "28:bot"},
                     "text": "next message",
                 },
@@ -1061,7 +1693,7 @@ def test_attachment_notice_keeps_text_and_interface_cap(mime, content):
         patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post,
     ):
         app = FastAPI()
-        app.include_router(MSTeams(agent=entity, max_file_size=4).get_router())
+        app.include_router(MSTeams(agent=entity, max_file_size=4, authorize_senders=False).get_router())
         with TestClient(app) as webhook:
             response = webhook.post(
                 "/msteams/messages",
@@ -1069,7 +1701,7 @@ def test_attachment_notice_keeps_text_and_interface_cap(mime, content):
                     "type": "message",
                     "text": "keep my text",
                     "serviceUrl": "https://svc",
-                    "conversation": {"id": "c"},
+                    "conversation": {"id": "c", "conversationType": "personal"},
                     "from": {"id": "u"},
                     "attachments": [{"name": "archive.zip", "contentUrl": "https://other/file"}],
                 },
@@ -1150,10 +1782,12 @@ def test_media_notices_are_separate_from_prompt_and_answer(scope, text, attachme
                     "/messages",
                     json={
                         "type": "message",
-                        "text": text,
+                        "text": text if scope == "personal" else f"<at>Bot</at> {text}",
                         "serviceUrl": "https://svc",
                         "from": {"id": "u"},
                         "conversation": {"id": "c", "conversationType": scope},
+                        "recipient": {"id": "bot"},
+                        "entities": [{"type": "mention", "text": "<at>Bot</at>", "mentioned": {"id": "bot"}}],
                         "attachments": [attachment],
                     },
                 ).status_code

@@ -1,9 +1,11 @@
 import asyncio
-from time import time, time_ns
-from typing import Any, Literal, NamedTuple, Optional, Type, Union
+from collections import OrderedDict
+from contextlib import nullcontext
+from time import monotonic, time, time_ns
+from typing import Any, Dict, Literal, NamedTuple, Optional, Tuple, Type, Union
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from agno.agent.agent import Agent
@@ -14,16 +16,37 @@ from agno.os.interfaces.msteams.helpers import (
     _ActivityDeduplicator,
     _format_exception,
     _markdown_blocks,
+    _matches_mention,
+    _MemberCache,
+    _message_text,
+    _with_image_skip_note,
+    build_address,
     build_conversation_ref,
+    create_conversation_async,
     download_attachments_async,
     extract_activity_content,
+    find_destinations,
+    get_member_async,
+    images_to_attachments,
     merge_conversation_ref,
+    save_conversation_ref,
     send_teams_message_async,
     typing_indicator_async,
+    validate_member,
 )
-from agno.os.interfaces.msteams.security import _matches_teams_tenant, validate_bot_framework_jwt
+from agno.os.interfaces.msteams.security import (
+    UserDirectoryUnavailableError,
+    UserDisabledError,
+    _matches_teams_tenant,
+    get_or_provision_sender,
+    resolve_principal_authorization,
+    sender_roles,
+    validate_bot_framework_jwt,
+)
 from agno.os.interfaces.msteams.stream import MSTeamsStream
+from agno.os.middleware.jwt import is_reserved_principal
 from agno.run.agent import RunEvent, RunOutput
+from agno.run.authorization import RunAuthorization, authorization_scope
 from agno.run.team import TeamRunEvent, TeamRunOutput
 from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
@@ -41,8 +64,49 @@ _SHARED_FILE_MESSAGE = (
     "I can't read files attached in channels or group chats. "
     "Please attach the file from your device in a private chat with me, or paste the text here."
 )
+_ROSTER_UNAVAILABLE = "Teams could not be reached to check your account. Please try again."
+_DIRECTORY_UNAVAILABLE = "The user directory is unavailable. Please try again later."
+_OUTSIDER = "Your Teams account needs approval. Ask your admin to enable it on this AgentOS."
+_DISABLED = "Your account on this AgentOS is disabled. Ask your admin to enable it."
+_NO_ACCESS = "You don't have access to run this on AgentOS. Ask your admin for access."
+_GENERIC_REFUSAL = "I can't run this for you. Check your private chat with me, or ask your admin."
 
 _REASONING_SKIP_PREFIXES = ("Action:", "Next Action:", "Confidence:")
+
+
+class _EngagedThreads:
+    TTL_SECONDS = 24 * 60 * 60
+    MAX_ENTRIES = 4096
+
+    def __init__(self) -> None:
+        self._threads: OrderedDict[Tuple[str, str], float] = OrderedDict()
+
+    def engage(self, key: Tuple[str, str]) -> None:
+        self._threads[key] = monotonic() + self.TTL_SECONDS
+        self._threads.move_to_end(key)
+        if len(self._threads) > self.MAX_ENTRIES:
+            self._threads.popitem(last=False)
+
+    def contains(self, key: Tuple[str, str]) -> bool:
+        expires_at = self._threads.get(key)
+        if expires_at is None:
+            return False
+        if expires_at <= monotonic():
+            del self._threads[key]
+            return False
+        return True
+
+
+def _mentions_bot(activity: dict) -> bool:
+    recipient = activity.get("recipient")
+    bot_id = recipient.get("id") if isinstance(recipient, dict) else None
+    entities = activity.get("entities")
+    return (
+        isinstance(bot_id, str)
+        and bool(bot_id)
+        and isinstance(entities, list)
+        and any(_matches_mention(entity, bot_id) for entity in entities)
+    )
 
 
 class _SessionConfig(NamedTuple):
@@ -107,6 +171,11 @@ def attach_routes(
     request_timeout: int = 30,
     config: Optional[MSTeamsConfig] = None,
     max_file_size: int = 1_073_741_824,
+    authorize_senders: bool = True,
+    default_role: Optional[str] = None,
+    users: Optional[Dict[str, str]] = None,
+    resolve_user_identity: bool = False,
+    reply_to_thread_after_mention: bool = False,
 ) -> APIRouter:
     if agent is None and team is None and workflow is None:
         raise ValueError("Either agent, team, or workflow must be provided.")
@@ -120,6 +189,9 @@ def attach_routes(
 
     session_config = _resolve_session_config(entity, entity_type)
     deduplicator = _ActivityDeduplicator()
+    member_cache = _MemberCache()
+    engaged_threads = _EngagedThreads()
+    mapped_users = users or {}
 
     # The interface passes its own config so the cached bot token is shared with
     # the proactive-alert path; built here only when the router is used directly.
@@ -179,10 +251,121 @@ def attach_routes(
         ):
             return MSTeamsWebhookResponse(status="duplicate")
 
-        background_tasks.add_task(process_activity, activity)
+        background_tasks.add_task(process_activity, activity, request.app)
         return MSTeamsWebhookResponse(status="processing")
 
-    async def process_activity(activity: dict):
+    async def _deliver_refusal(
+        service_url: str,
+        conversation_id: str,
+        activity_id: Optional[str],
+        bot_identity: Optional[dict],
+        personal: bool,
+        reason: str,
+        principal: Optional[str] = None,
+        recipient: Optional[dict] = None,
+    ) -> None:
+        if not personal and principal is not None and recipient is not None and session_config.has_db:
+            try:
+                ref, address, source_id = await find_destinations(
+                    session_config.db, session_config.session_type, entity_id, principal, config, recipient=recipient
+                )
+                if ref is None and address is not None:
+                    created = await create_conversation_async(address, config)
+                    if created is not None:
+                        created_id, created_url = created
+                        ref = build_conversation_ref(created_url, created_id, address["bot_identity"], recipient)
+                if ref is not None:
+                    await send_teams_message_async(
+                        ref["service_url"], ref["conversation_id"], reason, config, bot_identity=ref["bot_identity"]
+                    )
+                    if source_id:
+                        await save_conversation_ref(
+                            session_config.db, session_config.session_type, source_id, principal, ref
+                        )
+                    return
+            except Exception as e:
+                log_warning(f"Teams private refusal failed: {_format_exception(e)}", exc_info=False)
+        await send_teams_message_async(
+            service_url,
+            conversation_id,
+            reason if personal else _GENERIC_REFUSAL,
+            config,
+            reply_to_activity_id=activity_id,
+            bot_identity=bot_identity,
+        )
+
+    async def _authorize_sender(
+        app: FastAPI,
+        sender: dict,
+        service_url: str,
+        conversation_id: str,
+        activity_id: Optional[str],
+        bot_identity: Optional[dict],
+        personal: bool,
+    ) -> Optional[Tuple[str, Optional[RunAuthorization], dict]]:
+        from_id = sender.get("id")
+        if not isinstance(from_id, str) or not from_id:
+            await _deliver_refusal(
+                service_url, conversation_id, activity_id, bot_identity, personal, _ROSTER_UNAVAILABLE
+            )
+            return None
+        key = (service_url, conversation_id, from_id)
+        cached = member_cache.get(key)
+        member = cached if cached is not None else await get_member_async(service_url, conversation_id, from_id, config)
+        validated = validate_member(member, from_id, sender.get("aadObjectId"))
+        if cached is None:
+            member_cache.set(key, validated)
+        if validated is None:
+            await _deliver_refusal(
+                service_url, conversation_id, activity_id, bot_identity, personal, _ROSTER_UNAVAILABLE
+            )
+            return None
+
+        tid, oid, member = validated
+        identity = {"tenant_id": tid, "aad_object_id": oid}
+        teams_user = f"{tid}:{oid}"
+        mapped = mapped_users.get(teams_user)
+        outsider = member.get("userRole") != "user" or tid.casefold() != config.tenant_id.casefold()
+        upn = member.get("userPrincipalName")
+        email = upn if not outsider and isinstance(upn, str) and upn.strip() else None
+        principal = mapped if mapped is not None else (email if resolve_user_identity and email else teams_user)
+        if is_reserved_principal(principal):
+            log_warning("Teams sender refused: PermissionError")
+            return None
+
+        reason = None
+        if mapped is None:
+            name = member.get("name")
+            try:
+                row = await get_or_provision_sender(
+                    app, principal, email=email, name=name if isinstance(name, str) else None, outsider=outsider
+                )
+            except Exception as e:
+                log_warning(f"Teams sender provisioning failed: {_format_exception(e)}", exc_info=False)
+                if outsider or getattr(app.state, "user_directory_fail_closed", False):
+                    reason = _DIRECTORY_UNAVAILABLE
+                row = None
+            if reason is None and outsider and (row is None or row.get("disabled")):
+                reason = _OUTSIDER
+
+        if reason is None:
+            try:
+                roles = None if mapped is not None else await sender_roles(app, default_role, principal)
+                authority = await resolve_principal_authorization(app, principal, f"{entity_type}s", entity_id, roles)
+                return principal, authority, identity
+            except UserDirectoryUnavailableError:
+                reason = _DIRECTORY_UNAVAILABLE
+            except UserDisabledError:
+                reason = _DISABLED
+            except PermissionError:
+                reason = _NO_ACCESS
+
+        await _deliver_refusal(
+            service_url, conversation_id, activity_id, bot_identity, personal, reason, principal, identity
+        )
+        return None
+
+    async def process_activity(activity: dict, app: FastAPI):
         activity_type = activity.get("type")
         service_url = activity.get("serviceUrl")
         conversation = activity.get("conversation")
@@ -207,15 +390,46 @@ def attach_routes(
             or not service_url
             or not isinstance(conversation_id, str)
             or not conversation_id
-            or not isinstance(user_id, str)
-            or not user_id
+            or (not authorize_senders and (not isinstance(user_id, str) or not user_id))
         ):
             log_warning("Activity missing serviceUrl / conversation.id / from.id, skipping")
             return
 
+        bot_id = bot_identity.get("id") if bot_identity else None
+        if sender.get("role") == "bot" or (bot_id and sender.get("id") == bot_id):
+            return
+        chat_type = conversation.get("conversationType")
+        personal = chat_type == "personal"
+        if not personal:
+            is_thread = chat_type == "channel" and ";messageid=" in conversation_id
+            thread_key = (service_url, conversation_id)
+            if _mentions_bot(activity):
+                if reply_to_thread_after_mention and is_thread:
+                    engaged_threads.engage(thread_key)
+            elif not (reply_to_thread_after_mention and is_thread and engaged_threads.contains(thread_key)):
+                return
+
+        async def _keep_typing() -> None:
+            while True:
+                await typing_indicator_async(
+                    service_url, conversation_id, config, activity_id, bot_identity=bot_identity
+                )
+                await asyncio.sleep(15)
+
+        typing_task = None
         stream: Optional[MSTeamsStream] = None
         try:
-            await typing_indicator_async(service_url, conversation_id, config, activity_id, bot_identity=bot_identity)
+            typing_task = asyncio.create_task(_keep_typing())
+
+            identity = None
+            authority = None
+            if authorize_senders:
+                checked = await _authorize_sender(
+                    app, sender, service_url, conversation_id, activity_id, bot_identity, personal
+                )
+                if checked is None:
+                    return
+                user_id, authority, identity = checked
 
             parsed = extract_activity_content(activity)
             if parsed is None or not (
@@ -340,6 +554,7 @@ def attach_routes(
                 if not parsed.text:
                     return
 
+            inbound_image_ids = {image.id for image in media_kwargs.get("images", ()) if image.id}
             run_kwargs: dict = {
                 "user_id": user_id,
                 "session_id": session_id,
@@ -353,17 +568,6 @@ def attach_routes(
                 }
                 run_kwargs["add_dependencies_to_context"] = True
 
-            async def _keep_typing():
-                try:
-                    while True:
-                        await asyncio.sleep(15)
-                        await typing_indicator_async(
-                            service_url, conversation_id, config, activity_id, bot_identity=bot_identity
-                        )
-                except asyncio.CancelledError:
-                    pass
-
-            typing_task = asyncio.create_task(_keep_typing())
             # Reasoning goes before the answer, and tags for people the message names need the whole reply
             tags_people = any(person_id != sender.get("id") for person_id in parsed.mention_ids.values())
             streaming_entity = (
@@ -379,7 +583,7 @@ def attach_routes(
                     reply_to_activity_id=activity_id,
                     bot_identity=bot_identity,
                 )
-            try:
+            with authorization_scope(lambda: authority) if authority is not None else nullcontext():
                 if streaming_entity is None or stream is None:
                     response = await entity.arun(parsed.text, stream=False, **run_kwargs)  # type: ignore[union-attr]
                 else:
@@ -420,10 +624,16 @@ def attach_routes(
                     if final is None:
                         raise RuntimeError("Streamed run ended without its run output")
                     response = final
-            finally:
-                typing_task.cancel()
 
-            if session_config.has_db and conversation.get("conversationType") == "personal":
+            address = (
+                build_address(service_url, bot_identity, **identity)
+                if identity is not None
+                and bot_identity
+                and isinstance(bot_identity.get("id"), str)
+                and bot_identity["id"]
+                else None
+            )
+            if session_config.has_db and (personal or address is not None):
                 try:
                     # By exact session_id, not latest-by-user: concurrent messages
                     # from one user would otherwise land the ref on the other run's
@@ -432,8 +642,13 @@ def attach_routes(
                     run_session_id = response.session_id or session_id
                     current = await entity.aget_session(session_id=run_session_id)  # type: ignore[union-attr]
                     if current is not None:
-                        ref = build_conversation_ref(service_url, conversation_id, bot_identity)
-                        current.session_data = merge_conversation_ref(current.session_data, ref)
+                        data = dict(current.session_data or {})
+                        if personal:
+                            ref = build_conversation_ref(service_url, conversation_id, bot_identity, identity)
+                            data = merge_conversation_ref(data, ref)
+                        if address is not None:
+                            data["msteams_address"] = address
+                        current.session_data = data
                         # aget_session returns the session union; each entity's
                         # asave_session narrows to its own type, which mypy cannot see.
                         await entity.asave_session(current)  # type: ignore[union-attr, arg-type]
@@ -485,24 +700,28 @@ def attach_routes(
                         bot_identity=bot_identity,
                     )
 
-            if stream is not None or response.content:
+            attachments, skipped_images = await images_to_attachments(
+                getattr(response, "images", None),
+                inbound_image_ids,
+                allow_filepath=not isinstance(entity, (RemoteAgent, RemoteTeam, RemoteWorkflow)),
+            )
+            reply = response.content if stream is None else None
+            if skipped_images:
+                reply = _with_image_skip_note(reply)
+            if stream is not None or reply or attachments:
                 try:
                     if stream is not None:
-                        content = response.content
-                        if content is not None and not isinstance(content, str):
-                            content = (
-                                content.model_dump_json(indent=2) if isinstance(content, BaseModel) else str(content)
-                            )
-                        await stream.stop(content or None)
-                    else:
+                        await stream.stop(_message_text(response.content) or None)
+                    if reply or attachments:
                         await send_teams_message_async(
                             service_url,
                             conversation_id,
-                            response.content,
+                            reply,
                             config,
                             reply_to_activity_id=activity_id,
                             bot_identity=bot_identity,
                             mention_ids=parsed.mention_ids,
+                            attachments=attachments,
                         )
                 except Exception as e:
                     log_error(f"Final Teams reply failed: {_format_exception(e)}", exc_info=False)
@@ -538,5 +757,8 @@ def attach_routes(
         finally:
             if stream is not None:
                 stream.close()
+            if typing_task is not None:
+                typing_task.cancel()
+                await asyncio.gather(typing_task, return_exceptions=True)
 
     return router
