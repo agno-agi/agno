@@ -4,6 +4,7 @@ import json
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, runtime_checkable
 from uuid import uuid4
 
+from agno.exceptions import RunCancelledException
 from agno.utils.log import log_debug, log_error, log_exception
 
 try:
@@ -382,6 +383,9 @@ def get_entrypoint_for_tool(
             )
 
         # Execute the MCP tool call
+        from agno.tools.mcp.tasks import current_run_id
+
+        run_id_token = current_run_id.set(_agno_run_context.run_id if _agno_run_context else None)
         try:
             # Get the appropriate session for this run.
             # If mcp_tools_instance has header_provider and run_context is provided,
@@ -405,7 +409,7 @@ def get_entrypoint_for_tool(
                 return await _call_with_session(active_session)
 
             return await _call_with_session(session)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, RunCancelledException):
             raise
         except MCPError as e:
             msg = f"MCP tool '{tool_name}' failed: {e}. The MCP server may be unreachable or the request timed out."
@@ -414,6 +418,8 @@ def get_entrypoint_for_tool(
         except Exception as e:
             log_exception(f"Failed to call MCP tool '{tool_name}': {e}")
             return ToolResult(content=f"Error: {e}")
+        finally:
+            current_run_id.reset(run_id_token)
 
     return call_tool
 

@@ -1,13 +1,14 @@
 import asyncio
 import json
 import os
+import re
 import warnings
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncIterator, ClassVar, Dict, Iterator, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, AsyncIterator, ClassVar, Dict, Iterator, List, Optional, Set, Tuple, Union
 from uuid import uuid4
 
 from agno.agents._config import agent_dataclass
@@ -22,6 +23,7 @@ from agno.agents._media import (
     uploads_root,
 )
 from agno.agents.base import (
+    COMPACTION_CLAIM_PREFIX,
     BaseExternalAgent,
     ExternalRunMetricsEvent,
     ExternalRunResult,
@@ -43,6 +45,9 @@ from agno.utils.log import log_debug, log_warning
 if TYPE_CHECKING:
     from openai_codex import CodexConfig
 
+    from agno.compaction.types import CompactionResult
+    from agno.session.agent import AgentSession
+
 
 def _sdk() -> Any:
     """Lazy-import the openai_codex module."""
@@ -55,6 +60,15 @@ def _sdk() -> Any:
 
 
 # Accept the CLI spellings as well as the SDK enum names for the sandbox setting.
+_ACCESS_TOKEN_REFUSED = (
+    "The Codex access token (CODEX_ACCESS_TOKEN) was refused or has expired; create a new one on the "
+    "ChatGPT Enterprise workspace's Access tokens page. No API key was used."
+)
+# RateLimitWindow.window_duration_mins values, as a person names the limit.
+_CODEX_LIMITS = {300: "five-hour", 10080: "weekly"}
+# Stands for "read OPENAI_API_KEY from the environment" where None means "use no API key".
+_FROM_ENV: Any = object()
+
 _SANDBOX_ALIASES: Dict[str, str] = {
     "read_only": "read-only",
     "readonly": "read-only",
@@ -81,6 +95,13 @@ _PERMANENT_TURN_ERRORS = {
 }
 # JSON-RPC codes for requests the app-server rejects as malformed.
 _PERMANENT_RPC_CODES = {-32700, -32600, -32601, -32602}
+# Thread items a turn holds without producing output: the person's message, a hook's prompt, reasoning
+# and the compaction Codex runs on its own.
+_NOT_OUTPUT_ITEMS = {"userMessage", "hookPrompt", "reasoning", "contextCompaction"}
+
+
+class CodexCompactionBusyError(SessionBusyError, RuntimeError):
+    """A run is writing to the thread that a caller wants to compact."""
 
 
 class CodexTurnError(RuntimeError):
@@ -144,6 +165,8 @@ class _StreamState:
     # The turn's answer by the SDK's final_response rule, for output_schema parsing.
     final_answer: Optional[str] = None
     final_answer_phased: bool = False
+    # The turn produced an item that is neither text nor a tool call, such as an image.
+    other_output: bool = False
 
 
 @dataclass
@@ -199,6 +222,19 @@ class CodexAgent(BaseExternalAgent):
         codex_bin: Path to a specific Codex executable. Defaults to the bundled one.
         env: Environment variables for the Codex process. OPENAI_API_KEY automatically
             authenticates API-key sessions; existing non-API-key logins are preserved.
+        auth_json: Run on a ChatGPT subscription instead of an API key, signed in with the ChatGPT
+            sign-in (`auth.json`): the contents of the auth.json that `codex login` writes, as
+            text or a mapping. Give each agent a sign-in of its own and use it nowhere else,
+            because Codex replaces its tokens as it works. The agent then never uses
+            OPENAI_API_KEY and runs one piece of work at a time: a run the durable queue owns
+            waits its turn, as does a workflow step and a team member; any other run, direct or
+            in the background, is refused at once with AgentBusyError. The refreshed sign-in is
+            saved, encrypted, in the agent's database after every run.
+        access_token: Run on a ChatGPT Enterprise workspace instead of an API key: a Codex access
+            token created on the workspace's Access tokens page, given to Codex as
+            CODEX_ACCESS_TOKEN. The agent then never uses OPENAI_API_KEY. Codex does not replace
+            this token, so the agent is not limited to one piece of work at a time and nothing
+            is stored. Cannot be combined with auth_json.
         thread_kwargs: Deprecated alias for thread_options.
         turn_kwargs: Deprecated alias for turn_options.
         retries: Number of times to retry a failed run. Cancelled runs, budget and usage limits and errors
@@ -255,10 +291,15 @@ class CodexAgent(BaseExternalAgent):
     config: Optional[Dict[str, Any]] = None
     codex_bin: Optional[str] = None
     env: Optional[Dict[str, str]] = None
+    # The ChatGPT sign-in (auth.json), one way to run on a subscription; never shown, stored as a component config or sent to a sandbox as configuration.
+    auth_json: Optional[Union[str, Dict[str, Any]]] = field(default=None, repr=False)
+    # A ChatGPT Enterprise Codex access token, the other way to run on a subscription; handled like auth_json.
+    access_token: Optional[str] = field(default=None, repr=False)
     thread_kwargs: Dict[str, Any] = field(default_factory=dict)
     turn_kwargs: Dict[str, Any] = field(default_factory=dict)
 
     _supports_output_schema: ClassVar[bool] = True
+    _reports_all_output: ClassVar[bool] = True
     _sdk_name: ClassVar[str] = "codex"
     _sandbox_runtime: ClassVar[Optional[str]] = "codex"
     _storable: ClassVar[bool] = True
@@ -266,7 +307,10 @@ class CodexAgent(BaseExternalAgent):
         "client_options": "native CodexConfig describes the host process; configure it on the serving AgentOS",
         "codex_bin": "a host path; configure it on the serving AgentOS",
         "env": "process credentials; set them in the serving environment",
+        "auth_json": "a credential; set it on the agent in the serving AgentOS's code",
+        "access_token": "a credential; set it on the agent in the serving AgentOS's code",
     }
+    _subscription_blocked_env: ClassVar[Tuple[str, ...]] = ("OPENAI_API_KEY", "CODEX_API_KEY")
     _stored_as: ClassVar[Dict[str, str]] = {"thread_kwargs": "thread_options", "turn_kwargs": "turn_options"}
     # Key under which the Codex thread id is stored in the Agno session.
     _THREAD_KEY = "codex_thread_id"
@@ -285,6 +329,11 @@ class CodexAgent(BaseExternalAgent):
                 stacklevel=4,
             )
             self.sandbox_mode, self.sandbox = legacy_mode, None
+        if self.auth_json is not None and self.access_token is not None:
+            raise ValueError(
+                "CodexAgent takes auth_json (a ChatGPT sign-in) or access_token (a ChatGPT Enterprise "
+                "Codex access token), not both. Remove one."
+            )
         super().__post_init__()
         self._validate_options()
         if self._effective_model()[0] is None:
@@ -362,6 +411,122 @@ class CodexAgent(BaseExternalAgent):
         continuation = self.acontinue_run(run_response, **kwargs)
         return sync_events(continuation) if kwargs.get("stream") else run_coroutine_sync(continuation)
 
+    def _subscription_env(self) -> Optional[Dict[str, str]]:
+        if self.access_token is not None:
+            return {"CODEX_ACCESS_TOKEN": self.access_token.strip()}
+        return {} if self.auth_json is not None else None
+
+    def _check_subscription(self) -> None:
+        if self.auth_json is not None:
+            from agno.agents.codex._subscription import check
+
+            check(self)
+        if self.access_token is not None and not self.access_token.strip():
+            raise ValueError(
+                f"{self.get_id()} is set to run on a ChatGPT Enterprise workspace, but its Codex access token "
+                "is empty. Create one on the workspace's Access tokens page. OPENAI_API_KEY was not used."
+            )
+
+    def _signed_in_with_access_token(self) -> bool:
+        """Whether Codex has only an access token to sign in with, here or inside a sandbox."""
+        if self.access_token is not None:
+            return True
+        return bool(os.environ.get("CODEX_ACCESS_TOKEN")) and not os.environ.get("OPENAI_API_KEY")
+
+    def _turn_failure(self, error: Any) -> str:
+        """The message of a failed turn, saying so when it was the access token that was refused."""
+        text = f"Codex turn failed: {error}"
+        if self._signed_in_with_access_token() and re.search(r"\b401\b|unauthori[sz]ed", text, re.IGNORECASE):
+            return f"{text.rstrip('. ')}. {_ACCESS_TOKEN_REFUSED}"
+        return text
+
+    async def _aon_subscription(self, codex: Any) -> bool:
+        """Whether Codex is signed in with a ChatGPT subscription and no API key, here or inside a sandbox.
+
+        An agent set to run on a subscription is on one. For any other, the app-server says which
+        account it signed in with: an API key in the environment is not used when a ChatGPT
+        sign-in is stored, and a stored API key is used when the environment has none.
+        """
+        if self._subscription_env() is not None or self._signed_in_with_access_token():
+            return True
+        try:
+            account = _item_root((await asyncio.wait_for(codex.account(), 10)).account)
+            return getattr(account, "type", None) == "chatgpt"
+        except Exception as error:
+            log_debug(f"Could not read the account of {self.get_id()}: {type(error).__name__}")
+            return False
+
+    async def _ausage_limit(self, codex: Any) -> Tuple[Optional[str], Optional[int]]:
+        """Which usage limit is reached and when it resets, asked of the app-server; (None, None) when it cannot say.
+
+        The failed turn says only that a usage limit was exceeded. ``account/rateLimits/read``
+        returns the windows of the subscription, each with its share used and its reset time.
+        """
+        try:
+            from openai_codex.generated.v2_all import GetAccountRateLimitsResponse  # type: ignore
+
+            # The SDK has no public call for this request; its low-level client sends it.
+            client = getattr(codex, "_client", None)
+            if client is None or not hasattr(client, "request"):
+                return None, None
+            response = await asyncio.wait_for(
+                client.request("account/rateLimits/read", None, response_model=GetAccountRateLimitsResponse), 10
+            )
+            snapshot = response.rate_limits
+            windows = [w for w in (snapshot.primary, snapshot.secondary) if w is not None]
+            if not windows:
+                return None, None
+            reached = [w for w in windows if (w.used_percent or 0) >= 100]
+            if not reached:
+                # No window is full, so the limit reached is another one, and these are not its name or time.
+                return None, None
+            # With both full, the agent can work again when the later one resets.
+            window = max(reached, key=lambda w: w.resets_at or 0)
+            return _CODEX_LIMITS.get(window.window_duration_mins), window.resets_at
+        except Exception as error:
+            log_debug(f"Could not read the usage limits of {self.get_id()}: {type(error).__name__}")
+            return None, None
+
+    async def _aturn_failure(self, codex: Any, error: Any, info: Optional[str]) -> str:
+        """The message of a failed turn, saying so plainly when the ChatGPT subscription limit is reached."""
+        from agno.agents._limits import limit_message, note_possible_limit, reads_like_a_limit
+
+        text = self._turn_failure(error)
+        limited = info == "usageLimitExceeded"
+        # The app-server is asked about the account only for a failure that may be a limit.
+        if not (limited or reads_like_a_limit(text)) or not await self._aon_subscription(codex):
+            return text
+        if limited:
+            window, resets_at = await self._ausage_limit(codex)
+            return limit_message(self.get_id(), "ChatGPT", window, resets_at, str(error), "Codex")
+        note_possible_limit(self.get_id(), text)
+        return text
+
+    def _sandbox_login(self) -> Any:
+        if self.auth_json is None:
+            return None
+        from agno.agents.codex._subscription import SandboxLogin
+
+        return SandboxLogin(self)
+
+    @property
+    def _runs_one_at_a_time(self) -> bool:
+        return self.auth_json is not None
+
+    @asynccontextmanager
+    async def _asubscription_slot(self, wait: bool = False, run_id: Optional[str] = None) -> AsyncIterator[None]:
+        if self.auth_json is None:
+            yield
+            return
+        from agno.agents.codex._subscription import one_at_a_time
+
+        async with one_at_a_time(self, wait=wait, run_id=run_id):
+            yield
+
+    @property
+    def supports_on_demand_compaction(self) -> bool:
+        return self.sandbox is None and self.db is not None
+
     def _refuse_host_operation(self, operation: str) -> None:
         if self.sandbox is not None:
             raise ValueError(
@@ -408,41 +573,96 @@ class CodexAgent(BaseExternalAgent):
 
         Compaction opens its own app-server on the thread, so it must not overlap a run on the
         same session: two processes would append to one rollout. A run recorded as pending or
-        running for the session raises RuntimeError.
+        running for the session, a turn in flight in this process, or another compaction of the
+        session raises RuntimeError. While it runs, a turn started on the session is refused with
+        SessionBusyError.
         """
+        compacted, _ = await self._acompact_thread(session_id, user_id, timeout)
+        return compacted
+
+    def compact_session(self, session_id: str, user_id: Optional[str] = None) -> "CompactionResult":
+        """Sync version of acompact_session."""
+        if not self.supports_on_demand_compaction:
+            return super().compact_session(session_id, user_id=user_id)
+        return run_coroutine_sync(self.acompact_session(session_id, user_id=user_id))
+
+    async def acompact_session(self, session_id: str, user_id: Optional[str] = None) -> "CompactionResult":
+        """Compact the session's Codex thread and report the outcome as a CompactionResult.
+
+        A fold is stored as a compaction record, so it is listed with the session's compactions.
+        Codex reports neither token counts nor the summary, so the record carries neither.
+        """
+        from agno.compaction.archive import CompactionArchive
+        from agno.compaction.types import CompactionRecord, CompactionResult, CompactionStatus
+
+        if not self.supports_on_demand_compaction:
+            return await super().acompact_session(session_id, user_id=user_id)
+        compacted, session = await self._acompact_thread(session_id, user_id)
+        if not compacted:
+            return CompactionResult(
+                status=CompactionStatus.NO_HISTORY,
+                message="This session has no Codex conversation that can be resumed and compacted.",
+            )
+        record = CompactionRecord(messages_compacted=0, summary="", id=uuid4().hex, owner_id=self.get_id())
+        owner_user_id = session.user_id if session is not None else user_id
+        CompactionArchive(self.db, session_id, user_id=owner_user_id, owner_id=self.get_id()).write(record, [])
+        return CompactionResult(
+            status=CompactionStatus.COMPACTED, message="Compacted the Codex conversation.", record=record
+        )
+
+    async def _acompact_thread(
+        self, session_id: str, user_id: Optional[str], timeout: float = 120.0
+    ) -> Tuple[bool, Optional["AgentSession"]]:
+        """Compact the session's thread. Returns whether it was compacted, and the session read for it."""
         self._refuse_host_operation("acompact")
         sdk = _sdk()
         session = await self.aget_session(session_id, user_id)
         thread_id = self._get_thread_id(session, session_id)
         if not thread_id:
-            return False
+            return False, session
         self._check_no_run_in_flight(session, session_id)
-        async with self._new_client() as codex:
-            # Resume through the high-level client: it translates the adapter's options
-            # (sandbox names, approval mode, instructions) into the wire parameters that the
-            # low-level thread_resume would otherwise send verbatim.
-            try:
-                thread = await codex.thread_resume(thread_id, **self._thread_kwargs(sdk, resume=True))
-            except Exception as e:
-                if self.require_native_resume or not self._is_missing_thread(e):
-                    raise
-                log_warning(f"Codex: cannot compact thread {thread_id} for session {session_id}: {e}. Forgetting it.")
-                self._forget_thread(session, session_id)
-                if session is not None and self.db is not None:
-                    await self.aupsert_session(session)
-                return False
-            await thread.compact()
-            await self._await_thread_idle(self._app_server_client(codex), thread_id, timeout)
+        claim = f"{COMPACTION_CLAIM_PREFIX}{uuid4().hex}"
+        self._sessions_in_flight[session_id] = claim
+        try:
+            async with self._asubscription_slot(), self._new_client() as codex:
+                # Resume through the high-level client: it translates the adapter's options
+                # (sandbox names, approval mode, instructions) into the wire parameters that the
+                # low-level thread_resume would otherwise send verbatim.
+                try:
+                    thread = await codex.thread_resume(thread_id, **self._thread_kwargs(sdk, resume=True))
+                except Exception as e:
+                    if self.require_native_resume or not self._is_missing_thread(e):
+                        raise
+                    log_warning(
+                        f"Codex: cannot compact thread {thread_id} for session {session_id}: {e}. Forgetting it."
+                    )
+                    self._forget_thread(session, session_id)
+                    if session is not None and self.db is not None:
+                        await self.aupsert_session(session)
+                    return False, session
+                await thread.compact()
+                await self._await_thread_idle(self._app_server_client(codex), thread_id, timeout)
+        finally:
+            self._release_session(session_id, claim)
         log_debug(f"Codex: compacted thread {thread_id} for session {session_id}")
-        return True
+        return True, session
 
-    @classmethod
-    def _check_no_run_in_flight(cls, session: Any, session_id: str) -> None:
-        run = cls._run_in_flight(session)
+    def _check_no_run_in_flight(self, session: Any, session_id: str) -> None:
+        claimed = self._sessions_in_flight.get(session_id)
+        if claimed is not None:
+            compacting = claimed.startswith(COMPACTION_CLAIM_PREFIX)
+            what = "is already being compacted" if compacting else f"has run {claimed} in flight"
+            raise CodexCompactionBusyError(
+                f"Cannot compact session {session_id}: it {what}. Wait for it to finish.",
+                session_id=session_id,
+            )
+        run = self._run_in_flight(session)
         if run is not None:
             status = getattr(run.status, "value", run.status)
-            raise RuntimeError(
-                f"Cannot compact session {session_id}: run {run.run_id} is {status}. Wait for it to finish."
+            raise CodexCompactionBusyError(
+                f"Cannot compact session {session_id}: run {run.run_id} is {status}. Wait for it to finish.",
+                run_id=run.run_id,
+                session_id=session_id,
             )
 
     @staticmethod
@@ -509,10 +729,45 @@ class CodexAgent(BaseExternalAgent):
     @asynccontextmanager
     async def _new_client(self) -> AsyncIterator[Any]:
         """Create an AsyncCodex client. One app-server process per run keeps the
-        client bound to the current event loop."""
+        client bound to the current event loop.
+
+        An agent on a ChatGPT subscription must hold its slot (_asubscription_slot) around this: a run takes it
+        before it starts, so only one client uses the login at a time."""
+        subscription = self._subscription_env()
+        if subscription is None:
+            async with self._open_client(_sdk(), self._codex_config(_sdk())) as codex:
+                yield codex
+            return
+        from agno.agents.codex._subscription import home, host_login
+
+        self._check_subscription()
         sdk = _sdk()
         config = self._codex_config(sdk)
-        api_key = (config.env or {}).get("OPENAI_API_KEY", os.getenv("OPENAI_API_KEY"))
+        codex_home = home(self, config.env)
+        # The app-server inherits this process's environment: blank the API keys, and give the
+        # agent a CODEX_HOME of its own, so no other sign-in on this host is used or replaced.
+        config.env = {
+            **(config.env or {}),
+            **{name: "" for name in self._subscription_blocked_env},
+            **subscription,
+            "CODEX_HOME": str(codex_home),
+        }
+        # A sign-in is kept in a file there, never in the operating system's keyring.
+        config.config_overrides = (*config.config_overrides, 'cli_auth_credentials_store="file"')
+        if self.auth_json is None:
+            # The access token is the whole credential: nothing to write before or save after.
+            codex_home.mkdir(parents=True, exist_ok=True)
+            async with self._open_client(sdk, config, api_key=None) as codex:
+                yield codex
+            return
+        async with host_login(self, codex_home):
+            async with self._open_client(sdk, config, api_key=None) as codex:
+                yield codex
+
+    @asynccontextmanager
+    async def _open_client(self, sdk: Any, config: Any, api_key: Any = _FROM_ENV) -> AsyncIterator[Any]:
+        if api_key is _FROM_ENV:
+            api_key = (config.env or {}).get("OPENAI_API_KEY", os.getenv("OPENAI_API_KEY"))
         thread = self.thread_options if self.thread_options is not None else self.thread_kwargs
         native_config = self.config if self.config is not None else thread.get("config") or {}
         policy = self.approval_policy or native_config.get("approval_policy")
@@ -540,9 +795,36 @@ class CodexAgent(BaseExternalAgent):
                     raise RuntimeError("Codex API-key authentication failed: " + message) from cause
             yield codex
 
+    @classmethod
+    def _effective_sandbox_mode(cls, config: Dict[str, Any]) -> Optional[str]:
+        """Resolve sandbox access from a live or published configuration using native turn and thread precedence.
+
+        None when nothing sets it: Codex then uses the policy configured where it runs.
+        """
+        mode = config.get("sandbox_mode")
+        thread: Dict[str, Any] = {}
+        for level in ("turn", "thread"):
+            options = config.get(f"{level}_options")
+            if options is None:
+                options = config.get(f"{level}_kwargs")
+            if level == "thread":
+                thread = options or {}
+            if mode is None:
+                mode = (options or {}).get("sandbox")
+        if mode is None:
+            # The native config's sandbox_mode applies only when no sandbox is passed explicitly.
+            native = config.get("config") if config.get("config") is not None else thread.get("config")
+            mode = (native or {}).get("sandbox_mode") if isinstance(native, dict) else None
+        mode = getattr(mode, "value", mode)
+        return cls._sandbox_mode_name(mode) if isinstance(mode, str) else None
+
+    @staticmethod
+    def _sandbox_mode_name(value: str) -> str:
+        return _SANDBOX_ALIASES.get(value.lower(), value.lower())
+
     @staticmethod
     def _to_sandbox(sdk: Any, value: str) -> Any:
-        normalized = _SANDBOX_ALIASES.get(value.lower(), value.lower())
+        normalized = CodexAgent._sandbox_mode_name(value)
         try:
             return sdk.Sandbox(normalized)
         except ValueError as e:
@@ -841,9 +1123,10 @@ class CodexAgent(BaseExternalAgent):
                 raise RunCancelledException(run_id)
             if result.status == "failed":
                 # The tools that completed are already in run_state for the base class to keep.
+                info = _error_info(result.error)
                 raise CodexTurnError(
-                    f"Codex turn failed: {getattr(result.error, 'message', None) or result.error}",
-                    _error_info(result.error),
+                    await self._aturn_failure(codex, getattr(result.error, "message", None) or result.error, info),
+                    info,
                 )
 
         return ExternalRunResult(
@@ -883,6 +1166,8 @@ class CodexAgent(BaseExternalAgent):
                     if tool is not None:
                         self._finish_tool(tool, _item_root(item))
                         run_state.setdefault("tools", {})[tool.tool_call_id or str(uuid4())] = tool
+                    elif self._is_other_output(_item_root(item)):
+                        run_state["other_output"] = True
             elif method == "turn/completed":
                 turn = getattr(payload, "turn", None)
                 status = getattr(turn, "status", None)
@@ -968,9 +1253,13 @@ class CodexAgent(BaseExternalAgent):
                         yield event
             finally:
                 self._clear_run_handle(run_id)
+            if state.other_output and kwargs.get("run_state") is not None:
+                kwargs["run_state"]["other_output"] = True
+            # While Codex is still running: it is asked which usage limit was reached and when it resets.
+            failure = await self._aturn_failure(codex, state.error, state.error_info) if state.error else None
 
-        if state.error:
-            raise CodexTurnError(f"Codex turn failed: {state.error}", state.error_info)
+        if failure is not None:
+            raise CodexTurnError(failure, state.error_info)
         metrics = self._metrics_from_usage(state.usage_first, state.usage_last)
         if metrics is not None:
             yield ExternalRunMetricsEvent(run_id=run_id, agent_id=self.get_id(), metrics=metrics)
@@ -1106,6 +1395,7 @@ class CodexAgent(BaseExternalAgent):
                 return
             tool = self._tool_from_item(item)
             if tool is None:
+                state.other_output = state.other_output or self._is_other_output(item)
                 return
             if (tool.tool_call_id or "") not in state.tool_info:
                 # No item/started arrived for this tool; emit it so args are visible
@@ -1140,6 +1430,13 @@ class CodexAgent(BaseExternalAgent):
             else:
                 state.error = message
                 state.error_info = _error_info(error) or state.error_info
+
+    @staticmethod
+    def _is_other_output(item: Any) -> bool:
+        """Whether a completed thread item is output that is neither text nor a tool call, such as an
+        image Codex made or a plan it wrote."""
+        item_type = getattr(item, "type", None)
+        return item_type is not None and item_type != "agentMessage" and item_type not in _NOT_OUTPUT_ITEMS
 
     @staticmethod
     def _tool_from_item(item: Any) -> Optional[ToolExecution]:
