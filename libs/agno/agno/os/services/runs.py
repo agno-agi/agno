@@ -119,6 +119,33 @@ def _answers_this_pause(requirements: Optional[List[Any]], open_ids: set) -> boo
     return not answered or bool(answered & open_ids)
 
 
+# Hand-backs that outlive a cancelled call, kept referenced until they finish
+_pending_hand_backs: set = set()
+
+
+async def _claim_paused(agent: Any, data: Dict[str, Any], user_id: Optional[str]) -> bool:
+    """Claim the stored paused run; a cancellation cannot separate the caller from the claim's result.
+
+    The write can commit while the caller is cancelled. The claim runs as its own task, so on
+    cancellation its result is still read: a claim this call won is handed back, and one another
+    worker won is left alone (handing back would undo theirs, which looks the same in storage).
+    """
+    paused, running = RunStatus.paused.value, RunStatus.running.value
+    claim = asyncio.ensure_future(_move_paused_run(agent, data, user_id, to=running, frm=paused))
+    try:
+        return await asyncio.shield(claim)
+    except asyncio.CancelledError:
+
+        async def hand_back_if_won() -> None:
+            if await claim:
+                await _move_paused_run(agent, data, user_id, to=paused, frm=running)
+
+        hand_back = asyncio.ensure_future(hand_back_if_won())
+        _pending_hand_backs.add(hand_back)
+        hand_back.add_done_callback(_pending_hand_backs.discard)
+        raise
+
+
 @asynccontextmanager
 async def _claimed(
     component: Any,
@@ -157,7 +184,7 @@ async def _claimed(
             return
         if not _answers_this_pause(requirements, _stored_open_ids(data)):
             raise RunAlreadyContinued(f"Run {run_id} is no longer paused on these requirements.")
-        if not await _move_paused_run(component, data, user_id, to=running, frm=paused):
+        if not await _claim_paused(component, data, user_id):
             raise RunAlreadyContinued(f"Run {run_id} is already being continued.")
         try:
             yield

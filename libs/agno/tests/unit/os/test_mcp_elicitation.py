@@ -769,3 +769,60 @@ async def test_a_continuation_cancelled_after_its_claim_leaves_the_run_resumable
     run = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
     assert run.status == RunStatus.completed
     assert DELETED == ["a.txt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim", ["won", "lost to another worker"])
+async def test_a_call_cancelled_while_its_claim_returns(tmp_path, monkeypatch, claim):
+    from agno.db.sqlite import SqliteDb
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+
+    agent = Agent(
+        id="demo-agent",
+        model=ScriptedModel([("tool", "delete_file", {"path": "a.txt"}), ("text", None)]),
+        tools=[delete_file],
+        db=SqliteDb(db_file=str(tmp_path / "runs.db")),
+        telemetry=False,
+    )
+    paused = await agent.arun("go", session_id="s1")
+    [requirement] = paused.active_requirements
+    requirement.confirm()
+    answer = [requirement.to_dict()]
+    _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
+    if claim == "lost to another worker":
+        assert await run_service._move_paused_run(agent, data, None, to="RUNNING", frm="PAUSED")
+
+    # The claim's write commits, then its return is slow: the call is cancelled in between
+    move = run_service._move_paused_run
+    written = asyncio.Event()
+
+    async def slow_return(agent_: Any, data_: Any, user_id: Any, to: str, frm: str) -> bool:
+        result = await move(agent_, data_, user_id, to=to, frm=frm)
+        if to == "RUNNING":
+            written.set()
+            await asyncio.sleep(0.5)
+        return result
+
+    monkeypatch.setattr(run_service, "_move_paused_run", slow_return)
+    task = asyncio.ensure_future(
+        run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer, expected=data)
+    )
+    await asyncio.wait_for(written.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.gather(*run_service._pending_hand_backs)
+
+    status = (await agent.aget_run_output(run_id=paused.run_id, session_id="s1")).status
+    if claim == "won":
+        # This call's claim is handed back, so the run can still be resumed
+        assert status == RunStatus.paused
+        monkeypatch.setattr(run_service, "_move_paused_run", move)
+        run = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
+        assert run.status == RunStatus.completed
+        assert DELETED == ["a.txt"]
+    else:
+        # Another worker's claim is not this call's to undo
+        assert status == RunStatus.running
+        assert DELETED == []
