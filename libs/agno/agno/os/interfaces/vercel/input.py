@@ -1,6 +1,8 @@
 """Request models and last-user-message extraction for AI SDK UI messages."""
 
 import base64
+import json
+from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import unquote_to_bytes, urlsplit
 
@@ -86,3 +88,41 @@ def extract_user_input(messages: List[UIMessage]) -> Tuple[str, List[Image], Lis
                     files.append(File(url=url, content=content, mime_type=safe_mime, filename=part.filename))
         return "\n".join(text), images, files
     return "", images, files
+
+
+@dataclass
+class ToolResult:
+    """A completed UI tool part accepted by the shared continuation flow."""
+
+    tool_call_id: str
+    content: str
+    error: Optional[str] = None
+
+
+def extract_tool_results(messages: List[UIMessage]) -> List[ToolResult]:
+    """Read completed tools from the trailing assistant message only."""
+    if not messages or messages[-1].role != "assistant":
+        return []
+    results = []
+    for part in messages[-1].parts:
+        if part.type != "dynamic-tool" and not part.type.startswith("tool-"):
+            continue
+        data = part.model_dump()
+        if data.get("state") not in ("output-available", "output-error"):
+            continue
+        call_id = data.get("toolCallId")
+        if not isinstance(call_id, str) or not call_id:
+            raise ValueError("Completed tool parts require toolCallId")
+        if data["state"] == "output-available" and "output" not in data:
+            raise ValueError("Completed tool parts require output")
+        if data["state"] == "output-error" and not isinstance(data.get("errorText"), str):
+            raise ValueError("Failed tool parts require errorText")
+        output = data.get("output")
+        results.append(
+            ToolResult(
+                tool_call_id=call_id,
+                content=output if isinstance(output, str) else json.dumps(output),
+                error=(data.get("errorText") or "Tool execution failed") if data["state"] == "output-error" else None,
+            )
+        )
+    return results

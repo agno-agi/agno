@@ -3,7 +3,7 @@ from uuid import uuid4
 
 from agno.os.interfaces.vercel.state import StreamState
 from agno.reasoning.step import ReasoningStep
-from agno.run.agent import RunEvent
+from agno.run.agent import RunEvent, ToolCallStartedEvent
 from agno.run.base import BaseRunOutputEvent
 from agno.utils.message import get_text_from_message
 
@@ -144,6 +144,58 @@ def on_tool_call_completed(chunk: BaseRunOutputEvent, state: StreamState) -> Lis
     return parts
 
 
+def on_run_paused(chunk: BaseRunOutputEvent, state: StreamState) -> List[Dict[str, Any]]:
+    parts: List[Dict[str, Any]] = []
+    tools = list(getattr(chunk, "tools", None) or [])
+    tools.extend(
+        requirement.tool_execution
+        for requirement in getattr(chunk, "requirements", None) or []
+        if not requirement.is_resolved() and requirement.tool_execution
+    )
+    for tool in tools:
+        if (
+            tool.requires_confirmation
+            or tool.external_execution_required
+            or tool.requires_user_input
+            or tool.user_feedback_schema
+        ):
+            parts.extend(on_tool_call_started(ToolCallStartedEvent(tool=tool), state))
+    parts.extend(on_run_completed(chunk, state))
+    return parts
+
+
+def on_member_event(chunk: BaseRunOutputEvent) -> List[Dict[str, Any]]:
+    """Keep nested member activity separate from the leader's message lifecycle."""
+    event = _normalize_event(getattr(chunk, "event", ""))
+    statuses = {
+        RunEvent.run_started.value: "started",
+        RunEvent.run_content.value: "content",
+        RunEvent.reasoning_started.value: "reasoning",
+        RunEvent.reasoning_content_delta.value: "reasoning",
+        RunEvent.tool_call_started.value: "tool-started",
+        RunEvent.tool_call_completed.value: "tool-completed",
+        RunEvent.tool_call_error.value: "tool-error",
+        RunEvent.run_completed.value: "completed",
+        RunEvent.run_error.value: "error",
+        RunEvent.run_cancelled.value: "cancelled",
+        RunEvent.run_paused.value: "paused",
+    }
+    if event not in statuses:
+        return []
+    data = {
+        "agent_id": getattr(chunk, "agent_id", None) or getattr(chunk, "team_id", None),
+        "agent_name": getattr(chunk, "agent_name", None) or getattr(chunk, "team_name", None),
+        "run_id": getattr(chunk, "run_id", None),
+        "status": statuses[event],
+    }
+    if event == RunEvent.run_content.value:
+        data["content"] = getattr(chunk, "content", None)
+    tool = getattr(chunk, "tool", None)
+    if tool is not None:
+        data["tool"] = tool.to_dict()
+    return [{"type": "data-agno-member", "data": data, "transient": True}]
+
+
 def on_custom_event(chunk: BaseRunOutputEvent, state: StreamState) -> List[Dict[str, Any]]:
     try:
         data = chunk.to_dict()
@@ -179,7 +231,7 @@ HANDLERS: Dict[str, EventHandler] = {
     RunEvent.run_completed.value: on_run_completed,
     RunEvent.run_error.value: on_run_completed,
     RunEvent.run_cancelled.value: on_run_completed,
-    RunEvent.run_paused.value: on_run_completed,
+    RunEvent.run_paused.value: on_run_paused,
 }
 
 
@@ -187,6 +239,8 @@ def process_event(chunk: BaseRunOutputEvent, state: StreamState) -> List[Dict[st
     """Translate an event, ignoring unsupported events and events after termination."""
     if state.finished:
         return []
+    if getattr(chunk, "parent_run_id", None):
+        return on_member_event(chunk)
     parts = on_run_started(chunk, state)
     handler = HANDLERS.get(_normalize_event(getattr(chunk, "event", "")))
     if handler is not None:

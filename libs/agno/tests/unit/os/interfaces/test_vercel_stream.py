@@ -316,3 +316,74 @@ def test_sse_escaping():
     assert len(encoded.splitlines()) == 2
     assert json.loads(encoded[6:]) == part
     assert sse_encode() == "data: [DONE]\n\n"
+
+
+@pytest.mark.asyncio
+async def test_interleaved_members_do_not_close_leader(translate):
+    first = {"agent_id": "finance", "agent_name": "Finance", "run_id": "member-1", "parent_run_id": "leader"}
+    second = {"agent_id": "web", "agent_name": "Web", "run_id": "member-2", "parent_run_id": "leader"}
+    tool = ToolExecution(tool_call_id="member-tool", tool_name="lookup", tool_args={"ticker": "NVDA"}, result="42")
+    chunks = [
+        team.RunStartedEvent(run_id="leader"),
+        team.RunContentEvent(content="Comparing "),
+        agent.RunStartedEvent(**first),
+        agent.RunStartedEvent(**second),
+        agent.ToolCallStartedEvent(tool=tool, **first),
+        agent.RunContentEvent(content="member answer", **second),
+        agent.ReasoningContentDeltaEvent(reasoning_content="member thinking", **first),
+        agent.ToolCallCompletedEvent(tool=tool, **first),
+        agent.RunCompletedEvent(**first),
+        agent.RunErrorEvent(content="search failed", **second),
+        team.RunContentEvent(content="results"),
+        team.RunCompletedEvent(),
+    ]
+    parts = await translate(chunks)
+    member_parts = [p for p in parts if p["type"] == "data-agno-member"]
+    assert [p["data"]["status"] for p in member_parts] == [
+        "started",
+        "started",
+        "tool-started",
+        "content",
+        "reasoning",
+        "tool-completed",
+        "completed",
+        "error",
+    ]
+    assert all(p["transient"] is True for p in member_parts)
+    assert member_parts[0]["data"]["agent_id"] == "finance"
+    assert member_parts[1]["data"]["agent_name"] == "Web"
+    assert member_parts[2]["data"]["tool"]["tool_call_id"] == "member-tool"
+    assert member_parts[3]["data"]["content"] == "member answer"
+    assert [p for p in parts if p["type"] != "data-agno-member"] == START + [
+        {"type": "text-start", "id": "part-1"},
+        {"type": "text-delta", "id": "part-1", "delta": "Comparing "},
+        {"type": "text-delta", "id": "part-1", "delta": "results"},
+        {"type": "text-end", "id": "part-1"},
+    ] + END
+    assert_stream(parts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requirements_only", [False, True])
+async def test_pause_exposes_unresolved_tools(events, translate, requirements_only):
+    from agno.run.requirement import RunRequirement
+
+    tools = [
+        ToolExecution(
+            tool_call_id="confirm", tool_name="lookup", tool_args={"query": "confirm"}, requires_confirmation=True
+        ),
+        ToolExecution(
+            tool_call_id="external",
+            tool_name="lookup",
+            tool_args={"query": "external"},
+            external_execution_required=True,
+        ),
+    ]
+    pause = events.RunPausedEvent(
+        tools=None if requirements_only else tools,
+        requirements=[RunRequirement(tool_execution=t) for t in tools],
+    )
+    parts = await translate([events.RunStartedEvent(), events.ReasoningStartedEvent(), pause])
+    assert [p["toolCallId"] for p in parts if p["type"] == "tool-input-available"] == ["confirm", "external"]
+    assert not any(p["type"].startswith("tool-output-") for p in parts)
+    assert_stream(parts)
