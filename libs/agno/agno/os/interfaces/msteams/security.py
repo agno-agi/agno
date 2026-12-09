@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional
 import httpx
 from fastapi import HTTPException
 
+from agno.os.interfaces.msteams.helpers import _format_exception
 from agno.utils.log import log_warning
 
 try:
@@ -43,6 +44,18 @@ def _fetch_openid_metadata() -> Dict[str, Any]:
         return resp.json()
 
 
+def _matches_teams_tenant(activity: dict, tenant_id: str) -> bool:
+    channel_data = activity.get("channelData")
+    tenant = channel_data.get("tenant") if isinstance(channel_data, dict) else None
+    activity_tenant = tenant.get("id") if isinstance(tenant, dict) else None
+    return (
+        activity.get("channelId") == "msteams"
+        and isinstance(activity_tenant, str)
+        and bool(activity_tenant.strip())
+        and activity_tenant.strip().casefold() == tenant_id.strip().casefold()
+    )
+
+
 async def validate_bot_framework_jwt(
     auth_header: Optional[str], app_id: str, service_url: Optional[str], channel_id: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
@@ -79,5 +92,5 @@ async def validate_bot_framework_jwt(
             return None
         return claims
     except Exception as e:
-        log_warning(f"Bot Framework JWT validation failed: {type(e).__name__}")
+        log_warning(f"Bot Framework JWT validation failed: {_format_exception(e)}", exc_info=False)
         return None

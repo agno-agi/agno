@@ -9,6 +9,7 @@ from agno.db.base import AsyncBaseDb, BaseDb
 from agno.os.interfaces.base import BaseInterface
 from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
+    _format_exception,
     extract_conversation_ref,
     send_teams_message_async,
 )
@@ -133,7 +134,7 @@ class MSTeams(BaseInterface):
                     break
                 page += 1
         except Exception as e:
-            log_warning(f"MSTeams.asend_alert: session lookup failed: {type(e).__name__}")
+            log_warning(f"MSTeams.asend_alert: session lookup failed: {_format_exception(e)}", exc_info=False)
             return False
         if not ref:
             return False

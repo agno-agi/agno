@@ -12,6 +12,7 @@ from agno.db.base import AsyncBaseDb, BaseDb, SessionType
 from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
     _ActivityDeduplicator,
+    _format_exception,
     build_conversation_ref,
     download_attachments_async,
     extract_activity_content,
@@ -19,7 +20,7 @@ from agno.os.interfaces.msteams.helpers import (
     send_teams_message_async,
     typing_indicator_async,
 )
-from agno.os.interfaces.msteams.security import validate_bot_framework_jwt
+from agno.os.interfaces.msteams.security import _matches_teams_tenant, validate_bot_framework_jwt
 from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
 from agno.session.workflow import WorkflowSession
@@ -128,14 +129,14 @@ def attach_routes(
         response_model=MSTeamsWebhookResponse,
         responses={
             200: {"description": "Activity accepted"},
-            403: {"description": "Invalid Bot Framework JWT"},
+            403: {"description": "Invalid Bot Framework JWT or unauthorized Teams activity"},
         },
     )
     async def webhook(request: Request, background_tasks: BackgroundTasks):
         try:
             activity = await request.json()
         except Exception as e:
-            log_warning(f"Malformed activity payload: {type(e).__name__}")
+            log_warning(f"Malformed activity payload: {_format_exception(e)}", exc_info=False)
             raise HTTPException(status_code=400, detail="Invalid JSON body")
 
         if not isinstance(activity, dict):
@@ -148,8 +149,20 @@ def attach_routes(
             log_warning("Rejected inbound Teams activity: JWT validation failed")
             raise HTTPException(status_code=403, detail="Invalid Bot Framework token")
 
+        if config.app_id and not _matches_teams_tenant(activity, config.tenant_id):
+            log_warning("Rejected inbound Teams activity: channel or tenant not allowed")
+            raise HTTPException(status_code=403, detail="Invalid Bot Framework token")
+
         activity_id = activity.get("id")
-        if isinstance(activity_id, str) and activity_id and deduplicator.is_duplicate(activity_id):
+        conversation = activity.get("conversation")
+        conversation_id = conversation.get("id") if isinstance(conversation, dict) else None
+        if (
+            isinstance(conversation_id, str)
+            and conversation_id.strip()
+            and isinstance(activity_id, str)
+            and activity_id.strip()
+            and deduplicator.is_duplicate(conversation_id, activity_id)
+        ):
             return MSTeamsWebhookResponse(status="duplicate")
 
         background_tasks.add_task(process_activity, activity)
@@ -236,7 +249,7 @@ def attach_routes(
                         bot_identity=bot_identity,
                     )
                 except Exception as e:
-                    log_warning(f"Failed to persist /new session: {type(e).__name__}")
+                    log_warning(f"Failed to persist /new session: {_format_exception(e)}", exc_info=False)
                     await send_teams_message_async(
                         service_url,
                         conversation_id,
@@ -247,10 +260,9 @@ def attach_routes(
                     )
                 return
 
-            log_info(f"Processing Teams message from user {user_id[:12]}")
+            log_info("Processing Teams message")
 
-            default_session_id = session_scope
-            session_id = default_session_id
+            session_id = session_scope
             if session_config.has_db:
                 try:
                     session_filter = dict(
@@ -262,26 +274,33 @@ def attach_routes(
                         # old session to that same second and re-entrenches it.
                         sort_by="created_at",
                         sort_order="desc",
-                        # A window rather than limit=1: equal created_at values come back
-                        # in arbitrary scan order.
-                        limit=50,
-                        # Only ids and timestamps are read, so skip building every
-                        # session's RunOutput objects. include_runs=False would also skip
-                        # fetching them, but most non-SQL backends reject that kwarg.
                         deserialize=False,
                     )
-                    if session_config.is_async_db:
-                        results = await session_config.db.get_sessions(**session_filter)
-                    else:
-                        results = await asyncio.to_thread(session_config.db.get_sessions, **session_filter)
-                    rows = results[0] if isinstance(results, tuple) else results
-                    candidates = [row for row in rows if row["session_id"].startswith(session_scope)]
-                    if candidates:
-                        # Millisecond-prefixed reset ids sort chronologically on same-second ties.
-                        newest = max(candidates, key=lambda row: (row["created_at"], row["session_id"]))
-                        session_id = newest["session_id"]
+                    page = 1
+                    page_size = 50
+                    newest: Optional[tuple[int, str]] = None
+                    while True:
+                        if session_config.is_async_db:
+                            results = await session_config.db.get_sessions(**session_filter, limit=page_size, page=page)
+                        else:
+                            results = await asyncio.to_thread(
+                                session_config.db.get_sessions, **session_filter, limit=page_size, page=page
+                            )
+                        rows, total = results if isinstance(results, tuple) else (results, len(results))
+                        for row in rows:
+                            created_at, candidate = row["created_at"], row["session_id"]
+                            if newest is not None and created_at < newest[0]:
+                                break
+                            if candidate == session_scope or candidate.startswith(session_scope + ":"):
+                                # Reset IDs sort chronologically among same-second rows, even across pages.
+                                newest = max(newest, (created_at, candidate)) if newest else (created_at, candidate)
+                        if not rows or page * page_size >= total or (newest and rows[-1]["created_at"] < newest[0]):
+                            break
+                        page += 1
+                    if newest is not None:
+                        session_id = newest[1]
                 except Exception as e:
-                    log_warning(f"Session lookup failed, using default: {type(e).__name__}")
+                    log_warning(f"Session lookup failed, using default: {_format_exception(e)}", exc_info=False)
 
             media_kwargs, skipped_media = await download_attachments_async(
                 parsed, config, service_url=service_url, max_file_size=max_file_size
@@ -336,7 +355,9 @@ def attach_routes(
                         # asave_session narrows to its own type, which mypy cannot see.
                         await entity.asave_session(current)  # type: ignore[union-attr, arg-type]
                 except Exception as e:
-                    log_warning(f"Could not persist conversation reference (non-fatal): {type(e).__name__}")
+                    log_warning(
+                        f"Could not persist conversation reference (non-fatal): {_format_exception(e)}", exc_info=False
+                    )
 
             if getattr(response, "is_paused", False):
                 log_warning(f"MSTeams run {response.run_id} needs approval")
@@ -376,17 +397,32 @@ def attach_routes(
                     )
 
             if response.content:
-                await send_teams_message_async(
-                    service_url,
-                    conversation_id,
-                    response.content,
-                    config,
-                    reply_to_activity_id=activity_id,
-                    bot_identity=bot_identity,
-                )
+                try:
+                    await send_teams_message_async(
+                        service_url,
+                        conversation_id,
+                        response.content,
+                        config,
+                        reply_to_activity_id=activity_id,
+                        bot_identity=bot_identity,
+                    )
+                except Exception as e:
+                    log_error(f"Final Teams reply failed: {_format_exception(e)}", exc_info=False)
+                    try:
+                        await send_teams_message_async(
+                            service_url,
+                            conversation_id,
+                            "Sorry, I couldn't deliver my reply. Please ask again.",
+                            config,
+                            reply_to_activity_id=activity_id,
+                            bot_identity=bot_identity,
+                            retry=False,
+                        )
+                    except Exception as notice_error:
+                        log_error(f"Teams delivery notice failed: {_format_exception(notice_error)}", exc_info=False)
 
         except Exception as e:
-            log_error(f"Error processing Teams activity: {type(e).__name__}")
+            log_error(f"Error processing Teams activity: {_format_exception(e)}", exc_info=False)
             try:
                 await send_teams_message_async(
                     service_url,
@@ -397,6 +433,6 @@ def attach_routes(
                     bot_identity=bot_identity,
                 )
             except Exception as send_error:
-                log_error(f"Error sending error message: {type(send_error).__name__}")
+                log_error(f"Error sending error message: {_format_exception(send_error)}", exc_info=False)
 
     return router

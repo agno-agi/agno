@@ -25,9 +25,9 @@ def test_activity_deduplication_expires_without_refreshing_duplicate_ttl():
 
     tracker = helpers._ActivityDeduplicator()
     with patch("agno.os.interfaces.msteams.helpers.time.monotonic", side_effect=[0, 599, 601]):
-        assert tracker.is_duplicate("activity") is False
-        assert tracker.is_duplicate("activity") is True
-        assert tracker.is_duplicate("activity") is False
+        assert tracker.is_duplicate("chat", "activity") is False
+        assert tracker.is_duplicate("chat", "activity") is True
+        assert tracker.is_duplicate("chat", "activity") is False
 
 
 def test_activity_deduplication_is_bounded():
@@ -36,10 +36,10 @@ def test_activity_deduplication_is_bounded():
     tracker = helpers._ActivityDeduplicator()
     with patch("agno.os.interfaces.msteams.helpers.time.monotonic", return_value=0):
         for i in range(4097):
-            assert tracker.is_duplicate(str(i)) is False
+            assert tracker.is_duplicate("chat", str(i)) is False
         assert len(tracker._seen) == 4096
-        assert tracker.is_duplicate("4096") is True
-        assert tracker.is_duplicate("0") is False
+        assert tracker.is_duplicate("chat", "4096") is True
+        assert tracker.is_duplicate("chat", "0") is False
         assert len(tracker._seen) == 4096
 
 
@@ -1091,6 +1091,29 @@ async def test_failed_download_logs_no_url_or_exception_text(status, caplog):
 
 
 @pytest.mark.asyncio
+async def test_streamed_attachment_error_logs_only_safe_fields(caplog):
+    import httpx
+
+    class ErrorBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"error":{"code":"Forbidden","message":"user@example.com ?tempauth=SECRET"}}'
+
+    url = "https://svc/user@example.com?tempauth=SECRET"
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(403, headers={"Content-Type": "application/json"}, stream=ErrorBody())
+        )
+    )
+    with patch("httpx.AsyncClient", return_value=client):
+        kwargs, skipped = await download_attachments_async(
+            ActivityContent(text="hi", file_attachments=[{"name": "report.pdf", "contentUrl": url}]), _make_config()
+        )
+    assert (kwargs, skipped) == ({}, ["report.pdf"])
+    assert "GET host=svc status=403, code=Forbidden" in caplog.text
+    assert all(value not in caplog.text for value in (url, "user@example.com", "SECRET"))
+
+
+@pytest.mark.asyncio
 async def test_download_failure_does_not_log_caller_controlled_name(caplog):
     import httpx
 
@@ -1141,15 +1164,43 @@ def test_clean_mention_leaves_plain_text_alone():
     assert _clean_mention_text("just some text") == "just some text"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content,mime,expected",
+    [
+        (b"\x89PNG\r\n\x1a\n0000", "application/octet-stream", "image/png"),
+        (b"\xff\xd8\xff000000000", "image/png", "image/jpeg"),
+        (b"GIF89a000000", "image/*", "image/gif"),
+        (b"RIFF0000WEBP", None, "image/webp"),
+        (b"unknown", "image/png", "image/png"),
+        (b"unknown", "image/*", None),
+        (b"unknown", "application/octet-stream", None),
+    ],
+)
+async def test_wildcard_pasted_image_gets_concrete_mime_or_is_skipped(content, mime, expected):
+    parsed = ActivityContent(
+        text="see image", image_attachments=[{"contentType": "image/*", "contentUrl": "https://svc/image"}]
+    )
+    with patch("agno.os.interfaces.msteams.helpers._download_attachment", return_value=(content, mime)):
+        kwargs, skipped = await download_attachments_async(parsed, _make_config())
+    if expected is None:
+        assert kwargs == {}
+        assert skipped == ["image"]
+    else:
+        assert kwargs["images"][0].mime_type == expected
+        assert skipped == []
+
+
 # === _post_activity error path ===
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["json", "text", "transport"])
-async def test_connector_errors_log_only_status_code_and_error_class(failure, caplog):
+async def test_connector_errors_log_safe_diagnostics(failure, caplog):
     import httpx
 
-    secret_url = "https://example.com/doc?sig=SECRET123"
+    secret_url = "https://example.com/doc?tempauth=SECRET123"
+    user_id = "user@example.com"
     cfg = _make_config()
 
     async def post(self, url, **kwargs):
@@ -1165,7 +1216,11 @@ async def test_connector_errors_log_only_status_code_and_error_class(failure, ca
         patch("agno.os.interfaces.msteams.helpers._get_bot_token", new_callable=AsyncMock, return_value="TOKEN123"),
     ):
         with pytest.raises(httpx.HTTPError):
-            await _post_activity("https://svc", "c", {"type": "message", "text": secret_url}, cfg)
+            await _post_activity(f"https://svc/{user_id}", "c", {"type": "message", "text": secret_url}, cfg)
+    assert "POST" in caplog.text and "host=svc" in caplog.text
+    assert user_id not in caplog.text
+    assert "tempauth" not in caplog.text
+    assert all(not record.exc_info for record in caplog.records)
     assert secret_url not in caplog.text
     assert "SECRET123" not in caplog.text
     assert "TOKEN123" not in caplog.text
@@ -1185,6 +1240,49 @@ async def test_typing_failure_does_not_log_exception_text(caplog):
         await typing_indicator_async("https://svc", "c", _make_config())
     assert "RuntimeError" in caplog.text
     assert "SECRET123" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "statuses,retry_after,delays",
+    [
+        ([429, 200], "2", [2]),
+        ([412, 200], "Thu, 01 Jan 1970 00:16:44 GMT", [4]),
+        ([429], "31", []),
+        ([429, 429, 429, 429], "invalid", [1, 2, 4]),
+        ([502], "2", []),
+        ([None], None, []),
+    ],
+)
+async def test_connector_retry_is_bounded_and_only_for_explicit_rejections(statuses, retry_after, delays):
+    import httpx
+
+    called = []
+    responses = iter(statuses)
+
+    def handle(request):
+        status = next(responses)
+        called.append(status)
+        if status is None:
+            raise httpx.ReadTimeout("timeout", request=request)
+        headers = {"Retry-After": retry_after} if retry_after is not None else {}
+        return httpx.Response(status, headers=headers)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    with (
+        patch("httpx.AsyncClient", return_value=client),
+        patch("agno.os.interfaces.msteams.helpers.time.time", return_value=1000),
+        patch("random.uniform", return_value=0),
+        patch("asyncio.sleep", new_callable=AsyncMock) as sleep,
+    ):
+        cfg = MSTeamsConfig(app_id="", app_password="", tenant_id="")
+        if statuses[-1] == 200:
+            await _post_activity("https://svc", "chat", {"type": "message"}, cfg)
+        else:
+            with pytest.raises(httpx.HTTPError):
+                await _post_activity("https://svc", "chat", {"type": "message"}, cfg)
+    assert called == statuses
+    assert [call.args[0] for call in sleep.await_args_list] == delays
 
 
 @pytest.mark.asyncio

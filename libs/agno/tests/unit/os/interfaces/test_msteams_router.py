@@ -257,8 +257,16 @@ def test_activity_logs_never_include_content_or_exception_text(mode, caplog):
         env.stop()
 
 
-@pytest.mark.parametrize("second_id,expected,count", [("same", "duplicate", 1), ("different", "processing", 2)])
-def test_redelivered_activity_runs_only_once(second_id, expected, count):
+@pytest.mark.parametrize(
+    "second_id,conversation,expected,count",
+    [
+        ("same", {"id": "c"}, "duplicate", 1),
+        ("different", {"id": "c"}, "processing", 2),
+        ("same", {"id": "other"}, "processing", 2),
+        ("same", None, "processing", 1),
+    ],
+)
+def test_redelivered_activity_runs_only_once(second_id, conversation, expected, count):
     from unittest.mock import AsyncMock
 
     from agno.run.agent import RunOutput
@@ -281,7 +289,7 @@ def test_redelivered_activity_runs_only_once(second_id, expected, count):
             patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock),
         ):
             assert client.post("/messages", json=activity).json() == {"status": "processing"}
-            activity["id"] = second_id
+            activity.update(id=second_id, conversation=conversation)
             assert client.post("/messages", json=activity).json() == {"status": expected}
         assert entity.arun.await_count == count
     finally:
@@ -292,7 +300,7 @@ def test_rejected_token_does_not_mark_activity_id():
     from unittest.mock import AsyncMock
 
     client, env = _build_test_client(agent=_stub_agent_with_db())
-    activity = {"type": "conversationUpdate", "id": "retry-after-rejection"}
+    activity = {"type": "conversationUpdate", "id": "retry-after-rejection", "conversation": {"id": "c"}}
     try:
         with patch(
             "agno.os.interfaces.msteams.router.validate_bot_framework_jwt",
@@ -309,7 +317,7 @@ def test_rejected_token_does_not_mark_activity_id():
 def test_duplicate_tracker_is_per_mounted_interface():
     first, env1 = _build_test_client(agent=_stub_agent_with_db())
     second, env2 = _build_test_client(agent=_stub_agent_with_db())
-    activity = {"type": "conversationUpdate", "id": "same-for-two-bots"}
+    activity = {"type": "conversationUpdate", "id": "same-for-two-bots", "conversation": {"id": "c"}}
     try:
         assert first.post("/messages", json=activity).json() == {"status": "processing"}
         assert first.post("/messages", json=activity).json() == {"status": "duplicate"}
@@ -649,6 +657,102 @@ def test_webhook_rejects_malformed_json():
 
 
 # === Session selection ===
+
+
+@pytest.mark.parametrize("mode", ["failed-reply", "multipart", "model-error"])
+def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(mode):
+    import json
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from agno.run.agent import RunOutput
+    from agno.run.base import RunStatus
+
+    first = "a" * 39999 + "\n" if mode == "multipart" else "first"
+    content = first + "second" if mode == "multipart" else first
+    output = RunOutput(content=content, status=RunStatus.error if mode == "model-error" else RunStatus.completed)
+    entity = SimpleNamespace(id="a", name="Agent", db=None, arun=AsyncMock(return_value=output))
+    webhook, env = _build_test_client(agent=entity)
+    posts = []
+    httpx_client = httpx.AsyncClient
+
+    def handle(request):
+        body = json.loads(request.content)
+        posts.append(body["text"])
+        if mode == "failed-reply":
+            return httpx.Response(502 if len(posts) == 1 else 429, headers={"Retry-After": "0"})
+        return httpx.Response(429 if mode == "multipart" and len(posts) == 2 else 200, headers={"Retry-After": "0"})
+
+    try:
+        with (
+            patch(
+                "httpx.AsyncClient",
+                side_effect=lambda **kwargs: httpx_client(transport=httpx.MockTransport(handle), **kwargs),
+            ),
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+        ):
+            response = webhook.post(
+                "/messages",
+                json={
+                    "type": "message",
+                    "text": "hello",
+                    "serviceUrl": "https://svc",
+                    "from": {"id": "u"},
+                    "conversation": {"id": "c"},
+                },
+            )
+        assert response.status_code == 200
+        entity.arun.assert_awaited_once()
+        if mode == "multipart":
+            assert posts == [first, "second", "second"]
+        elif mode == "failed-reply":
+            assert posts == [first, "Sorry, I couldn't deliver my reply. Please ask again."]
+        else:
+            assert posts == ["Sorry, there was an error processing your message. Please try again later."]
+    finally:
+        env.stop()
+
+
+def test_session_lookup_finds_an_older_reset_past_other_chats(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    db = SqliteDb(db_file=str(tmp_path / "paging.db"))
+    scope = "msteams:agent-1:chat:user"
+    reset_id = f"{scope}:00000000000020000"
+    for sid, created_at in [
+        (f"{scope}:00000000000010000", 1),
+        (reset_id, 1),
+        (f"{scope}suffix", 100),
+        *((f"msteams:agent-1:other-{index}:user", 2 + index) for index in range(61)),
+    ]:
+        db.upsert_session(AgentSession(session_id=sid, agent_id="agent-1", user_id="user", created_at=created_at))
+    entity = SimpleNamespace(
+        id="agent-1", name="Agent", db=db, arun=AsyncMock(return_value=RunOutput(run_id="run", content="ok"))
+    )
+    client, env = _build_test_client(agent=entity)
+    try:
+        with (
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock),
+        ):
+            response = client.post(
+                "/messages",
+                json={
+                    "type": "message",
+                    "text": "hello",
+                    "serviceUrl": "https://svc",
+                    "from": {"id": "user"},
+                    "conversation": {"id": "chat"},
+                },
+            )
+        assert response.status_code == 200
+        entity.arun.assert_awaited_once()
+        assert entity.arun.call_args.kwargs["session_id"] == reset_id
+    finally:
+        env.stop()
 
 
 def test_two_same_second_resets_use_the_later_reset(tmp_path):

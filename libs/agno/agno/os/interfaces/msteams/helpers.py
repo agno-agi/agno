@@ -1,8 +1,13 @@
+import asyncio
 import os
+import random
 import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import timezone
+from email.utils import parsedate_to_datetime
+from json import JSONDecodeError, loads
 from mimetypes import guess_type
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -10,11 +15,40 @@ from urllib.parse import urlparse
 import httpx
 
 from agno.utils.log import log_error, log_info, log_warning
+from agno.utils.media import get_image_type
 
 _LOGIN_BASE = "https://login.microsoftonline.com"
 _BOT_SCOPE = "https://api.botframework.com/.default"
 
 _TOKEN_EXPIRY_SKEW_SECONDS = 60
+_MISSING_BOT_TOKEN = "Bot Framework token response missing access_token"
+
+
+def _format_exception(error: Exception, *, body: Optional[bytes] = None) -> str:
+    kind = type(error).__name__
+    if isinstance(error, (httpx.HTTPStatusError, httpx.RequestError)):
+        try:
+            request = error.request
+        except RuntimeError:
+            request = None
+        details = f"{kind}: {request.method} host={request.url.host}" if request is not None else kind
+        if isinstance(error, httpx.HTTPStatusError):
+            code = None
+            try:
+                payload = error.response.json() if body is None else loads(body)
+                body_error = payload.get("error") if isinstance(payload, dict) else None
+                code = body_error.get("code") if isinstance(body_error, dict) else None
+            except (ValueError, httpx.ResponseNotRead, RecursionError):
+                pass
+            safe_code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code) else "unknown"
+            details += f" status={error.response.status_code}, code={safe_code}"
+        return details
+    # URL-free exception text can still carry a token, user ID or model input.
+    if type(error) is RuntimeError and error.args == (_MISSING_BOT_TOKEN,):
+        return f"{kind}: {_MISSING_BOT_TOKEN}"
+    if isinstance(error, JSONDecodeError):
+        return f"{kind}: invalid JSON at line {error.lineno}, column {error.colno}"
+    return kind
 
 
 class _ActivityDeduplicator:
@@ -24,16 +58,17 @@ class _ActivityDeduplicator:
     DEDUP_MAX_ENTRIES = 4096
 
     def __init__(self) -> None:
-        self._seen: OrderedDict[str, float] = OrderedDict()
+        self._seen: OrderedDict[Tuple[str, str], float] = OrderedDict()
 
-    def is_duplicate(self, activity_id: str) -> bool:
+    def is_duplicate(self, conversation_id: str, activity_id: str) -> bool:
+        key = (conversation_id, activity_id)
         now = time.monotonic()
         expired = [aid for aid, ts in self._seen.items() if now - ts > self.DEDUP_TTL_SECONDS]
         for aid in expired:
             del self._seen[aid]
-        if activity_id in self._seen:
+        if key in self._seen:
             return True
-        self._seen[activity_id] = now
+        self._seen[key] = now
         # Capacity eviction can admit a retry before its TTL expires.
         while len(self._seen) > self.DEDUP_MAX_ENTRIES:
             self._seen.popitem(last=False)
@@ -115,7 +150,7 @@ async def _get_bot_token(config: MSTeamsConfig) -> str:
 
     token = payload.get("access_token")
     if not token:
-        raise RuntimeError(f"Bot Framework token response missing access_token: {payload}")
+        raise RuntimeError(_MISSING_BOT_TOKEN)
 
     config._cached_token = token
     config._token_expires_at = now + int(payload.get("expires_in", 3600))
@@ -235,15 +270,28 @@ async def _download_attachment(
             if token:
                 headers["Authorization"] = f"Bearer {token}"
         except Exception as e:
-            status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
-            log_warning(f"Attachment token failed: status={status}, {type(e).__name__}")
+            log_warning(f"Attachment token failed: {_format_exception(e)}", exc_info=False)
 
     try:
         async with httpx.AsyncClient(
             timeout=config.request_timeout, event_hooks={"request": [require_https]}
         ) as client:
             async with client.stream("GET", url, headers=headers, follow_redirects=True) as resp:
-                resp.raise_for_status()
+                try:
+                    resp.raise_for_status()
+                except httpx.HTTPStatusError as e:
+                    body = None
+                    if not resp.is_stream_consumed and "json" in resp.headers.get("content-type", "").lower():
+                        # Inspect small error bodies without buffering an untrusted download.
+                        try:
+                            async for sample in resp.aiter_raw(8193):
+                                if len(sample) <= 8192:
+                                    body = sample
+                                break
+                        except httpx.RequestError:
+                            pass
+                    log_warning(f"Attachment download failed: {_format_exception(e, body=body)}", exc_info=False)
+                    return None, None
                 length = resp.headers.get("content-length", "")
                 if length.isdigit() and int(length) > max_file_size:
                     raise _AttachmentTooLarge
@@ -257,8 +305,7 @@ async def _download_attachment(
     except _AttachmentTooLarge:
         raise
     except Exception as e:
-        status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
-        log_warning(f"Attachment download failed: status={status}, {type(e).__name__}")
+        log_warning(f"Attachment download failed: {_format_exception(e)}", exc_info=False)
         return None, None
 
 
@@ -274,6 +321,7 @@ async def download_attachments_async(
     run_kwargs: dict = {}
     skipped: List[str] = []
 
+    concrete_image_mime = re.compile(r"image/[a-z0-9][a-z0-9!#$%&'+.^_`|~-]*")
     images: List[Image] = []
     for att in parsed.image_attachments:
         url = _attachment_download_url(att)
@@ -303,8 +351,15 @@ async def download_attachments_async(
         # The activity's own contentType first, not the download's: it is what
         # classified this attachment as an image, while Teams serves its
         # attachment CDN as application/octet-stream, which the model rejects.
-        declared = (att.get("contentType") or "").lower()
-        images.append(Image(content=content, mime_type=declared or mime or "image/png"))
+        declared = att.get("contentType")
+        resolved = declared.split(";", 1)[0].strip().lower() if isinstance(declared, str) else ""
+        if not concrete_image_mime.fullmatch(resolved):
+            image_type = get_image_type(content)
+            resolved = f"image/{image_type}" if image_type else mime or ""
+        if not concrete_image_mime.fullmatch(resolved):
+            skipped.append("image")
+            continue
+        images.append(Image(content=content, mime_type=resolved))
 
     files: List[File] = []
     for att in parsed.file_attachments:
@@ -341,7 +396,7 @@ async def download_attachments_async(
         # Teams marks it as a file attachment, and only a pasted image carries an
         # image/* contentType. File's allowlist holds no image types at all, so
         # measuring one against it would drop the photo as unreadable.
-        if (resolved_mime or "").startswith("image/"):
+        if concrete_image_mime.fullmatch(resolved_mime or ""):
             images.append(Image(content=content, mime_type=resolved_mime))
             continue
         if resolved_mime in _ARCHIVE_MIME_TYPES or resolved_mime not in File.valid_mime_types():
@@ -393,44 +448,65 @@ def _reply_endpoint(service_url: str, conversation_id: str, activity_id: Optiona
     return f"{base}/v3/conversations/{conversation_id}/activities"
 
 
+async def _send_with_retry(
+    client: httpx.AsyncClient, url: str, headers: dict[str, str], activity: dict, *, retry: bool
+) -> httpx.Response:
+    attempt = 0
+    while True:
+        response = await client.post(url, headers=headers, json=activity)
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError:
+            if not retry or attempt == 3 or response.status_code not in (429, 412):
+                raise
+            retry_after = response.headers.get("Retry-After", "").strip()
+            delay: Optional[float] = None
+            if retry_after.isascii() and retry_after.isdecimal():
+                delay = float(retry_after)
+            elif retry_after:
+                try:
+                    date = parsedate_to_datetime(retry_after)
+                    if date.tzinfo is None:
+                        date = date.replace(tzinfo=timezone.utc)
+                    delay = max(0, date.timestamp() - time.time())
+                except (ValueError, OverflowError, OSError):
+                    pass
+            if delay is not None and delay > 30:
+                raise
+            await asyncio.sleep(delay if delay is not None else 2**attempt + random.uniform(0, 0.25))
+            attempt += 1
+        else:
+            return response
+
+
 async def _post_activity(
     service_url: str,
     conversation_id: str,
     activity: dict,
     config: MSTeamsConfig,
     reply_to_activity_id: Optional[str] = None,
+    *,
+    retry: bool = True,
 ) -> Optional[dict]:
     headers = {"Content-Type": "application/json"}
-    if config.app_id:
-        token = await _get_bot_token(config)
-        headers["Authorization"] = f"Bearer {token}"
-
     try:
+        if config.app_id:
+            token = await _get_bot_token(config)
+            headers["Authorization"] = f"Bearer {token}"
         async with httpx.AsyncClient(timeout=config.request_timeout) as client:
-            resp = await client.post(
+            resp = await _send_with_retry(
+                client,
                 _reply_endpoint(service_url, conversation_id, reply_to_activity_id),
-                headers=headers,
-                json=activity,
+                headers,
+                activity,
+                retry=retry,
             )
-            resp.raise_for_status()
             try:
                 return resp.json()
-            except Exception:
+            except (ValueError, RecursionError):
                 return None
-    except httpx.HTTPStatusError as e:
-        code = None
-        try:
-            payload = e.response.json()
-            error = payload.get("error") if isinstance(payload, dict) else None
-            if isinstance(error, dict):
-                code = error.get("code")
-        except ValueError:
-            pass
-        safe_code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code) else "unknown"
-        log_error(f"Bot Connector rejected activity: {e.response.status_code}, code={safe_code}")
-        raise
     except Exception as e:
-        log_error(f"Unexpected error posting activity: {type(e).__name__}")
+        log_error(f"Bot Connector activity post failed: {_format_exception(e)}", exc_info=False)
         raise
 
 
@@ -449,7 +525,7 @@ async def typing_indicator_async(
     try:
         await _post_activity(service_url, conversation_id, activity, config, reply_to_activity_id)
     except Exception as e:
-        log_warning(f"Typing indicator failed (non-fatal): {type(e).__name__}")
+        log_warning(f"Typing indicator failed (non-fatal): {_format_exception(e)}", exc_info=False)
 
 
 def _split_message(text: str, limit_bytes: int = 80_000) -> List[str]:
@@ -485,6 +561,8 @@ async def send_teams_message_async(
     reply_to_activity_id: Optional[str] = None,
     italics: bool = False,
     bot_identity: Optional[dict] = None,
+    *,
+    retry: bool = True,
 ) -> None:
     """Post a markdown message, serialising a pydantic model if given one.
 
@@ -524,4 +602,4 @@ async def send_teams_message_async(
             activity["replyToId"] = reply_to_activity_id
         if bot_identity:
             activity["from"] = bot_identity
-        await _post_activity(service_url, conversation_id, activity, config, reply_to_activity_id)
+        await _post_activity(service_url, conversation_id, activity, config, reply_to_activity_id, retry=retry)

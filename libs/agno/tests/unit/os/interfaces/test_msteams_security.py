@@ -233,6 +233,49 @@ def test_webhook_rejects_non_object_before_auth(body):
     assert response.status_code == 400
 
 
+@pytest.mark.parametrize(
+    "channel,channel_data",
+    [
+        ("webchat", {"tenant": {"id": "tenant"}}),
+        ("msteams", {"tenant": {"id": "other"}}),
+        ("msteams", None),
+        ("msteams", {"tenant": {"id": ["tenant"]}}),
+    ],
+)
+def test_webhook_requires_teams_and_configured_tenant(signing_key, claims, jwks, channel, channel_data):
+    from fastapi import BackgroundTasks
+
+    router = APIRouter()
+    with (
+        patch.dict(
+            "os.environ",
+            {"MICROSOFT_APP_ID": APP_ID, "MICROSOFT_APP_PASSWORD": "secret", "MICROSOFT_APP_TENANT_ID": "tenant"},
+            clear=True,
+        ),
+        patch.object(BackgroundTasks, "add_task") as schedule,
+    ):
+        attach_routes(router, agent=SimpleNamespace(id="agent", name="Agent", db=None))
+        app = FastAPI()
+        app.include_router(router)
+        activity = {
+            "type": "conversationUpdate",
+            "id": "same",
+            "conversation": {"id": "chat"},
+            "serviceUrl": SERVICE_URL,
+        }
+        headers = {"Authorization": f"Bearer {_token(signing_key, claims)}"}
+        with TestClient(app) as client:
+            response = client.post(
+                "/messages", json={**activity, "channelId": channel, "channelData": channel_data}, headers=headers
+            )
+            assert response.status_code == 403
+            schedule.assert_not_called()
+            activity.update(channelId="msteams", channelData={"tenant": {"id": " TeNaNt "}})
+            response = client.post("/messages", json=activity, headers=headers)
+            assert response.json() == {"status": "processing"}
+            schedule.assert_called_once()
+
+
 def test_webhook_enforces_serviceurl(signing_key, claims, jwks):
     router = APIRouter()
     with patch.dict(
@@ -247,7 +290,12 @@ def test_webhook_enforces_serviceurl(signing_key, claims, jwks):
             for url, status in [(SERVICE_URL, 200), ("https://other/", 403), (None, 403)]:
                 response = client.post(
                     "/messages",
-                    json={"type": "conversationUpdate", "serviceUrl": url, "channelId": "msteams"},
+                    json={
+                        "type": "conversationUpdate",
+                        "serviceUrl": url,
+                        "channelId": "msteams",
+                        "channelData": {"tenant": {"id": "tenant"}},
+                    },
                     headers={"Authorization": f"Bearer {_token(signing_key, claims)}"},
                 )
                 assert response.status_code == status
