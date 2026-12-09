@@ -24,7 +24,6 @@ from typing import (
     get_type_hints,
 )
 from uuid import uuid4
-from weakref import WeakValueDictionary
 
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
@@ -1417,71 +1416,9 @@ async def _resolve_paused_run_component(
     return component
 
 
-# Answers to one paused run, serialized within this worker so a repeated answer cannot continue it twice.
-# A run's lock is dropped once nothing holds or waits on it.
-_paused_run_locks: "WeakValueDictionary[str, asyncio.Lock]" = WeakValueDictionary()
-
-
-def _paused_run_lock(run_id: str) -> asyncio.Lock:
-    lock = _paused_run_locks.get(run_id)
-    if lock is None:
-        lock = _paused_run_locks[run_id] = asyncio.Lock()
-    return lock
-
-
 async def _read_paused_run(agent: Any, run_id: str, session_id: Optional[str], user_id: Optional[str]) -> Any:
     """The stored run, and its stored data when the database can claim it atomically (else None)."""
-    from agno.agents._hitl import db_call
-    from agno.db.utils import deserialize_run
-
-    if not callable(getattr(agent.db, "update_run_if_matches", None)):
-        return await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id), None
-    row = await db_call(agent.db, "get_run", run_id, deserialize=False)
-    data = row.get("run_data") if isinstance(row, dict) else None
-    if not isinstance(data, dict) or data.get("session_id") != session_id:
-        return None, None
-    # Deserialize a copy: it can rewrite the dict, and the claim compares against the stored values
-    return deserialize_run(row.get("run_type"), deepcopy(data)), data
-
-
-async def _claim_paused_run(agent: Any, data: Dict[str, Any], user_id: Optional[str], to: str, frm: str) -> bool:
-    """Move the stored run from status ``frm`` to ``to`` in one atomic write, only while it still holds ``data``'s requirements."""
-    from agno.agents._hitl import db_call
-
-    expected = {"status": frm, "requirements": data.get("requirements")}
-    return bool(
-        await db_call(
-            agent.db,
-            "update_run_if_matches",
-            data["run_id"],
-            data["session_id"],
-            expected,
-            {"status": to},
-            user_id=user_id,
-        )
-    )
-
-
-async def _manual_continue_claim(
-    component: Any, run_id: str, session_id: Optional[str], user_id: Optional[str]
-) -> Optional[Dict[str, Any]]:
-    """The stored data continue_run claims an agent's paused run with, as answering a question does.
-
-    None when there is nothing to claim: a database that cannot claim atomically, or a run that is
-    neither paused nor running. A run that is already running is refused.
-    """
-    from agno.agent.agent import Agent
-    from agno.db.utils import canonical_run_status
-
-    if not isinstance(component, Agent) or not callable(getattr(component.db, "update_run_if_matches", None)):
-        return None
-    _, data = await _read_paused_run(component, run_id, session_id, user_id)
-    if data is None:
-        return None
-    status = canonical_run_status(data.get("status"))
-    if status == RunStatus.running.value:
-        raise Exception(f"Run {run_id} is already being continued.")
-    return data if status == RunStatus.paused.value else None
+    return await run_service.read_paused_run(agent, run_id, session_id, user_id)
 
 
 def _elicits_paused_runs(os: "AgentOS") -> bool:
@@ -1496,27 +1433,28 @@ async def _claim_and_continue(
     user_id: Optional[str],
     requirements: Optional[List[Dict[str, Any]]],
     data: Optional[Dict[str, Any]],
+    answering: bool = True,
 ) -> Tuple[Any, bool]:
-    """Claim a stored paused run, then continue it. Returns the run and whether this call continued it.
+    """Continue a paused run once. Returns the run and whether this call continued it.
 
-    Every path that continues a paused agent run goes through here, so an answer and continue_run
-    cannot both continue it. With ``data`` None the database cannot claim, and the run is continued
-    unclaimed. Run it inside the detached continuation, so a cancelled call cannot leave it claimed.
+    The claim lives in ``continue_paused_run``, so an answer and continue_run cannot both continue
+    it; ``data`` binds the claim to the pause the caller read. Run it inside the detached
+    continuation, so a cancelled call cannot leave the run claimed.
     """
-    paused, running = RunStatus.paused.value, RunStatus.running.value
-    if data is not None and not await _claim_paused_run(component, data, user_id, to=running, frm=paused):
-        current, _ = await _read_paused_run(component, run_id, session_id, user_id)
-        return current, False
     try:
         with _detached_trace_context():
             continued = await run_service.continue_paused_run(
-                component, run_id=run_id, session_id=session_id, user_id=user_id, requirements=requirements
+                component,
+                run_id=run_id,
+                session_id=session_id,
+                user_id=user_id,
+                requirements=requirements,
+                expected=data,
+                answering=answering,
             )
-    except Exception:
-        # Hand the run back if it never started, so it can still be continued
-        if data is not None:
-            await _claim_paused_run(component, data, user_id, to=paused, frm=running)
-        raise
+    except run_service.RunAlreadyContinued:
+        current, _ = await _read_paused_run(component, run_id, session_id, user_id)
+        return current, False
     return continued, True
 
 
@@ -1638,22 +1576,19 @@ async def _answer_paused_agent_run(
     responses = answered["answers"]
 
     async def resume() -> Tuple[Any, bool]:
-        # The lock lives in the run's own task: a disconnect ends the call, not the continuation,
-        # so a retry waits until the run has saved its new state
-        async with _paused_run_lock(run_id):
-            stored, data = await _read_paused_run(agent, run_id, session_id, user_id)
-            if stored is None:
-                raise Exception(f"Run {run_id} was not found.")
-            asked = mcp_elicitation.questions(stored)
-            # A repeated answer finds the run already continued: return where it is instead of running it again
-            if asked is None or not mcp_elicitation.apply_responses(asked, responses):
-                return stored, False
-            # Postgres and SQLite claim the run atomically, so only one worker continues it; other
-            # databases rely on the lock above, which holds within one worker
-            run, continued = await _claim_and_continue(
-                agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked), data
-            )
-            return run or stored, continued
+        stored, data = await _read_paused_run(agent, run_id, session_id, user_id)
+        if stored is None:
+            raise Exception(f"Run {run_id} was not found.")
+        asked = mcp_elicitation.questions(stored)
+        # A repeated answer finds the run already continued: return where it is instead of running it again
+        if asked is None or not mcp_elicitation.apply_responses(asked, responses):
+            return stored, False
+        # continue_paused_run claims the run: atomically across workers on Postgres and SQLite,
+        # within one worker on other databases
+        run, continued = await _claim_and_continue(
+            agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked), data
+        )
+        return run or stored, continued
 
     run_output, continued = await _outlive_the_call(resume(), agent, run_id)
     if not continued:
@@ -3380,8 +3315,9 @@ def build_mcp_server(
         async def continue_paused() -> Any:
             # Claimed here, in the detached continuation, like an answered question: a call cancelled
             # before this point leaves the run paused, and the two cannot both continue it
-            data = await _manual_continue_claim(component, run_id, session_id, user_id)
-            run, continued = await _claim_and_continue(component, run_id, session_id, user_id, requirements, data)
+            run, continued = await _claim_and_continue(
+                component, run_id, session_id, user_id, requirements, None, answering=False
+            )
             if not continued:
                 raise Exception(f"Run {run_id} is already being continued.")
             return run

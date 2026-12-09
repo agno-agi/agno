@@ -343,8 +343,7 @@ async def _stored_paused_run(monkeypatch, tmp_path):
     requirement = paused.active_requirements[0]
     state = _answered(paused.run_id, "s1", requirement.id)
     ctx = SimpleNamespace()
-    # Each worker has its own process-local lock, so the lock cannot keep two workers apart
-    monkeypatch.setattr(mcp_mod, "_paused_run_lock", lambda run_id: asyncio.Lock())
+    # SQLite claims atomically, so no process-local lock is involved: the claim alone keeps workers apart
     return os, paused, state, ctx
 
 
@@ -415,8 +414,10 @@ async def test_legacy_answer_after_a_manual_continue_does_not_run_the_tool_again
     continue_paused_run = run_service.continue_paused_run
 
     async def counted(*args, **kwargs):
+        # Counts continuations that went ahead: the claim refuses the others inside the service
+        run = await continue_paused_run(*args, **kwargs)
         continuations.append(kwargs["run_id"])
-        return await continue_paused_run(*args, **kwargs)
+        return run
 
     monkeypatch.setattr(run_service, "continue_paused_run", counted)
 
@@ -694,3 +695,77 @@ async def test_a_reply_that_cannot_be_read_starts_no_new_run(tmp_path, reply):
         [(runs,)] = connection.execute("select count(*) from agno_runs").fetchall()
     assert runs == 1
     assert DELETED == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("storage", ["sqlite", "in_memory"])
+async def test_a_replayed_answer_cannot_consume_a_newer_pause(tmp_path, storage):
+    from agno.db.sqlite import SqliteDb
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db")) if storage == "sqlite" else InMemoryDb()
+    script = [("tool", "delete_file", {"path": "a.txt"}), ("tool", "delete_file", {"path": "b.txt"}), ("text", None)]
+    agent = Agent(id="demo-agent", model=ScriptedModel(script), tools=[delete_file], db=db, telemetry=False)
+    paused = await agent.arun("go", session_id="s1")
+    [first] = paused.active_requirements
+    first.confirm()
+    first_answer = [first.to_dict()]
+
+    # The first answer approves tool A; the run then pauses on tool B
+    run = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=first_answer)
+    assert run.status == RunStatus.paused
+    [second] = run.active_requirements
+    assert second.id != first.id
+
+    # The first answer, sent again: it names A's pause, so it cannot resolve B's
+    with pytest.raises(run_service.RunAlreadyContinued):
+        await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=first_answer)
+
+    stored = await agent.aget_run_output(run_id=paused.run_id, session_id="s1")
+    assert stored.status == RunStatus.paused
+    assert [req.id for req in stored.active_requirements] == [second.id]
+    assert DELETED == ["a.txt"]
+
+
+@pytest.mark.asyncio
+async def test_a_continuation_cancelled_after_its_claim_leaves_the_run_resumable(tmp_path):
+    from agno.db.sqlite import SqliteDb
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+
+    agent = Agent(
+        id="demo-agent",
+        model=ScriptedModel([("tool", "delete_file", {"path": "a.txt"}), ("text", None)]),
+        tools=[delete_file],
+        db=SqliteDb(db_file=str(tmp_path / "runs.db")),
+        telemetry=False,
+    )
+    paused = await agent.arun("go", session_id="s1")
+    [requirement] = paused.active_requirements
+    requirement.confirm()
+    answer = [requirement.to_dict()]
+
+    # The continuation is cancelled after the claim, before the run itself starts
+    claimed = asyncio.Event()
+    acontinue_run = agent.acontinue_run
+
+    async def never_starts(**kwargs: Any) -> Any:
+        claimed.set()
+        await asyncio.Event().wait()
+
+    agent.acontinue_run = never_starts  # type: ignore[method-assign]
+    task = asyncio.ensure_future(
+        run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
+    )
+    await asyncio.wait_for(claimed.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # The claim was handed back: the run is still paused, and the next attempt resumes it
+    assert (await agent.aget_run_output(run_id=paused.run_id, session_id="s1")).status == RunStatus.paused
+    agent.acontinue_run = acontinue_run  # type: ignore[method-assign]
+    run = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
+    assert run.status == RunStatus.completed
+    assert DELETED == ["a.txt"]
