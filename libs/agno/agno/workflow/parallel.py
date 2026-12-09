@@ -933,8 +933,12 @@ class Parallel:
                 # Signal completion for this step
                 await event_queue.put(("complete", idx, step_outputs, step_session_state))
                 return idx, step_outputs, step_session_state
-            except RunCancelledException:
-                raise
+            except RunCancelledException as exc:
+                # Signal cancellation through the queue, like the unresolvable
+                # path below: re-raising here would leave the consumer awaiting
+                # a completion that never comes.
+                await event_queue.put(("cancelled", idx, exc))
+                return idx, [], step_session_state
             except UnresolvableCallableError as unresolved:
                 # A placeholder for an unresolved reference can never succeed,
                 # and raising here would leave the consumer awaiting a
@@ -982,11 +986,13 @@ class Parallel:
                     step_name = getattr(self.steps[step_idx], "name", f"step_{step_idx}")
                     log_debug(f"Parallel step {step_name} async streaming completed")
 
-                elif message_type == "unresolvable":
+                elif message_type in ("unresolvable", "cancelled"):
                     for task in tasks:
                         task.cancel()
                     raise data[0]
 
+            except RunCancelledException:
+                raise
             except UnresolvableCallableError:
                 raise
             except Exception:
