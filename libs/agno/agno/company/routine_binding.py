@@ -24,6 +24,8 @@ def _work(payload: Dict[str, Any]) -> Dict[str, Any]:
             "approved_source_destinations",
             "service_account",
             "deleted_at",
+            # Set while the Goal archive holds the Routine, like deleted_at.
+            "archived_by",
             "initial_enabled",
             "routine_origin",
         }

@@ -91,7 +91,7 @@ def test_an_administrator_pauses_resumes_and_deletes_a_routine_another_person_cr
         assert routine_id not in (db.get_goal(goal_id)["metadata"].get("routine_ids") or [])
 
 
-def test_a_deleted_goals_schedule_is_gone_from_the_scheduler_api(db):
+def test_enabling_a_routine_keeps_the_rules_of_the_routine_api(db):
     with TestClient(_os(db).get_app()) as client:
         goal_id, routine_id = _routine(client)
         assert client.post(f"/schedules/{routine_id}/disable", headers=ADMIN).status_code == 200
@@ -99,9 +99,10 @@ def test_a_deleted_goals_schedule_is_gone_from_the_scheduler_api(db):
 
         refused = client.post(f"/schedules/{routine_id}/enable", headers=ADMIN)
 
+        # A Routine archived with its Goal cannot run, whoever asks.
         assert refused.status_code == 404, refused.text
-        assert db.get_schedule(routine_id) is None
-        assert client.delete("/schedules/" + routine_id, headers=ADMIN).status_code == 404
+        assert db.get_schedule(routine_id)["enabled"] is False
+        assert client.delete("/schedules/" + routine_id, headers=ADMIN).status_code == 204
 
 
 def test_an_administrator_stops_a_company_schedule_that_names_no_goal_and_no_owner(db):

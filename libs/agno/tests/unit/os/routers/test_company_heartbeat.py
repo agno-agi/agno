@@ -1839,7 +1839,7 @@ def test_routine_create_racing_with_goal_delete_removes_the_unlinked_schedule(sy
     assert db.get_schedules()[1] == 0
 
 
-def test_deleting_a_goal_removes_all_its_routines_and_history(system):
+def test_deleting_a_goal_archives_its_routines_and_restoring_brings_them_back(system):
     from agno.db.schemas.scheduler import ScheduleRun
     from agno.scheduler import ScheduleManager
 
@@ -1872,16 +1872,39 @@ def test_deleting_a_goal_removes_all_its_routines_and_history(system):
             ScheduleRun(id=identifier, schedule_id=identifier, status="success", triggered_at=1).to_dict()
         )
 
+    before = {identifier: db.get_schedule(identifier) for identifier in (active, paused, archived, on_demand)}
     assert client.delete("/company/goals/" + goal).status_code == 204
     for identifier in (active, paused, archived, on_demand):
-        assert client.get(f"/company/routines/{identifier}?include_deleted=true").status_code == 404
-        assert db.get_schedule(identifier) is None
-        assert db.get_schedule_runs(identifier) == ([], 0)
+        assert client.get("/company/routines/" + identifier).status_code == 404
+        shown = client.get(f"/company/routines/{identifier}?include_deleted=true").json()
+        assert shown["deleted_at"] is not None and shown["enabled"] is False and shown["goal_status"] == "archived"
+        assert client.post(f"/company/routines/{identifier}/trigger").status_code == 404
+    assert client.get("/company/routines", params={"goal_id": goal}).json()["data"] == []
+    # Run history is kept, and nothing outside the Goal is touched.
+    assert db.get_schedule_runs(active)[1] == 1 and db.get_schedule_runs(archived)[1] == 1
+    assert db.get_schedule(archived) == before[archived]
     assert db.get_schedule(kept)["enabled"] and db.get_schedule_runs(kept)[1] == 1
     assert db.get_schedule(ordinary.id)["enabled"]
+    assert client.get(f"/company/goals/{goal}?include_deleted=true").json()["metadata"]["routine_ids"] == []
+
     restored = client.post(f"/company/goals/{goal}/restore").json()
-    assert restored["metadata"]["routine_ids"] == [] and restored["counts"]["routines"] == 0
-    assert client.get("/company/routines", params={"goal_id": goal, "include_deleted": True}).json()["data"] == []
+    assert sorted(restored["metadata"]["routine_ids"]) == sorted([active, paused, on_demand])
+    assert restored["counts"]["routines"] == 3
+    listed = {row["id"]: row for row in client.get("/company/routines", params={"goal_id": goal}).json()["data"]}
+    assert set(listed) == {active, paused, on_demand}
+    # A paused Routine and an on-demand one return exactly as they were.
+    assert db.get_schedule(paused) == before[paused] and db.get_schedule(on_demand) == before[on_demand]
+    # A scheduled Routine that was enabled returns paused, with the reason, and is not otherwise edited.
+    assert listed[active]["enabled"] is False and listed[active]["disabled_reason"] == "company_goal_archived"
+    unchanged = {"enabled": True, "disabled_reason": None}
+    assert {**db.get_schedule(active), **unchanged} == {**before[active], **unchanged}
+    resumed = client.post(f"/company/routines/{active}/resume")
+    assert (
+        resumed.status_code == 200 and resumed.json()["enabled"] is True and resumed.json()["disabled_reason"] is None
+    )
+    # The Routine a person archived stays archived until they restore it.
+    assert db.get_schedule(archived) == before[archived]
+    assert client.post(f"/company/routines/{archived}/restore").status_code == 200
 
 
 def test_deployment_rejects_conflicting_goals_before_sync(tmp_path):

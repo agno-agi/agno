@@ -158,13 +158,14 @@ def test_a_routine_is_paused_by_a_person_with_the_routine_permissions_and_delete
     assert system.db.get_schedule(routine_id) is not None
 
 
-def test_schedule_tools_cannot_find_a_deleted_goals_routine(system):
+def test_a_routine_archived_with_its_goal_is_not_paused_or_resumed_and_can_be_deleted(system):
     goal_id, routine_id = system.routine()
     assert system.client.delete("/company/goals/" + goal_id, headers=headers(ADMIN, user="ada")).status_code == 204
 
     for tool in ("pause_schedule", "resume_schedule"):
         assert system.call(tool, admin(), schedule=routine_id).startswith("Not done")
-    assert system.db.get_schedule(routine_id) is None
+    assert system.enabled(routine_id) is False
+    assert system.call("delete_schedule", admin(), schedule_id=routine_id, name="review").startswith("Deleted")
 
 
 def test_company_automation_is_paused_and_resumed_by_an_administrator_only(system):
@@ -1099,11 +1100,16 @@ def test_a_paused_routine_is_not_run_and_the_person_is_told_what_paused_it(syste
     assert "A person paused it" in answer and "Resume it only if they ask" in answer
     assert runs.started == [] and system.enabled(routine_id) is False
 
+    # A Routine archived with its Goal comes back paused when the Goal is restored.
     ada = headers(ADMIN, user="ada")
+    assert system.call("resume_schedule", admin(), schedule=routine_id).startswith("Resumed")
     assert system.client.delete("/company/goals/" + goal_id, headers=ada).status_code == 204
+    archived = system.call("run_routine", admin(), routine=routine_id)
+    assert archived.startswith("Not done") and "is archived, so it was not run" in archived, archived
     assert system.client.post(f"/company/goals/{goal_id}/restore", headers=ada).status_code == 200
-    assert system.call("run_routine", admin(), routine=routine_id).startswith("Not done")
-    assert runs.started == [] and system.db.get_schedule(routine_id) is None
+    restored = system.call("run_routine", admin(), routine=routine_id)
+    assert "is paused" in restored and "AgentOS paused it when its Goal was archived" in restored, restored
+    assert runs.started == [] and system.enabled(routine_id) is False
 
 
 def test_a_routine_with_auto_accept_is_run_only_by_the_person_who_authorized_it(system):

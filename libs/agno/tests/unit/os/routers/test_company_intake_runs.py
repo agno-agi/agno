@@ -745,17 +745,20 @@ async def test_goal_counts_its_routines_and_sources(intake):
     assert _with_routine_count(archived, {})["routines"] == 0
 
 
-async def test_deleted_goal_restores_without_its_intake_routine(intake):
+async def test_deleted_goal_restores_with_its_intake_routine(intake):
     admin = intake.caller("admin", "role")
     routine_id = intake.db.get_schedule_by_name("triage.intake")["id"]
     assert intake.client.delete("/company/goals/triage", headers=admin).status_code == 204
+    # The Goal archived the Routine, so it cannot be archived again or restored on its own.
     assert intake.client.post(f"/company/routines/{routine_id}/archive", headers=admin).status_code == 404
-    restored = intake.client.post("/company/goals/triage/restore", headers=admin)
-    assert restored.status_code == 200, restored.text
-    assert restored.json()["counts"]["routines"] == 0
+    assert intake.client.post(f"/company/routines/{routine_id}/restore", headers=admin).status_code == 404
     listed = intake.client.get("/company/routines", params={"goal_id": "triage"}, headers=admin)
     assert listed.json()["data"] == []
-    assert intake.client.post(f"/company/routines/{routine_id}/restore", headers=admin).status_code == 404
+    restored = intake.client.post("/company/goals/triage/restore", headers=admin)
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["counts"]["routines"] == 1
+    listed = intake.client.get("/company/routines", params={"goal_id": "triage"}, headers=admin)
+    assert [row["id"] for row in listed.json()["data"]] == [routine_id]
 
 
 def test_report_names_refused_reads_and_lists_each_skipped_path_once():
