@@ -17,7 +17,8 @@ Run: python cookbook/05_agent_os/33_msteams/proactive_alert.py
 
 import asyncio
 import os
-import threading
+from contextlib import asynccontextmanager, suppress
+from typing import AsyncIterator
 
 import httpx
 from agno.agent import Agent
@@ -25,6 +26,7 @@ from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.interfaces.msteams import MSTeams
+from fastapi import FastAPI
 
 # ---------------------------------------------------------------------------
 # Create the Teams AgentOS
@@ -49,16 +51,8 @@ assistant = Agent(
 
 teams = MSTeams(agent=assistant)
 
-agent_os = AgentOS(
-    id="teams-alerts-os",
-    description="AgentOS that also emits scheduled proactive alerts to Teams.",
-    agents=[assistant],
-    interfaces=[teams],
-)
-app = agent_os.get_app()
 
-
-def _demo_alert_worker():
+async def _send_demo_alert() -> None:
     target_user_id = os.getenv("ALERT_USER_ID")  # aadObjectId or channel-scoped from.id
     if not target_user_id:
         print(
@@ -67,32 +61,44 @@ def _demo_alert_worker():
         )
         return
 
-    async def _loop():
-        print(f"[demo] scheduling proactive alert to {target_user_id} in 30s")
-        await asyncio.sleep(30)
-        while True:
-            try:
-                sent = await teams.asend_alert(
-                    user_id=target_user_id,
-                    text="**Demo alert** from the Teams cookbook — this arrived without you asking.",
-                )
-            except httpx.HTTPError as e:
-                # asend_alert returns False while no reference is stored yet, but it
-                # raises when the send itself fails: a reference the Bot Connector no
-                # longer accepts (a closed Web Chat tab, an uninstalled bot), or the
-                # transport failing outright. Neither is worth another attempt every
-                # 15 seconds, so report it and stop.
-                print(f"[demo] Delivery to {target_user_id} failed, not retrying: {e}")
-                return
-            if sent:
-                print(f"[demo] Proactive alert delivered to {target_user_id}")
-                return
-            print(
-                f"[demo] No conversation reference yet for {target_user_id}; retrying in 15s."
+    print("[demo] Scheduling a proactive alert in 30s")
+    await asyncio.sleep(30)
+    while True:
+        try:
+            sent = await teams.asend_alert(
+                user_id=target_user_id,
+                text="**Demo alert** from the Teams cookbook — this arrived without you asking.",
             )
-            await asyncio.sleep(15)
+        except httpx.HTTPError:
+            # A failed delivery is not a missing reference; don't retry it here.
+            print("[demo] Proactive alert delivery failed; stopping.")
+            return
+        if sent:
+            print("[demo] Proactive alert delivered")
+            return
+        print("[demo] No conversation reference yet; retrying in 15s.")
+        await asyncio.sleep(15)
 
-    asyncio.run(_loop())
+
+@asynccontextmanager
+async def lifespan(app: FastAPI, agent_os: AgentOS) -> AsyncIterator[None]:
+    task = asyncio.create_task(_send_demo_alert())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+agent_os = AgentOS(
+    id="teams-alerts-os",
+    description="AgentOS that also emits scheduled proactive alerts to Teams.",
+    agents=[assistant],
+    interfaces=[teams],
+    lifespan=lifespan,
+)
+app = agent_os.get_app()
 
 
 # ---------------------------------------------------------------------------
@@ -100,8 +106,4 @@ def _demo_alert_worker():
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    # Started here, not at import: `app` above is the ASGI entry point, so an
-    # `uvicorn proactive_alert:app` or a reload worker would otherwise spawn the
-    # demo loop as a side effect of importing the module.
-    threading.Thread(target=_demo_alert_worker, daemon=True).start()
     agent_os.serve(app=app)

@@ -211,6 +211,7 @@ def attach_routes(
                     config,
                     reply_to_activity_id=activity_id,
                     bot_identity=bot_identity,
+                    mention_ids=parsed.mention_ids if parsed else None,
                 )
                 return
 
@@ -405,6 +406,7 @@ def attach_routes(
                         config,
                         reply_to_activity_id=activity_id,
                         bot_identity=bot_identity,
+                        mention_ids=parsed.mention_ids,
                     )
                 except Exception as e:
                     log_error(f"Final Teams reply failed: {_format_exception(e)}", exc_info=False)

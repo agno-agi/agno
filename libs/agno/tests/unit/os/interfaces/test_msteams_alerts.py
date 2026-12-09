@@ -7,6 +7,57 @@ from agno.db.base import BaseDb
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown_while_waiting", [False, True])
+async def test_proactive_cookbook_lifespan_retries_and_cancels(shutdown_while_waiting, monkeypatch, capsys):
+    import asyncio
+    import runpy
+    from pathlib import Path
+
+    cookbook = Path(__file__).resolve().parents[6] / "cookbook/05_agent_os/33_msteams/proactive_alert.py"
+    monkeypatch.setenv("ALERT_USER_ID", "private-user-fixture")
+    with (
+        patch("agno.os.AgentOS") as os_cls,
+        patch("agno.db.sqlite.SqliteDb"),
+        patch("agno.os.interfaces.msteams.MSTeams") as teams_cls,
+    ):
+        runpy.run_path(str(cookbook))
+    assert "lifespan" in os_cls.call_args.kwargs
+    lifespan = os_cls.call_args.kwargs["lifespan"]
+    send = AsyncMock(side_effect=[False, True])
+    teams_cls.return_value.asend_alert = send
+    delays = []
+    tasks = []
+    waiting = asyncio.Event()
+
+    async def sleep(seconds):
+        delays.append(seconds)
+        if seconds == 15:
+            waiting.set()
+            if shutdown_while_waiting:
+                await asyncio.Event().wait()
+
+    def create_task(coro):
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    monkeypatch.setitem(
+        lifespan.__wrapped__.__globals__,
+        "asyncio",
+        SimpleNamespace(sleep=sleep, create_task=create_task, CancelledError=asyncio.CancelledError),
+    )
+    async with lifespan(os_cls.return_value.get_app.return_value, os_cls.return_value):
+        await asyncio.wait_for(waiting.wait(), timeout=1)
+        if not shutdown_while_waiting:
+            await tasks[0]
+    assert len(tasks) == 1
+    assert tasks[0].cancelled() is shutdown_while_waiting
+    assert delays == [30, 15]
+    assert send.await_count == (1 if shutdown_while_waiting else 2)
+    assert "private-user-fixture" not in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
 async def test_alert_sync_paging_runs_off_event_loop():
     import threading
 

@@ -509,6 +509,34 @@ async def test_send_message_skips_empty_content():
 
 
 @pytest.mark.asyncio
+async def test_send_message_preserves_numbered_lines_and_utf16_budget():
+    lines = [str(i) for i in range(1, 1501)]
+    long_lines = ["\U00010400" * 1000 + line for line in lines[:30]]
+    for case in (lines, long_lines):
+        with patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post:
+            await send_teams_message_async("svc", "conv", "\n".join(case), _make_config())
+        payloads = [call.args[2] for call in post.await_args_list]
+        assert all(payload["textFormat"] == "markdown" for payload in payloads)
+        assert all(len(payload["text"].encode("utf-16-le")) <= 80_000 for payload in payloads)
+        assert "".join(payload["text"] for payload in payloads) == "  \n".join(case)
+
+
+@pytest.mark.asyncio
+async def test_send_message_hard_breaks_leave_markdown_structure_intact():
+    markdown = (
+        "# Results #\nfirst\nsecond\n\nnext  \nline\\\nlast\n\n"
+        "```text\ncode\nmore code\n```\n~~~\ncode\nmore code\n~~~\n\n"
+        "| A | B |\n|---|---|\n| 1 | 2 |\n\nA | B\n--- | ---\n1 | 2\n\n| A |\n|---|\n| 1 |\n\n"
+        "Heading\n-------\n1. One\n2. Two"
+    )
+    with patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post:
+        await send_teams_message_async("svc", "conv", markdown, _make_config())
+    post.assert_awaited_once()
+    payload = post.call_args.args[2]
+    assert payload["text"] == markdown.replace("first\nsecond", "first  \nsecond")
+
+
+@pytest.mark.asyncio
 async def test_send_message_italics_wraps_each_line():
     cfg = _make_config()
     with patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as mock_post:

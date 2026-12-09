@@ -141,8 +141,11 @@ The suffix begins with 13-digit, zero-padded milliseconds followed by four rando
 hex characters. Resets within one second sort by that millisecond prefix; resets
 within the same millisecond still use the random suffix as their tie-break.
 The bot's own mention is removed from the message; other mentions appear as
-`@Name`. An addressed command such as `@bot /new` still resets the session. A
-bot-only mention with no attachments gets a greeting without invoking the entity.
+`@Name`. In replies, Teams tags exact names of the sender and people mentioned
+in the incoming activity. Ambiguous names and mentions inside code stay plain.
+An addressed command such as `@bot /new` still resets the session. A bot-only
+mention gets a greeting without invoking the entity if there are no attachments
+other than a `text/html` copy of the message.
 Lookup pages through sessions for that user and entity until it finds the latest
 session in this conversation. If it finds none, it uses the base scope.
 
@@ -175,8 +178,9 @@ deliver to a reference that does exist raises instead of returning `False`.
 Blank text raises `ValueError("text must not be blank")` before any session
 lookup. Conversation-reference saving is best effort: a failed save does not
 prevent the reply, and a later personal message tries to save the reference again.
-Call it from scheduled jobs, background tasks, or other request handlers; see
-`proactive_alert.py` for a working example of both paths.
+Call it from scheduled jobs, background tasks, or other request handlers.
+`proactive_alert.py` schedules an async alert during AgentOS startup and cancels
+it on shutdown.
 
 ### Finding a Recipient's `user_id`
 
@@ -216,7 +220,7 @@ works is rejected by the Bot Connector, which surfaces as a raised
 `httpx.HTTPError` rather than `False`; retrying that address is a loop that never
 ends. The same clause also catches a transport failure, which is not a dead
 address but is not worth a retry every fifteen seconds either.
-`proactive_alert.py` catches the raise, logs which user it was for, and stops.
+`proactive_alert.py` reports the failure without logging the recipient and stops.
 
 ## Webhook Security
 
@@ -278,7 +282,8 @@ HITL approval, outbound/generated media, and streaming replies are not supported
 yet. Runs explicitly request `stream=False` even when the entity's default is
 streaming. A paused run produces an approval-unavailable notice, not its partial
 output. Long replies are sent in order as parts of at most 80,000 bytes of UTF-16
-text, preferring line breaks. This bounds text per part, not the serialized JSON
+text, preferring line breaks. Markdown hard breaks preserve prose line breaks
+outside fenced code and table blocks. This bounds text per part, not the serialized JSON
 payload, and does not make delivery atomic: an earlier part can succeed before
 a later part fails.
 
@@ -290,7 +295,8 @@ pair for 600 seconds, with at most 4,096 entries. Activities missing either ID
 are not deduplicated. Capacity eviction can admit an earlier retry; a retry
 reaching another worker or replica can run again.
 
-Connector activity POSTs retry only HTTP 429 and 412, up to three times per
+Typing indicators are attempted once. Other Connector activity POSTs retry only
+HTTP 429 and 412, up to three times per
 request. The wait follows `Retry-After` (seconds or HTTP-date); a requested wait
 above 30 seconds stops retries. Without a valid header, waits are 1, 2, and 4
 seconds with jitter. Server errors, timeouts, and dropped connections are not

@@ -659,6 +659,57 @@ def test_webhook_rejects_malformed_json():
 # === Session selection ===
 
 
+def test_throttled_typing_does_not_delay_run_but_reply_retries():
+    import json
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from agno.os.interfaces.msteams import helpers
+    from agno.run.agent import RunOutput
+
+    events = []
+
+    async def arun(*args, **kwargs):
+        events.append("run")
+        return RunOutput(run_id="run", content="answer")
+
+    async def sleep(seconds):
+        events.append(seconds)
+
+    def handle(request):
+        activity_type = json.loads(request.content)["type"]
+        first = activity_type not in events
+        events.append(activity_type)
+        return httpx.Response(429 if first else 200, headers={"Retry-After": "20"})
+
+    entity = SimpleNamespace(id="agent", name="Agent", db=None, arun=AsyncMock(side_effect=arun))
+    client, env = _build_test_client(agent=entity)
+    httpx_client = httpx.AsyncClient
+    try:
+        with (
+            patch(
+                "httpx.AsyncClient",
+                side_effect=lambda **kwargs: httpx_client(transport=httpx.MockTransport(handle), **kwargs),
+            ),
+            patch.object(helpers, "asyncio", SimpleNamespace(sleep=sleep)),
+        ):
+            response = client.post(
+                "/messages",
+                json={
+                    "type": "message",
+                    "text": "hello",
+                    "serviceUrl": "https://svc",
+                    "from": {"id": "u"},
+                    "conversation": {"id": "c"},
+                },
+            )
+        assert response.status_code == 200
+        assert events == ["typing", "run", "message", 20, "message"]
+    finally:
+        env.stop()
+
+
 @pytest.mark.parametrize("mode", ["failed-reply", "multipart", "model-error"])
 def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(mode):
     import json
@@ -669,7 +720,7 @@ def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(m
     from agno.run.agent import RunOutput
     from agno.run.base import RunStatus
 
-    first = "a" * 39999 + "\n" if mode == "multipart" else "first"
+    first = "a" * 39997 + "\n" if mode == "multipart" else "first"
     content = first + "second" if mode == "multipart" else first
     output = RunOutput(content=content, status=RunStatus.error if mode == "model-error" else RunStatus.completed)
     entity = SimpleNamespace(id="a", name="Agent", db=None, arun=AsyncMock(return_value=output))
@@ -705,7 +756,7 @@ def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(m
         assert response.status_code == 200
         entity.arun.assert_awaited_once()
         if mode == "multipart":
-            assert posts == [first, "second", "second"]
+            assert posts == [first.removesuffix("\n") + "  \n", "second", "second"]
         elif mode == "failed-reply":
             assert posts == [first, "Sorry, I couldn't deliver my reply. Please ask again."]
         else:
@@ -1061,15 +1112,87 @@ def test_non_commands_keep_mentions_and_reach_agent(text, expected):
         env.stop()
 
 
+@pytest.mark.parametrize("multipart", [False, True])
+def test_reply_tags_only_people_from_the_inbound_activity(multipart):
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    prefix = "a" * 39996 + " " if multipart else "Hi "
+    reply = prefix + "@Ann Lee and @Sender. Not @Annex, x@Ann, @Bot, @Unknown, or @<b>Bad</b>."
+    code = "`@Ann`\n```text\n@Ann Lee\n```\n~~~\n@Sender\n~~~"
+    entity = SimpleNamespace(
+        id="agent",
+        name="Agent",
+        db=None,
+        arun=AsyncMock(return_value=RunOutput(run_id="run", content=f"{reply}\n{code}", reasoning_content="@Ann Lee")),
+    )
+    client, env = _build_test_client(agent=entity)
+    try:
+        with (
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+            patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post,
+        ):
+            response = client.post(
+                "/messages",
+                json={
+                    "type": "message",
+                    "text": "<at>Bot</at> say hi to <at>Ann Lee</at>",
+                    "serviceUrl": "https://svc",
+                    "from": {"id": "sender", "name": "Sender"},
+                    "conversation": {"id": "c", "conversationType": "channel"},
+                    "recipient": {"id": "bot", "name": "Bot"},
+                    "entities": [
+                        {"type": "mention", "text": f"<at>{name}</at>", "mentioned": {"id": person, "name": name}}
+                        for person, name in [
+                            ("bot", "Bot"),
+                            ("ann", "Ann"),
+                            ("ann-lee", "Ann Lee"),
+                            ("bad", "<b>Bad</b>"),
+                        ]
+                    ],
+                },
+            )
+        assert response.status_code == 200
+        entity.arun.assert_awaited_once()
+        assert entity.arun.call_args.args[0] == "say hi to @Ann Lee"
+        payloads = [call.args[2] for call in post.await_args_list]
+        assert len(payloads) == (2 if multipart else 1)
+        assert all(len(payload["text"].encode("utf-16-le")) <= 80_000 for payload in payloads)
+        if multipart:
+            assert "entities" not in payloads[0]
+            assert payloads[0]["text"] == prefix
+        payload = payloads[-1]
+        actual = "".join(part["text"] for part in payloads).splitlines()[0].rstrip()
+        assert actual == reply.replace("@Ann Lee", "<at>Ann Lee</at>").replace("@Sender", "<at>Sender</at>")
+        assert "`@Ann`" in payload["text"]
+        assert "```text\n@Ann Lee\n```" in payload["text"]
+        assert "~~~\n@Sender\n~~~" in payload["text"]
+        assert payload["entities"] == [
+            {"type": "mention", "text": "<at>Ann Lee</at>", "mentioned": {"id": "ann-lee", "name": "Ann Lee"}},
+            {"type": "mention", "text": "<at>Sender</at>", "mentioned": {"id": "sender", "name": "Sender"}},
+        ]
+    finally:
+        env.stop()
+
+
 @pytest.mark.parametrize(
     "text,attachments,expected_reply",
     [
         ("<at>Bot</at>", [], "Hi! How can I help?"),
+        ("<at>Bot</at>", [{"contentType": "text/html", "content": "<div>Bot</div>"}], "Hi! How can I help?"),
+        ("<at>Bot</at>", [{"contentType": "text/html", "contentUrl": "https://svc/copy"}], "Hi! How can I help?"),
         ("<at>Bot</at>", [{"contentType": "image/png", "contentUrl": "https://svc/image"}], "hello"),
+        ("<at>Bot</at>", [{"name": "report.pdf", "contentUrl": "https://svc/file"}], "hello"),
+        (
+            "<at>Bot</at>",
+            [{"contentType": "application/vnd.microsoft.card.adaptive"}],
+            "Sorry, that message type isn't supported yet.",
+        ),
         ("  ", [], "Sorry, that message type isn't supported yet."),
         ("", [{"contentType": "text/html"}], "Sorry, that message type isn't supported yet."),
     ],
-    ids=["mention-only", "with-image", "blank", "unsupported"],
+    ids=["mention-only", "html-copy", "html-copy-url", "with-image", "with-file", "with-card", "blank", "unsupported"],
 )
 def test_mention_only_and_empty_messages(text, attachments, expected_reply):
     from unittest.mock import AsyncMock
@@ -1084,7 +1207,12 @@ def test_mention_only_and_empty_messages(text, attachments, expected_reply):
         with (
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
             patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
-            patch("agno.os.interfaces.msteams.helpers._download_attachment", return_value=(b"image", "image/png")),
+            patch(
+                "agno.os.interfaces.msteams.helpers._download_attachment",
+                side_effect=lambda url, *args, **kwargs: (
+                    (b"document", "application/pdf") if url.endswith("/file") else (b"image", "image/png")
+                ),
+            ),
         ):
             assert (
                 client.post(
@@ -1095,7 +1223,7 @@ def test_mention_only_and_empty_messages(text, attachments, expected_reply):
                         "attachments": attachments,
                         "serviceUrl": "https://svc",
                         "from": {"id": "u"},
-                        "conversation": {"id": "c"},
+                        "conversation": {"id": "c", "conversationType": "channel"},
                         "recipient": {"id": "bot", "name": "Display"},
                         "entities": [{"type": "mention", "text": "<at>Bot</at>", "mentioned": {"id": "bot"}}],
                     },
@@ -1105,7 +1233,10 @@ def test_mention_only_and_empty_messages(text, attachments, expected_reply):
         if expected_reply == "hello":
             entity.arun.assert_awaited_once()
             assert entity.arun.call_args.args[0] == ""
-            assert entity.arun.call_args.kwargs["images"][0].content == b"image"
+            if attachments[0].get("name"):
+                assert entity.arun.call_args.kwargs["files"][0].content == b"document"
+            else:
+                assert entity.arun.call_args.kwargs["images"][0].content == b"image"
         else:
             entity.arun.assert_not_called()
         send.assert_awaited_once()

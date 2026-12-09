@@ -9,7 +9,7 @@ from datetime import timezone
 from email.utils import parsedate_to_datetime
 from json import JSONDecodeError, loads
 from mimetypes import guess_type
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -163,6 +163,7 @@ class ActivityContent:
 
     image_attachments: List[dict] = field(default_factory=list)
     file_attachments: List[dict] = field(default_factory=list)
+    mention_ids: Dict[str, str] = field(default_factory=dict, repr=False)
 
 
 _MENTION_TAG_RE = re.compile(r"<at>(.*?)</at>", flags=re.IGNORECASE | re.DOTALL)
@@ -194,6 +195,33 @@ def _clean_mention_text(
     return _MENTION_TAG_RE.sub(r"@\1", text).strip()
 
 
+def _mention_ids(activity: dict) -> Dict[str, str]:
+    recipient = activity.get("recipient")
+    bot_id = recipient.get("id") if isinstance(recipient, dict) else None
+    people = [activity.get("from")]
+    entities = activity.get("entities")
+    if isinstance(entities, list):
+        people.extend(e.get("mentioned") for e in entities if isinstance(e, dict) and e.get("type") == "mention")
+
+    ids_by_name: Dict[str, set[str]] = {}
+    for person in people:
+        if not isinstance(person, dict):
+            continue
+        person_id, name = person.get("id"), person.get("name")
+        if (
+            not isinstance(person_id, str)
+            or not person_id.strip()
+            or person_id == bot_id
+            or not isinstance(name, str)
+            or not name.strip()
+            or any(char in name for char in "<>\r\n")
+        ):
+            continue
+        ids_by_name.setdefault(name, set()).add(person_id)
+    # The reply contains display names, so don't guess when two people share one.
+    return {name: next(iter(ids)) for name, ids in ids_by_name.items() if len(ids) == 1}
+
+
 def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
     """Return no content for unsupported activities; keep bot-only mentions as empty text."""
     activity_type = activity.get("type")
@@ -208,6 +236,9 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
     file_atts: List[dict] = []
     attachments = activity.get("attachments")
     attachments = attachments if isinstance(attachments, list) else []
+    if not text and isinstance(raw_text, str) and raw_text.strip():
+        # Teams can attach an HTML copy of a bare channel mention.
+        attachments = [att for att in attachments if not isinstance(att, dict) or att.get("contentType") != "text/html"]
     for att in attachments:
         if not isinstance(att, dict):
             continue
@@ -228,7 +259,9 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
         if attachments or not isinstance(raw_text, str) or not raw_text.strip():
             return None
 
-    return ActivityContent(text=text, image_attachments=image_atts, file_attachments=file_atts)
+    return ActivityContent(
+        text=text, image_attachments=image_atts, file_attachments=file_atts, mention_ids=_mention_ids(activity)
+    )
 
 
 def _attachment_download_url(att: dict) -> Optional[str]:
@@ -523,15 +556,113 @@ async def typing_indicator_async(
     if bot_identity:
         activity["from"] = bot_identity
     try:
-        await _post_activity(service_url, conversation_id, activity, config, reply_to_activity_id)
+        await _post_activity(service_url, conversation_id, activity, config, reply_to_activity_id, retry=False)
     except Exception as e:
         log_warning(f"Typing indicator failed (non-fatal): {_format_exception(e)}", exc_info=False)
 
 
-def _split_message(text: str, limit_bytes: int = 80_000) -> List[str]:
+_MESSAGE_LIMIT_BYTES = 80_000
+_FENCE_LINE = re.compile(r"^ {0,3}(?:> ?)*(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)", re.MULTILINE)
+_INLINE_CODE = re.compile(r"(?<![`\\])(`+)(?!`).*?(?<!`)\1(?!`)|^ {0,3}(?: {4}|\t)[^\n]*", re.DOTALL | re.MULTILINE)
+_TABLE_SEPARATOR = re.compile(r"\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?")
+_BLOCK_LINE = re.compile(r" {0,3}(?:#{1,6}(?:\s|$)|[-+*]\s|[0-9]{1,9}[.)]\s|\t)| {4}")
+_SETEXT_LINE = re.compile(r"[=-]+")
+
+
+def _markdown_blocks(text: str) -> Iterator[Tuple[str, bool]]:
+    """Yield prose and fenced blocks in order, keeping the original text."""
+    start = 0
+    fence = ""
+    for match in _FENCE_LINE.finditer(text):
+        marker, rest = match.groups()
+        if not fence:
+            if marker[0] == "`" and "`" in rest:
+                continue
+            yield text[start : match.start()], False
+            start = match.start()
+            fence = marker
+        elif marker.startswith(fence) and not rest.strip():
+            yield text[start : match.end()], True
+            start = match.end()
+            fence = ""
+    yield text[start:], bool(fence)
+
+
+def _with_hard_breaks(text: str, *, reasoning: bool) -> str:
+    chunks = []
+    for block, fenced in ((text, False),) if reasoning else _markdown_blocks(text):
+        if fenced:
+            chunks.append(block)
+            continue
+        lines = block.split("\n")
+        table = False
+        for index in range(len(lines) - 1):
+            line, following = lines[index], lines[index + 1]
+            raw = line.removesuffix("\r") if not reasoning else line
+            if not reasoning:
+                table = "|" in raw and (table or bool(_TABLE_SEPARATOR.fullmatch(following.strip())))
+                if (
+                    not raw.strip()
+                    or (not following.strip() and index + 2 < len(lines))
+                    or raw.endswith(("  ", "\\"))
+                    or table
+                    or _BLOCK_LINE.match(raw)
+                    or _SETEXT_LINE.fullmatch(raw.strip())
+                    or _SETEXT_LINE.fullmatch(following.strip())
+                ):
+                    continue
+            lines[index] = raw + "  " + line[len(raw) :]
+        chunks.append("\n".join(lines))
+    return "".join(chunks)
+
+
+def _render_mentions(text: str, ids: Dict[str, str]) -> Tuple[str, List[Tuple[int, int, dict]]]:
+    names = "|".join(re.escape(name) for name in sorted(ids, key=len, reverse=True))
+    pattern = re.compile(rf"(?<![\w@\\])@({names})(?![\w@]|[-.'’]\w)")
+    chunks = []
+    mentions: List[Tuple[int, int, dict]] = []
+    offset = 0
+    for block, fenced in _markdown_blocks(text):
+        if fenced:
+            chunks.append(block)
+            offset += len(block)
+            continue
+        spans = iter(_INLINE_CODE.finditer(block))
+        span = next(spans, None)
+        start = 0
+        for match in pattern.finditer(block):
+            while span is not None and span.end() <= match.start():
+                span = next(spans, None)
+            if span is not None and span.start() < match.end():
+                continue
+            name = match[1]
+            tag = f"<at>{name}</at>"
+            if len(tag.encode("utf-16-le", errors="surrogatepass")) > _MESSAGE_LIMIT_BYTES:
+                continue
+            chunks.extend((block[start : match.start()], tag))
+            offset += match.start() - start
+            mentions.append(
+                (
+                    offset,
+                    offset + len(tag),
+                    {"type": "mention", "text": tag, "mentioned": {"id": ids[name], "name": name}},
+                )
+            )
+            offset += len(tag)
+            start = match.end()
+        chunks.append(block[start:])
+        offset += len(block) - start
+    return "".join(chunks), mentions
+
+
+def _split_message(
+    text: str, limit_bytes: int = _MESSAGE_LIMIT_BYTES, *, protected: Sequence[Tuple[int, int]] = ()
+) -> List[str]:
     if limit_bytes < 2:
         raise ValueError("limit_bytes must be at least 2")
     parts = []
+    spans = iter(protected)
+    span = next(spans, None)
     start = 0
     while start < len(text):
         end = start
@@ -548,6 +679,10 @@ def _split_message(text: str, limit_bytes: int = 80_000) -> List[str]:
             newline = text.rfind("\n", start, end)
             if newline >= start:
                 end = newline + 1
+        while span is not None and span[1] <= end:
+            span = next(spans, None)
+        if span is not None and span[0] < end:
+            end = span[0]
         parts.append(text[start:end])
         start = end
     return parts
@@ -563,6 +698,7 @@ async def send_teams_message_async(
     bot_identity: Optional[dict] = None,
     *,
     retry: bool = True,
+    mention_ids: Optional[Dict[str, str]] = None,
 ) -> None:
     """Post a markdown message, serialising a pydantic model if given one.
 
@@ -580,9 +716,6 @@ async def send_teams_message_async(
         return
 
     if italics:
-        # Two trailing spaces before each newline. The activity is sent as
-        # markdown, which renders a lone newline as a space, so joining on "\n"
-        # collapses the reasoning steps into one run-on paragraph.
         lines = []
         for line in message.split("\n"):
             heading = re.match(r"#{1,6} +(\S.*)", line)
@@ -590,14 +723,31 @@ async def send_teams_message_async(
                 lines.append(f"**{heading[1].rstrip()}**")
             else:
                 lines.append(f"_{line}_" if line.strip() else "")
-        message = "  \n".join(lines)
+        message = "\n".join(lines)
 
-    for part in _split_message(message):
+    # Teams collapses soft newlines in markdown prose.
+    message = _with_hard_breaks(message, reasoning=italics)
+    mentions: List[Tuple[int, int, dict]] = []
+    if mention_ids and not italics:
+        message, mentions = _render_mentions(message, mention_ids)
+
+    pending = iter(mentions)
+    mention = next(pending, None)
+    end = 0
+    for part in _split_message(message, protected=[(start, stop) for start, stop, _ in mentions]):
         activity: dict = {
             "type": "message",
             "text": part,
             "textFormat": "markdown",
         }
+        end += len(part)
+        entities = []
+        while mention is not None and mention[1] <= end:
+            if mention[2] not in entities:
+                entities.append(mention[2])
+            mention = next(pending, None)
+        if entities:
+            activity["entities"] = entities
         if reply_to_activity_id:
             activity["replyToId"] = reply_to_activity_id
         if bot_identity:
