@@ -7,7 +7,7 @@ AgentOS asks the client's user through MCP elicitation and continues the run,
 instead of returning a PAUSED result for continue_run.
 
 It asks only when the client supports elicitation. Other clients still get the
-PAUSED result. Set MCPConfig(elicit_paused_runs=False) to always return it.
+PAUSED result. Set MCPConfig(elicit_on_pause=False) to always return it.
 
 Prerequisites: OPENAI_API_KEY
 Run: python cookbook/05_agent_os/14_mcp/elicitation.py

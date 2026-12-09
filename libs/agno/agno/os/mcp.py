@@ -1422,7 +1422,7 @@ async def _read_paused_run(agent: Any, run_id: str, session_id: Optional[str], u
 
 def _elicits_paused_runs(os: "AgentOS") -> bool:
     mcp_config: "Optional[MCPConfig]" = getattr(os, "mcp_config", None)
-    return mcp_config is None or mcp_config.elicit_paused_runs
+    return mcp_config is None or mcp_config.elicit_on_pause
 
 
 async def _claim_and_continue(

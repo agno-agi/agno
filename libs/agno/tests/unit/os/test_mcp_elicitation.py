@@ -233,7 +233,7 @@ async def test_client_without_elicitation_gets_the_paused_result(monkeypatch, mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
-async def test_elicit_paused_runs_off_returns_the_paused_result(monkeypatch, mode):
+async def test_elicit_on_pause_off_returns_the_paused_result(monkeypatch, mode):
     agent = _delete_agent(monkeypatch)
     asked = []
 
@@ -241,7 +241,7 @@ async def test_elicit_paused_runs_off_returns_the_paused_result(monkeypatch, mod
         asked.append(message)
         return {"confirm": True}
 
-    os = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, elicit_paused_runs=False), telemetry=False)
+    os = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, elicit_on_pause=False), telemetry=False)
     result = await _run(os, handler, mode)
 
     assert asked == []

@@ -272,7 +272,7 @@ class MCPConfig(BaseModel):
     # Ask the client's user to resolve a paused agent run through MCP elicitation, when the
     # client supports it: a yes or no for a tool call, or a form for user input. False returns
     # the paused result for continue_run, as before.
-    elicit_paused_runs: bool = True
+    elicit_on_pause: bool = True
 
 
     @model_validator(mode="before")

@@ -301,7 +301,7 @@ Both protocols work. On `2025-11-25` and earlier AgentOS asks over the open call
 `2026-07-28` it returns `InputRequiredResult`, and the client's retry continues the run.
 
 - Agents only for now; teams and workflows return the PAUSED result.
-- `MCPConfig(elicit_paused_runs=False)` always returns the PAUSED result.
+- `MCPConfig(elicit_on_pause=False)` always returns the PAUSED result.
 - Legacy clients need the server-to-client channel, so `stateless=True` turns asking off
   for them; modern clients still get asked.
 
@@ -317,7 +317,7 @@ Nothing to set: asking is on by default. With `MCPConfig`, the default tools are
 so publish them alongside it:
 
 ```python
-agent_os = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, elicit_paused_runs=True))
+agent_os = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, elicit_on_pause=True))
 ```
 
 ### Multi-worker deployment
