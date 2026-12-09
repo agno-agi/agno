@@ -411,16 +411,25 @@ def test_extract_content_plain_text():
     assert parsed.file_attachments == []
 
 
-def test_extract_content_preserves_own_bot_display_name():
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("<at>Agno Test Bot</at> repeat my message back exactly", "repeat my message back exactly"),
+        ("hello  <at>Agno Test Bot</at>  @everyone\nfrom me", "hello @everyone\nfrom me"),
+        ("hello <at>Agno Test Bot</at>", "hello"),
+    ],
+    ids=["start", "middle", "end"],
+)
+def test_extract_content_drops_own_bot_mention(text, expected):
     activity = {
         "type": "message",
-        "text": "<at>MyBot</at> what is the weather",
-        "recipient": {"id": "bot", "name": "MyBot"},
-        "entities": [{"type": "mention", "text": "<at>MyBot</at>", "mentioned": {"id": "bot"}}],
+        "text": text,
+        "recipient": {"id": "bot", "name": "Agno Bot"},
+        "entities": [{"type": "mention", "text": "<at>Agno Test Bot</at>", "mentioned": {"id": "bot"}}],
     }
     parsed = extract_activity_content(activity)
     assert parsed is not None
-    assert parsed.text == "MyBot what is the weather"
+    assert parsed.text == expected
 
 
 def test_extract_content_ignores_non_message_activity():
@@ -509,6 +518,25 @@ async def test_send_message_italics_wraps_each_line():
     # renders a single newline as a space and welds the lines into one
     # paragraph. Reasoning is the only caller, and it is a list of steps.
     assert activity["text"] == "_line1_  \n_line2_"
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        *[(f"{'#' * level} Choose the default database", "**Choose the default database**") for level in range(1, 7)],
+        (
+            "## Choose the default database\nUse SQLite\nKeep # in text",
+            "**Choose the default database**  \n_Use SQLite_  \n_Keep # in text_",
+        ),
+        ("#hashtag\n####### Not a heading\n\nDone", "_#hashtag_  \n_####### Not a heading_  \n  \n_Done_"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_send_message_italics_formats_headings(message, expected):
+    with patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as mock_post:
+        await send_teams_message_async("svc", "conv", message, _make_config(), italics=True)
+    mock_post.assert_awaited_once()
+    assert mock_post.call_args.args[2]["text"] == expected
 
 
 @pytest.mark.asyncio
@@ -1093,7 +1121,7 @@ def test_clean_mention_preserves_other_mentions():
     assert _clean_mention_text(text) == "@Bot hi @User there"
 
 
-@pytest.mark.parametrize("mentioned_id,expected", [("bot", "Display"), ("other", "@Bot")])
+@pytest.mark.parametrize("mentioned_id,expected", [("bot", ""), ("other", "@Bot")])
 def test_mention_only_is_a_message(mentioned_id, expected):
     activity = {
         "type": "message",

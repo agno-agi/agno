@@ -918,7 +918,7 @@ def test_attachment_notice_keeps_text_and_interface_cap(mime, content, notice):
     [
         ("<at>Other</at> /new", "@Other /new"),
         ("Display /new", "Display /new"),
-        ("<at>Bot</at> /new please", "Display /new please"),
+        ("<at>Bot</at> /new please", "/new please"),
     ],
 )
 def test_non_commands_keep_mentions_and_reach_agent(text, expected):
@@ -957,7 +957,17 @@ def test_non_commands_keep_mentions_and_reach_agent(text, expected):
         env.stop()
 
 
-def test_mention_only_reaches_agent():
+@pytest.mark.parametrize(
+    "text,attachments,expected_reply",
+    [
+        ("<at>Bot</at>", [], "Hi! How can I help?"),
+        ("<at>Bot</at>", [{"contentType": "image/png", "contentUrl": "https://svc/image"}], "hello"),
+        ("  ", [], "Sorry, that message type isn't supported yet."),
+        ("", [{"contentType": "text/html"}], "Sorry, that message type isn't supported yet."),
+    ],
+    ids=["mention-only", "with-image", "blank", "unsupported"],
+)
+def test_mention_only_and_empty_messages(text, attachments, expected_reply):
     from unittest.mock import AsyncMock
 
     from agno.run.agent import RunOutput
@@ -969,14 +979,16 @@ def test_mention_only_reaches_agent():
     try:
         with (
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
-            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
+            patch("agno.os.interfaces.msteams.helpers._download_attachment", return_value=(b"image", "image/png")),
         ):
             assert (
                 client.post(
                     "/messages",
                     json={
                         "type": "message",
-                        "text": "<at>Bot</at>",
+                        "text": text,
+                        "attachments": attachments,
                         "serviceUrl": "https://svc",
                         "from": {"id": "u"},
                         "conversation": {"id": "c"},
@@ -986,7 +998,14 @@ def test_mention_only_reaches_agent():
                 ).status_code
                 == 200
             )
-        assert entity.arun.call_args.args[0] == "Display"
+        if expected_reply == "hello":
+            entity.arun.assert_awaited_once()
+            assert entity.arun.call_args.args[0] == ""
+            assert entity.arun.call_args.kwargs["images"][0].content == b"image"
+        else:
+            entity.arun.assert_not_called()
+        send.assert_awaited_once()
+        assert send.call_args.args[2] == expected_reply
     finally:
         env.stop()
 
@@ -1085,7 +1104,7 @@ def test_conversation_scoped_reset_and_reference(tmp_path, kind, reset_text):
                 assert client.post("/messages", json=activity).status_code == 200
             own_scope = f"msteams:agent-1:{own_conv}:user-1"
             assert seen == [own_scope, "msteams:agent-1:other:user-1", own_scope]
-            assert seen_text == ["Display hello @Other"] * 3
+            assert seen_text == ["hello @Other"] * 3
             activity["id"] = "reset"
             activity["text"] = reset_text
             assert client.post("/messages", json=activity).status_code == 200

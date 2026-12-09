@@ -137,43 +137,43 @@ def _clean_mention_text(
     text: Optional[str],
     recipient: Optional[dict] = None,
     entities: Optional[List[dict]] = None,
-    *,
-    strip_bot_mention: bool = False,
 ) -> str:
     if not isinstance(text, str) or not text:
         return ""
     recipient = recipient if isinstance(recipient, dict) else {}
     entities = entities if isinstance(entities, list) else []
-    bot_name = recipient.get("name")
-    if recipient.get("id") and ((isinstance(bot_name, str) and bot_name) or strip_bot_mention):
+    if recipient.get("id"):
         for entity in entities:
             if not isinstance(entity, dict):
                 continue
+            mention = entity.get("text")
             if (
                 entity.get("type") == "mention"
                 and isinstance(entity.get("mentioned"), dict)
                 and entity["mentioned"].get("id") == recipient["id"]
-                and isinstance(entity.get("text"), str)
-                and entity["text"]
+                and isinstance(mention, str)
+                and _MENTION_TAG_RE.fullmatch(mention)
             ):
-                text = text.replace(entity["text"], "" if strip_bot_mention else recipient["name"])
+                # Start at the first whitespace character to avoid rescanning long runs of whitespace.
+                text = re.sub(rf"(?:(?<!\s)\s+)?{re.escape(mention)}\s*", " ", text)
     return _MENTION_TAG_RE.sub(r"@\1", text).strip()
 
 
 def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
-    """Returns None for a non-message activity, or a message with neither text
-    nor attachments."""
+    """Return no content for unsupported activities; keep bot-only mentions as empty text."""
     activity_type = activity.get("type")
     if activity_type != "message":
         log_info("Ignoring non-message activity")
         return None
 
-    text = _clean_mention_text(activity.get("text"), activity.get("recipient"), activity.get("entities"))
+    raw_text = activity.get("text")
+    text = _clean_mention_text(raw_text, activity.get("recipient"), activity.get("entities"))
 
     image_atts: List[dict] = []
     file_atts: List[dict] = []
     attachments = activity.get("attachments")
-    for att in attachments if isinstance(attachments, list) else []:
+    attachments = attachments if isinstance(attachments, list) else []
+    for att in attachments:
         if not isinstance(att, dict):
             continue
         content_type = att.get("contentType")
@@ -188,8 +188,10 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
         elif _attachment_download_url(att):
             file_atts.append(att)
 
-    if not text and not image_atts and not file_atts:
-        return None
+    if not (text or image_atts or file_atts):
+        # Only stripping a bot mention can turn nonblank text into empty text.
+        if attachments or not isinstance(raw_text, str) or not raw_text.strip():
+            return None
 
     return ActivityContent(text=text, image_attachments=image_atts, file_attachments=file_atts)
 
@@ -503,7 +505,14 @@ async def send_teams_message_async(
         # Two trailing spaces before each newline. The activity is sent as
         # markdown, which renders a lone newline as a space, so joining on "\n"
         # collapses the reasoning steps into one run-on paragraph.
-        message = "  \n".join([f"_{line}_" for line in message.split("\n")])
+        lines = []
+        for line in message.split("\n"):
+            heading = re.match(r"#{1,6} +(\S.*)", line)
+            if heading:
+                lines.append(f"**{heading[1].rstrip()}**")
+            else:
+                lines.append(f"_{line}_" if line.strip() else "")
+        message = "  \n".join(lines)
 
     for part in _split_message(message):
         activity: dict = {

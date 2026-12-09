@@ -15,7 +15,7 @@ patterns.
 | `proactive_alert.py` | Push a message to a user's personal chat with `asend_alert` or its blocking `send_alert` wrapper |
 | `team.py` | Route requests to a specialist Team |
 | `workflow.py` | Run a research-then-writing Workflow |
-| `reasoning_agent.py` | Send reasoning separately before the final response |
+| `reasoning_agent.py` | Send reasoning separately before the final response, with bold headings and italic body lines |
 | `multiple_instances.py` | Two app registrations with per-instance credentials and prefixes |
 | `media.py` | Analyze inbound images and documents; return text only |
 
@@ -140,8 +140,9 @@ ids include `;messageid=<root>`, so threads are isolated too. Send `/new` to cre
 The suffix begins with 13-digit, zero-padded milliseconds followed by four random
 hex characters. Resets within one second sort by that millisecond prefix; resets
 within the same millisecond still use the random suffix as their tie-break.
-An addressed command such as `@bot /new` resets without invoking the entity;
-ordinary messages retain the bot's display name.
+The bot's own mention is removed from the message; other mentions appear as
+`@Name`. An addressed command such as `@bot /new` still resets the session. A
+bot-only mention with no attachments gets a greeting without invoking the entity.
 Lookup scans the latest 50 sessions for that user and entity. If an older reset
 falls outside this window, the conversation falls back to its base scope, never
 to a different conversation.

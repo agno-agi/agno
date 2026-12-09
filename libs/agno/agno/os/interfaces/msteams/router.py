@@ -12,7 +12,6 @@ from agno.db.base import AsyncBaseDb, BaseDb, SessionType
 from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
     _ActivityDeduplicator,
-    _clean_mention_text,
     build_conversation_ref,
     download_attachments_async,
     extract_activity_content,
@@ -191,11 +190,11 @@ def attach_routes(
             await typing_indicator_async(service_url, conversation_id, config, activity_id, bot_identity=bot_identity)
 
             parsed = extract_activity_content(activity)
-            if parsed is None:
+            if parsed is None or not (parsed.text or parsed.image_attachments or parsed.file_attachments):
                 await send_teams_message_async(
                     service_url,
                     conversation_id,
-                    "Sorry, that message type isn't supported yet.",
+                    "Sorry, that message type isn't supported yet." if parsed is None else "Hi! How can I help?",
                     config,
                     reply_to_activity_id=activity_id,
                     bot_identity=bot_identity,
@@ -203,11 +202,7 @@ def attach_routes(
                 return
 
             session_scope = f"msteams:{entity_id}:{conversation_id}:{user_id}"
-            # Commands omit the addressing mention; model input keeps the bot's display name.
-            command_text = _clean_mention_text(
-                activity.get("text"), bot_identity, activity.get("entities"), strip_bot_mention=True
-            )
-            if command_text.lower() == "/new":
+            if parsed.text.lower() == "/new":
                 if not session_config.has_db:
                     await send_teams_message_async(
                         service_url,
