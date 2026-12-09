@@ -3,7 +3,7 @@
 The `MSTeams` interface connects an Agent, Team, or Workflow to the
 Microsoft Bot Framework. It verifies the inbound Bot Framework JWT, maps Teams
 users to AgentOS users and sessions, downloads inbound attachments, and returns
-text through the same channel. These examples focus on behavior that is
+text and supported generated images through the same channel. These examples focus on behavior that is
 specific to Teams rather than repeating generic Agent, Team, or Workflow
 patterns.
 
@@ -12,6 +12,7 @@ patterns.
 | File | Demonstrates |
 |---|---|
 | `basic.py` | One persistent Agent on the default `/msteams` interface |
+| `authorize_senders.py` | Teams sender identities, a member role, and an explicit mapping |
 | `proactive_alert.py` | Push a message to a user's personal chat with `asend_alert` or its blocking `send_alert` wrapper |
 | `team.py` | Route requests to a specialist Team |
 | `workflow.py` | Run a research-then-writing Workflow |
@@ -136,11 +137,67 @@ The default prefix is `/msteams` (not `/teams`) because AgentOS already exposes
 
 AgentOS also exposes `/health`, `/config`, and its normal REST surface.
 
+## Sender Authorization
+
+`authorize_senders=True` by default. A roster lookup binds the sender to the
+activity. The default AgentOS user ID is `<tenant-id>:<object-id>`. Use
+`users={"<tenant-id>:<object-id>": "operator@example.com"}` to map a sender.
+Mapped users are checked as that principal with their own roles and disabled
+status; they are never auto-provisioned.
+
+`resolve_user_identity=True` uses the roster UPN for members of the configured
+Entra tenant. A UPN can change or be reassigned to someone else. Keep the object-ID
+default unless you need UPN linking and manage that risk. Guests and other outsiders
+never use UPN linking; they need an enabled directory row or an explicit mapping.
+If auto-provisioned, an outsider starts disabled.
+
+| AgentOS configuration | Disabled switch | Run permissions | Unmapped members | Unmapped outsiders |
+|---|---|---|---|---|
+| Directory + authorization | Checked | Checked | Provisioned if auto-provisioning is on | Need an enabled row |
+| Directory only | Checked | Not checked | Provisioned if auto-provisioning is on | Need an enabled row |
+| Authorization only | Not checked | Checked | No directory row | Refused |
+| Neither | Not checked | Not checked | Allowed | Refused |
+
+With no assigned role, `default_role` or the provider's own default can still
+allow the run. Roles and disabled status are checked on every message, even
+when roster data is cached. Personal-chat refusals go to that chat. In groups
+and channels, reasons go to a private chat for the checked sender if available;
+otherwise the bot replies generically.
+
+Run `authorize_senders.py` with the Teams/OpenAI environment above and a separate
+`JWT_VERIFICATION_KEY` for AgentOS HTTP authorization. Replace the example mapping.
+`authorize_senders=False` restores the former identity behavior with no roster
+check or address recording. JWT verification and the mention gate still apply.
+Use this setting for a credential-free emulator that cannot provide a Teams roster.
+
+## Mentions and Thread Follow-ups
+
+Personal chats do not require a mention. In groups and channels, unmentioned
+messages do not start typing or runs. Bot senders are ignored. Set
+`reply_to_thread_after_mention=True` to handle later human messages in a channel
+thread where the bot was mentioned. Root posts and group chats still need a mention.
+Follow-ups go through the same sender check.
+
+Add this entry to `authorization.permissions.resourceSpecific` in the app
+manifest, upload the updated app package, and grant consent when installing it
+in the team:
+
+```json
+{"name": "ChannelMessage.Read.Group", "type": "Application"}
+```
+
+Without that permission, Teams does not deliver unmentioned channel messages.
+Engaged threads expire 24 hours after the last mention, with up to 4,096 per mount.
+After a restart, on another worker, or after eviction, mention the bot again.
+Thread sessions stay per person until [Agno #10952](https://github.com/agno-agi/agno/pull/10952)
+provides explicit session sharing.
+
 ## Sessions and Commands
 
 Each user in each conversation starts on
-`msteams:<entity_id>:<conversation.id>:<user_id>`, where `user_id` is the Entra
-`aadObjectId` when available and the channel-scoped id otherwise. Channel thread
+`msteams:<entity_id>:<conversation.id>:<user_id>`, where `user_id` is the
+resolved AgentOS principal. With sender authorization disabled, it is the Entra
+`aadObjectId` when available or the channel-scoped ID otherwise. Channel thread
 ids include `;messageid=<root>`, so threads are isolated too. Send `/new` to create
 `<scope>:<ms13><hex4>` in that conversation only; the previous session is preserved.
 The suffix begins with 13-digit, zero-padded milliseconds followed by four random
@@ -158,30 +215,37 @@ session in this conversation. If it finds none, it uses the base scope.
 
 ## Proactive Alerts
 
-A prior **personal-chat message** is required. Only personal chats persist the
-caller's `serviceUrl`, `conversation.id`, and the bot's `recipient` onto the session that run used
-(`session_data.msteams_conversation_ref`). Any code with a reference to the
-`MSTeams` instance can later push a message without an inbound
-trigger:
+By default, an alert needs a saved **personal-chat reference**. A personal run
+stores its Connector URL, conversation ID, bot account and, when checked, the
+sender's tenant and object IDs in `session_data.msteams_conversation_ref`.
+A checked run in any chat can also save an `msteams_address` for opening a chat.
+These records contain addressing data, not credentials. Anyone who can read the
+session through AgentOS APIs can see them. Alerts only use HTTPS records for the
+configured bot:
 
 ```python
 # Inside a coroutine (scheduled job, background task, another handler)
-await teams.asend_alert(user_id="29:1abc...", text="Analysis complete.")
+await teams.asend_alert(user_id="<tenant-id>:<object-id>", text="Analysis complete.")
 
 # From a synchronous script / simple scheduler
-teams.send_alert(user_id="29:1abc...", text="Analysis complete.")
+teams.send_alert(user_id="<tenant-id>:<object-id>", text="Analysis complete.")
 ```
 
 Delivery pages through sessions, 50 at a time, until it finds a personal-chat
-reference or exhausts the user's sessions. Newer group/channel sessions cannot
-redirect an alert. Alerts also work after `/new`, before the next message saves
-a reference. `send_alert` raises `RuntimeError` in a running event loop; await
-`asend_alert` there instead.
+reference or exhausts the user's sessions. With `create_chat=True` on either
+method, a checked sender's saved address can open a personal chat when no
+reference exists. The bot needs a personal installation for that sender. If the
+Connector returns `403` when creating the chat or `403`/`404` when posting the
+first message, the alert returns `False`. Bot token errors raise instead. The
+reference is saved only after the first send succeeds. If saving fails, delivery
+still returns `True`, but a later call might open the chat again. Alerts also work
+after `/new`, before the next message saves a reference. `send_alert` raises
+`RuntimeError` in a running event loop; await `asend_alert` there instead.
 
 Both return `True` on delivery and `False` when the entity has no database, when
 the session lookup fails, or when none of that user's sessions carries a
-personal-chat reference (typically because they have never messaged the bot personally). Failing to
-deliver to a reference that does exist raises instead of returning `False`.
+usable destination. Failing to deliver to a saved reference raises instead of
+returning `False`.
 Blank text raises `ValueError("text must not be blank")` before any session
 lookup. Conversation-reference saving is best effort: a failed save does not
 prevent the reply, and a later personal message tries to save the reference again.
@@ -193,12 +257,11 @@ it on shutdown.
 
 `proactive_alert.py` reads the target `user_id` from the `ALERT_USER_ID`
 environment variable. The value is whatever the interface used as the run's
-`user_id`, which is the Microsoft Entra `aadObjectId` when Teams supplies
-it and the channel-scoped `from.id` otherwise:
+`user_id`, as described in [Sender Authorization](#sender-authorization):
 
 1. Start `basic.py` (or any bot backed by the same database).
 2. Ask the target user to send one **personal-chat** message to the bot from Teams.
-3. Read the identifier out of that example's session database. Each example
+3. Read the full identifier out of that example's session database. Each example
    writes its own: `basic.py` uses `tmp/teams_basic.db`, `proactive_alert.py`
    uses `tmp/teams_alerts.db`. Query the one the bot you messaged was running.
 
@@ -241,13 +304,15 @@ AgentOS's central authorization middleware.
 
 After JWT validation, the webhook accepts only the `msteams` channel and requires
 `channelData.tenant.id` to match the configured tenant. Web Chat, Direct Line,
-and missing or mismatched tenants receive HTTP 403 before dispatch. Set Teams
-admin and Azure permissions to control who can reach the bot in that tenant.
+and missing or mismatched tenants receive HTTP 403 before dispatch. Teams admin
+and Azure settings control installation and delivery; AgentOS sender admission
+(below) is a separate per-user check.
 
 The Teams interface never logs message text, but Agno core logs run content at
 debug level. Enable debug logging only where that is acceptable. Teams failure
-logs use exception types and safe diagnostics such as HTTP status and method,
-not URLs, identifiers, or response bodies.
+logs limit details to exception types and safe diagnostics such as HTTP status
+and method. AgentOS authorization providers have their own logging configuration
+and may record the principal.
 
 For local development against the Bot Framework Emulator, the library
 supports:
@@ -295,7 +360,7 @@ shown before any text, such as a tool still running at nine minutes, stays as
 that status in its own message. Set `MSTeams(streaming=False)` to send the reply
 only at the end. Workflows, remote entities, `show_reasoning=True`, and replies
 to a message that tags other people always send at the end, so the reply can tag
-them too. HITL approval and outbound/generated media are not supported yet. A paused run produces an
+them too. A paused run produces an
 approval-unavailable notice. A failed or cancelled run produces a generic error
 notice; a streamed run keeps the text it wrote before either notice. Replies sent
 at the end and reasoning use bold text for Markdown ATX headings; a streamed
@@ -305,6 +370,16 @@ Markdown hard breaks preserve line breaks in plain paragraphs. This bounds text
 per part, not the serialized JSON payload, and does not make delivery atomic:
 an earlier part can succeed before a later part fails.
 
+Replies can include images produced by the run. PNG,
+JPEG and single-frame GIF bytes may be inlined up to 1 MiB and 1,024 pixels on
+each side. HTTPS image links are supported; local paths from remote entities are
+never read. Unsupported images are skipped with a note, keeping the text.
+For streamed replies, the bot sends images after the final text. Each reply part
+allows at most 10 attachments and 80,000 UTF-16 bytes
+of text plus link URLs. Inline data is not counted in that budget. Links that
+would exceed the budget move to a later part; an oversized link is skipped with
+a note.
+
 ## Delivery and Resource Ownership
 
 Duplicate detection is per-process and per mounted interface, after authorization
@@ -313,14 +388,16 @@ pair for 600 seconds, with at most 4,096 entries. Activities missing either ID
 are not deduplicated. Capacity eviction can admit an earlier retry; a retry
 reaching another worker or replica can run again.
 
-Typing indicators are attempted once. Other Connector activity POSTs retry only
-HTTP 429 and 412, up to three times per
-request. The wait follows `Retry-After` (seconds or HTTP-date); a requested wait
-above 30 seconds stops retries. Without a valid header, waits are 1, 2, and 4
-seconds with jitter. Server errors, timeouts, and dropped connections are not
-retried. If the final reply cannot be delivered, the bot attempts one non-retried
-notice: “Sorry, I couldn't deliver my reply. Please ask again.” It never replays
-parts already sent, and model errors still get the existing error reply.
+The bot sends each typing indicator once. Other Connector requests (activity
+POSTs, member lookups and chat creation) retry only
+HTTP 429 and 412, up to three times per request. The wait follows `Retry-After`
+(seconds or HTTP-date); a requested wait above 30 seconds stops retries. Without
+a valid header, waits are 1, 2, and 4 seconds with jitter. Server errors,
+timeouts, and dropped connections are not retried. Multipart replies do not
+restart from the first part when a later part is throttled. If the final reply
+cannot be delivered, the bot attempts one non-retried notice: “Sorry, I couldn't
+deliver my reply. Please ask again.” It never replays parts already sent, and
+model errors still get the existing error reply.
 
 Accepted work runs in-process in a background task and can be lost at shutdown.
 Overlapping runs in a scope are allowed. An in-flight run finishes on its old
@@ -338,7 +415,8 @@ Synchronous session DB operations are offloaded from the event loop.
 Remote agents, teams and workflows can provide ordinary replies. Their `RemoteDb`
 is not local session storage: the interface performs no local-session lookup or
 conversation-reference save for them, `/new` returns the storage-required
-message, and alerts return `False`.
+message, and alerts return `False`. A sender check is local admission;
+the remote AgentOS uses its own HTTP credentials.
 
 ## Multiple Instances
 

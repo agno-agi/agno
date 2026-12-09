@@ -285,7 +285,7 @@ halves and record both observations.
 
 ### 33_msteams
 
-- Verify all seven examples expose their status and POST message routes;
+- Verify all eight examples expose their status and POST message routes;
   `multiple_instances.py` uses `/basic` and `/research` with separate app credentials.
 - Run the four `test_msteams_*.py` unit files offline, including real-signature JWT
   tests, Teams channel and tenant checks, conversation-scoped deduplication and
@@ -297,8 +297,21 @@ halves and record both observations.
 - Test pasted/paperclip images, PDF, zip, octet-stream and oversized attachments;
   confirm skipped files preserve text. Verify mention-only and other-user mentions,
   reasoning output, agent/team/workflow responses, two instances and paused-run notices.
-- Confirm `supportsFiles: true`, required tenant id, 1 GB cap, and the lack of
-  HITL approval, outbound media and streaming are documented. Do not claim live
+- Check roster fields and `userRole` for ordinary members, guests and users from
+  other tenants. Check `get-member` in channel threads and shared channels,
+  including the `;messageid=` ID and `ChannelMember.Read.Group` consent. Test
+  mappings, UPN linking and reassignment risk, disable/re-enable, and revocation
+  with and without a remaining default grant. Confirm refusal reasons stay private.
+- Confirm the live bot account uses `28:{app_id}`. Exercise `create_chat=True`
+  with and without a personal installation; verify the `channelData.tenant` body,
+  first-send behavior and reuse. Check Teams package logs for private values.
+- Verify generated PNG/JPEG/GIF and HTTPS links in the stock Teams client. Check
+  the 10-attachment limit, skipped-image note, and that inbound images aren't echoed.
+- With `ChannelMessage.Read.Group` granted, confirm delivery and thread IDs for
+  unmentioned follow-ups. Test the setting off and on, a separate thread, root
+  posts and group chats, another sender in the thread, and restart behavior.
+- Confirm `supportsFiles: true`, required tenant ID, 1 GB inbound cap, and the lack
+  of HITL approval, outbound files and streaming are documented. Do not claim live
   delivery or cookbook execution without the real credentials and observed results.
 - Run the pattern check and record observed live results in `33_msteams/TEST_LOG.md`.
 
