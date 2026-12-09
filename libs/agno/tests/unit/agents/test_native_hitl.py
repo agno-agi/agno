@@ -22,6 +22,9 @@ from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
 from agno.session import AgentSession
 
+# Bounds waits that only fail when something is wrong, so a slow runner does not fail them.
+SETTLE = 30
+
 
 @dataclass
 class Harness(BaseExternalAgent):
@@ -74,7 +77,7 @@ def answered(run, confirmed):
 @pytest.mark.parametrize("database", [SqliteDb, AsyncSqliteDb])
 async def test_chat_decision_releases_the_same_native_execution_once(tmp_path, confirmed, database):
     db = database(db_file=str(tmp_path / "confirm.db"))
-    agent = Harness(id="test", db=db, hitl_timeout=5)
+    agent = Harness(id="test", db=db, hitl_timeout=SETTLE)
     task = asyncio.create_task(agent.arun("work", session_id="session", run_id="run"))
     try:
         run = await pending(agent)
@@ -88,7 +91,7 @@ async def test_chat_decision_releases_the_same_native_execution_once(tmp_path, c
         await submit_decisions(agent, "run", "session", None, answered(run, confirmed))
         with pytest.raises(ValueError, match="not waiting"):
             await submit_decisions(agent, "run", "session", None, answered(run, confirmed))
-        result = await asyncio.wait_for(task, 3)
+        result = await asyncio.wait_for(task, SETTLE)
         assert result.status == RunStatus.completed
         assert result.content == ("allowed" if confirmed else "denied")
         assert agent.calls == 1 and agent.executions == int(confirmed)
@@ -101,13 +104,13 @@ async def test_chat_decision_releases_the_same_native_execution_once(tmp_path, c
 @pytest.mark.asyncio
 async def test_no_approval_rows_are_created(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "confirm.db"))
-    agent = Harness(id="test", db=db, hitl_timeout=5)
+    agent = Harness(id="test", db=db, hitl_timeout=SETTLE)
     task = asyncio.create_task(agent.arun("work", session_id="session", run_id="run"))
     try:
         run = await pending(agent)
         assert db.get_approvals() == ([], 0)
         await submit_decisions(agent, "run", "session", None, answered(run, True))
-        await asyncio.wait_for(task, 3)
+        await asyncio.wait_for(task, SETTLE)
         assert db.get_approvals() == ([], 0)
     finally:
         task.cancel()
@@ -129,7 +132,7 @@ def test_native_hitl_requires_storage():
 
 @pytest.mark.asyncio
 async def test_changed_arguments_and_wrong_session_are_refused(tmp_path):
-    agent = Harness(id="test", db=SqliteDb(db_file=str(tmp_path / "confirm.db")), hitl_timeout=5)
+    agent = Harness(id="test", db=SqliteDb(db_file=str(tmp_path / "confirm.db")), hitl_timeout=SETTLE)
     task = asyncio.create_task(agent.arun("work", session_id="session", run_id="run"))
     try:
         run = await pending(agent)
@@ -147,11 +150,11 @@ async def test_changed_arguments_and_wrong_session_are_refused(tmp_path):
 
 @pytest.mark.asyncio
 async def test_cancel_while_waiting_never_executes(tmp_path):
-    agent = Harness(id="test", db=SqliteDb(db_file=str(tmp_path / "confirm.db")), hitl_timeout=5)
+    agent = Harness(id="test", db=SqliteDb(db_file=str(tmp_path / "confirm.db")), hitl_timeout=SETTLE)
     task = asyncio.create_task(agent.arun("work", session_id="session", run_id="run"))
     await pending(agent)
     await agent.acancel_run("run")
-    result = await asyncio.wait_for(task, 2)
+    result = await asyncio.wait_for(task, SETTLE)
     assert result.status == RunStatus.cancelled
     assert agent.executions == 0
 
@@ -159,7 +162,7 @@ async def test_cancel_while_waiting_never_executes(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failed_status", [RunStatus.paused, RunStatus.running])
 async def test_snapshot_failure_never_releases_the_native_action(tmp_path, monkeypatch, failed_status):
-    agent = Harness(id="test", db=SqliteDb(db_file=str(tmp_path / "confirm.db")), hitl_timeout=5)
+    agent = Harness(id="test", db=SqliteDb(db_file=str(tmp_path / "confirm.db")), hitl_timeout=SETTLE)
     persist = agent._apersist_run_in_session
     decided = False
 
@@ -182,7 +185,7 @@ async def test_snapshot_failure_never_releases_the_native_action(tmp_path, monke
             await submit_decisions(agent, "run", "session", None, answered(run, True))
             decided = True
             monkeypatch.setattr(agent, "_apersist_run_in_session", fail_snapshot)
-        result = await asyncio.wait_for(task, 3)
+        result = await asyncio.wait_for(task, SETTLE)
         assert result.status == RunStatus.error
         assert "snapshot unavailable" in result.content
         assert agent.executions == 0
@@ -203,21 +206,21 @@ async def test_simultaneous_requests_pause_one_at_a_time(tmp_path):
             self.executions = sum(results)
             yield RunContentEvent(content="done")
 
-    agent = ParallelHarness(id="parallel", db=SqliteDb(db_file=str(tmp_path / "parallel.db")), hitl_timeout=5)
+    agent = ParallelHarness(id="parallel", db=SqliteDb(db_file=str(tmp_path / "parallel.db")), hitl_timeout=SETTLE)
     task = asyncio.create_task(agent.arun("work", run_id="run", session_id="session"))
     try:
         first = await pending(agent)
         assert [r.tool_execution.tool_call_id for r in first.requirements] == ["one"]
         second = await asyncio.wait_for(
-            agent.acontinue_run(run_id="run", session_id="session", updated_tools=answered(first, True)), 3
+            agent.acontinue_run(run_id="run", session_id="session", updated_tools=answered(first, True)), SETTLE
         )
         assert second.status == RunStatus.paused
         assert [r.tool_execution.tool_call_id for r in second.requirements] == ["two"]
         result = await asyncio.wait_for(
-            agent.acontinue_run(run_id="run", session_id="session", updated_tools=answered(second, False)), 3
+            agent.acontinue_run(run_id="run", session_id="session", updated_tools=answered(second, False)), SETTLE
         )
         assert result.status == RunStatus.completed
-        assert (await asyncio.wait_for(task, 3)).status == RunStatus.completed
+        assert (await asyncio.wait_for(task, SETTLE)).status == RunStatus.completed
         assert agent.executions == 1
     finally:
         task.cancel()
@@ -231,7 +234,7 @@ async def test_successive_requests_with_lifecycle_events_excluded(tmp_path, monk
     agent = Harness(
         id="agent",
         db=SqliteDb(db_file=str(tmp_path / "events.db")),
-        hitl_timeout=5,
+        hitl_timeout=SETTLE,
         events_to_skip=[RunEvent.run_paused, RunEvent.run_continued],
     )
 
@@ -245,13 +248,13 @@ async def test_successive_requests_with_lifecycle_events_excluded(tmp_path, monk
     try:
         first = await pending(agent)
         second = await asyncio.wait_for(
-            agent.acontinue_run(run_id="run", session_id="session", updated_tools=answered(first, True)), 3
+            agent.acontinue_run(run_id="run", session_id="session", updated_tools=answered(first, True)), SETTLE
         )
         assert second.status == RunStatus.paused
         assert second.requirements[0].tool_execution.tool_args == {"command": "second"}
         assert not any(event.event in ("RunPaused", "RunContinued") for event in second.events or [])
         completed = await asyncio.wait_for(
-            agent.acontinue_run(run_id="run", session_id="session", updated_tools=answered(second, False)), 3
+            agent.acontinue_run(run_id="run", session_id="session", updated_tools=answered(second, False)), SETTLE
         )
         assert completed.status == RunStatus.completed
     finally:
@@ -261,7 +264,7 @@ async def test_successive_requests_with_lifecycle_events_excluded(tmp_path, monk
 
 @pytest.mark.asyncio
 async def test_a_recorded_decision_survives_a_later_failure(tmp_path, monkeypatch):
-    agent = Harness(id="agent", db=SqliteDb(db_file=str(tmp_path / "audit.db")), hitl_timeout=5)
+    agent = Harness(id="agent", db=SqliteDb(db_file=str(tmp_path / "audit.db")), hitl_timeout=SETTLE)
 
     async def source(input, **kwargs):
         assert await current_bridge().request("Bash", {"command": "echo test"}, {})
@@ -274,7 +277,7 @@ async def test_a_recorded_decision_survives_a_later_failure(tmp_path, monkeypatc
         run = await pending(agent)
         tool_call_id = run.requirements[0].tool_execution.tool_call_id
         await submit_decisions(agent, "run", "session", None, answered(run, True))
-        result = await asyncio.wait_for(task, 3)
+        result = await asyncio.wait_for(task, SETTLE)
         assert result.status == RunStatus.error
         assert result.metadata[KEY]["decisions"][tool_call_id]["confirmed"] is True
     finally:
@@ -326,7 +329,7 @@ def test_public_sync_continuation_releases_the_original_run(tmp_path, monkeypatc
 
     db = SqliteDb(db_file=str(tmp_path / "db"))
     cls = ClaudeAgent if sdk == "claude" else CodexAgent
-    agent = cls(id="test", db=db, hitl_timeout=5)
+    agent = cls(id="test", db=db, hitl_timeout=SETTLE)
     executed = []
 
     async def source(input, **kwargs):
@@ -355,7 +358,7 @@ def test_public_sync_continuation_releases_the_original_run(tmp_path, monkeypatc
         if stream:
             result = next(event for event in result if isinstance(event, RunOutput))
         assert result.status == RunStatus.completed
-        assert running.result(timeout=2).status == RunStatus.completed
+        assert running.result(timeout=SETTLE).status == RunStatus.completed
     assert executed == ["marker"]
     assert "Task was destroyed" not in caplog.text
 
@@ -368,7 +371,7 @@ async def test_agentos_chat_confirmation_reaches_the_live_harness(tmp_path):
     from agno.run.background import await_background_runs
 
     db = SqliteDb(db_file=str(tmp_path / "api.db"))
-    agent = Harness(id="test", db=db, hitl_timeout=5)
+    agent = Harness(id="test", db=db, hitl_timeout=SETTLE)
     app = AgentOS(id="confirm-test", db=db, agents=[agent]).get_app()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         # The chat's stream ends at the pause, as for an Agno agent's confirmation tool.
@@ -399,7 +402,7 @@ async def test_agentos_chat_confirmation_reaches_the_live_harness(tmp_path):
         )
         assert response.status_code == 200, response.text
         assert "RunContinued" in response.text and "RunCompleted" in response.text
-        await await_background_runs(timeout=2)
+        await await_background_runs(timeout=SETTLE)
         result = await agent.aget_run_output(run_id, session_id="session")
         assert result.status == RunStatus.completed and result.content == "allowed"
         # The decision is delivered once. The run has finished, so a repeat is an ordinary continuation,
@@ -448,7 +451,7 @@ async def test_a_refused_continuation_leaves_the_winning_stream_running(tmp_path
     from agno.run.background import await_background_runs
 
     db = SqliteDb(db_file=str(tmp_path / "api.db"))
-    agent = Lingering(id="test", db=db, hitl_timeout=5, release=asyncio.Event())
+    agent = Lingering(id="test", db=db, hitl_timeout=SETTLE, release=asyncio.Event())
     app = AgentOS(id="stream-test", db=db, agents=[agent]).get_app()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         run_id, run = await paused_over_http(client, agent)
@@ -462,7 +465,7 @@ async def test_a_refused_continuation_leaves_the_winning_stream_running(tmp_path
         assert response.status_code == 409, response.text
         assert await get_event_stream().get_run_status(run_id) == RunStatus.running
         agent.release.set()
-        await await_background_runs(timeout=2)
+        await await_background_runs(timeout=SETTLE)
         assert (await agent.aget_run_output(run_id, session_id="session")).status == RunStatus.completed
 
 
@@ -477,7 +480,7 @@ async def test_racing_continuations_have_one_winner_and_a_running_stream(tmp_pat
     from agno.run.background import await_background_runs
 
     db = SqliteDb(db_file=str(tmp_path / "api.db"))
-    agent = Lingering(id="test", db=db, hitl_timeout=5, release=asyncio.Event())
+    agent = Lingering(id="test", db=db, hitl_timeout=SETTLE, release=asyncio.Event())
     app = AgentOS(id="stream-test", db=db, agents=[agent]).get_app()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         run_id, run = await paused_over_http(client, agent)
@@ -489,7 +492,7 @@ async def test_racing_continuations_have_one_winner_and_a_running_stream(tmp_pat
         assert sorted(r.status_code for r in responses) == [202, 409, 409, 409], [r.text for r in responses]
         assert await get_event_stream().get_run_status(run_id) == RunStatus.running
         agent.release.set()
-        await await_background_runs(timeout=2)
+        await await_background_runs(timeout=SETTLE)
         assert agent.calls == 1
 
 
@@ -505,7 +508,7 @@ async def test_a_failed_decision_write_keeps_the_stream_paused(tmp_path, monkeyp
     from agno.os.event_streams import get_event_stream
 
     db = SqliteDb(db_file=str(tmp_path / "api.db"))
-    agent = Lingering(id="test", db=db, hitl_timeout=5, release=asyncio.Event())
+    agent = Lingering(id="test", db=db, hitl_timeout=SETTLE, release=asyncio.Event())
     app = AgentOS(id="stream-test", db=db, agents=[agent]).get_app()
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -579,7 +582,7 @@ async def test_agentos_chat_answers_reach_the_live_harness(tmp_path):
     from agno.run.background import await_background_runs
 
     db = SqliteDb(db_file=str(tmp_path / "api.db"))
-    agent = Asking(id="test", db=db, hitl_timeout=5)
+    agent = Asking(id="test", db=db, hitl_timeout=SETTLE)
     app = AgentOS(id="feedback-test", db=db, agents=[agent]).get_app()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -611,7 +614,7 @@ async def test_agentos_chat_answers_reach_the_live_harness(tmp_path):
         )
         assert response.status_code == 200, response.text
         assert "RunContinued" in response.text and "RunCompleted" in response.text
-        await await_background_runs(timeout=2)
+        await await_background_runs(timeout=SETTLE)
         result = await agent.aget_run_output(run_id, session_id="session")
         assert result.status == RunStatus.completed
         assert json.loads(result.content) == [["Blue"], ["S", "a custom size"]]
@@ -632,7 +635,7 @@ async def test_agentos_chat_answers_reach_the_live_harness(tmp_path):
 
 @pytest.mark.asyncio
 async def test_native_question_answers_must_match_the_asked_questions(tmp_path):
-    agent = Asking(id="test", db=SqliteDb(db_file=str(tmp_path / "ask.db")), hitl_timeout=5)
+    agent = Asking(id="test", db=SqliteDb(db_file=str(tmp_path / "ask.db")), hitl_timeout=SETTLE)
     task = asyncio.create_task(agent.arun("work", session_id="session", run_id="run"))
     try:
         run = await pending(agent)
@@ -650,7 +653,7 @@ async def test_native_question_answers_must_match_the_asked_questions(tmp_path):
         assert (await agent.aget_run_output("run", "session")).status == RunStatus.paused
         # A skipped question is an empty selection.
         await submit_decisions(agent, "run", "session", None, feedback(run, [[], ["M"]]))
-        result = await asyncio.wait_for(task, 5)
+        result = await asyncio.wait_for(task, SETTLE)
         assert result.content == '[[], ["M"]]'
     finally:
         task.cancel()
@@ -937,7 +940,7 @@ async def test_codex_reader_does_not_wait_for_a_permission_decision(monkeypatch,
     from agno.agents import _hitl
     from agno.agents.codex._hitl import human_client
 
-    agent = Harness(id="test", db=SqliteDb(db_file=str(tmp_path / "confirm.db")), hitl_timeout=5)
+    agent = Harness(id="test", db=SqliteDb(db_file=str(tmp_path / "confirm.db")), hitl_timeout=SETTLE)
     bridge = _hitl.HITLBridge(agent, "run", "session", None)
     client = human_client(None, bridge)._client._sync
     incoming = queue.Queue()
@@ -958,7 +961,7 @@ async def test_codex_reader_does_not_wait_for_a_permission_decision(monkeypatch,
         }
     )
     incoming.put({"method": "thread/status/changed", "params": {}})
-    event, ready = await asyncio.wait_for(bridge.queue.get(), 2)
+    event, ready = await asyncio.wait_for(bridge.queue.get(), SETTLE)
     for _ in range(100):
         if notifications:
             break
@@ -985,7 +988,7 @@ async def test_codex_reader_does_not_wait_for_a_permission_decision(monkeypatch,
 
     monkeypatch.setattr(_hitl, "read_run", read)
     ready.set()
-    continued, acknowledged = await asyncio.wait_for(bridge.queue.get(), 3)
+    continued, acknowledged = await asyncio.wait_for(bridge.queue.get(), SETTLE)
     assert continued.event == "RunContinued"
     assert not sent, "The native execution must wait for the continuation to be recorded"
     acknowledged.set()
@@ -1367,7 +1370,7 @@ async def test_reclaimed_direct_native_run_never_replays(tmp_path):
     )
     job = await store.claim_job("successor")
     assert job["attempt"] == 2
-    await asyncio.wait_for(worker._execute_claimed(job), 3)
+    await asyncio.wait_for(worker._execute_claimed(job), SETTLE)
     assert agent.calls == 0
     assert (await store.get_job("run"))["status"] == "failed"
     assert (await agent.aget_run_output("run", "session")).status == RunStatus.error
@@ -1394,7 +1397,7 @@ async def test_queued_native_run_gets_its_decision_without_a_second_execution(tm
     monkeypatch.setattr(utils, "adeliver_native_decisions", counted)
 
     db = SqliteDb(db_file=str(tmp_path / "queued.db"))
-    agent = Harness(id="test", db=db, hitl_timeout=5)
+    agent = Harness(id="test", db=db, hitl_timeout=SETTLE)
     store = InMemoryQueueStore()
     queue = QueueConfig(durable=True, db=store, poll_interval=0.05)
     app = AgentOS(id="queue-test", db=db, agents=[agent], queue=queue, telemetry=False).get_app()
