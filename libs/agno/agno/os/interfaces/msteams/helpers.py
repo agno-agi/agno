@@ -77,6 +77,11 @@ class MSTeamsConfig:
             raise ValueError("MICROSOFT_APP_PASSWORD is not set. Set the environment variable or pass app_password.")
         if not tid:
             raise ValueError("MICROSOFT_APP_TENANT_ID is not set. Set the environment variable or pass tenant_id.")
+        if tid.lower() == "botframework.com":
+            raise ValueError(
+                "MICROSOFT_APP_TENANT_ID must be your organization's Entra tenant id. "
+                "Multi-tenant bot registrations aren't supported."
+            )
 
         return cls(
             app_id=aid,

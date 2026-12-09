@@ -168,7 +168,7 @@ def _make_config(**overrides) -> MSTeamsConfig:
     base = {
         "app_id": "app-id",
         "app_password": "secret",
-        "tenant_id": "botframework.com",
+        "tenant_id": "tenant-123",
     }
     base.update(overrides)
     return MSTeamsConfig(**base)
@@ -233,6 +233,7 @@ def test_dev_bypass_allows_a_fully_credential_free_config():
         cfg = MSTeamsConfig.init()
     assert cfg.app_id == ""
     assert cfg.app_password == ""
+    assert cfg.tenant_id == ""
 
 
 def test_config_requires_explicit_tenant():
@@ -241,9 +242,26 @@ def test_config_requires_explicit_tenant():
             MSTeamsConfig.init()
 
 
+@pytest.mark.parametrize("from_env", [False, True], ids=["argument", "environment"])
+def test_config_rejects_legacy_tenant(from_env: bool) -> None:
+    tenant = " BotFramework.COM "
+    env = {"MICROSOFT_APP_ID": "app-id", "MICROSOFT_APP_PASSWORD": "secret"}
+    if from_env:
+        env["MICROSOFT_APP_TENANT_ID"] = tenant
+
+    with patch.dict("os.environ", env, clear=True), pytest.raises(ValueError) as exc:
+        MSTeamsConfig.init(tenant_id=None if from_env else tenant)
+
+    assert str(exc.value) == (
+        "MICROSOFT_APP_TENANT_ID must be your organization's Entra tenant id. "
+        "Multi-tenant bot registrations aren't supported."
+    )
+
+
 @pytest.mark.parametrize("from_env", [False, True])
 def test_config_strips_credentials_and_tenant(from_env):
-    values = {"app_id": " app ", "app_password": " secret ", "tenant_id": " tenant "}
+    tenant = "00000000-0000-4000-8000-000000000001"
+    values = {"app_id": " app ", "app_password": " secret ", "tenant_id": f" {tenant} "}
     env = (
         {
             "MICROSOFT_APP_ID": values["app_id"],
@@ -255,7 +273,7 @@ def test_config_strips_credentials_and_tenant(from_env):
     )
     with patch.dict("os.environ", env, clear=True):
         cfg = MSTeamsConfig.init(**({} if from_env else values))
-    assert (cfg.app_id, cfg.app_password, cfg.tenant_id) == ("app", "secret", "tenant")
+    assert (cfg.app_id, cfg.app_password, cfg.tenant_id) == ("app", "secret", tenant)
 
 
 @pytest.mark.asyncio

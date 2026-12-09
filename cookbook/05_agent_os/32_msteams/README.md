@@ -29,15 +29,14 @@ uv pip install "agno[msteams]"
 
 ## Prerequisites
 
-All examples require an Azure Bot registration, a Microsoft Entra ID
-application (single- or multi-tenant), and a public HTTPS endpoint that the
-Bot Connector can reach.
+All examples require an Azure Bot registration, a single-tenant Microsoft Entra ID
+application, and a public HTTPS endpoint that the Bot Connector can reach.
 
 | Variable | Purpose |
 |---|---|
 | `MICROSOFT_APP_ID` | Bot Framework application id; optional only in the credential-free bypass mode below |
 | `MICROSOFT_APP_PASSWORD` | Client secret for the Bot Framework application; optional under the same mode |
-| `MICROSOFT_APP_TENANT_ID` | Required tenant id; legacy multi-tenant bots must explicitly pass `botframework.com` |
+| `MICROSOFT_APP_TENANT_ID` | Your organization's Entra tenant id (required for a single-tenant bot) |
 | `OPENAI_API_KEY` | Model calls in all examples |
 
 Managed Identity (`UserAssignedMSI`) is not supported: the interface authenticates
@@ -46,9 +45,7 @@ with a client secret.
 ## Configure Microsoft
 
 1. In the Azure Portal create an **Azure Bot** resource. The portal creates a
-   single-tenant app registration, so keep the **App tenant ID** it shows you --
-   the token endpoint needs it, and the multi-tenant option the older docs
-   describe is no longer offered here.
+   single-tenant app registration. Copy the **App tenant ID** for the token endpoint.
 2. Copy the **Microsoft App ID** from the bot's **Configuration** page.
 3. Create a client secret: **Configuration → Manage Password**, which opens the
    app registration's **Certificates & secrets**, then **New client secret**.
