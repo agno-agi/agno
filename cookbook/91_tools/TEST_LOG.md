@@ -1,5 +1,21 @@
 # Test Log
 
+### nano_banana_tools.py (Nano Banana 3 default, reference images)
+
+**Status:** PASS
+
+**Description:** Ran all four agents against the live Gemini API with the new
+`gemini-nano-banana-3` default. Example 4 attaches a public photo to the run;
+the tool receives it through the injected `images` parameter and sends it to
+Gemini alongside the prompt.
+
+**Result:** Text-to-image generation saved `generated_image.png`. The
+reference-image run saved `banana_scene.png`, which keeps the source photo's
+composition and restyles it as requested, confirming the image reached the
+model.
+
+---
+
 ### sixtydb_tools.py
 
 **Status:** PASS (local HTTP and cookbook checks); live agent run pending
@@ -132,5 +148,25 @@ those require service and model credentials.
 **Description:** Runs two agents with advanced Tavily search parameters against the live API: domain-restricted research (include_domains=["arxiv.org", "github.com"], exclude_domains=["reddit.com"], time_range="month", country="united states") and recent news scoped by day count (topic="news", days=3). Request payloads were additionally verified at the wire level: configured parameters present in every request, unset parameters omitted (the {query, search_depth, include_answer, max_results} baseline is unchanged when nothing is configured).
 
 **Result:** Both examples completed without errors. Domain-restricted search returned arxiv-sourced MoE papers, and the news agent returned items from the last few days. Note: answer text is model-composed; the domain restriction applies to the search results feeding it.
+
+---
+
+### neo4j_tools.py
+
+**Status:** PASS
+
+**Description:** Moved off `o3-mini` to `OpenAIResponses(id="gpt-5.6-sol")`. Ran against Neo4j 5 in Docker on `bolt://localhost:7687`.
+
+**Result:** The agent calls `get_schema` and `run_cypher_query` and describes the schema.
+
+---
+
+### openai_image_tools.py
+
+**Status:** PASS
+
+**Description:** Replaces `dalle_tools.py`, since `DalleTools` is deprecated. Uses `OpenAITools` with only image generation enabled: the default model, a `1536x1024` high-quality image, and `image_n=2`. Ran against the live OpenAI API with `gpt-image-2`.
+
+**Result:** All three agents called `generate_image`. The script saved `tmp/nature_0.png`, `tmp/apple_0.png` and `tmp/apple_1.png` from the returned image bytes.
 
 ---

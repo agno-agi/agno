@@ -142,13 +142,14 @@ def fake_sdk(monkeypatch) -> FakeState:
             pass
 
         async def query(self, prompt):
-            # A prompt with attachments is one streamed user message; keep its text and blocks apart.
-            if isinstance(prompt, str):
-                self.prompt = prompt
+            # The prompt is one streamed user message; with attachments its content is the text, then the blocks.
+            [message] = [m async for m in prompt]
+            content = message["message"]["content"]
+            if isinstance(content, str):
+                self.prompt = content
                 self.blocks = []
             else:
-                [message] = [m async for m in prompt]
-                text, *self.blocks = message["message"]["content"]
+                text, *self.blocks = content
                 self.prompt = text["text"]
 
         def receive_response(self):
@@ -516,6 +517,30 @@ def test_user_session_store_and_file_checkpointing_disable_injection(fake_sdk, t
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("use_async", [False, True])
+def test_every_run_starts_claude_code_with_the_foreground_settings(fake_sdk, monkeypatch, stream, use_async):
+    for name in claude_module._FOREGROUND_ENV:
+        monkeypatch.delenv(name, raising=False)
+    agent = ClaudeAgent(id="foreground")
+
+    async def async_run():
+        if stream:
+            return [event async for event in agent.arun("go", session_id="session", stream=True)]
+        return await agent.arun("go", session_id="session")
+
+    if use_async:
+        asyncio.run(async_run())
+    elif stream:
+        list(agent.run("go", session_id="session", stream=True))
+    else:
+        agent.run("go", session_id="session")
+    assert fake_sdk.options[-1]["env"] == {
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+        "BASH_MAX_TIMEOUT_MS": "7200000",
+    }
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("use_async", [False, True])
 def test_typed_options_flow_through_run_and_preserve_resume(fake_sdk, monkeypatch, stream, use_async):
     @dataclass
     class NativeOptions:
@@ -523,6 +548,7 @@ def test_typed_options_flow_through_run_and_preserve_resume(fake_sdk, monkeypatc
         tools: Optional[List[str]] = None
         resume: Optional[str] = None
         include_partial_messages: bool = False
+        env: Dict[str, str] = field(default_factory=dict)
         extra_args: Dict[str, Any] = field(default_factory=dict)
 
     sdk = claude_module._sdk()
@@ -1036,6 +1062,21 @@ def test_parallel_tool_batch_has_one_checkpoint_and_forks_whole(fake_sdk, tmp_db
     assert continuation.anchor["uuid"] == "r1", "the fork keeps up to the transcript-latest result of the batch"
     assert [m.role for m in continuation.messages] == ["user", "assistant", "tool", "assistant", "tool"]
     assert sorted(t.tool_call_id for t in continuation.tools) == ["call-1", "call-2"]
+
+
+def test_continuing_in_place_before_the_fork_point_lowers_it(fake_sdk, tmp_db):
+    from agno.run.base import RunStatus
+
+    messages = [
+        _recorded("user", "u1", 0, "first"),
+        _recorded("assistant", "a1", 1, "reply one"),
+        _recorded("user", "u2", 2, "second"),
+        _recorded("assistant", "a2", 3, "reply two"),
+    ]
+    run = _recorded_run(messages, status=RunStatus.error)
+    run.forked_from_message_index = 4
+    _, _, continuation = ClaudeAgent(db=tmp_db)._build_continuation(run, continue_from=1, fork=False, input="next")
+    assert continuation.forked_from_message_index == 1, "the work continued after the cut is not counted as copied"
 
 
 @pytest.mark.asyncio
@@ -1922,22 +1963,42 @@ def test_unset_model_falls_back_to_the_default_model(fake_sdk, tmp_db):
 
 
 def test_metrics_page_counts_runs_per_model(fake_sdk, tmp_db):
+    import time
+
     from fastapi.testclient import TestClient
 
     from agno.os import AgentOS
 
     agent = ClaudeAgent(name="Claude", id="claude", db=tmp_db, model="claude-sonnet-4-6")
-    client = TestClient(AgentOS(agents=[agent], db=tmp_db, telemetry=False).get_app())
-    for _ in range(2):
-        assert (
-            client.post("/agents/claude/runs", data={"message": "hi", "session_id": "s", "stream": "false"}).status_code
-            == 200
-        )
-    body = client.get("/metrics").json()
-    days = body["metrics"] if isinstance(body, dict) else body
-    today = days[-1]
-    assert today["agent_runs_count"] == 2
-    assert today["model_metrics"] == [{"model_id": "claude-sonnet-4-6", "model_provider": "Anthropic", "count": 2}]
+    with TestClient(AgentOS(agents=[agent], db=tmp_db, telemetry=False).get_app()) as client:
+        for _ in range(2):
+            response = client.post("/agents/claude/runs", data={"message": "hi", "session_id": "s", "stream": "false"})
+            assert response.status_code == 202
+            run_id = response.json()["run_id"]
+            for _ in range(200):
+                run = agent.get_run_output(run_id, "s")
+                if run is not None and run.status.value == "COMPLETED":
+                    break
+                time.sleep(0.01)
+            else:
+                raise AssertionError("Automatic background run did not complete")
+        # A read never calculates under AgentOS: the refresh builds the runs' day. A refresh that finds
+        # another one running answers already_running and calculates nothing, so ask again until it runs
+        for _ in range(200):
+            response = client.post("/metrics/refresh")
+            assert response.status_code == 200
+            if isinstance(response.json(), list):
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("Metrics refresh never ran")
+        body = client.get("/metrics").json()
+        days = body["metrics"] if isinstance(body, dict) else body
+        today = days[-1]
+        assert today["agent_runs_count"] == 2
+        assert today["model_metrics"] == [
+            {"model_id": "claude-sonnet-4-6", "model_provider": "Anthropic", "count": 2, "cost": None}
+        ]
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -1959,3 +2020,349 @@ def test_strict_native_resume_never_reconstructs_history(fake_sdk, tmp_db, monke
         assert agent.run("second", session_id="s1").status == RunStatus.error
     assert resumes == ["sdk-1"]
     assert agent.read_or_create_session("s1").session_data["claude_sdk_session_id"] == "sdk-1"
+
+
+def _with_hitl_history(agent: ClaudeAgent, run_id: str) -> None:
+    """Stamp a finished run with the HITL state an answered native request leaves behind."""
+    from agno.agents._hitl import KEY
+
+    stored = agent.get_run_output(run_id, "s")
+    stored.metadata = {
+        **(stored.metadata or {}),
+        KEY: {
+            "owner": "owner",
+            "pending": [],
+            "requests": {"call-1": {"digest": "digest", "native": {}, "expires_at": 0}},
+            "decisions": {"call-1": {"confirmed": True, "digest": "digest", "owner": "owner"}},
+        },
+    }
+    asyncio.run(agent._apersist_run_in_session(agent.get_session("s"), stored, strict=True))
+
+
+def _fork_turn() -> List[Any]:
+    return [
+        SystemMessage("init", {"session_id": "fork-1"}),
+        _user("v-prompt", "next"),
+        _msg(AssistantMessage([TextBlock("continued")]), "v-final"),
+        ResultMessage("fork-1", "continued"),
+    ]
+
+
+def test_sync_continue_after_answered_hitl_is_a_transcript_continuation(scripted, tmp_db):
+    """HITL history on a finished run is not a live wait: continuing it forks the transcript as usual."""
+    turns, calls, forks = scripted
+    turns.append(_tool_turn("go"))
+    turns.append(_fork_turn())
+    agent = ClaudeAgent(db=tmp_db)
+    source = agent.run("go", session_id="s")
+    _with_hitl_history(agent, source.run_id)
+    continued = agent.continue_run(run_id=source.run_id, session_id="s", input="next")
+    assert continued.content == "continued"
+    assert continued.forked_from_run_id == source.run_id
+
+
+@pytest.mark.asyncio
+async def test_async_continue_after_answered_hitl_is_a_transcript_continuation(scripted, tmp_db):
+    turns, calls, forks = scripted
+    turns.append(_tool_turn("go"))
+    turns.append(_fork_turn())
+    agent = ClaudeAgent(db=tmp_db)
+    source = await agent.arun("go", session_id="s")
+    await asyncio.to_thread(_with_hitl_history, agent, source.run_id)
+    continued = await agent.acontinue_run(run_id=source.run_id, session_id="s", input="next")
+    assert continued.content == "continued"
+    assert continued.forked_from_run_id == source.run_id
+    turns.append(_fork_turn())
+    streamed = [
+        event
+        async for event in agent.acontinue_run(
+            run_id=source.run_id, session_id="s", input="next", fork=True, stream=True
+        )
+    ]
+    assert any(getattr(event, "event", None) == "RunCompleted" for event in streamed), streamed
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_http_continue_after_answered_hitl_is_a_transcript_continuation(scripted, tmp_db):
+    """AgentOS routes a finished run with HITL history to the ordinary continuation, not to a decision."""
+    import httpx
+
+    from agno.os import AgentOS
+    from agno.run.background import await_background_runs
+
+    turns, calls, forks = scripted
+    turns.append(_tool_turn("go"))
+    turns.append(_fork_turn())
+    agent = ClaudeAgent(id="claude", db=tmp_db)
+    source = await agent.arun("go", session_id="s")
+    await asyncio.to_thread(_with_hitl_history, agent, source.run_id)
+    app = AgentOS(id="continue-test", db=tmp_db, agents=[agent], telemetry=False).get_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            f"/agents/claude/runs/{source.run_id}/continue",
+            data={"session_id": "s", "stream": "false", "input": "next"},
+        )
+        assert response.status_code in (200, 202), response.text
+        await await_background_runs(timeout=5)
+    assert len(calls) == 2 and calls[1]["prompt"] == "next"
+    runs = (await agent.aget_session("s")).runs
+    forked = [run for run in runs if run.forked_from_run_id == source.run_id]
+    assert forked and forked[0].content == "continued"
+
+
+@pytest.mark.asyncio
+async def test_a_stale_confirmation_on_a_finished_hitl_run_starts_no_turn(scripted, tmp_db):
+    """After the run finished, resending its confirmation is refused and never forks a new turn."""
+    import json
+
+    import httpx
+
+    from agno.models.response import ToolExecution
+    from agno.os import AgentOS
+    from agno.run.background import await_background_runs
+
+    turns, calls, forks = scripted
+    turns.append(_tool_turn("go"))
+    turns.append(_fork_turn())
+    agent = ClaudeAgent(id="claude", db=tmp_db)
+    source = await agent.arun("go", session_id="s")
+    await asyncio.to_thread(_with_hitl_history, agent, source.run_id)
+    stale = ToolExecution(tool_call_id="call-1", tool_name="Bash", tool_args={"command": "echo alpha"}, confirmed=True)
+    app = AgentOS(id="continue-test", db=tmp_db, agents=[agent], telemetry=False).get_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            f"/agents/claude/runs/{source.run_id}/continue",
+            data={"session_id": "s", "stream": "false", "tools": json.dumps([stale.to_dict()])},
+        )
+        await await_background_runs(timeout=5)
+    assert 400 <= response.status_code < 500, response.text
+    assert len(calls) == 1, "no new Claude turn"
+    assert len((await agent.aget_session("s")).runs) == 1
+
+
+# ---------------------------------------------------------------------------
+# The result that answers the prompt, and a turn that did nothing
+# ---------------------------------------------------------------------------
+
+
+def _scripted_client(monkeypatch, responses: List[List[Any]]) -> Dict[str, Any]:
+    """A client whose receive_response hands out one scripted response per call, as the SDK does
+    when a process runs more than one turn. A callable entry is called with the prompt's id."""
+    seen: Dict[str, Any] = {"reads": 0, "uuid": None}
+
+    class Client:
+        def __init__(self, options):
+            pass
+
+        async def connect(self):
+            pass
+
+        async def query(self, prompt):
+            if not isinstance(prompt, str):
+                [message] = [m async for m in prompt]
+                seen["uuid"] = message.get("uuid")
+
+        async def receive_response(self):
+            index = seen["reads"]
+            seen["reads"] += 1
+            for message in responses[index] if index < len(responses) else []:
+                yield message(seen["uuid"]) if callable(message) else message
+
+        async def interrupt(self):
+            pass
+
+        async def disconnect(self):
+            pass
+
+    monkeypatch.setattr(claude_module._sdk(), "ClaudeSDKClient", Client)
+    return seen
+
+
+def _notice_result() -> ResultMessage:
+    """What Claude Code sends first on a resumed conversation that still shows a background command
+    as running: the result of its own notice, before the prompt is taken in."""
+    result = ResultMessage("sdk-1", "", num_turns=0, total_cost_usd=0)
+    result.origin = {"kind": "task-notification"}  # type: ignore[attr-defined]
+    return result
+
+
+def _echo(uuid: Optional[str]) -> UserMessage:
+    message = UserMessage()
+    message.uuid, message.content = uuid, "add the sentence"  # type: ignore[attr-defined]
+    return message
+
+
+def _follow_up(agent: ClaudeAgent, stream: bool, **kwargs: Any) -> Any:
+    if not stream:
+        return agent.run("add the sentence", session_id="s", **kwargs)
+    events = list(agent.run("add the sentence", session_id="s", stream=True, yield_run_output=True, **kwargs))
+    return events[-1]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_result_of_a_notice_is_not_taken_as_the_answer(fake_sdk, tmp_db, monkeypatch, stream):
+    seen = _scripted_client(
+        monkeypatch,
+        [
+            [SystemMessage("init", {"session_id": "sdk-1"}), _notice_result()],
+            [
+                _echo,
+                AssistantMessage([TextBlock("Checked on release day.")]),
+                ResultMessage("sdk-1", "done", num_turns=2),
+            ],
+        ],
+    )
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
+    assert run.status == RunStatus.completed
+    assert run.content == ("Checked on release day." if stream else "done")
+    assert seen["reads"] == 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("named", ["echoed", "in the result"])
+def test_a_prompt_answered_inside_a_turn_claude_code_started_is_the_answer(
+    fake_sdk, tmp_db, monkeypatch, stream, named
+):
+    def answer(uuid: Optional[str]) -> ResultMessage:
+        result = ResultMessage("sdk-1", "done", num_turns=1)
+        result.origin = {"kind": "task-notification"}  # type: ignore[attr-defined]
+        if named == "in the result":
+            result.user_message_uuids = [uuid]  # type: ignore[attr-defined]
+        return result
+
+    response = [SystemMessage("init", {"session_id": "sdk-1"}), AssistantMessage([TextBlock("done")]), answer]
+    if named == "echoed":
+        response.insert(1, _echo)
+    seen = _scripted_client(monkeypatch, [response, [AssistantMessage([TextBlock("never read")])]])
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
+    assert (run.status, run.content, seen["reads"]) == (RunStatus.completed, "done", 1)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("turns", [0, 2])
+def test_a_turn_with_no_reply_and_no_tool_call_is_stored_as_failed(fake_sdk, tmp_db, monkeypatch, stream, turns):
+    """No model turn at all, or a model that answered with nothing twice: Claude Code reports both as a success."""
+    _scripted_client(
+        monkeypatch,
+        [
+            [
+                SystemMessage("init", {"session_id": "sdk-1"}),
+                ResultMessage("sdk-1", "", num_turns=turns, total_cost_usd=0.5),
+            ]
+        ],
+    )
+    agent = ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db, permission_mode="bypassPermissions")
+    run = _follow_up(agent, stream)
+    assert run.status == RunStatus.error
+    assert run.content == (
+        "Claude 1 ended this turn without a reply, a tool call or any other output. "
+        "It recorded no work, so the run is stored as failed. Run it again."
+    )
+    assert run.metadata["error_type"] == "EmptyRunError"
+    assert run.metrics.cost == 0.5
+    stored = agent.get_run_output(run.run_id, "s")
+    assert (stored.status, stored.content) == (RunStatus.error, run.content)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_tool_call_without_a_reply_is_work_done(fake_sdk, tmp_db, monkeypatch, stream):
+    tool = ToolUseBlock()
+    tool.id, tool.name, tool.input = "call-1", "Edit", {"file_path": "docs/a.md"}  # type: ignore[attr-defined]
+    _scripted_client(
+        monkeypatch,
+        [[SystemMessage("init", {"session_id": "sdk-1"}), AssistantMessage([tool]), ResultMessage("sdk-1", "")]],
+    )
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
+    assert run.status == RunStatus.completed
+    assert [t.tool_name for t in run.tools] == ["Edit"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_output_that_is_neither_text_nor_a_tool_call_is_work_done(fake_sdk, tmp_db, monkeypatch, stream):
+    class ServerToolResultBlock:
+        pass
+
+    _scripted_client(
+        monkeypatch,
+        [
+            [
+                SystemMessage("init", {"session_id": "sdk-1"}),
+                AssistantMessage([ServerToolResultBlock()]),
+                ResultMessage("sdk-1", ""),
+            ]
+        ],
+    )
+    assert _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream).status == RunStatus.completed
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("trigger, status", [("manual", RunStatus.completed), ("auto", RunStatus.error)])
+def test_only_a_compaction_the_prompt_asked_for_is_work_done(fake_sdk, tmp_db, monkeypatch, stream, trigger, status):
+    _scripted_client(
+        monkeypatch,
+        [
+            [
+                SystemMessage("init", {"session_id": "sdk-1"}),
+                SystemMessage("compact_boundary", {"compact_metadata": {"trigger": trigger}}),
+                ResultMessage("sdk-1", "", num_turns=0),
+            ]
+        ],
+    )
+    assert _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream).status == status
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_text_only_the_result_carries_is_the_content(fake_sdk, tmp_db, monkeypatch, stream):
+    _scripted_client(
+        monkeypatch,
+        [[SystemMessage("init", {"session_id": "sdk-1"}), ResultMessage("sdk-1", "Blocked by a hook", num_turns=0)]],
+    )
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
+    assert (run.status, run.content) == (RunStatus.completed, "Blocked by a hook")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_stream_that_ends_before_the_answer_is_stored_as_failed(fake_sdk, tmp_db, monkeypatch, stream):
+    _scripted_client(
+        monkeypatch,
+        [[SystemMessage("init", {"session_id": "sdk-1"}), AssistantMessage([TextBlock("I'll start by")])]],
+    )
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), stream)
+    assert run.status == RunStatus.error
+    assert run.content.startswith("Claude Code stopped before it answered this prompt.")
+
+
+async def test_a_cancel_during_a_notice_ends_the_run_before_the_prompt(fake_sdk, tmp_db, monkeypatch):
+    agent = ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db)
+    seen: Dict[str, Any] = {"reads": 0}
+
+    class Client:
+        def __init__(self, options):
+            pass
+
+        async def connect(self):
+            pass
+
+        async def query(self, prompt):
+            pass
+
+        async def receive_response(self):
+            seen["reads"] += 1
+            if seen["reads"] == 1:
+                yield SystemMessage("init", {"session_id": "sdk-1"})
+                await agent.acancel_run("cancelled-during-notice")
+                yield _notice_result()
+            else:
+                yield AssistantMessage([TextBlock("ran after the cancel")])
+                yield ResultMessage("sdk-1", "ran after the cancel")
+
+        async def interrupt(self):
+            pass
+
+        async def disconnect(self):
+            pass
+
+    monkeypatch.setattr(claude_module._sdk(), "ClaudeSDKClient", Client)
+    run = await agent.arun("add the sentence", run_id="cancelled-during-notice", session_id="s")
+    assert (run.status, seen["reads"]) == (RunStatus.cancelled, 1)

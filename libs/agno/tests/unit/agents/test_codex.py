@@ -5,6 +5,7 @@ translation against a fake openai_codex module. They do not launch Codex.
 """
 
 import asyncio
+import itertools
 import os
 import tempfile
 from dataclasses import dataclass
@@ -88,10 +89,12 @@ class FakeState:
     """Shared, scripted behaviour for the fake SDK."""
 
     def __init__(self) -> None:
-        self.notifications: List[Any] = []
+        # A turn a test does not script answers "ok".
+        self.notifications: List[Any] = [_completed(_item(type="agentMessage", id="m1", text="ok")), _turn_completed()]
         self.unresumable: set = set()
         self.thread_counter = 0
         self.calls: List[Dict[str, Any]] = []
+        self.account: Any = None
 
 
 class FakeHandle:
@@ -151,6 +154,13 @@ class FakeAsyncCodex:
     async def __aexit__(self, *exc: Any) -> None:
         self.state.calls.append({"op": "client_exit"})
 
+    async def account(self) -> Any:
+        self.state.calls.append({"op": "account"})
+        return SimpleNamespace(account=self.state.account)
+
+    async def login_api_key(self, api_key: str) -> None:
+        self.state.calls.append({"op": "login", "api_key": api_key})
+
     async def thread_start(self, **kwargs: Any) -> FakeThread:
         self.state.thread_counter += 1
         thread_id = f"thread-{self.state.thread_counter}"
@@ -166,6 +176,7 @@ class FakeAsyncCodex:
 
 @pytest.fixture
 def fake_sdk(monkeypatch) -> FakeState:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     state = FakeState()
     FakeAsyncCodex.state = state
     module = ModuleType("openai_codex")
@@ -180,6 +191,9 @@ def fake_sdk(monkeypatch) -> FakeState:
     module.JsonRpcError = JsonRpcError  # type: ignore[attr-defined]
     module.types = SimpleNamespace(ReasoningEffort=ReasoningEffort)  # type: ignore[attr-defined]
     monkeypatch.setattr(codex_module, "_sdk", lambda: module)
+    from agno.agents.codex import _hitl
+
+    monkeypatch.setattr(_hitl, "human_client", lambda config, bridge, **kwargs: FakeAsyncCodex(config))
     return state
 
 
@@ -300,6 +314,78 @@ def test_codex_config_passes_bin_and_env(fake_sdk):
     config = agent._codex_config(codex_module._sdk())
     assert config.codex_bin == "/usr/local/bin/codex"
     assert config.env == {"CODEX_API_KEY": "sk-test"}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("account_type", [None, "apiKey", "chatgpt", "amazonBedrock"])
+def test_runs_authenticate_before_starting_threads(fake_sdk, monkeypatch, stream, account_type):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    fake_sdk.account = _item(type=account_type) if account_type else None
+    fake_sdk.notifications = [_completed(_item(type="agentMessage", id="m1", text="ok")), _turn_completed()]
+    agent = CodexAgent(name="Codex")
+    if stream:
+        list(agent.run("hello", stream=True))
+    else:
+        assert agent.run("hello").content == "ok"
+    ops = [c["op"] for c in fake_sdk.calls]
+    if account_type in (None, "apiKey"):
+        assert ops.index("login") < ops.index("thread_start")
+        assert next(c for c in fake_sdk.calls if c["op"] == "login")["api_key"] == "test-key"
+    else:
+        assert "login" not in ops
+
+
+@pytest.mark.parametrize(
+    "process_key,client_env,agent_env,expected",
+    [
+        (None, None, None, None),
+        ("process", None, None, "process"),
+        ("process", {"OPENAI_API_KEY": "client"}, None, "client"),
+        ("process", {"OPENAI_API_KEY": "client"}, {"OPENAI_API_KEY": "agent"}, "agent"),
+        ("process", {"OPENAI_API_KEY": "client"}, {}, "process"),
+        ("process", None, {"OPENAI_API_KEY": ""}, None),
+    ],
+)
+def test_authentication_uses_effective_process_environment(
+    fake_sdk, monkeypatch, process_key, client_env, agent_env, expected
+):
+    if process_key:
+        monkeypatch.setenv("OPENAI_API_KEY", process_key)
+    options = CodexConfig(env=client_env)
+    agent = CodexAgent(client_options=options, env=agent_env)
+
+    async def connect():
+        async with agent._new_client():
+            pass
+
+    asyncio.run(connect())
+    logins = [c["api_key"] for c in fake_sdk.calls if c["op"] == "login"]
+    assert logins == ([expected] if expected else [])
+    assert options.env == client_env
+    if expected is None:
+        assert not any(c["op"] == "account" for c in fake_sdk.calls)
+
+
+def test_authentication_failure_redacts_key_and_closes_client(fake_sdk, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "private-test-key")
+
+    async def fail_login(self, api_key):
+        raise RuntimeError(f"Cannot authenticate {api_key}")
+
+    monkeypatch.setattr(FakeAsyncCodex, "login_api_key", fail_login)
+    agent = CodexAgent()
+    with pytest.raises(RuntimeError, match="Cannot authenticate \\[redacted\\]") as error:
+        asyncio.run(agent._arun_adapter_sdk("hello"))
+    assert "private-test-key" not in str(error.value)
+    # The cause names the original failure and where it happened, without the key anywhere in the chain.
+    import traceback
+
+    cause = error.value.__cause__
+    assert str(cause) == "RuntimeError: Cannot authenticate [redacted]"
+    assert any(frame.name == "fail_login" for frame in traceback.extract_tb(cause.__traceback__))
+    assert "private-test-key" not in "".join(traceback.format_exception(error.value))
+    assert fake_sdk.calls[-1]["op"] == "client_exit"
+    assert not any(c["op"] == "thread_start" for c in fake_sdk.calls)
 
 
 # ---------------------------------------------------------------------------
@@ -1159,6 +1245,16 @@ def test_compact_without_a_thread_is_a_no_op(fake_client, tmp_db):
     assert not [c for c in fake_client.state.calls if c["op"] == "thread_compact"]
 
 
+def test_compact_authenticates_before_resuming(fake_client, tmp_db, monkeypatch):
+    agent = _started_session(fake_client.state, tmp_db)
+    fake_client.state.calls.clear()
+    monkeypatch.setenv("OPENAI_API_KEY", "compaction-key")
+    fake_client.events = _idle_after_active()
+    assert agent.compact("s1") is True
+    ops = [c["op"] for c in fake_client.state.calls]
+    assert ops.index("login") < ops.index("thread_resume") < ops.index("thread_compact")
+
+
 def test_compact_resumes_the_session_thread_and_waits_for_idle(fake_client, tmp_db):
     agent = _started_session(fake_client.state, tmp_db, model="gpt-5.6-luna", cwd="/work")
     fake_client.events = [
@@ -1260,6 +1356,133 @@ def test_compact_times_out_and_closes_the_client(fake_client, tmp_db):
     with pytest.raises(TimeoutError, match="did not finish compacting"):
         agent.compact("s1", timeout=0.05)
     assert [c["op"] for c in fake_client.state.calls][-1] == "client_exit"
+
+
+def test_compaction_holds_the_session_until_it_finishes(fake_client, tmp_db, monkeypatch):
+    """A turn or a second compaction on the session is refused while the thread compacts, from any instance."""
+    from agno.exceptions import SessionBusyError
+
+    agent = _started_session(fake_client.state, tmp_db)
+    other_instance = CodexAgent(name="Codex", id="codex", db=tmp_db)
+    # Cycled, so a compaction that is wrongly let through finishes too and the assertions report it.
+    events = itertools.cycle(_idle_after_active())
+    refused: Dict[str, Any] = {}
+    probed: List[bool] = []
+
+    async def next_notification(self) -> Any:
+        if not probed:
+            probed.append(True)
+            for name, attempt in (
+                ("turn", lambda: other_instance._arun_non_stream("second", session_id="s1")),
+                ("compaction", lambda: other_instance.acompact("s1", timeout=0.05)),
+            ):
+                try:
+                    refused[name] = await attempt()
+                except Exception as e:  # noqa: BLE001 - recorded for the assertions below
+                    refused[name] = e
+        return next(events)
+
+    monkeypatch.setattr(FakeAsyncCodexClient, "next_notification", next_notification)
+    turns_before = [c for c in fake_client.state.calls if c["op"] == "turn"]
+
+    assert agent.compact("s1") is True
+
+    assert isinstance(refused["turn"], SessionBusyError) and "is being compacted" in str(refused["turn"])
+    assert isinstance(refused["compaction"], SessionBusyError) and isinstance(refused["compaction"], RuntimeError)
+    assert "already being compacted" in str(refused["compaction"])
+    assert [c for c in fake_client.state.calls if c["op"] == "turn"] == turns_before, "the refused turn never ran"
+    assert agent._sessions_in_flight == {}
+    fake_client.state.notifications = [_delta("m2", "again"), _turn_completed()]
+    assert isinstance(_collect(agent, "third", session_id="s1")[-1], RunCompletedEvent)
+
+
+def test_a_failed_compaction_releases_the_session(fake_client, tmp_db):
+    agent = _started_session(fake_client.state, tmp_db)
+    fake_client.hang = True
+    with pytest.raises(TimeoutError):
+        agent.compact("s1", timeout=0.05)
+    assert agent._sessions_in_flight == {}
+
+
+def test_compact_refuses_while_a_turn_is_in_flight_in_this_process(fake_client, tmp_db):
+    agent = _started_session(fake_client.state, tmp_db)
+    agent._sessions_in_flight["s1"] = "r9"
+    try:
+        with pytest.raises(RuntimeError, match="has run r9 in flight"):
+            agent.compact("s1")
+    finally:
+        agent._release_session("s1", "r9")
+    assert not [c for c in fake_client.state.calls if c["op"] == "thread_compact"]
+
+
+def test_compact_session_reports_and_stores_the_fold(fake_client, tmp_db):
+    from agno.compaction import CompactionStatus
+
+    agent = _started_session(fake_client.state, tmp_db)
+    fake_client.events = _idle_after_active()
+
+    result = agent.compact_session("s1")
+
+    assert result.status == CompactionStatus.COMPACTED and result.record is not None
+    [stored] = tmp_db.get_compactions_for_session("s1")
+    assert stored["compaction_id"] == result.record.id
+    assert stored["owner_id"] == "codex" and stored["run_id"] is None
+    assert stored["tokens_before"] is None and stored["tokens_after"] is None
+
+
+def test_compact_session_without_a_thread_is_no_history(fake_client, tmp_db):
+    from agno.compaction import CompactionStatus
+
+    agent = CodexAgent(name="Codex", id="codex", db=tmp_db)
+    assert agent.compact_session("s1").status == CompactionStatus.NO_HISTORY
+    assert tmp_db.get_compactions_for_session("s1") == []
+
+
+def test_compact_session_is_not_supported_without_a_database(fake_client):
+    from agno.compaction import CompactionStatus
+
+    agent = CodexAgent(name="Codex", id="codex")
+    assert asyncio.run(agent.acompact_session("s1")).status == CompactionStatus.NOT_SUPPORTED
+    assert not [c for c in fake_client.state.calls if c["op"] == "thread_compact"]
+
+
+def _os_client(agent: CodexAgent) -> Any:
+    from fastapi.testclient import TestClient
+
+    from agno.os import AgentOS
+
+    return TestClient(AgentOS(agents=[agent], telemetry=False).get_app())
+
+
+def test_compact_route_compacts_the_thread_and_lists_the_record(fake_client, tmp_db):
+    agent = _started_session(fake_client.state, tmp_db)
+    fake_client.events = _idle_after_active()
+    client = _os_client(agent)
+
+    response = client.post("/agents/codex/sessions/s1/compact")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "compacted" and body["compacted"] is True
+    assert body["message"] == "Compacted the Codex conversation."
+    assert "tokens_before" not in body["record"] and isinstance(body["record"]["created_at"], int)
+    [compact_call] = [c for c in fake_client.state.calls if c["op"] == "thread_compact"]
+    assert compact_call["thread_id"] == "thread-1"
+    listed = client.get("/sessions/s1/compactions", params={"type": "agent"}).json()
+    assert [record["id"] for record in listed] == [body["record"]["id"]]
+
+
+def test_compact_route_answers_409_while_the_session_is_busy(fake_client, tmp_db):
+    agent = _started_session(fake_client.state, tmp_db)
+    agent._sessions_in_flight["s1"] = "r9"
+    try:
+        response = _os_client(agent).post("/agents/codex/sessions/s1/compact")
+    finally:
+        agent._release_session("s1", "r9")
+
+    assert response.status_code == 409
+    assert response.json()["error_id"] == "session_busy"
+    assert not [c for c in fake_client.state.calls if c["op"] == "thread_compact"]
 
 
 # Metrics
@@ -1430,7 +1653,7 @@ def test_images_go_to_codex_natively_and_files_through_the_workspace(
     fake_sdk.notifications = (
         [_agent_message("m1", _MOVIE_JSON), _turn_completed()]
         if structured
-        else [_delta("m1", "seen"), _turn_completed()]
+        else [_delta("m1", "seen"), _agent_message("m1", "seen"), _turn_completed()]
     )
     monkeypatch.chdir(tmp_path)
     workspace = tmp_path / "workspace"
@@ -1493,7 +1716,7 @@ def test_codex_rejects_audio(fake_sdk, tmp_db):
 def test_earlier_attachments_are_restaged_for_later_codex_turns(fake_sdk, tmp_db, tmp_path):
     from agno.media import File
 
-    fake_sdk.notifications = [_delta("m1", "ok"), _turn_completed()]
+    fake_sdk.notifications = [_delta("m1", "ok"), _agent_message("m1", "ok"), _turn_completed()]
     agent = CodexAgent(name="Codex", id="codex", db=tmp_db, cwd=str(tmp_path))
     first = agent.run(
         "read it", session_id="s", files=[File(content=b"a,b", filename="data.csv", mime_type="text/csv")]
@@ -1526,7 +1749,7 @@ def test_earlier_attachments_are_restaged_for_later_codex_turns(fake_sdk, tmp_db
 def test_active_writer_rejection_is_a_session_busy_error(fake_sdk, tmp_db, monkeypatch, stream):
     from agno.exceptions import SessionBusyError
 
-    fake_sdk.notifications = [_delta("m1", "ok"), _turn_completed()]
+    fake_sdk.notifications = [_delta("m1", "ok"), _agent_message("m1", "ok"), _turn_completed()]
     agent = CodexAgent(name="Codex", id="codex", db=tmp_db)
     _collect(agent, "first", session_id="s1")
 
@@ -1692,22 +1915,41 @@ def test_turn_option_model_is_kept_and_recorded(fake_sdk, tmp_db):
 
 
 def test_metrics_page_counts_codex_runs_per_model(fake_sdk, tmp_db):
+    import time
+
     from fastapi.testclient import TestClient
 
     from agno.os import AgentOS
 
-    fake_sdk.notifications = [_delta("m1", "ok"), _turn_completed()]
+    fake_sdk.notifications = [_delta("m1", "ok"), _agent_message("m1", "ok"), _turn_completed()]
     agent = CodexAgent(name="Codex", id="codex", db=tmp_db, model="gpt-5.6-luna")
-    client = TestClient(AgentOS(agents=[agent], db=tmp_db, telemetry=False).get_app())
-    for _ in range(2):
-        fake_sdk.notifications = [_delta("m1", "ok"), _turn_completed()]
-        assert (
-            client.post("/agents/codex/runs", data={"message": "hi", "session_id": "s", "stream": "false"}).status_code
-            == 200
-        )
-    body = client.get("/metrics").json()
-    days = body["metrics"] if isinstance(body, dict) else body
-    assert days[-1]["model_metrics"] == [{"model_id": "gpt-5.6-luna", "model_provider": "OpenAI", "count": 2}]
+    with TestClient(AgentOS(agents=[agent], db=tmp_db, telemetry=False).get_app()) as client:
+        for _ in range(2):
+            response = client.post("/agents/codex/runs", data={"message": "hi", "session_id": "s", "stream": "false"})
+            assert response.status_code == 202
+            run_id = response.json()["run_id"]
+            for _ in range(200):
+                run = agent.get_run_output(run_id, "s")
+                if run is not None and run.status.value == "COMPLETED":
+                    break
+                time.sleep(0.01)
+            else:
+                raise AssertionError("Automatic background run did not complete")
+        # A read never calculates under AgentOS: the refresh builds the runs' day. A refresh that finds
+        # another one running answers already_running and calculates nothing, so ask again until it runs
+        for _ in range(200):
+            response = client.post("/metrics/refresh")
+            assert response.status_code == 200
+            if isinstance(response.json(), list):
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("Metrics refresh never ran")
+        body = client.get("/metrics").json()
+        days = body["metrics"] if isinstance(body, dict) else body
+        assert days[-1]["model_metrics"] == [
+            {"model_id": "gpt-5.6-luna", "model_provider": "OpenAI", "count": 2, "cost": None}
+        ]
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -1728,3 +1970,39 @@ def test_strict_native_resume_does_not_start_another_thread(fake_sdk, tmp_db, st
 def test_strict_native_resume_rejects_ephemeral_threads():
     with pytest.raises(ValueError, match="ephemeral"):
         CodexAgent(require_native_resume=True, ephemeral=True)
+
+
+# ---------------------------------------------------------------------------
+# A turn that did nothing
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", [None, "reasoning", "contextCompaction"])
+def test_a_codex_turn_with_no_reply_and_no_tool_call_is_stored_as_failed(fake_sdk, tmp_db, stream, kind):
+    items = [_completed(_item(type=kind, id="r1"))] if kind else []
+    fake_sdk.notifications = [*items, _turn_completed()]
+    agent = CodexAgent(name="Codex 1", id="codex-1", db=tmp_db)
+    if stream:
+        run = list(agent.run("add the sentence", session_id="s", stream=True, yield_run_output=True))[-1]
+    else:
+        run = agent.run("add the sentence", session_id="s")
+    assert run.status == RunStatus.error
+    assert run.content == (
+        "Codex 1 ended this turn without a reply, a tool call or any other output. "
+        "It recorded no work, so the run is stored as failed. Run it again."
+    )
+    assert run.metadata["error_type"] == "EmptyRunError"
+    assert agent.get_run_output(run.run_id, "s").status == RunStatus.error
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", ["imageGeneration", "plan", "fileChange"])
+def test_a_codex_turn_with_output_but_no_reply_is_completed(fake_sdk, tmp_db, stream, kind):
+    fake_sdk.notifications = [_completed(_item(type=kind, id="i1", status="completed", changes=[])), _turn_completed()]
+    agent = CodexAgent(name="Codex 1", id="codex-1", db=tmp_db)
+    if stream:
+        run = list(agent.run("draw it", session_id="s", stream=True, yield_run_output=True))[-1]
+    else:
+        run = agent.run("draw it", session_id="s")
+    assert run.status == RunStatus.completed

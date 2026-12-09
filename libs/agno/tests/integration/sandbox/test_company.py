@@ -1,7 +1,6 @@
 """Company Tasks through Docker, Redis, PostgreSQL and all four Company SQL adapters."""
 
 import asyncio
-import json
 import os
 import subprocess
 from uuid import uuid4
@@ -121,12 +120,14 @@ async def service(request, tmp_path):
 
 
 async def draft(client):
-    product = (await client.post("/company/products", json={"name": "Repository"})).json()
-    project = (await client.post("/company/projects", json={"product_id": product["id"], "name": "Change"})).json()
+    goal = (await client.post("/company/goals", json={"name": "Repository"})).json()
+    project = (await client.post("/company/projects", json={"goal_id": goal["id"], "name": "Change"})).json()
+    approval = {"target": "active", "reason": "Approved"}
+    await client.post("/company/projects/" + project["id"] + "/transitions", json=approval)
     response = await client.post(
         "/company/tasks",
         json={
-            "product_id": product["id"],
+            "goal_id": goal["id"],
             "project_id": project["id"],
             "title": "Inspect README",
             "brief": "Read README from the repository",
@@ -146,7 +147,7 @@ async def accept(client, task, executor="engineer"):
 async def source(client, task, reference=REPOSITORY):
     response = await client.post(
         "/company/sources",
-        json={"product_id": task["product_id"], "type": "git", "reference": reference, "config": {"branch": "master"}},
+        json={"goal_id": task["goal_id"], "type": "git", "reference": reference, "config": {"branch": "master"}},
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -165,103 +166,74 @@ async def settled(client, task):
 
 
 @pytest.mark.live
-async def test_checkout_session_reuse_and_concurrent_start(service, tmp_path):
+async def test_session_reuse_and_concurrent_start(service, tmp_path):
     client, db, run_db, agent, app, handles = service
+    # Neither Task's Goal has a git Source: a sandboxed executor's Task needs none.
     task = await draft(client)
-    src = await source(client, task)
     accepted = await accept(client, task)
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["sandboxed"] is True
     listing = (await client.get("/agents")).json()
     assert {row["id"]: row["sandboxed"] for row in listing} == {"engineer": True, "plain": False}
     other = await draft(client)
-    await source(client, other)
     assert (await accept(client, other)).status_code == 200
     path = "/company/tasks/" + task["id"] + "/runs"
     starts = await asyncio.gather(client.post(path), client.post("/company/tasks/" + other["id"] + "/runs"))
-    assert sorted(response.status_code for response in starts) == [202, 409], [r.text for r in starts]
-    if starts[0].status_code == 409:
-        task, other = other, task
-        src = (await client.get("/company/sources", params={"product_id": task["product_id"]})).json()["data"][0]
-        path = "/company/tasks/" + task["id"] + "/runs"
-    blocked = await client.post("/company/tasks/" + other["id"] + "/runs")
-    assert blocked.status_code == 409 and "live job" in blocked.text, blocked.text
-    first = await settled(client, task)
-    assert first["status"] == "in_review", first
-    checkout = first["metadata"]["checkout"]
-    assert checkout["source_id"] == src["id"] and checkout["url"] == REPOSITORY
-    assert checkout["branch"] == "master" and len(checkout["commit"]) == 40
-    # Discard compute: attempt two must restore the committed session checkpoint.
-    await agent.sandbox.adestroy(handles[-1])
+    assert [response.status_code for response in starts] == [202, 202], [r.text for r in starts]
+    # Two sandboxed Tasks run side by side, each in its own session, computer and checkpoint.
+    first, beside = await asyncio.gather(settled(client, task), settled(client, other))
+    assert first["status"] == "in_review" and beside["status"] == "in_review", (first, beside)
+    assert first["session_id"] != beside["session_id"]
+    assert len({handle.name for handle in handles}) == 2
+    runs = [
+        run_db.get_run(value["job_id"], deserialize=False)["run_data"]["metadata"]["sandbox"]
+        for value in (first, beside)
+    ]
+    assert runs[0]["checkpoint"]["sha256"] != runs[1]["checkpoint"]["sha256"]
+    # Each run records the repository its sandbox held when it ended, and nothing is kept on the Task.
+    ended = [row["repositories"] for row in runs]
+    assert all(len(found) == 1 and found[0]["url"] == REPOSITORY and found[0]["branch"] == "master" for found in ended)
+    assert not (first.get("metadata") or {}).get("checkout")
+    await agent.sandbox.adestroy(handles[0])
+    await agent.sandbox.adestroy(handles[1])
+    # Compute is discarded above: attempt two must restore the committed session checkpoint.
     second = await client.post(path, json={"attempt": 2})
     assert second.status_code == 202, second.text
     final = await settled(client, task)
     assert final["status"] == "in_review", final
-    assert final["metadata"]["checkout"] == checkout
     assert final["session_id"] == first["session_id"]
     run = run_db.get_run(final["job_id"], deserialize=False)
-    assert run["run_data"]["metadata"]["sandbox"]["repository"] == {
-        key: checkout[key] for key in ("url", "branch", "commit")
-    }
-    assert run["run_data"]["metadata"]["repository"] == {"commit": checkout["commit"]}
+    assert run["run_data"]["metadata"]["sandbox"]["repositories"] == ended[0]
+    assert "repository" not in run["run_data"]["metadata"]
     restored = tmp_path / "restored"
     await agent.sandbox.checkpoints.arestore(
         CheckpointRef(**run["run_data"]["metadata"]["sandbox"]["checkpoint"]), restored
     )
-    repository = restored / "workspace/repository"
+    repository = restored / "workspace" / REPOSITORY.split("/")[-1]
     assert (repository / "README").is_file()
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
-    assert head == checkout["commit"]
-    assert json.loads((restored / "native/repository.json").read_text())["commit"] == head
+    assert head == ended[0][0]["commit"]
     assert "sandboxed" not in await _call(db, "get_task", task["id"])
 
 
-async def test_acceptance_and_plain_marker(service, tmp_path):
+async def test_acceptance_needs_no_source_and_no_repository(service, tmp_path):
     client, db, _, agent, _, _ = service
     task = await draft(client)
-    missing = await accept(client, task)
-    assert missing.status_code == 409 and "Source" in missing.text
+    # No Source on the Goal, then a local path Source, then no repository on the agent: each is accepted.
+    assert (await accept(client, task)).status_code == 200
+    back = await client.post(
+        "/company/tasks/" + task["id"] + "/transitions", json={"target": "backlog", "reason": "Again"}
+    )
+    assert back.status_code == 200, back.text
     await source(client, task, str(tmp_path))
-    assert (await accept(client, task)).status_code == 409
-    await source(client, task)
     repository = agent.repository
     agent.repository = None
-    missing = await accept(client, task)
-    assert missing.status_code == 409 and "repository=" in missing.text
-    agent.repository = repository
-    response = await accept(client, task, "plain")
-    assert response.status_code == 200 and response.json()["sandboxed"] is False
-    assert (await client.get("/company/tasks/" + task["id"])).json()["sandboxed"] is False
-    assert "sandboxed" not in await _call(db, "get_task", task["id"])
-
-
-async def test_cancelled_submitter_keeps_admission_until_enqueue_finishes(service, monkeypatch):
-    client, _, _, agent, app, _ = service
-    first, second = await draft(client), await draft(client)
-    await source(client, first)
-    await source(client, second)
-    assert (await accept(client, first)).status_code == 200
-    assert (await accept(client, second)).status_code == 200
-    entered, release = asyncio.Event(), asyncio.Event()
-    store = app.state.queue_worker.store
-    enqueue = store.enqueue_job
-
-    async def delayed(job, **kwargs):
-        entered.set()
-        await release.wait()
-        return await enqueue(job, **kwargs)
-
-    monkeypatch.setattr(store, "enqueue_job", delayed)
-    pending = asyncio.create_task(client.post("/company/tasks/" + first["id"] + "/runs"))
-    await asyncio.wait_for(entered.wait(), 10)
-    pending.cancel()
-    await asyncio.sleep(0)
     try:
-        refused = await client.post("/company/tasks/" + second["id"] + "/runs")
-        assert refused.status_code == 409, refused.text
+        assert (await accept(client, task)).status_code == 200
     finally:
-        release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await pending
-    result = await settled(client, first)
-    assert result["status"] == "in_review", result
+        agent.repository = repository
+    other = await draft(client)
+    response = await accept(client, other, "plain")
+    assert response.status_code == 200 and response.json()["sandboxed"] is False
+    assert (await client.get("/company/tasks/" + other["id"])).json()["sandboxed"] is False
+    assert "sandboxed" not in await _call(db, "get_task", other["id"])

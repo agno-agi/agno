@@ -46,7 +46,7 @@ from agno.metrics import RunMetrics, merge_background_metrics
 from agno.models.base import Model
 from agno.models.fallback import acall_model_with_fallback, call_model_with_fallback
 from agno.models.message import Message
-from agno.models.response import ModelResponse
+from agno.models.response import ModelResponse, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
 from agno.run.agent import (
     RunCancelledEvent,
@@ -116,6 +116,7 @@ from agno.utils.events import (
     handle_event,
 )
 from agno.utils.hooks import (
+    continue_post_hooks,
     normalize_post_hooks,
     normalize_pre_hooks,
 )
@@ -929,17 +930,6 @@ def _run_stream(
                 if len(run_messages.messages) == 0:
                     log_error("No messages to be sent to the model.")
 
-                # Events raised while assembling messages (compaction). Assembly
-                # is not a generator, so they are collected there and emitted here.
-                if stream_events:
-                    for assembly_event in run_messages.events:
-                        yield handle_event(  # type: ignore
-                            assembly_event,
-                            run_response,
-                            events_to_skip=agent.events_to_skip,  # type: ignore
-                            store_events=agent.store_events,
-                        )
-
                 # 7. Start memory creation in background thread
                 from agno.agent import _managers
 
@@ -968,6 +958,17 @@ def _run_stream(
                         events_to_skip=agent.events_to_skip,  # type: ignore
                         store_events=agent.store_events,
                     )
+
+                # Events raised while assembling messages (compaction), sent after RunStarted. Assembly
+                # is not a generator, so they are collected there and emitted here.
+                if stream_events:
+                    for assembly_event in run_messages.events:
+                        yield handle_event(  # type: ignore
+                            assembly_event,
+                            run_response,
+                            events_to_skip=agent.events_to_skip,  # type: ignore
+                            store_events=agent.store_events,
+                        )
 
                 # 8. Reason about the task if reasoning is enabled
                 yield from handle_reasoning_stream(
@@ -1456,6 +1457,7 @@ def run_dispatch(
     # Create a new run_response for this attempt
     run_response = RunOutput(
         run_id=run_id,
+        parent_run_id=kwargs.pop("_parent_run_id", None),
         session_id=session_id,
         agent_id=agent.id,
         user_id=user_id,
@@ -2848,6 +2850,7 @@ def arun_dispatch(  # type: ignore
     # Create a new run_response for this attempt
     run_response = RunOutput(
         run_id=run_id,
+        parent_run_id=kwargs.pop("_parent_run_id", None),
         session_id=session_id,
         agent_id=agent.id,
         user_id=user_id,
@@ -3001,6 +3004,9 @@ def _truncate_run_to_checkpoint(run_response: RunOutput, message_index: int) -> 
 
     # Update the checkpoint marker to the new truncation index
     run_response.last_checkpoint_at_message_index = message_index
+    # A fork cut before the messages it copied keeps only copied messages, so the work continued from here is its own
+    if run_response.forked_from_message_index is not None and run_response.forked_from_message_index > message_index:
+        run_response.forked_from_message_index = message_index
 
 
 def _fork_run(run_response: RunOutput, message_index: int) -> RunOutput:
@@ -3026,11 +3032,16 @@ def _fork_run(run_response: RunOutput, message_index: int) -> RunOutput:
     # Snap to a pair-safe boundary so fork metadata matches the truncation that
     # _truncate_run_to_checkpoint will actually perform.
     message_index = safe_truncation_index(run_response.messages or [], message_index)
+    # A negative index, or one past the last message, truncates nothing, so the fork copies every message
+    if message_index < 0 or message_index > len(run_response.messages or []):
+        message_index = len(run_response.messages or [])
 
     forked = copy.deepcopy(run_response)
     forked.run_id = str(uuid4())
     forked.forked_from_run_id = run_response.run_id
     forked.forked_from_message_index = message_index
+    # A new run of this session, counted here: only runs copied from the session it was forked from are counted there
+    forked.forked_from_session_id = None
     # Reset lineage-irrelevant accumulators so the fork reports its own work,
     # not the parent's. Without this, token counts and durations double-count,
     # and (with store_events=True) the fork's events list would be the parent's
@@ -3055,15 +3066,28 @@ def _apply_continue_modifiers(
     """Apply ``fork`` and/or ``message_index`` to a loaded run_response.
 
     Returns the resulting RunOutput — the same instance when only truncating,
-    a new instance when forking. Called from continue_run_dispatch /
+    a new instance when forking. A run copied into a forked session and continued
+    in place has its copied lineage and metrics reset, so only its new work is
+    counted. Called from continue_run_dispatch /
     acontinue_run_dispatch after a run is loaded and before validation, so the
     rest of the dispatch operates on the modified state.
     """
     if fork:
         idx = message_index if message_index is not None else len(run_response.messages or [])
-        return _fork_run(run_response, idx)
+        forked = _fork_run(run_response, idx)
+        forked.error_cause = None
+        return forked
+    # A run that is continued no longer ended the way its stored cause says.
+    run_response.error_cause = None
     if message_index is not None:
         _truncate_run_to_checkpoint(run_response, message_index)
+    # A run copied into a forked session is counted in the session it was made in, so only the work continued
+    # here is counted: its own metrics, and its messages from this point on
+    if run_response.forked_from_session_id:
+        run_response.forked_from_session_id = None
+        run_response.forked_from_message_index = len(run_response.messages or [])
+        run_response.metrics = RunMetrics()
+        run_response.metrics.start_timer()
     return run_response
 
 
@@ -3262,10 +3286,10 @@ def _sync_requirements_with_tools(run_response: RunOutput, updated_tools: List[A
 def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -> None:
     """Set the continue requirements on the run and merge their tool executions into run_response.tools.
 
-    A call that already ran keeps the run's own copy. A requirement can carry an
-    out-of-date copy of that call (confirmed, no result), for example after an
-    earlier pause was resolved from the approvals table; swapping it in would
-    execute the call a second time.
+    A call that already ran, was rejected or was answered keeps the run's own copy. A
+    requirement can carry an out-of-date copy of that call (confirmed, no result), for
+    example after an earlier pause was resolved from the approvals table; swapping it in
+    would execute or answer the call a second time.
     """
     run_response.requirements = requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
@@ -3274,8 +3298,12 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
         # providers send none and a fallback like call_{i} is used), and a new call
         # sharing an executed call's id must still take its requirement.
         updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
+        # The toolkit is the run's record of which toolkit owns the call, not a client decision
+        for tool in run_response.tools:
+            if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
+                updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
         run_response.tools = [
-            updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None else tool
+            updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None and tool.is_paused else tool
             for tool in run_response.tools
         ]
     else:
@@ -3688,15 +3716,21 @@ def _continue_run(
 
     register_run(run_response.run_id)  # type: ignore
 
-    agent.model = cast(Model, agent.model)
+    # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+    run_response.metrics = run_response.metrics or RunMetrics()
+    run_response.metrics.resume_timer(run_response.created_at)
 
-    # 1. Handle the updated tools
-    handle_tool_call_updates(agent, run_response=run_response, run_messages=run_messages, tools=tools)
+    agent.model = cast(Model, agent.model)
 
     try:
         num_attempts = agent.retries + 1
         for attempt in range(num_attempts):
             try:
+                # 1. Handle the updated tools
+                messages_before = len(run_messages.messages)
+                handle_tool_call_updates(agent, run_response=run_response, run_messages=run_messages, tools=tools)
+                checkpoint_resolved_tools(agent, run_response, session, run_messages, messages_before, run_context)
+
                 # Check for cancellation before model call
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
@@ -3765,7 +3799,7 @@ def _continue_run(
                 if agent.post_hooks is not None:
                     post_hook_iterator = execute_post_hooks(
                         agent,
-                        hooks=agent.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(agent.post_hooks),
                         run_output=run_response,
                         run_context=run_context,
                         session=session,
@@ -3837,6 +3871,9 @@ def _continue_run(
                     log_warning(f"Failed to persist cancelled run: {store_err}")
                 return run_response
 
+            except ValueError:
+                # Validation errors (e.g. a tool still waiting for its external result) propagate to the caller
+                raise
             except Exception as e:
                 run_response = cast(RunOutput, run_response)
                 # Check if this is the last attempt
@@ -3911,6 +3948,10 @@ def _continue_run_stream(
 
     register_run(run_response.run_id)  # type: ignore
 
+    # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+    run_response.metrics = run_response.metrics or RunMetrics()
+    run_response.metrics.resume_timer(run_response.created_at)
+
     # Set up retry logic
     num_attempts = agent.retries + 1
     try:
@@ -3932,6 +3973,7 @@ def _continue_run_stream(
                     )
 
                 # 2. Handle the updated tools
+                messages_before = len(run_messages.messages)
                 for event in handle_tool_call_updates_stream(
                     agent,
                     run_response=run_response,
@@ -3942,6 +3984,7 @@ def _continue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
+                checkpoint_resolved_tools(agent, run_response, session, run_messages, messages_before, run_context)
 
                 # 3. Process model response
                 for event in handle_model_response_stream(
@@ -4006,7 +4049,7 @@ def _continue_run_stream(
                 if agent.post_hooks is not None:
                     yield from execute_post_hooks(
                         agent,
-                        hooks=agent.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(agent.post_hooks),
                         run_output=run_response,
                         session=session,
                         run_context=run_context,
@@ -4932,6 +4975,10 @@ async def _acontinue_run(
                     run_response=run_response,
                 )
 
+                # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+                run_response.metrics = run_response.metrics or RunMetrics()
+                run_response.metrics.resume_timer(run_response.created_at)
+
                 # Reset the run state
                 run_response.status = RunStatus.running
 
@@ -4939,8 +4986,12 @@ async def _acontinue_run(
                 await aregister_run(run_response.run_id)  # type: ignore
 
                 # 7. Handle the updated tools
+                messages_before = len(run_messages.messages)
                 await ahandle_tool_call_updates(
                     agent, run_response=run_response, run_messages=run_messages, tools=_tools
+                )
+                await acheckpoint_resolved_tools(
+                    agent, run_response, agent_session, run_messages, messages_before, run_context
                 )
 
                 # 8. Get model response
@@ -5018,7 +5069,7 @@ async def _acontinue_run(
                 if agent.post_hooks is not None:
                     async for _ in aexecute_post_hooks(
                         agent,
-                        hooks=agent.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(agent.post_hooks, async_mode=True),
                         run_output=run_response,
                         run_context=run_context,
                         session=agent_session,
@@ -5451,6 +5502,10 @@ async def _acontinue_run_stream(
                     run_response=run_response,
                 )
 
+                # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+                run_response.metrics = run_response.metrics or RunMetrics()
+                run_response.metrics.resume_timer(run_response.created_at)
+
                 # Reset the run state
                 run_response.status = RunStatus.running
 
@@ -5467,6 +5522,7 @@ async def _acontinue_run_stream(
                     )
 
                 # 7. Handle the updated tools
+                messages_before = len(run_messages.messages)
                 async for event in ahandle_tool_call_updates_stream(
                     agent,
                     run_response=run_response,
@@ -5477,6 +5533,9 @@ async def _acontinue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
+                await acheckpoint_resolved_tools(
+                    agent, run_response, agent_session, run_messages, messages_before, run_context
+                )
 
                 # 8. Process model response
                 if agent.output_model is None:
@@ -5583,7 +5642,7 @@ async def _acontinue_run_stream(
                 if agent.post_hooks is not None:
                     async for event in aexecute_post_hooks(
                         agent,
-                        hooks=agent.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(agent.post_hooks, async_mode=True),
                         run_output=run_response,
                         run_context=run_context,
                         session=agent_session,
@@ -6041,7 +6100,7 @@ def persist_run_in_session(
     run_index = resolve_run_index(session, storage_copy)
 
     # Calculate session metrics
-    update_session_metrics(agent, session=session, run_response=run_response)
+    update_session_metrics(agent, session=session)
 
     # Update session state before saving the session
     if run_context is not None and run_context.session_state is not None:
@@ -6079,7 +6138,7 @@ async def apersist_run_in_session(
 
     session.upsert_run(run=storage_copy)
     run_index = resolve_run_index(session, storage_copy)
-    update_session_metrics(agent, session=session, run_response=run_response)
+    update_session_metrics(agent, session=session)
 
     if run_context is not None and run_context.session_state is not None:
         if session.session_data is not None:
@@ -6238,15 +6297,24 @@ def _persist_cancelled_run_in_background(
         # splits the run row from the ticket. User cancels persist elsewhere.
         return
 
+    # A workflow marks its step's agent only while the step runs it, and this task outlives the step.
+    # It carries the mark with it, so the run is not saved as the agent's own in the workflow's session.
+    # The run's own context names the workflow too: a stream the step did not get to close reaches
+    # here after the step has taken the mark off.
+    workflow_id = agent.workflow_id or (run_context.workflow_id if run_context is not None else None)
+
     async def _persist() -> None:
+        from agno.workflow.step import running_as_workflow_step
+
         try:
-            await acleanup_and_store(
-                agent,
-                run_response=run_response,
-                session=session,
-                run_context=run_context,
-                user_id=user_id,
-            )
+            with running_as_workflow_step(agent, workflow_id):
+                await acleanup_and_store(
+                    agent,
+                    run_response=run_response,
+                    session=session,
+                    run_context=run_context,
+                    user_id=user_id,
+                )
             # The _arun finally also cleans up, but on a disconnect that await can be
             # re-cancelled; clean up here too so the run is never left tracked.
             if run_response.run_id:
@@ -6277,7 +6345,7 @@ def _sync_run_response_with_model_response(
     intermediate snapshot.
     """
     if model_response.tool_executions is not None:
-        run_response.tools = list(model_response.tool_executions)
+        run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
     run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
 
 
@@ -6390,6 +6458,47 @@ async def acheckpoint_run(
     await apersist_run_in_session(agent, run_response, session, run_context)
 
 
+def _resolved_tools_to_checkpoint(
+    agent: Agent, run_response: RunOutput, run_messages: RunMessages, before: int
+) -> bool:
+    """Whether a continue just ran or rejected the tools it was waiting on, with none left pending.
+
+    ``before`` is the message count before the tool updates were handled.
+    """
+    if agent.checkpoint != "tool-batch" or len(run_messages.messages) == before:
+        return False
+    if any(tool.is_paused for tool in run_response.tools or []):
+        return False
+    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+    return True
+
+
+def checkpoint_resolved_tools(
+    agent: Agent,
+    run_response: RunOutput,
+    session: AgentSession,
+    run_messages: RunMessages,
+    before: int,
+    run_context: Optional[RunContext] = None,
+) -> None:
+    """Checkpoint the tools a continue resolved, so a run cut short after them does not ask for them again."""
+    if _resolved_tools_to_checkpoint(agent, run_response, run_messages, before):
+        checkpoint_run(agent, run_response, session, run_context)
+
+
+async def acheckpoint_resolved_tools(
+    agent: Agent,
+    run_response: RunOutput,
+    session: AgentSession,
+    run_messages: RunMessages,
+    before: int,
+    run_context: Optional[RunContext] = None,
+) -> None:
+    """Async variant of :func:`checkpoint_resolved_tools`."""
+    if _resolved_tools_to_checkpoint(agent, run_response, run_messages, before):
+        await acheckpoint_run(agent, run_response, session, run_context)
+
+
 def build_after_tool_results_callback(
     agent: Agent,
     run_response: RunOutput,
@@ -6468,6 +6577,8 @@ def _build_forked_session(source_session: AgentSession, new_user_id: Optional[st
 
     new_session_data = copy.deepcopy(source_session.session_data) or {}
     new_session_data["forked_from_session_id"] = source_session.session_id
+    # A compaction's usage stays counted in the session it was made in, like the runs this session copied
+    new_session_data.pop("compaction_metrics", None)
 
     return AgentSession(
         session_id=new_session_id,

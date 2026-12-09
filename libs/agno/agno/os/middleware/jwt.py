@@ -16,9 +16,10 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from agno.os.auth import (
     INTERNAL_SCHEDULER_USER_ID,
-    INTERNAL_SERVICE_SCOPES,
     aprovision_user_with_default_role,
     build_insufficient_permissions_detail,
+    internal_http_scopes,
+    scheduler_http_scopes,
 )
 from agno.os.middleware.cors import OriginPolicy
 from agno.os.scopes import (
@@ -30,7 +31,9 @@ from agno.os.scopes import (
     get_required_scopes_for_route,
     get_resource_context_from_path,
     has_required_scopes,
+    is_built_in,
     restrict_scope_claims,
+    without_renamed_defaults,
 )
 from agno.os.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX, authenticate_service_account_request
 from agno.os.service_accounts import TOKEN_PREFIX as SERVICE_ACCOUNT_TOKEN_PREFIX
@@ -50,8 +53,12 @@ _AUTH_COMPLETE_ATTR = "_agno_auth_complete"
 # completion marker, this is never set by unverified development mode or scheduler/PAT auth.
 _VERIFIED_API_JWT = object()
 
+# The control characters: U+0000 to U+001F and U+007F to U+009F.
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
-# The built-in MCP OAuth server mints request identities as ``__oauth__:<client_id>``.
+
+# The built-in MCP OAuth server gives a connection whose token carries no email the
+# identity ``__oauth__:<client_id>``; a connection made with an email is that email.
 # A double-underscore sentinel (like ``__scheduler__``), not a bare ``oauth:`` prefix, so
 # it can never collide with a real IdP subject -- ``oauth:`` could match a hand-namespaced
 # customer sub and 401 it. Single source of truth: the built-in AS mints with this exact
@@ -59,9 +66,13 @@ _VERIFIED_API_JWT = object()
 # below cannot drift.
 MCP_OAUTH_PRINCIPAL_PREFIX = "__oauth__:"
 
+# Where Agno sends the browser back after MCP sign-in, on the AgentOS's public origin.
+# A sign-in assertion names that full URL as its ``aud``, and no API token does.
+MCP_SIGN_IN_CALLBACK_PATH = "/mcp-auth/agno/callback"
+
 # Server-assigned identity namespaces a human JWT must never claim as its subject.
 # Service accounts live in ``sa:``, the scheduler is ``__scheduler__``, and the built-in
-# MCP OAuth server assigns ``__oauth__:`` to its connected clients.
+# MCP OAuth server assigns ``__oauth__:`` to a connection that gave no email.
 RESERVED_PRINCIPAL_PREFIXES = (SERVICE_ACCOUNT_PRINCIPAL_PREFIX, MCP_OAUTH_PRINCIPAL_PREFIX)
 
 
@@ -98,6 +109,37 @@ def resolve_expected_audience(
     if not verify_audience:
         return None
     return audience or os_id
+
+
+def verification_keys_from_env(algorithm: str) -> List[str]:
+    """The verification keys in ``JWT_VERIFICATION_KEY``.
+
+    For an asymmetric algorithm the value may hold several keys separated by commas, so one
+    AgentOS can verify tokens from several issuers, each with its own key. PEM and base64 text
+    hold no comma. An HMAC secret can, and splitting it would turn one secret into several
+    shorter ones that each verify a token, so with an HS algorithm the whole value is one key.
+    """
+    value = getenv("JWT_VERIFICATION_KEY", "")
+    if not value:
+        return []
+    if (algorithm or "").upper().startswith("HS"):
+        return [value]
+    return [key.strip() for key in value.split(",") if key.strip()]
+
+
+def _refuse_mcp_sign_in_assertion(payload: Dict[str, Any]) -> None:
+    """Raise ``InvalidAudienceError`` for an MCP sign-in assertion.
+
+    Agno signs a sign-in assertion with the same OS key that verifies this AgentOS's API
+    tokens, so for its minute of life it would pass as an API token for its email. Its
+    ``aud`` ends with the sign-in callback path, which no API token's does. The check
+    holds whether or not audience verification is on.
+    """
+    import jwt
+
+    audience = payload.get("aud")
+    if isinstance(audience, str) and audience.endswith(MCP_SIGN_IN_CALLBACK_PATH):
+        raise jwt.InvalidAudienceError("An MCP sign-in assertion is not an API token")
 
 
 def _route_action(required_scopes: List[str]) -> Optional[str]:
@@ -175,6 +217,9 @@ class JWTValidator:
             verification_keys: List of keys for verifying JWT signatures.
                               For asymmetric algorithms (RS256, ES256), these should be public keys.
                               For symmetric algorithms (HS256), these are shared secrets.
+                              The keys in the JWT_VERIFICATION_KEY env var are added to this list:
+                              several keys separated by commas for an asymmetric algorithm, one
+                              secret for a symmetric one.
             jwks_file: Path to a static JWKS (JSON Web Key Set) file containing public keys.
             algorithm: JWT algorithm (default: RS256).
             validate: Whether to validate the JWT token (default: True).
@@ -206,10 +251,10 @@ class JWTValidator:
         if verification_keys:
             self.verification_keys.extend(verification_keys)
 
-        # Add key from environment variable if not already provided
-        env_key = getenv("JWT_VERIFICATION_KEY", "")
-        if env_key and env_key not in self.verification_keys:
-            self.verification_keys.append(env_key)
+        # Add the keys from the environment variable that were not already provided
+        for env_key in verification_keys_from_env(algorithm):
+            if env_key not in self.verification_keys:
+                self.verification_keys.append(env_key)
 
         # JWKS configuration - load keys from JWKS file or environment variable.
         self.jwks_keys: "Dict[str, PyJWK]" = {}
@@ -309,7 +354,9 @@ class JWTValidator:
         if not self.validate:
             decode_options["verify_signature"] = False
             decode_kwargs["options"] = decode_options
-            return jwt.decode(token, **decode_kwargs)
+            unverified = jwt.decode(token, **decode_kwargs)
+            _refuse_mcp_sign_in_assertion(unverified)
+            return unverified
 
         if decode_options:
             decode_kwargs["options"] = decode_options
@@ -356,6 +403,8 @@ class JWTValidator:
             if last_exception:
                 raise last_exception
             raise jwt.InvalidTokenError("No verification keys configured")
+
+        _refuse_mcp_sign_in_assertion(payload)
 
         # Manually verify audience if expected_audience was provided
         if expected_audience:
@@ -443,6 +492,15 @@ def jwt_kwargs_have_key_source(kwargs: Dict[str, Any]) -> bool:
     return bool(kwargs.get("verification_keys") or kwargs.get("jwks_file") or kwargs.get("validate") is False)
 
 
+def jwt_kwargs_enable_authorization(kwargs: Dict[str, Any]) -> bool:
+    """Whether ``add_middleware`` kwargs turn on RBAC: the rule AuthMiddleware.__init__ applies.
+
+    That is ``authorization=True``, or ``scope_mappings`` with ``authorization`` unset.
+    """
+    authorization = kwargs.get("authorization")
+    return bool(authorization or (authorization is None and kwargs.get("scope_mappings") is not None))
+
+
 def build_jwt_middleware_kwargs(
     authorization_config: Optional[Any],
     *,
@@ -521,6 +579,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     5. Optionally checks if the request path requires specific scopes (if scope_mappings provided)
     6. Validates that the authenticated user has the required scopes
     7. Returns 401 for invalid tokens, 403 for insufficient scopes
+    8. Returns 404 for a path that holds a control character
 
     RBAC is opt-in: Only enabled when authorization=True or scope_mappings are provided.
     Without authorization enabled, the middleware only extracts and validates JWT tokens —
@@ -626,7 +685,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
                               For symmetric algorithms (HS256), these are shared secrets.
                               Each key will be tried in order until one successfully validates the token.
                               Useful when accepting tokens signed by different private keys.
-                              If not provided, will use JWT_VERIFICATION_KEY env var (as a single-item list).
+                              If not provided, will use the JWT_VERIFICATION_KEY env var, which may
+                              hold several comma-separated keys for an asymmetric algorithm.
             jwks_file: Path to a static JWKS (JSON Web Key Set) file containing public keys.
                       The file should contain a JSON object with a "keys" array.
                       Keys are looked up by the "kid" (key ID) claim in the JWT header.
@@ -776,11 +836,18 @@ class AuthMiddleware(BaseHTTPMiddleware):
         self.admin_scope = admin_scope or AgentOSScope.ADMIN.value
         self.user_isolation = user_isolation
 
-    def _set_scope_mappings(self, scope_mappings: Optional[Dict[str, List[str]]]) -> None:
+    @staticmethod
+    def _route_scope_mappings(scope_mappings: Optional[Dict[str, List[str]]]) -> Dict[str, List[str]]:
         """Merge standalone middleware overrides with the default route scopes."""
         mappings = get_default_scope_mappings()
         if scope_mappings is not None:
+            # A mapping written for a route's old path overrides the default for its current path.
+            mappings = without_renamed_defaults(mappings, scope_mappings)
             mappings.update(scope_mappings)
+        return mappings
+
+    def _set_scope_mappings(self, scope_mappings: Optional[Dict[str, List[str]]]) -> None:
+        mappings = self._route_scope_mappings(scope_mappings)
         self.scope_mappings = mappings if self.authorization else (scope_mappings or {})
         # Service-account ACLs apply even when JWT authorization is disabled.
         self.service_account_scope_mappings = mappings
@@ -1244,9 +1311,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
         """The log line for a route-gate denial, worded for the plane that actually decided.
 
         When the caller's token scopes are what the gate compared, "required vs held" is the
-        truth. Under a managed-roles or ReBAC provider the token's scopes were never consulted,
-        so listing them as what the user "has" reads as a contradiction (the required scope is
-        right there in the list) and hides the real reason: the provider denied the subject.
+        truth. When a role store decides beside the scope plane, both refused, so the line names
+        the role the store held as well. Under a managed-roles or ReBAC provider the token's
+        scopes were never consulted, so listing them as what the user "has" reads as a
+        contradiction (the required scope is right there in the list) and hides the real reason:
+        the provider denied the subject.
         ``held_roles`` is what the engine decided on: the roles carried on the token when the
         store reads a ``roles_claim`` and the token has one (``roles_from_token``), else the
         subject's stored assignments; None when no role store is configured. ``explicit_deny``
@@ -1258,12 +1327,19 @@ class AuthMiddleware(BaseHTTPMiddleware):
         ``trust_token_scopes=False``, the one case where that flag is why the token's scopes did not
         count; under any other provider the flag is not the reason and is not cited.
         """
-        from agno.os.auth import caller_scopes_are_authoritative
+        from agno.os.auth import _caller_is_service_account, caller_scopes_are_authoritative
 
-        if caller_scopes_are_authoritative(request):
-            return f"Insufficient scopes for {method} {path}. Required: {required_scopes}, User has: {scopes}"
-        subject = getattr(request.state, "user_id", None)
-        line = f"Denied {method} {path} for {subject!r}: the configured authorization provider refused it."
+        scopes_decide = caller_scopes_are_authoritative(request)
+        if scopes_decide:
+            line = f"Insufficient scopes for {method} {path}. Required: {required_scopes}, User has: {scopes}"
+            # A service account is decided on its own scopes alone. For anyone else, a role store
+            # beside the scope plane refused the request too, so the line goes on to say what it held.
+            if held_roles is None or _caller_is_service_account(request):
+                return line
+            line += "."
+        else:
+            subject = getattr(request.state, "user_id", None)
+            line = f"Denied {method} {path} for {subject!r}: the configured authorization provider refused it."
         if held_roles and roles_from_token:
             line += f" The token carries role(s) {held_roles}, which do not authorize {method} {path}."
         elif held_roles and via_default:
@@ -1277,6 +1353,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             line += " The subject holds no role in the role store."
         if explicit_deny:
             line += f" An explicit deny on '{explicit_deny}' applies (deny overrides any wider allow)."
+        if scopes_decide:
+            return line
         if scopes and token_scopes_ignored:
             on_token = [sc for sc in scopes if sc in required_scopes] or scopes
             line += (
@@ -1496,6 +1574,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         path = get_route_path(request.scope)
         method = request.method
+        # Answer 404 before any credential is read, as no route has a control character in its path.
+        if _CONTROL_CHARACTER.search(path):
+            return self._create_error_response(404, "Not Found")
         public_policy = getattr(request.app.state, "public_route_policy", None)
         public_path = path
         mixed_public = public_policy is not None and public_policy.authenticated_api
@@ -1505,6 +1586,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Skip OPTIONS requests (CORS preflight)
         if method == "OPTIONS":
             return await call_next(request)
+
+        # A scheduler request must satisfy its workspace account even on a route excluded
+        # from JWT sign-in. The internal credential used by other platform callers is separate.
+        scheduler_token = getattr(request.app.state, "scheduler_token", None)
+        if scheduler_token:
+            scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+            if scheme.lower() == "bearer" and hmac.compare_digest(bearer.encode(), scheduler_token.encode()):
+                if len(request.headers.getlist("authorization")) != 1:
+                    return self._create_error_response(401, "Ambiguous Authorization header")
+                return await self._dispatch_scheduler(request, method, path, call_next)
 
         # Skip excluded routes
         if self._is_route_excluded(path) and not (
@@ -1568,16 +1659,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             setattr(request.state, _AUTH_COMPLETE_ATTR, True)
             request.state.user_id = INTERNAL_SCHEDULER_USER_ID
             request.state.session_id = None
-            internal_scopes = list(INTERNAL_SERVICE_SCOPES)
-            if method == "POST" and path.startswith("/company/tasks/"):
-                from agno.company.execution import _automatic_task
-
-                task = _automatic_task.get()
-                # Only the in-process Company tick can enter this path. The
-                # saved accepting identity is checked below as for every schedule.
-                # A network caller cannot supply this request-local observation.
-                if task is not None and path == f"/company/tasks/{task['id']}/runs":
-                    internal_scopes.extend(["tasks:write", "wiki:read"])
+            internal_scopes = internal_http_scopes(method, path)
             request.state.scopes = internal_scopes
             # Trusted internal caller: mark AFTER the constant-time hmac match above so the
             # provider-backed per-resource gate (check_resource_access) short-circuits — the
@@ -1816,6 +1898,75 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         return await call_next(request)
 
+    async def _dispatch_scheduler(self, request, method, path, call_next):
+        account = request.app.state.scheduler_account
+        required = self._get_required_scopes(method, path)
+        resource_type, resource_id = get_resource_context_from_path(path)
+        try:
+            required = scheduler_http_scopes(request.app, method, path, required)
+            if not required:
+                raise PermissionError("Endpoint is outside the scheduler's HTTP permissions")
+            await account._require_dispatch(
+                request.app.state.scheduler_account_db,
+                request.app.state.role_store.provider,
+                required,
+                resource_type,
+                resource_id,
+            )
+        except Exception as exc:
+            unavailable = not isinstance(exc, PermissionError)
+            if unavailable:
+                log_warning(f"Scheduler authorization unavailable: {exc}")
+            await self._arecord_decision(
+                request,
+                allowed=False,
+                method=method,
+                path=path,
+                principal=f"sa:{account.name}",
+                required_scopes=required,
+                scopes=[],
+                reason="provider_error" if unavailable else "scheduler_account_denied",
+            )
+            response = (
+                self._create_error_response(503, "Scheduler authorization unavailable")
+                if unavailable
+                else self._create_error_response(403, str(exc))
+            )
+            if not unavailable:
+                response.headers["X-Agno-Scheduler-Denied"] = "1"
+            return response
+
+        await self._arecord_decision(
+            request,
+            allowed=True,
+            method=method,
+            path=path,
+            principal=f"sa:{account.name}",
+            required_scopes=required,
+            scopes=[],
+            reason="scheduler_account_allowed",
+        )
+
+        # Run routes use this sentinel to attribute the work to the forwarded owner.
+        # Per-resource checks use the scheduler's live role. Its grants never flow into tools.
+        request.state._agno_scheduler_account = account
+        request.state.authenticated = True
+        setattr(request.state, _AUTH_COMPLETE_ATTR, True)
+        request.state.user_id = INTERNAL_SCHEDULER_USER_ID
+        request.state.scopes = []
+        request.state.is_internal_service = True
+        request.state.authorization_enabled = True
+        request.state.admin_scope = self.admin_scope
+        request.state.user_isolation_enabled = self.user_isolation
+        denied = await self._deny_for_schedule_owner(
+            request,
+            method,
+            path,
+            request.headers.get("origin"),
+            getattr(request.app.state, "cors_allowed_origins", None),
+        )
+        return denied if denied is not None else await call_next(request)
+
     async def _deny_for_schedule_owner(
         self,
         request: Request,
@@ -1839,6 +1990,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
           The same holds for managed roles read from a ``roles_claim``: the owner's role
           is on their IdP token, the executor has no such token, and stored assignments
           are empty for an IdP user, so re-asking would refuse every owned schedule.
+          Where token scopes are trusted beside managed roles, an owner who holds a
+          stored role is still asked through it when the schedule saved no authority.
 
         An unowned (system) schedule forwards no owner and is not affected. A denial is
         written to the decision trail and answered 403, so the executor records a failed
@@ -1848,6 +2001,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         from agno.os.authz.run_context import request_authorization
         from agno.run.authorization import AUTHORIZATION_HEADER
 
+        authority = None
         # A persisted caller snapshot limits the target as well as its nested
         # tools. The executor's transport credential is not the caller's grant.
         if request.headers.get(AUTHORIZATION_HEADER):
@@ -1862,12 +2016,27 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         resource_id=resource_id,
                         action=_route_action(required),
                     )
-                    if not await authority.provider.aauthorize_route(ctx, required):
+                    if not await authority.aauthorizes_route(ctx, required):
                         raise PermissionError("Scheduled target is not permitted")
             except Exception:
                 return self._create_error_response(
                     403, "Insufficient permissions for scheduled target", origin, cors_allowed_origins
                 )
+        elif self.authorization and is_built_in(*get_resource_context_from_path(path)):
+            # No saved authority, so nobody can be shown to hold the built-in's own scope
+            await self._arecord_decision(
+                request,
+                allowed=False,
+                method=method,
+                path=path,
+                principal=unquote(request.headers.get(SCHEDULE_OWNER_HEADER) or "") or None,
+                required_scopes=self._get_required_scopes(method, path),
+                scopes=[],
+                reason="scheduled_built_in_without_authority",
+            )
+            return self._create_error_response(
+                403, "Insufficient permissions for scheduled target", origin, cors_allowed_origins
+            )
 
         raw = request.headers.get(SCHEDULE_OWNER_HEADER)
         if raw is None:
@@ -1913,18 +2082,34 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # This exact in-process handoff cannot be supplied by a network header.
         if company_transport:
             return None
+        if request.headers.get(AUTHORIZATION_HEADER):
+            # The registered account role already authorized this exact route above. It is a
+            # workspace machine identity, not a person with a second directory role assignment.
+            if (
+                authority is not None
+                and getattr(authority, "service_account_name", None)
+                and authority.context.principal_id == owner
+            ):
+                return None
 
         if not self.authorization:
             return None
         from agno.os.auth import resolve_authorization_provider, token_scopes_are_authoritative
         from agno.os.authz.provider import AuthorizationContext
 
-        if token_scopes_are_authoritative(request):
-            return None
         # Roles read from a token claim are grants this OS never stores; the executor's
         # request carries no such claim, so a stored-assignment decision for the owner
         # would be a false denial. The create-time check stands, as for token scopes.
         if getattr(getattr(request.app.state, "role_store", None), "roles_claim", None):
+            return None
+        # With token scopes trusted, the owner may hold the target through a token this OS never
+        # sees, so the stored role cannot be asked alone for everyone. A saved authority was
+        # asked again above: its stored role as it is now, its token scopes as they were saved.
+        # With none saved, an owner who holds a stored role must still be allowed by it, and an
+        # owner who holds none got in on a token, where the create-time check stands.
+        scopes_trusted = token_scopes_are_authoritative(request)
+        role_store = self._deciding_role_store(request) if scopes_trusted else None
+        if scopes_trusted and (role_store is None or request.headers.get(AUTHORIZATION_HEADER)):
             return None
         required_scopes = self._get_required_scopes(method, path)
         if not required_scopes:
@@ -1940,6 +2125,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             admin_scope=self.admin_scope,
         )
         try:
+            if role_store is not None and not await role_store.aroles_of(owner):
+                return None
             allowed = await resolve_authorization_provider(request).aauthorize_route(ctx, required_scopes)
             reason = "schedule_owner_denied"
         except Exception as e:
