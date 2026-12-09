@@ -36,7 +36,13 @@ from agno.os.interfaces.slack.interactions import (
     parse_submit_payload,
     synthetic_submit_payload,
 )
-from agno.os.interfaces.slack.security import authorize_run, authorize_sender_again, authorize_unmapped, can_act
+from agno.os.interfaces.slack.security import (
+    arecord_click,
+    authorize_run,
+    authorize_sender_again,
+    authorize_unmapped,
+    can_act,
+)
 from agno.os.interfaces.slack.types import ParsedDecision, RowActionContext, SubmitContext
 from agno.run.approval import aresolve_approval
 from agno.run.base import RunStatus
@@ -139,17 +145,20 @@ async def _decider_context(
 
     if not await can_act(ctx, user, event_context, client):
         await post_ephemeral(client, channel, user, _NOT_ALLOWED_MESSAGE, thread_ts)
+        await arecord_click(ctx, event_context, user, allowed=False, action="continue", client=client)
         return None
 
     # The owner's authority is checked again on every decision: a disabled or revoked owner's run does not resume
     if ctx.users is not None and ctx.users.get(event_context.owner) is not None:
-        if not await authorize_run(ctx, event_context, event_context.user_id, client, user, thread_ts):
+        if not await authorize_run(
+            ctx, event_context, event_context.user_id, client, user, thread_ts, action="continue"
+        ):
             return None
     elif ctx.authorize_senders:
         # The run's user is asked again as they are now: disabled, or moved to a role that no longer covers it
-        if not await authorize_sender_again(ctx, event_context, client, user, thread_ts):
+        if not await authorize_sender_again(ctx, event_context, client, user, thread_ts, action="continue"):
             return None
-    elif not await authorize_unmapped(ctx, event_context, client, user, thread_ts):
+    elif not await authorize_unmapped(ctx, event_context, client, user, thread_ts, action="continue"):
         return None
     return event_context
 
@@ -375,6 +384,7 @@ async def handle_submit(payload: Dict[str, Any], client: AsyncWebClient, ctx: Sl
 
         readonly_blocks = response_blocks(original_blocks, sctx.state_values, requirements)
 
+        await arecord_click(ctx, event_context, sctx.user_id, allowed=True, action="continue", client=client)
         try:
             resumed = await continue_run(
                 event_context,
@@ -503,6 +513,8 @@ async def handle_check_status(payload: Dict[str, Any], client: AsyncWebClient, c
             decided.reject(((approval or {}).get("resolution_data") or {}).get("note"))
             decided_text, decided_blocks = "Status: rejected", _replace_admin_card(blocks, card.to_dict())
 
+        # Recorded once the admin has decided and the run continues; a click on a pending approval writes no row
+        await arecord_click(ctx, event_context, user, allowed=True, action="continue", client=client)
         try:
             resumed = await continue_run(
                 event_context,

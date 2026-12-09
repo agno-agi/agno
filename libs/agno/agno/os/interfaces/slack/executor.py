@@ -51,7 +51,7 @@ from agno.os.interfaces.slack.helpers import (
     upload_response_media_async,
 )
 from agno.os.interfaces.slack.pause import finalize_pause, pause_labels, post_pause_card
-from agno.os.interfaces.slack.security import can_act
+from agno.os.interfaces.slack.security import arecord_click, can_act
 from agno.os.interfaces.slack.state import StreamState
 from agno.os.interfaces.slack.stream import SlackStream, StreamStopped
 from agno.os.interfaces.slack.types import tool_args, tool_name, truncate
@@ -1065,6 +1065,8 @@ async def stop_runs(
             if streaming_message_ts:
                 message = _NOT_OWNER_STOP_MESSAGE.format(owner=event_context.owner)
                 await post_ephemeral(client, channel, user, message, thread_ts)
+                # Recorded as a refused POST .../runs/{run_id}/cancel would be
+                await arecord_click(ctx, event_context, user, allowed=False, action="cancel", client=client)
             continue
         if not hasattr(ctx.entity, "acancel_run"):
             await post_ephemeral(client, channel, user, _CANNOT_STOP_MESSAGE, thread_ts)
@@ -1073,6 +1075,7 @@ async def stop_runs(
             # Nothing here can stop it, so the thread must not say it stopped
             await post_ephemeral(client, channel, user, _STOP_ELSEWHERE_MESSAGE, thread_ts)
             continue
+        await arecord_click(ctx, event_context, user, allowed=True, action="cancel", client=client)
         ctx.runs.record_stop(event_context.run_id)
         if ctx.runs.is_parked(event_context.run_id):
             # A Stop can land after the run paused; while a decision holds the claim, it stops as a live run
