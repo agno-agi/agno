@@ -239,7 +239,8 @@ async def test_sweep_posts_result_once_to_thread(company):
     assert post["text"].startswith(f"'Investigate' (Task {task['id']}, attempt 1): finished, waiting for review")
     assert "Found it: the old IAM role." in post["text"]
     # The marker read starts at the attempt, so a long thread does not hide it.
-    attempt_start = db.get_task(task["id"])["transitions"][-1]["created_at"]
+    transitions = db.get_task(task["id"])["transitions"]
+    attempt_start = [entry for entry in transitions if entry.get("attempt")][-1]["created_at"]
     assert slack.marker_reads()[0]["oldest"] == str(attempt_start)
     assert db.get_session(SESSION_ID, None, deserialize=False)["session_data"] == before
 
