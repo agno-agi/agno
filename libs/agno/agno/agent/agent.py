@@ -1970,35 +1970,22 @@ _COMPONENT_LIST_PAGE = 100
 _COMPONENT_LIST_CAP = 1000
 
 
-def get_agents(
+def list_agent_components(
     db: "BaseDb",
-    registry: Optional["Registry"] = None,
     exclude_component_ids: Optional[Set[str]] = None,
     user_id: Optional[str] = None,
-) -> List[Union["Agent", "BaseExternalAgent"]]:
+) -> List[Dict[str, Any]]:
     """
-    Get all agents from the database.
-
-    Sets _version and _stage on each agent from the component metadata. A
-    config stored by an external adapter rebuilds that adapter (see
-    ``get_agent_by_id``).
+    List the component rows of the stored agents, without reading their configs.
 
     Args:
-        db: Database to load agents from
-        registry: Optional registry for rehydrating tools
+        db: Database to list agents from
         exclude_component_ids: Component IDs to exclude from results.
-        user_id: If set, only load agents owned by this user, unowned (shared), or published.
+        user_id: If set, only list agents owned by this user, unowned (shared), or published.
     """
-    from agno.agents._storage import (
-        external_agent_from_config,
-        is_external_agent_config,
-        unavailable_external_agent,
-    )
-    from agno.exceptions import ComponentRehydrationError
     from agno.utils.log import log_error
 
     exclude_component_ids = set(exclude_component_ids or ()) | RESERVED_MANAGER_IDS
-    agents: List[Union[Agent, BaseExternalAgent]] = []
     try:
         # The DB default page is one small page and the catalog can exceed it
         # (other users' published components compete for the same slots), so
@@ -2034,39 +2021,87 @@ def get_agents(
             if scanned >= _COMPONENT_LIST_CAP:
                 log_warning(f"Agent listing truncated by safety cap: returning {len(components)} of {total} components")
                 break
-        for component in components:
-            try:
-                config = db.get_config(component_id=component["component_id"])
-                if config is not None:
-                    agent_config = config.get("config")
-                    if agent_config is not None:
-                        component_id = component["component_id"]
-                        if "id" not in agent_config:
-                            agent_config["id"] = component_id
-                        # Lenient on purpose: listings must show degraded
-                        # components so they stay visible and fixable.
-                        agent: Union[Agent, BaseExternalAgent]
-                        if is_external_agent_config(agent_config):
-                            try:
-                                agent = external_agent_from_config(
-                                    agent_config, id=component_id, db=db, registry=registry, strict=False
-                                )
-                            except ComponentRehydrationError as e:
-                                # Still listed, as a stand-in that reports why it cannot run.
-                                log_error(f"Agent {component_id} cannot be rebuilt from its config: {e}")
-                                agent = unavailable_external_agent(agent_config, component_id, db, str(e))
-                        else:
-                            agent = Agent.from_dict(agent_config, registry=registry, strict=False)
-                            agent.id = component_id
-                        agent._version = component.get("current_version")
-                        agent._stage = config.get("stage")
-                        agents.append(agent)
-            except Exception as e:
-                component_id = component.get("component_id", "unknown")
-                log_error(f"Error loading Agent {component_id} from database: {str(e)}")
-                continue
-        return agents
-
+        return components
     except Exception as e:
         log_error(f"Error loading Agents from database: {str(e)}")
         return []
+
+
+def get_agents_from_components(
+    db: "BaseDb",
+    components: List[Dict[str, Any]],
+    registry: Optional["Registry"] = None,
+) -> List[Union["Agent", "BaseExternalAgent"]]:
+    """
+    Rebuild agents from the rows ``list_agent_components`` returned. Each row costs a
+    config read and a rehydration, and a row that cannot be rebuilt is skipped.
+
+    Args:
+        db: Database to load agents from
+        components: Component rows to rebuild
+        registry: Optional registry for rehydrating tools
+    """
+    from agno.agents._storage import (
+        external_agent_from_config,
+        is_external_agent_config,
+        unavailable_external_agent,
+    )
+    from agno.exceptions import ComponentRehydrationError
+    from agno.utils.log import log_error
+
+    agents: List[Union[Agent, BaseExternalAgent]] = []
+    for component in components:
+        try:
+            config = db.get_config(component_id=component["component_id"])
+            if config is not None:
+                agent_config = config.get("config")
+                if agent_config is not None:
+                    component_id = component["component_id"]
+                    if "id" not in agent_config:
+                        agent_config["id"] = component_id
+                    # Lenient on purpose: listings must show degraded
+                    # components so they stay visible and fixable.
+                    agent: Union[Agent, BaseExternalAgent]
+                    if is_external_agent_config(agent_config):
+                        try:
+                            agent = external_agent_from_config(
+                                agent_config, id=component_id, db=db, registry=registry, strict=False
+                            )
+                        except ComponentRehydrationError as e:
+                            # Still listed, as a stand-in that reports why it cannot run.
+                            log_error(f"Agent {component_id} cannot be rebuilt from its config: {e}")
+                            agent = unavailable_external_agent(agent_config, component_id, db, str(e))
+                    else:
+                        agent = Agent.from_dict(agent_config, registry=registry, strict=False)
+                        agent.id = component_id
+                    agent._version = component.get("current_version")
+                    agent._stage = config.get("stage")
+                    agents.append(agent)
+        except Exception as e:
+            component_id = component.get("component_id", "unknown")
+            log_error(f"Error loading Agent {component_id} from database: {str(e)}")
+            continue
+    return agents
+
+
+def get_agents(
+    db: "BaseDb",
+    registry: Optional["Registry"] = None,
+    exclude_component_ids: Optional[Set[str]] = None,
+    user_id: Optional[str] = None,
+) -> List[Union["Agent", "BaseExternalAgent"]]:
+    """
+    Get all agents from the database.
+
+    Sets _version and _stage on each agent from the component metadata. A
+    config stored by an external adapter rebuilds that adapter (see
+    ``get_agent_by_id``).
+
+    Args:
+        db: Database to load agents from
+        registry: Optional registry for rehydrating tools
+        exclude_component_ids: Component IDs to exclude from results.
+        user_id: If set, only load agents owned by this user, unowned (shared), or published.
+    """
+    components = list_agent_components(db=db, exclude_component_ids=exclude_component_ids, user_id=user_id)
+    return get_agents_from_components(db=db, components=components, registry=registry)
