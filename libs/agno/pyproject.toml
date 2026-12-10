@@ -268,7 +268,12 @@ a2a = ["a2a-sdk[http-server]>=1.2.2,<2"]
 
 # Dependencies for Slack integration
 slack = ["slack_bolt>=1.29.0,<2", "slack_sdk>=3.43.0,<4", "aiohttp>=3.7.3,<4"]
-msteams = ["pyjwt[crypto]>=2.14.0"]
+# Dependencies for Microsoft Teams integration. The Teams SDK requires Python >= 3.11; the marker keeps
+# `pip install agno[msteams]` resolvable on 3.9/3.10, where importing the interface raises a readable ImportError.
+msteams = [
+  "pyjwt[crypto]>=2.14.0",
+  "microsoft-teams-apps>=2.2.2,<3; python_version >= '3.11'",
+]
 
 # Dependencies for Embedders
 huggingface = [
@@ -652,6 +657,7 @@ module = [
   "mcp.*",
   "notion_client.*",
   "memory_profiler.*",
+  "microsoft_teams.*",
   "mistralai.*",
   "mlx_whisper.*",
   "neo4j.*",

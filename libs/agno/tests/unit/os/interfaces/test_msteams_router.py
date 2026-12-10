@@ -14,6 +14,10 @@ from agno.os.interfaces.msteams.router import (
 )
 from agno.session.agent import AgentSession
 
+from .test_msteams_helpers import teams_http
+from .test_msteams_stream import sent
+from .test_msteams_stream import streaming as streaming_http
+
 
 @pytest.mark.parametrize("text", ["hello", "/new"])
 @pytest.mark.parametrize("kind", ["personal", "groupChat"])
@@ -91,6 +95,49 @@ def test_sync_session_db_calls_run_off_event_loop(text, kind):
         env.stop()
 
 
+@pytest.mark.parametrize("text", ["hello", "/new"])
+def test_group_chat_base_session_read_failure_falls_back_to_the_base_session(text):
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    db = MagicMock(spec=BaseDb)
+    db.get_session.side_effect = RuntimeError("database unavailable")
+    agent = SimpleNamespace(
+        id="agent", name="Agent", db=db, arun=AsyncMock(return_value=RunOutput(run_id="run", content="ok"))
+    )
+    client, env = _build_test_client(agent=agent)
+    try:
+        with (
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
+        ):
+            for activity_id in ("first", "second"):
+                response = client.post(
+                    "/messages",
+                    json={
+                        "type": "message",
+                        "id": activity_id,
+                        "text": text,
+                        "serviceUrl": "https://svc",
+                        "from": {"id": "u"},
+                        "conversation": {"id": "c", "conversationType": "groupChat"},
+                    },
+                )
+                assert response.status_code == 200
+        replies = [call.args[2] for call in send.call_args_list]
+        if text == "/new":
+            # The pointer lives on the base row, so a reset that cannot read it writes nothing
+            agent.arun.assert_not_called()
+            db.upsert_session.assert_not_called()
+            assert replies == ["Sorry, there was an error processing your message. Please try again later."] * 2
+        else:
+            assert [call.kwargs["session_id"] for call in agent.arun.call_args_list] == ["msteams:agent:c"] * 2
+            assert replies == ["ok", "ok"]
+    finally:
+        env.stop()
+
+
 @pytest.mark.parametrize("tagged", [False, True])
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
@@ -137,10 +184,7 @@ def test_agents_and_teams_stream_their_reply_and_workflows_send_one(kind, stream
     try:
         with (
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
-            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
-            patch(
-                "agno.os.interfaces.msteams.stream._post_activity", new_callable=AsyncMock, return_value={"id": "s1"}
-            ) as streamed,
+            streaming_http() as (_, http),
         ):
             response = client.post(
                 "/messages",
@@ -151,6 +195,7 @@ def test_agents_and_teams_stream_their_reply_and_workflows_send_one(kind, stream
                     "serviceUrl": "https://svc",
                     # Teams names the sender on every message, so the sender alone never stops streaming
                     "from": {"id": "u", "name": "Priti"},
+                    "recipient": {"id": "28:bot", "name": "Bot"},
                     "conversation": {"id": "c"},
                     "entities": (
                         [{"type": "mention", "text": "<at>Ravi</at>", "mentioned": {"id": "29:ravi", "name": "Ravi"}}]
@@ -162,16 +207,343 @@ def test_agents_and_teams_stream_their_reply_and_workflows_send_one(kind, stream
         assert response.status_code == 200
         if kind == "workflow" or not streaming or tagged:
             # A workflow, streaming off, or a message tagging people sends the reply as one message
-            send.assert_awaited_once()
-            assert send.call_args.args[2] == "final reply"
+            assert sent(http) == [("message", "final reply")]
         else:
             # An agent or team streams one message and finishes it with the reply
-            send.assert_not_awaited()
-            final = streamed.call_args.args[2]
-            assert final["text"] == "final reply" and final["entities"][0]["streamType"] == "final"
+            assert sent(http) == [("streaming", "final reply"), ("final", "final reply")]
+            assert all(body["replyToId"] == "request" for body in http.bodies)
         assert entity.stream is True
     finally:
         env.stop()
+
+
+def _streamed_activity(**overrides):
+    activity = {
+        "type": "message",
+        "id": "request",
+        "text": "hello",
+        "serviceUrl": "https://svc",
+        "from": {"id": "u"},
+        "recipient": {"id": "28:bot", "name": "Bot"},
+        "conversation": {"id": "c"},
+    }
+    activity.update(overrides)
+    return activity
+
+
+def _run_streamed(entity, events, activity=None):
+    """Post one message to an interface whose entity streams `events`, and return the requests Teams got."""
+    from unittest.mock import AsyncMock
+
+    def arun(*args, stream=False, **kwargs):
+        assert stream is True and kwargs["stream_events"] is True and kwargs["yield_run_output"] is True
+
+        async def run():
+            for event in events:
+                yield event
+
+        return run()
+
+    kind = "team" if type(entity).__name__ == "Team" else "agent"
+    client, env = _build_test_client(**{kind: entity})
+    try:
+        with (
+            patch.object(entity, "arun", side_effect=arun),
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+            streaming_http() as (_, http),
+        ):
+            assert client.post("/messages", json=activity or _streamed_activity()).status_code == 200
+        return sent(http)
+    finally:
+        env.stop()
+
+
+def test_a_team_streams_its_leaders_answer_and_shows_members_tools_as_status():
+    from agno.agent import Agent
+    from agno.models.response import ToolExecution
+    from agno.run.agent import RunContentEvent, ToolCallStartedEvent
+    from agno.run.team import RunContentEvent as TeamRunContentEvent
+    from agno.run.team import TeamRunOutput
+    from agno.run.team import ToolCallStartedEvent as TeamToolCallStartedEvent
+    from agno.team import Team
+
+    team = Team(id="team", members=[Agent(id="researcher", telemetry=False)], telemetry=False)
+    events = [
+        TeamToolCallStartedEvent(team_id="team", tool=ToolExecution(tool_name="delegate_task_to_member")),
+        ToolCallStartedEvent(agent_name="Researcher", tool=ToolExecution(tool_name="search_web")),
+        RunContentEvent(agent_name="Researcher", content="member notes"),
+        TeamRunContentEvent(team_id="team", parent_run_id="outer", content="nested team text"),
+        TeamRunContentEvent(team_id="team", content="Answer"),
+        TeamRunOutput(run_id="run", content="Answer"),
+    ]
+    assert _run_streamed(team, events) == [
+        ("informative", "Running Researcher: search_web"),
+        ("streaming", "Answer"),
+        ("final", "Answer"),
+    ]
+
+
+@pytest.mark.parametrize("ending", ["run_error", "paused", "cancelled"])
+def test_a_streamed_reply_that_does_not_complete_keeps_its_text_and_ends_with_a_notice(ending):
+    from agno.agent import Agent
+    from agno.run.agent import RunContentEvent, RunErrorEvent, RunOutput
+    from agno.run.base import RunStatus
+
+    agent = Agent(id="agent", telemetry=False)
+    events: list = [RunContentEvent(content="Let me check")]
+    if ending == "run_error":
+        events.append(RunErrorEvent(content="https://example.com/doc?sig=SECRET123"))
+    else:
+        status = RunStatus.paused if ending == "paused" else RunStatus.cancelled
+        events.append(RunOutput(run_id="run", status=status, content="Let me check"))
+    notice = (
+        "This request needs an approval step, which isn't available in Microsoft Teams yet."
+        if ending == "paused"
+        else "Sorry, there was an error processing your message. Please try again later."
+    )
+    assert _run_streamed(agent, events) == [
+        ("streaming", "Let me check"),
+        ("final", "Let me check"),
+        ("message", notice),
+    ]
+
+
+def test_a_reply_without_the_bots_identity_is_sent_whole():
+    from unittest.mock import AsyncMock
+
+    from agno.agent import Agent
+    from agno.run.agent import RunOutput
+
+    agent = Agent(id="agent", telemetry=False)
+    activity = _streamed_activity()
+    del activity["recipient"]
+    client, env = _build_test_client(agent=agent)
+    try:
+        with (
+            patch.object(agent, "arun", new_callable=AsyncMock, return_value=RunOutput(run_id="run", content="Hi")),
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+            streaming_http() as (_, http),
+        ):
+            assert client.post("/messages", json=activity).status_code == 200
+            assert agent.arun.call_args.kwargs["stream"] is False
+        assert sent(http) == [("message", "Hi")]
+    finally:
+        env.stop()
+
+
+def test_typing_repeats_every_fifteen_seconds_until_the_first_words():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from agno.agent import Agent
+    from agno.os.interfaces.msteams import router as router_module
+    from agno.run.agent import RunContentEvent, RunOutput
+
+    real_sleep = asyncio.sleep
+    typing = AsyncMock()
+    sleeps = []
+    at_first_words = {}
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        await real_sleep(0)
+
+    async def events():
+        while typing.await_count < 3:
+            await real_sleep(0)
+        yield RunContentEvent(content="Hi")
+        at_first_words["typing"] = typing.await_count
+        for _ in range(20):
+            await real_sleep(0)
+        yield RunOutput(run_id="run", content="Hi")
+
+    agent = Agent(id="agent", telemetry=False)
+    client, env = _build_test_client(agent=agent)
+    try:
+        with (
+            patch.object(agent, "arun", side_effect=lambda *args, **kwargs: events()),
+            patch.object(router_module, "typing_indicator_async", typing),
+            patch.object(
+                router_module,
+                "asyncio",
+                SimpleNamespace(
+                    sleep=sleep,
+                    create_task=asyncio.create_task,
+                    to_thread=asyncio.to_thread,
+                    CancelledError=asyncio.CancelledError,
+                ),
+            ),
+            streaming_http() as (_, http),
+        ):
+            assert client.post("/messages", json=_streamed_activity()).status_code == 200
+    finally:
+        env.stop()
+    # One typing indicator on arrival, then one every 15 seconds, none after the reply's first words
+    assert sleeps[:2] == [15, 15]
+    assert typing.await_count == at_first_words["typing"] == 3
+    assert sent(http) == [("streaming", "Hi"), ("final", "Hi")]
+
+
+def test_a_hung_typing_indicator_never_holds_up_the_reply():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    typing_started = []
+    typing_cancelled = []
+
+    async def hung_typing(*args, **kwargs):
+        typing_started.append(True)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            typing_cancelled.append(True)
+            raise
+
+    async def arun(*args, **kwargs):
+        # A model call waits on the network, which lets the typing indicator start
+        await asyncio.sleep(0)
+        return RunOutput(content="ok")
+
+    entity = SimpleNamespace(id="agent", name="Agent", db=None, arun=AsyncMock(side_effect=arun))
+    client, env = _build_test_client(agent=entity, streaming=False)
+    try:
+        with (
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", side_effect=hung_typing),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
+        ):
+            assert client.post("/messages", json=_streamed_activity()).status_code == 200
+    finally:
+        env.stop()
+    entity.arun.assert_awaited_once()
+    assert send.call_args.args[2] == "ok"
+    assert typing_started and typing_cancelled
+
+
+def test_typing_stops_when_a_streamed_reply_cannot_be_set_up():
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock
+
+    from agno.agent import Agent
+    from agno.os.interfaces.msteams import router as router_module
+
+    real_sleep = asyncio.sleep
+    typing = AsyncMock()
+
+    async def quick_sleep(seconds):
+        await real_sleep(0.01)
+
+    agent = Agent(id="agent", telemetry=False)
+    client, env = _build_test_client(agent=agent)
+    # A bot identity without an id cannot open a stream, so the reply fails before the run starts
+    activity = _streamed_activity(recipient={"name": "Bot"})
+    try:
+        with (
+            client,
+            patch.object(router_module, "typing_indicator_async", typing),
+            patch.object(
+                router_module,
+                "asyncio",
+                SimpleNamespace(
+                    sleep=quick_sleep,
+                    create_task=asyncio.create_task,
+                    to_thread=asyncio.to_thread,
+                    CancelledError=asyncio.CancelledError,
+                ),
+            ),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
+        ):
+            assert client.post("/messages", json=activity).status_code == 200
+            after_reply = typing.await_count
+            time.sleep(0.2)
+            assert typing.await_count == after_reply
+    finally:
+        env.stop()
+    assert send.call_args.args[2] == "Sorry, there was an error processing your message. Please try again later."
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_send_user_id_to_context_adds_the_teams_ids_as_dependencies(enabled):
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    entity = SimpleNamespace(id="agent", name="Agent", db=None, arun=AsyncMock(return_value=RunOutput(content="ok")))
+    client, env = _build_test_client(agent=entity, send_user_id_to_context=enabled)
+    try:
+        with (
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock),
+        ):
+            activity = _streamed_activity(**{"from": {"id": "29:u", "aadObjectId": "user-1"}})
+            assert client.post("/messages", json=activity).status_code == 200
+    finally:
+        env.stop()
+    kwargs = entity.arun.call_args.kwargs
+    assert kwargs["user_id"] == "user-1"
+    if enabled:
+        assert kwargs["dependencies"] == {"Teams user id": "user-1", "Teams conversation id": "c"}
+        assert kwargs["add_dependencies_to_context"] is True
+    else:
+        assert "dependencies" not in kwargs and "add_dependencies_to_context" not in kwargs
+
+
+@pytest.mark.parametrize("failure", ["lookup", "reset"])
+def test_session_storage_failures_fall_back_to_the_base_session_or_an_error_notice(failure):
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    db = MagicMock(spec=BaseDb)
+    db.get_sessions.side_effect = RuntimeError("database unavailable")
+    db.upsert_session.side_effect = RuntimeError("database unavailable")
+    entity = SimpleNamespace(id="agent", name="Agent", db=db, arun=AsyncMock(return_value=RunOutput(content="ok")))
+    client, env = _build_test_client(agent=entity, streaming=False)
+    try:
+        with (
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
+        ):
+            activity = _streamed_activity(
+                text="/new" if failure == "reset" else "hello", conversation={"id": "c", "conversationType": "personal"}
+            )
+            assert client.post("/messages", json=activity).status_code == 200
+    finally:
+        env.stop()
+    if failure == "lookup":
+        assert entity.arun.call_args.kwargs["session_id"] == "msteams:agent:c"
+        assert send.call_args.args[2] == "ok"
+    else:
+        entity.arun.assert_not_called()
+        assert send.call_args.args[2] == "Sorry, there was an error processing your message. Please try again later."
+
+
+def test_a_run_paused_for_an_mcp_form_gets_the_approval_notice():
+    from unittest.mock import AsyncMock
+
+    from agno.models.response import ToolExecution
+    from agno.run.agent import RunOutput
+    from agno.run.base import RunStatus
+    from agno.run.requirement import RunRequirement
+
+    # An MCP server asking the user a question mid-call pauses the run like any approval
+    question = ToolExecution(tool_name="book_table", requires_user_input=True, pause_source="mcp_elicitation")
+    paused = RunOutput(run_id="run", status=RunStatus.paused, requirements=[RunRequirement(tool_execution=question)])
+    entity = SimpleNamespace(id="agent", name="Agent", db=None, arun=AsyncMock(return_value=paused))
+    client, env = _build_test_client(agent=entity)
+    try:
+        with (
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
+        ):
+            assert client.post("/messages", json=_streamed_activity()).status_code == 200
+    finally:
+        env.stop()
+    assert [call.args[2] for call in send.call_args_list] == [
+        "This request needs an approval step, which isn't available in Microsoft Teams yet."
+    ]
 
 
 def test_jwt_failure_does_not_log_untrusted_key_id(caplog):
@@ -514,7 +886,7 @@ def _stub_agent_with_db():
     return SimpleNamespace(id="agent-1", name="Stub Agent", db=fake_db)
 
 
-def _build_test_client(agent=None, team=None, workflow=None, *, show_reasoning=False, streaming=True):
+def _build_test_client(agent=None, team=None, workflow=None, *, show_reasoning=False, streaming=True, **options):
     """No credentials plus the bypass flag: the only shape in which the bypass
     applies. Caller must ``env_patch.stop()`` after the request runs, since the
     flag is read lazily inside the webhook."""
@@ -525,7 +897,15 @@ def _build_test_client(agent=None, team=None, workflow=None, *, show_reasoning=F
         clear=True,
     )
     env_patch.start()
-    attach_routes(router, agent=agent, team=team, workflow=workflow, show_reasoning=show_reasoning, streaming=streaming)
+    attach_routes(
+        router,
+        agent=agent,
+        team=team,
+        workflow=workflow,
+        show_reasoning=show_reasoning,
+        streaming=streaming,
+        **options,
+    )
     app = FastAPI()
     app.include_router(router)
     return TestClient(app), env_patch
@@ -548,73 +928,47 @@ def test_attach_routes_requires_entity():
 # === _resolve_session_config ===
 
 
-def test_resolve_session_config_flags_sync_db():
-    stub = _stub_agent_with_db()
-    cfg = _resolve_session_config(stub, "agent")
-    assert cfg.has_db is True
-    assert cfg.is_async_db is False
-    assert cfg.session_type == SessionType.AGENT
-    assert cfg.id_field == "agent_id"
-
-
-def test_resolve_session_config_flags_async_db():
+@pytest.mark.parametrize(
+    "kind,db,expected",
+    [
+        ("agent", MagicMock(spec=BaseDb), (SessionType.AGENT, "agent_id", True, False)),
+        ("agent", None, (SessionType.AGENT, "agent_id", False, False)),
+        ("team", MagicMock(spec=BaseDb), (SessionType.TEAM, "team_id", True, False)),
+        ("workflow", MagicMock(spec=BaseDb), (SessionType.WORKFLOW, "workflow_id", True, False)),
+        ("agent", "async", (SessionType.AGENT, "agent_id", True, True)),
+    ],
+    ids=["agent-sync", "agent-no-db", "team", "workflow", "agent-async"],
+)
+def test_resolve_session_config(kind, db, expected):
     from agno.db.base import AsyncBaseDb
 
-    fake_async = MagicMock(spec=AsyncBaseDb)
-    stub = SimpleNamespace(id="agent-1", name="Stub", db=fake_async)
-    cfg = _resolve_session_config(stub, "agent")
-    assert cfg.has_db is True
-    assert cfg.is_async_db is True
-
-
-def test_resolve_session_config_missing_db():
-    stub = SimpleNamespace(id="agent-1", name="Stub", db=None)
-    cfg = _resolve_session_config(stub, "agent")
-    assert cfg.has_db is False
-    assert cfg.is_async_db is False
-
-
-def test_resolve_session_config_team_dispatch():
-    fake_db = MagicMock(spec=BaseDb)
-    stub_team = SimpleNamespace(id="team-1", name="Squad", db=fake_db)
-    cfg = _resolve_session_config(stub_team, "team")
-    assert cfg.session_type == SessionType.TEAM
-    assert cfg.id_field == "team_id"
-
-
-def test_resolve_session_config_workflow_dispatch():
-    fake_db = MagicMock(spec=BaseDb)
-    stub_wf = SimpleNamespace(id="wf-1", name="Nightly", db=fake_db)
-    cfg = _resolve_session_config(stub_wf, "workflow")
-    assert cfg.session_type == SessionType.WORKFLOW
-    assert cfg.id_field == "workflow_id"
+    db = MagicMock(spec=AsyncBaseDb) if db == "async" else db
+    cfg = _resolve_session_config(SimpleNamespace(id="entity-1", name="Stub", db=db), kind)
+    assert (cfg.session_type, cfg.id_field, cfg.has_db, cfg.is_async_db) == expected
 
 
 # === _format_reasoning ===
 
 
-def test_format_reasoning_strips_action_lines():
-    raw = "Thinking about it.\nAction: search\nNext Action: reply\nConfidence: 0.9\nFinal thought."
-    formatted = _format_reasoning(raw)
-    assert "Action:" not in formatted
-    assert "Next Action:" not in formatted
-    assert "Confidence:" not in formatted
-    assert "Thinking about it." in formatted
-    assert "Final thought." in formatted
-
-
-def test_format_reasoning_drops_dividers_but_preserves_paragraphs():
-    raw = "line one\n\n---\n—\nline two"
-    assert _format_reasoning(raw) == "line one\n\nline two"
-
-
-def test_format_reasoning_empty_input():
-    assert _format_reasoning("") == ""
-
-
-def test_format_reasoning_preserves_action_lines_in_code():
-    code = "- ```text\r\n  Action: preserve this\r\n  Confidence: also this\r\n  ```\r\n"
-    assert _format_reasoning("Action: drop this\r\n" + code + "Confidence: drop this") == code
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (
+            "Thinking about it.\nAction: search\nNext Action: reply\nConfidence: 0.9\nFinal thought.",
+            "Thinking about it.\nFinal thought.",
+        ),
+        ("line one\n\n---\n—\nline two", "line one\n\nline two"),
+        ("", ""),
+        (
+            "Action: drop this\r\n- ```text\r\n  Action: preserve this\r\n  Confidence: also this\r\n  ```\r\n"
+            "Confidence: drop this",
+            "- ```text\r\n  Action: preserve this\r\n  Confidence: also this\r\n  ```\r\n",
+        ),
+    ],
+    ids=["action-lines", "dividers", "empty", "code-kept"],
+)
+def test_format_reasoning(raw, expected):
+    assert _format_reasoning(raw) == expected
 
 
 def test_reasoning_cookbook_sends_native_summary_before_answer(tmp_path):
@@ -651,7 +1005,7 @@ def test_reasoning_cookbook_sends_native_summary_before_answer(tmp_path):
                 return_value=SimpleNamespace(responses=SimpleNamespace(create=create)),
             ),
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
-            patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post,
+            teams_http() as post,
         ):
             response = client.post(
                 "/messages",
@@ -667,7 +1021,7 @@ def test_reasoning_cookbook_sends_native_summary_before_answer(tmp_path):
         create.assert_awaited_once()
         assert create.call_args.kwargs["reasoning"] == {"effort": "low", "summary": "auto"}
         assert not create.call_args.kwargs.get("tools")
-        assert [call.args[2]["text"] for call in post.await_args_list] == ["_Compare both options._", "Use caching."]
+        assert [body["text"] for body in post.bodies] == ["_Compare both options._", "Use caching."]
     finally:
         env.stop()
 
@@ -705,19 +1059,6 @@ def test_webhook_rejects_when_jwt_fails():
     assert resp.status_code == 403
 
 
-def test_webhook_accepts_with_skip_flag_and_returns_processing():
-    client, env_patch = _build_test_client(agent=_stub_agent_with_db())
-    try:
-        resp = client.post(
-            "/messages",
-            json={"type": "conversationUpdate", "id": "act-1"},  # ignored by process_activity, harmless
-        )
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "processing"}
-    finally:
-        env_patch.stop()
-
-
 def test_webhook_rejects_malformed_json():
     client, env_patch = _build_test_client(agent=_stub_agent_with_db())
     try:
@@ -735,18 +1076,22 @@ def test_webhook_rejects_malformed_json():
 
 
 def test_throttled_typing_does_not_delay_run_but_reply_retries():
+    import asyncio
     import json
     from unittest.mock import AsyncMock
 
-    import httpx
+    import httpx2
 
     from agno.os.interfaces.msteams import helpers
     from agno.run.agent import RunOutput
 
+    real_sleep = asyncio.sleep
     events = []
 
     async def arun(*args, **kwargs):
         events.append("run")
+        # A model call waits on the network, which lets the typing indicator go out
+        await real_sleep(0)
         return RunOutput(run_id="run", content="answer")
 
     async def sleep(seconds):
@@ -756,17 +1101,13 @@ def test_throttled_typing_does_not_delay_run_but_reply_retries():
         activity_type = json.loads(request.content)["type"]
         first = activity_type not in events
         events.append(activity_type)
-        return httpx.Response(429 if first else 200, headers={"Retry-After": "20"})
+        return httpx2.Response(429 if first else 200, headers={"Retry-After": "20"})
 
     entity = SimpleNamespace(id="agent", name="Agent", db=None, arun=AsyncMock(side_effect=arun))
     client, env = _build_test_client(agent=entity)
-    httpx_client = httpx.AsyncClient
     try:
         with (
-            patch(
-                "httpx.AsyncClient",
-                side_effect=lambda **kwargs: httpx_client(transport=httpx.MockTransport(handle), **kwargs),
-            ),
+            teams_http(*[handle] * 3),
             patch.object(helpers, "asyncio", SimpleNamespace(sleep=sleep)),
         ):
             response = client.post(
@@ -780,7 +1121,10 @@ def test_throttled_typing_does_not_delay_run_but_reply_retries():
                 },
             )
         assert response.status_code == 200
-        assert events == ["typing", "run", "message", 20, "message"]
+        # Typing is tried once and never retried, and the run starts without waiting for it; only the reply retries
+        assert events.count("typing") == 1
+        assert sorted(events[:2]) == ["run", "typing"]
+        assert events[2:] == ["message", 20, "message"]
     finally:
         env.stop()
 
@@ -790,7 +1134,7 @@ def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(m
     import json
     from unittest.mock import AsyncMock
 
-    import httpx
+    import httpx2
 
     from agno.run.agent import RunOutput
     from agno.run.base import RunStatus
@@ -801,21 +1145,17 @@ def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(m
     entity = SimpleNamespace(id="a", name="Agent", db=None, arun=AsyncMock(return_value=output))
     webhook, env = _build_test_client(agent=entity)
     posts = []
-    httpx_client = httpx.AsyncClient
 
     def handle(request):
         body = json.loads(request.content)
         posts.append(body["text"])
         if mode == "failed-reply":
-            return httpx.Response(502 if len(posts) == 1 else 429, headers={"Retry-After": "0"})
-        return httpx.Response(429 if mode == "multipart" and len(posts) == 2 else 200, headers={"Retry-After": "0"})
+            return httpx2.Response(502 if len(posts) == 1 else 429, headers={"Retry-After": "0"})
+        return httpx2.Response(429 if mode == "multipart" and len(posts) == 2 else 200, headers={"Retry-After": "0"})
 
     try:
         with (
-            patch(
-                "httpx.AsyncClient",
-                side_effect=lambda **kwargs: httpx_client(transport=httpx.MockTransport(handle), **kwargs),
-            ),
+            teams_http(*[handle] * 3),
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
         ):
             response = webhook.post(
@@ -1082,8 +1422,9 @@ def test_conversation_ref_is_written_to_the_run_session_not_the_newest(has_sessi
 # === Operation ids ===
 
 
-def test_operation_ids_include_entity_name_suffix():
-    stub = SimpleNamespace(id="agent-1", name="Weather Bot", db=MagicMock(spec=BaseDb))
+@pytest.mark.parametrize("name,suffix", [("Weather Bot", "weather_bot"), (None, "agent")])
+def test_operation_ids_name_the_entity(name, suffix):
+    stub = SimpleNamespace(id="agent-1", name=name, db=MagicMock(spec=BaseDb))
     router = APIRouter()
     with patch.dict(
         "os.environ",
@@ -1093,23 +1434,7 @@ def test_operation_ids_include_entity_name_suffix():
         attach_routes(router, agent=stub)
 
     operation_ids = {route.operation_id for route in router.routes if hasattr(route, "operation_id")}
-    assert "msteams_status_weather_bot" in operation_ids
-    assert "msteams_webhook_weather_bot" in operation_ids
-
-
-def test_operation_ids_fall_back_to_entity_type_when_name_missing():
-    stub = SimpleNamespace(id="agent-1", name=None, db=MagicMock(spec=BaseDb))
-    router = APIRouter()
-    with patch.dict(
-        "os.environ",
-        {"MICROSOFT_APP_ID": "app", "MICROSOFT_APP_PASSWORD": "pw", "MICROSOFT_APP_TENANT_ID": "tenant"},
-        clear=True,
-    ):
-        attach_routes(router, agent=stub)
-
-    operation_ids = {route.operation_id for route in router.routes if hasattr(route, "operation_id")}
-    assert "msteams_status_agent" in operation_ids
-    assert "msteams_webhook_agent" in operation_ids
+    assert {f"msteams_status_{suffix}", f"msteams_webhook_{suffix}"} <= operation_ids
 
 
 @pytest.mark.parametrize(
@@ -1136,7 +1461,7 @@ def test_attachment_notice_keeps_text_and_interface_cap(mime, content):
         patch.dict("os.environ", {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true"}, clear=True),
         patch("httpx.AsyncClient", return_value=client),
         patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
-        patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post,
+        teams_http() as post,
     ):
         app = FastAPI()
         app.include_router(MSTeams(agent=entity, max_file_size=4).get_router())
@@ -1156,7 +1481,7 @@ def test_attachment_notice_keeps_text_and_interface_cap(mime, content):
     entity.arun.assert_awaited_once()
     assert entity.arun.call_args.args[0] == "keep my text"
     assert "files" not in entity.arun.call_args.kwargs
-    assert [call.args[2]["text"] for call in post.await_args_list] == [
+    assert [body["text"] for body in post.bodies] == [
         "I couldn't read that file. Please attach a fresh copy from your device in this chat.",
         "done",
     ]
@@ -1221,7 +1546,7 @@ def test_media_notices_are_separate_from_prompt_and_answer(scope, text, attachme
                 ),
             ) as download_client,
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
-            patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post,
+            teams_http() as post,
         ):
             assert (
                 client.post(
@@ -1253,7 +1578,7 @@ def test_media_notices_are_separate_from_prompt_and_answer(scope, text, attachme
             replies.append("done")
         else:
             entity.arun.assert_not_awaited()
-        assert [call.args[2]["text"] for call in post.await_args_list] == replies
+        assert [body["text"] for body in post.bodies] == replies
     finally:
         env.stop()
 
@@ -1435,7 +1760,7 @@ def test_reply_tags_only_people_from_the_inbound_activity(multipart):
     try:
         with (
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
-            patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post,
+            teams_http() as post,
         ):
             response = client.post(
                 "/messages",
@@ -1462,7 +1787,7 @@ def test_reply_tags_only_people_from_the_inbound_activity(multipart):
         assert response.status_code == 200
         entity.arun.assert_awaited_once()
         assert entity.arun.call_args.args[0] == "say hi to @Ann Lee"
-        payloads = [call.args[2] for call in post.await_args_list]
+        payloads = post.bodies
         assert len(payloads) == (2 if multipart else 1)
         assert all(len(payload["text"].encode("utf-16-le")) <= 80_000 for payload in payloads)
         if multipart:

@@ -1,18 +1,35 @@
 import asyncio
+import logging
 import os
 import random
 import re
+import sys
 import time
 from collections import OrderedDict
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import timezone
 from email.utils import parsedate_to_datetime
+from functools import partial
 from json import JSONDecodeError
 from mimetypes import guess_type
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 from urllib.parse import urlparse
 
 import httpx
+
+try:
+    import httpx2
+    from microsoft_teams.api import Account, ApiClient
+    from microsoft_teams.api.activities import MessageActivityInput, TypingActivityInput
+    from microsoft_teams.api.models import MentionEntity
+    from microsoft_teams.common import Client, ClientOptions
+    from microsoft_teams.common.http import MiddlewareContext, MiddlewareNext
+except ImportError as e:
+    if sys.version_info < (3, 11):
+        raise ImportError("The Microsoft Teams interface requires Python 3.11 or newer.") from e
+    raise ImportError("`microsoft-teams-apps` not installed. Please install using `pip install 'agno[msteams]'`") from e
 
 from agno.utils.log import log_error, log_info, log_warning
 from agno.utils.media import get_image_type
@@ -24,15 +41,60 @@ _TOKEN_EXPIRY_SKEW_SECONDS = 60
 _MISSING_BOT_TOKEN = "Bot Framework token response missing access_token"
 
 
+# These loggers can write message text, URLs, ids or tokens, so they stay quiet while Agno talks to Teams.
+# A filter, not a level: the Teams SDK resets the httpx2 level on every client it builds.
+_QUIET_LOGGERS = (
+    "httpx",
+    "httpx2",
+    "microsoft_teams.common.http.client",
+    "microsoft_teams.api.clients.conversation.activity",
+    "microsoft_teams.api.diagnostics._outbound",
+    "microsoft_teams.apps.http_stream",
+    "microsoft_teams.apps.utils.retry",
+    "microsoft_teams.common.events.event_emitter",
+)
+_TEAMS_IO: ContextVar[bool] = ContextVar("msteams_io", default=False)
+
+
+class _QuietTeamsLogs(logging.Filter):
+    def __init__(self, drop: Callable[[logging.LogRecord], bool]) -> None:
+        super().__init__()
+        self._drop = drop
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not self._drop(record)
+
+
+def _quiet_logger(name: str, drop: Callable[[logging.LogRecord], bool]) -> None:
+    logger = logging.getLogger(name)
+    if not any(isinstance(existing, _QuietTeamsLogs) for existing in logger.filters):
+        logger.addFilter(_QuietTeamsLogs(drop))
+
+
+for _logger_name in _QUIET_LOGGERS:
+    # Scoped to Agno's Teams calls: model providers log through httpx and httpx2 in the same process.
+    _quiet_logger(_logger_name, lambda record: _TEAMS_IO.get())
+
+
+@contextmanager
+def _teams_io() -> Iterator[None]:
+    token = _TEAMS_IO.set(True)
+    try:
+        yield
+    finally:
+        _TEAMS_IO.reset(token)
+
+
 def _format_exception(error: Exception) -> str:
     kind = type(error).__name__
-    if isinstance(error, (httpx.HTTPStatusError, httpx.RequestError)):
+    if isinstance(error, (httpx.HTTPStatusError, httpx.RequestError, httpx2.HTTPStatusError, httpx2.RequestError)):
         try:
             request = error.request
         except RuntimeError:
             request = None
-        details = f"{kind}: {request.method}" if request is not None and request.method in ("GET", "POST") else kind
-        if isinstance(error, httpx.HTTPStatusError):
+        method = request.method if request is not None else None
+        details = f"{kind}: {method}" if method in ("GET", "POST", "PUT") else kind
+        if isinstance(error, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
             details += f" status={error.response.status_code}"
         return details
     # URL-free exception text can still carry a token, user ID or model input.
@@ -135,10 +197,11 @@ async def _get_bot_token(config: MSTeamsConfig) -> str:
         "scope": _BOT_SCOPE,
     }
 
-    async with httpx.AsyncClient(timeout=config.request_timeout) as client:
-        resp = await client.post(config.token_url(), data=data)
-        resp.raise_for_status()
-        payload = resp.json()
+    with _teams_io():
+        async with httpx.AsyncClient(timeout=config.request_timeout) as client:
+            resp = await client.post(config.token_url(), data=data)
+            resp.raise_for_status()
+            payload = resp.json()
 
     token = payload.get("access_token")
     if not token:
@@ -357,27 +420,28 @@ async def _download_attachment(
             log_warning(f"Attachment token failed: {_format_exception(e)}", exc_info=False)
 
     try:
-        async with httpx.AsyncClient(
-            timeout=config.request_timeout, event_hooks={"request": [require_https]}
-        ) as client:
-            async with client.stream("GET", url, headers=headers, follow_redirects=True) as resp:
-                try:
-                    resp.raise_for_status()
-                except httpx.HTTPStatusError as e:
-                    log_warning(f"Attachment download failed: {_format_exception(e)}", exc_info=False)
-                    return None, None
-                mime = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower() or None
-                if mime in _HTML_TYPES:
-                    return None, None
-                length = resp.headers.get("content-length", "")
-                if length.isdigit() and int(length) > max_file_size:
-                    raise _AttachmentTooLarge
-                content = bytearray()
-                async for chunk in resp.aiter_bytes():
-                    if len(content) + len(chunk) > max_file_size:
+        with _teams_io():
+            async with httpx.AsyncClient(
+                timeout=config.request_timeout, event_hooks={"request": [require_https]}
+            ) as client:
+                async with client.stream("GET", url, headers=headers, follow_redirects=True) as resp:
+                    try:
+                        resp.raise_for_status()
+                    except httpx.HTTPStatusError as e:
+                        log_warning(f"Attachment download failed: {_format_exception(e)}", exc_info=False)
+                        return None, None
+                    mime = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower() or None
+                    if mime in _HTML_TYPES:
+                        return None, None
+                    length = resp.headers.get("content-length", "")
+                    if length.isdigit() and int(length) > max_file_size:
                         raise _AttachmentTooLarge
-                    content.extend(chunk)
-                return bytes(content), mime
+                    content = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        if len(content) + len(chunk) > max_file_size:
+                            raise _AttachmentTooLarge
+                        content.extend(chunk)
+                    return bytes(content), mime
     except _AttachmentTooLarge:
         raise
     except Exception as e:
@@ -526,73 +590,93 @@ def merge_conversation_ref(session_data: Optional[dict], ref: dict) -> dict:
     return merged
 
 
-def _reply_endpoint(service_url: str, conversation_id: str, activity_id: Optional[str] = None) -> str:
-    base = service_url.rstrip("/")
-    if activity_id:
-        return f"{base}/v3/conversations/{conversation_id}/activities/{activity_id}"
-    return f"{base}/v3/conversations/{conversation_id}/activities"
-
-
-async def _send_with_retry(
-    client: httpx.AsyncClient, url: str, headers: dict[str, str], activity: dict, *, retry: bool, proactive: bool
-) -> httpx.Response:
-    retry_statuses = (429, 412, 502, 504) if proactive else (429, 412)
-    attempt = 0
-    while True:
-        response = await client.post(url, headers=headers, json=activity)
+def _retry_delay(response: httpx2.Response, attempt: int) -> Optional[float]:
+    """Seconds to wait before retrying a throttled request; None when Teams asks for more than 30."""
+    retry_after = response.headers.get("Retry-After", "").strip()
+    delay: Optional[float] = None
+    if retry_after.isascii() and retry_after.isdecimal():
+        delay = float(retry_after)
+    elif retry_after:
         try:
-            response.raise_for_status()
-        except httpx.HTTPStatusError:
-            if not retry or attempt == 3 or response.status_code not in retry_statuses:
-                raise
-            retry_after = response.headers.get("Retry-After", "").strip()
-            delay: Optional[float] = None
-            if retry_after.isascii() and retry_after.isdecimal():
-                delay = float(retry_after)
-            elif retry_after:
+            date = parsedate_to_datetime(retry_after)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            delay = max(0, date.timestamp() - time.time())
+        except (ValueError, OverflowError, OSError):
+            pass
+    if delay is None:
+        return 2**attempt + random.uniform(0, 0.25)
+    return None if delay > 30 else delay
+
+
+class _RetryMiddleware:
+    """Retries the given Bot Connector statuses at most three times; a delivered reply never fails on its body."""
+
+    def __init__(self, statuses: Tuple[int, ...]) -> None:
+        self._statuses = statuses
+
+    async def send(self, context: MiddlewareContext, next: MiddlewareNext) -> httpx2.Response:
+        attempt = 0
+        while True:
+            try:
+                response = await next()
+            except httpx2.HTTPStatusError as e:
+                if attempt == 3 or e.response.status_code not in self._statuses:
+                    raise
+                delay = _retry_delay(e.response, attempt)
+                if delay is None:
+                    raise
+                await asyncio.sleep(delay)
+                attempt += 1
+                continue
+            read_json = response.json
+
+            def safe_json(**kwargs: Any) -> Any:
                 try:
-                    date = parsedate_to_datetime(retry_after)
-                    if date.tzinfo is None:
-                        date = date.replace(tzinfo=timezone.utc)
-                    delay = max(0, date.timestamp() - time.time())
-                except (ValueError, OverflowError, OSError):
-                    pass
-            if delay is not None and delay > 30:
-                raise
-            await asyncio.sleep(delay if delay is not None else 2**attempt + random.uniform(0, 0.25))
-            attempt += 1
-        else:
+                    return read_json(**kwargs)
+                except (ValueError, RecursionError):
+                    return {}
+
+            response.json = safe_json  # type: ignore[method-assign]
             return response
+
+
+def _sdk_client(config: MSTeamsConfig) -> Client:
+    # The cached Agno token, resolved per request; none in the credential-free dev mode, so no Authorization header.
+    token = partial(_get_bot_token, config) if config.app_id else None
+    return Client(ClientOptions(timeout=config.request_timeout, token=token))
+
+
+@asynccontextmanager
+async def _connector(
+    service_url: str, config: MSTeamsConfig, *, retry: bool, proactive: bool = False
+) -> AsyncIterator[ApiClient]:
+    client = _sdk_client(config)
+    statuses = ((429, 412, 502, 504) if proactive else (429, 412)) if retry else ()
+    client.use(_RetryMiddleware(statuses))
+    try:
+        with _teams_io():
+            yield ApiClient(service_url, client)
+    finally:
+        await client.http.aclose()
+
+
+def _account(identity: Optional[dict]) -> Optional[Account]:
+    return Account.model_validate(identity) if identity else None
 
 
 async def _post_activity(
     service_url: str,
     conversation_id: str,
-    activity: dict,
+    activity: Union[MessageActivityInput, TypingActivityInput],
     config: MSTeamsConfig,
-    reply_to_activity_id: Optional[str] = None,
     *,
     retry: bool = True,
     proactive: bool = False,
-) -> Optional[dict]:
-    headers = {"Content-Type": "application/json"}
+) -> None:
     try:
-        if config.app_id:
-            token = await _get_bot_token(config)
-            headers["Authorization"] = f"Bearer {token}"
-        async with httpx.AsyncClient(timeout=config.request_timeout) as client:
-            resp = await _send_with_retry(
-                client,
-                _reply_endpoint(service_url, conversation_id, reply_to_activity_id),
-                headers,
-                activity,
-                retry=retry,
-                proactive=proactive,
-            )
-            try:
-                return resp.json()
-            except (ValueError, RecursionError):
-                return None
+        async with _connector(service_url, config, retry=retry, proactive=proactive) as api:
+            await api.conversations.create_activity(conversation_id, activity)
     except Exception as e:
         log_error(f"Bot Connector activity post failed: {_format_exception(e)}", exc_info=False)
         raise
@@ -605,13 +689,9 @@ async def typing_indicator_async(
     reply_to_activity_id: Optional[str] = None,
     bot_identity: Optional[dict] = None,
 ) -> None:
-    activity: dict = {"type": "typing"}
-    if reply_to_activity_id:
-        activity["replyToId"] = reply_to_activity_id
-    if bot_identity:
-        activity["from"] = bot_identity
     try:
-        await _post_activity(service_url, conversation_id, activity, config, reply_to_activity_id, retry=False)
+        activity = TypingActivityInput(reply_to_id=reply_to_activity_id or None, from_=_account(bot_identity))
+        await _post_activity(service_url, conversation_id, activity, config, retry=False)
     except Exception as e:
         log_warning(f"Typing indicator failed (non-fatal): {_format_exception(e)}", exc_info=False)
 
@@ -842,27 +922,22 @@ async def send_teams_message_async(
     if mention_ids and not italics:
         message, mentions = _render_mentions(message, mention_ids)
 
+    sender = _account(bot_identity)
     pending = iter(mentions)
     mention = next(pending, None)
     end = 0
     for part in _split_message(message, protected=[(start, stop) for start, stop, _ in mentions]):
-        activity: dict = {
-            "type": "message",
-            "text": part,
-            "textFormat": "markdown",
-        }
         end += len(part)
         entities = []
         while mention is not None and mention[1] <= end:
             if mention[2] not in entities:
                 entities.append(mention[2])
             mention = next(pending, None)
-        if entities:
-            activity["entities"] = entities
-        if reply_to_activity_id:
-            activity["replyToId"] = reply_to_activity_id
-        if bot_identity:
-            activity["from"] = bot_identity
-        await _post_activity(
-            service_url, conversation_id, activity, config, reply_to_activity_id, retry=retry, proactive=proactive
+        activity = MessageActivityInput(
+            text=part,
+            text_format="markdown",
+            reply_to_id=reply_to_activity_id or None,
+            from_=sender,
+            entities=[MentionEntity.model_validate(entity) for entity in entities] or None,
         )
+        await _post_activity(service_url, conversation_id, activity, config, retry=retry, proactive=proactive)

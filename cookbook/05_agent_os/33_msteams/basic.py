@@ -10,6 +10,7 @@ Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md
 Run: python cookbook/05_agent_os/33_msteams/basic.py
 Try: Message the bot, paste an image, or upload a PDF in a personal chat and
 ask for a summary. Set `supportsFiles: true` in the Teams app manifest for uploads.
+Streaming is enabled by default: the reply grows in one message as it is written.
 """
 
 from agno.agent import Agent

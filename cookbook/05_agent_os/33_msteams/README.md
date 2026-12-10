@@ -20,11 +20,23 @@ patterns.
 
 ## Install
 
-Teams JWT validation depends on `pyjwt[crypto]`. Install the optional extra:
+The interface needs Python 3.11 or newer. Replies go out through the Microsoft
+Teams Python SDK (`microsoft-teams-apps`), and inbound JWT validation uses
+`pyjwt[crypto]`. Install the optional extra:
 
 ```bash
 uv pip install "agno[msteams]"
 ```
+
+On Python 3.9 and 3.10 the extra still installs, but importing the interface
+raises an `ImportError` that names the required version.
+
+### `.env` files
+
+Importing the interface imports the Teams SDK, which loads the nearest `.env`
+file, searched from the working directory, into `os.environ`. Variables already
+set are not overridden. To turn this off, set `PYTHON_DOTENV_DISABLED=1` in the
+process environment itself, not in `.env`; python-dotenv 1.2.0 or newer honors it.
 
 ## Prerequisites
 
@@ -233,7 +245,7 @@ it and the channel-scoped `from.id` otherwise:
 
 The demo waits on `False` so a new personal message can make a reference
 available. If the Connector rejects a saved reference, delivery raises
-`httpx.HTTPError`. The demo stops on delivery or setup errors and prints a fixed
+`httpx2.HTTPError`; a failed bot-token request raises `httpx.HTTPError`. The demo stops on delivery or setup errors and prints a fixed
 message without logging the recipient or exception details.
 
 ## Webhook Security
@@ -255,7 +267,11 @@ admin and Azure permissions to control who can reach the bot in that tenant.
 The Teams interface never logs message text, but Agno core logs run content at
 debug level. Enable debug logging only where that is acceptable. Teams failure
 logs use exception types and safe diagnostics such as HTTP status and method,
-not URLs, identifiers, or response bodies.
+not URLs, identifiers, or response bodies. While it talks to Teams, the
+interface also silences the `httpx`, `httpx2` and Teams SDK loggers, whose debug
+and error records can carry URLs, IDs, message text and tracebacks. If the host
+configures an OpenTelemetry tracer provider, the Teams SDK's spans record the
+service URL, conversation and activity IDs, and exception text.
 
 For local development against the Bot Framework Emulator, the library
 supports:
@@ -301,6 +317,15 @@ SSRF boundary.
 Replies from an agent or team stream into one message as they are generated, at
 most one update a second, and a short status such as `Running search_web` shows
 until the first words arrive. The message is then finished with the full reply.
+Streamed text is sent as `extendedmarkdown`, so headings render while it streams;
+a line's hard break is added when the line ends, so streamed text never changes.
+If Teams does not confirm a message's first update (a timeout, a server error, or
+a success without the message's ID), the whole reply is sent once as an ordinary
+message, and the unconfirmed update may still show its first words above it. If
+Teams stops taking updates later, the message is finished with the full reply
+when Teams accepts that; otherwise the rest follows in ordinary messages marked
+_(continued)_. When Teams ends a stream at its ten-minute limit, the message is
+edited in place with the text so far and the reply continues below.
 A reply longer than one message, or still streaming after nine minutes (Teams
 ends a stream at ten), continues in a new message marked _(continued)_. A status
 shown before any text, such as a tool still running at nine minutes, stays as
@@ -326,7 +351,9 @@ are not deduplicated. Capacity eviction can admit an earlier retry; a retry
 reaching another worker or replica can run again.
 
 Typing indicators are attempted once. Other Connector activity POSTs retry
-HTTP 429 and 412 up to three times per request. Proactive alerts also retry 502
+HTTP 429 and 412 up to three times per request. Streamed updates are paced to one
+request a second per message, retries included, and follow the same 429 and 412
+rule; other streaming errors are not retried. Proactive alerts also retry 502
 and 504; this can rarely deliver a duplicate if the first request reached Teams.
 The wait follows `Retry-After` (seconds or HTTP-date); a requested wait above
 30 seconds stops retries. Without a valid header, waits are 1, 2, and 4 seconds
@@ -340,10 +367,12 @@ Overlapping runs in a scope are allowed. An in-flight run stays on its old
 session when `/new` is received in a personal or group chat.
 This is best-effort delivery, not durable or exactly-once execution.
 
-Each HTTP operation creates and closes its own `httpx.AsyncClient` with a context
-manager. Bot tokens are cached per interface configuration, but concurrent cache
-misses can issue duplicate token requests. That trade-off is accepted: there is
-no shared HTTP client, single-flight token refresh or `aclose()` lifecycle hook.
+Each Connector post creates and closes its own Teams SDK client, and a streamed
+reply shares one client across its messages until the reply ends. Attachment
+downloads and the bot-token request each use their own `httpx.AsyncClient`. Bot
+tokens are cached per interface configuration, but concurrent cache misses can
+issue duplicate token requests. That trade-off is accepted: there is no shared
+HTTP client, single-flight token refresh or `aclose()` lifecycle hook.
 Synchronous session DB operations are offloaded from the event loop.
 
 ## Remote Entities

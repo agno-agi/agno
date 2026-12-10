@@ -121,10 +121,20 @@ async def test_bad_signature_rejected(claims, jwks):
 
 
 @pytest.mark.asyncio
-async def test_expiry_within_leeway_accepted(signing_key, claims, jwks):
-    claims["exp"] = int(time.time()) - 240
+@pytest.mark.parametrize("expired_for,accepted", [(240, True), (360, False)])
+async def test_expiry_is_accepted_only_within_five_minutes_of_leeway(signing_key, claims, jwks, expired_for, accepted):
+    claims["exp"] = int(time.time()) - expired_for
     token = _token(signing_key, claims)
-    assert await security.validate_bot_framework_jwt(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams") == claims
+    result = await security.validate_bot_framework_jwt(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams")
+    assert result == (claims if accepted else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("algorithm", ["HS256", "none"])
+async def test_only_rs256_tokens_are_accepted(claims, jwks, algorithm):
+    key = "a-shared-secret-of-at-least-32-bytes" if algorithm == "HS256" else None
+    token = jwt.encode(claims, key, algorithm=algorithm, headers={"kid": "test-kid"})
+    assert await security.validate_bot_framework_jwt(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams") is None
 
 
 @pytest.mark.asyncio

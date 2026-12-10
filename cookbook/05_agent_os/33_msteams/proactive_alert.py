@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager, suppress
 from typing import AsyncIterator
 
 import httpx
+import httpx2
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
@@ -69,7 +70,13 @@ async def _send_demo_alert() -> None:
                 user_id=target_user_id,
                 text="**Demo alert** from the Teams cookbook — this arrived without you asking.",
             )
-        except (httpx.HTTPError, httpx.InvalidURL, RuntimeError, ValueError):
+        except (
+            httpx.HTTPError,
+            httpx2.HTTPError,
+            httpx.InvalidURL,
+            RuntimeError,
+            ValueError,
+        ):
             # Stop on delivery or token setup failure; cancellation still propagates.
             print("[demo] Proactive alert delivery failed; stopping.")
             return

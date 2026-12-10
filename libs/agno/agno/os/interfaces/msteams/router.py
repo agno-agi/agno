@@ -217,10 +217,21 @@ def attach_routes(
             log_warning("Activity missing serviceUrl / conversation.id / from.id, skipping")
             return
 
-        stream: Optional[MSTeamsStream] = None
-        try:
-            await typing_indicator_async(service_url, conversation_id, config, activity_id, bot_identity=bot_identity)
+        async def _keep_typing():
+            # Shown on arrival and every 15 seconds until the reply's first words, and never waited on: a slow
+            # typing request must not hold up the reply
+            try:
+                while True:
+                    await typing_indicator_async(
+                        service_url, conversation_id, config, activity_id, bot_identity=bot_identity
+                    )
+                    await asyncio.sleep(15)
+            except asyncio.CancelledError:
+                pass
 
+        stream: Optional[MSTeamsStream] = None
+        typing_task = asyncio.create_task(_keep_typing())
+        try:
             parsed = extract_activity_content(activity)
             if parsed is None or not (
                 parsed.text or parsed.image_attachments or parsed.file_attachments or parsed.has_html_attachment
@@ -238,13 +249,12 @@ def attach_routes(
 
             session_scope = f"msteams:{entity_id}:{conversation_id}"
             is_group_chat = conversation_type == "groupChat"
-            group_base = None
-            if is_group_chat and session_config.has_db:
+
+            async def get_group_base() -> Any:
                 lookup = dict(session_id=session_scope, session_type=session_config.session_type)
                 if session_config.is_async_db:
-                    group_base = await session_config.db.get_session(**lookup)
-                else:
-                    group_base = await asyncio.to_thread(session_config.db.get_session, **lookup)
+                    return await session_config.db.get_session(**lookup)
+                return await asyncio.to_thread(session_config.db.get_session, **lookup)
 
             if parsed.text.lower() == "/new":
                 if conversation_type == "channel" or not session_config.has_db:
@@ -269,6 +279,7 @@ def attach_routes(
                     session_fields[session_config.id_field] = entity_id
                     sessions = [session_config.session_class(session_id=new_session_id, **session_fields)]
                     if is_group_chat:
+                        group_base = await get_group_base()
                         if group_base is None:
                             group_base = session_config.session_class(session_id=session_scope, **session_fields)
                         # An in-flight base run's later full-row save can still overwrite this pointer.
@@ -305,10 +316,14 @@ def attach_routes(
             log_info("Processing Teams message")
 
             session_id = session_scope
-            if is_group_chat:
-                active_session = (group_base.session_data or {}).get(_ACTIVE_SESSION_KEY) if group_base else None
-                if isinstance(active_session, str) and active_session.startswith(session_scope + ":"):
-                    session_id = active_session
+            if is_group_chat and session_config.has_db:
+                try:
+                    group_base = await get_group_base()
+                    active_session = (group_base.session_data or {}).get(_ACTIVE_SESSION_KEY) if group_base else None
+                    if isinstance(active_session, str) and active_session.startswith(session_scope + ":"):
+                        session_id = active_session
+                except Exception as e:
+                    log_warning(f"Session lookup failed, using default: {_format_exception(e)}", exc_info=False)
             elif conversation_type != "channel" and session_config.has_db:
                 try:
                     session_filter = dict(
@@ -380,17 +395,6 @@ def attach_routes(
                 }
                 run_kwargs["add_dependencies_to_context"] = True
 
-            async def _keep_typing():
-                try:
-                    while True:
-                        await asyncio.sleep(15)
-                        await typing_indicator_async(
-                            service_url, conversation_id, config, activity_id, bot_identity=bot_identity
-                        )
-                except asyncio.CancelledError:
-                    pass
-
-            typing_task = asyncio.create_task(_keep_typing())
             # Reasoning goes before the answer, and tags for people the message names need the whole reply
             tags_people = any(person_id != sender.get("id") for person_id in parsed.mention_ids.values())
             streaming_entity = (
@@ -398,7 +402,8 @@ def attach_routes(
                 if streaming and not show_reasoning and not tags_people and isinstance(entity, (Agent, Team))
                 else None
             )
-            if streaming_entity is not None:
+            # Every streamed request names the bot, so a reply without the bot's identity is sent whole
+            if streaming_entity is not None and bot_identity is not None:
                 stream = MSTeamsStream(
                     service_url,
                     conversation_id,
@@ -583,7 +588,9 @@ def attach_routes(
             except Exception as send_error:
                 log_error(f"Error sending error message: {_format_exception(send_error)}", exc_info=False)
         finally:
+            # Every way out stops the typing indicator, including a reply that failed before its run started
+            typing_task.cancel()
             if stream is not None:
-                stream.close()
+                await stream.close()
 
     return router
