@@ -53,6 +53,10 @@ JSON object, either at the top level or under `backendResponse`. It decodes
 the base64 once and removes a WAV header when present before producing an
 Agno WAV audio artifact. Incompatible audio formats fail explicitly.
 
+## On-Chain Perpetual Markets (`OursMemeTools`)
+
+`oursmeme_tools.py` connects an Agno agent to Pyth-powered perpetual markets on BNB Smart Chain (`BTC`, `ETH`, `XAU`, `XAG`, `BNB`, `SOL`, `XRP`, `DOGE`, `HYPE`, `TRX`, `PYTH`), evaluating `0.02%` (`2 bps`) OI-balancing fee opportunities and generating non-custodial unsigned EVM transaction calldata without exposing private keys.
+
 ## Folders
 
 - `finance/` - FinanceTools: one finance toolkit, swappable data providers (yfinance, financialdatasets.ai)
