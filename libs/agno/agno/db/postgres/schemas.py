@@ -372,6 +372,26 @@ LEARNINGS_TABLE_SCHEMA = {
 }
 
 
+FINDINGS_TABLE_SCHEMA = {
+    "id": {"type": String, "primary_key": True},
+    "goal_id": {"type": String, "nullable": False, "index": True},
+    "routine_id": {"type": String, "nullable": False},
+    "run_id": {"type": String, "nullable": False, "index": True},
+    "finding_key": {"type": String, "nullable": False},
+    "title": {"type": Text, "nullable": False},
+    "found": {"type": Text, "nullable": False},
+    "why_it_matters": {"type": Text, "nullable": False},
+    "uncertainty": {"type": Text, "nullable": False},
+    "evidence": {"type": JSONB, "nullable": False},
+    "task_id": {"type": String, "nullable": True, "index": True},
+    "created_at": {"type": BigInteger, "nullable": False},
+    "acknowledged_at": {"type": BigInteger, "nullable": True},
+    "acknowledged_by": {"type": String, "nullable": True},
+    "acknowledged_via": {"type": String, "nullable": True},
+    "acknowledgement_location": {"type": JSONB, "nullable": True},
+    "_unique_constraints": [{"name": "uq_company_finding_key", "columns": ["goal_id", "finding_key"]}],
+}
+
 SOURCES_TABLE_SCHEMA = {
     "id": {"type": String, "primary_key": True},
     "goal_id": {"type": String, "nullable": False, "index": True},
@@ -801,6 +821,7 @@ def get_table_schema_definition(
             "baseline": {"type": JSONB, "nullable": False},
         },
         "goals": GOALS_TABLE_SCHEMA,
+        "findings": FINDINGS_TABLE_SCHEMA,
         "sources": SOURCES_TABLE_SCHEMA,
         "projects": PROJECTS_TABLE_SCHEMA,
         "tasks": TASKS_TABLE_SCHEMA,

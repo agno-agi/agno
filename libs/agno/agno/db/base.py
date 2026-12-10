@@ -341,6 +341,7 @@ class BaseDb(ABC):
         mcp_oauth_refresh_tokens_table: Optional[str] = None,
         mcp_oauth_keys_table: Optional[str] = None,
         id: Optional[str] = None,
+        findings_table: Optional[str] = None,
     ):
         self.id = id or str(uuid4())
         self.session_table_name = session_table or "agno_sessions"
@@ -402,6 +403,7 @@ class BaseDb(ABC):
             type(self).__name__, self.goals_table_name, "_declarations"
         )
         self.sources_table_name = sources_table or "agno_company_sources"
+        self.findings_table_name = findings_table or "agno_company_findings"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
         self.schedule_runs_table_name = schedule_runs_table or "agno_schedule_runs"
@@ -537,6 +539,7 @@ class BaseDb(ABC):
             "schedules_table": self.schedules_table_name,
             "goals_table": self.goals_table_name,
             "sources_table": self.sources_table_name,
+            "findings_table": self.findings_table_name,
             "projects_table": self.projects_table_name,
             "tasks_table": self.tasks_table_name,
             "schedule_runs_table": self.schedule_runs_table_name,
@@ -582,6 +585,7 @@ class BaseDb(ABC):
             schedules_table=data.get("schedules_table"),
             goals_table=goals_table_from_dict(data),
             sources_table=data.get("sources_table"),
+            findings_table=data.get("findings_table"),
             projects_table=data.get("projects_table"),
             tasks_table=data.get("tasks_table"),
             schedule_runs_table=data.get("schedule_runs_table"),
@@ -2020,6 +2024,18 @@ class BaseDb(ABC):
         """Atomically append a Routine id without overwriting Goal metadata."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
+    def create_finding(self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def get_findings(self, goal_id: str, limit: int = 20, page: int = 1) -> Tuple[List[Dict[str, Any]], int]:
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def acknowledge_finding(self, finding_id: str, acknowledged_by: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
     def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
         """Create a Source; reuse atomically returns an identical reference or refuses conflicting settings."""
         raise NotImplementedError("Company sources not supported by the configured database")
@@ -2153,7 +2169,7 @@ class BaseDb(ABC):
         raise NotImplementedError("Company projects not supported by the configured database")
 
     def get_attention_candidates(
-        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None, findings: bool = False
     ) -> List[Dict[str, Any]]:
         """Read pending Company records and their parent status without initializing Company tables."""
         raise NotImplementedError("Company Attention is not supported by the configured database")
@@ -2989,6 +3005,7 @@ class AsyncBaseDb(ABC):
         approvals_table: Optional[str] = None,
         auth_tokens_table: Optional[str] = None,
         service_accounts_table: Optional[str] = None,
+        findings_table: Optional[str] = None,
     ):
         self.id = id or str(uuid4())
         self.session_table_name = session_table or "agno_sessions"
@@ -3049,6 +3066,7 @@ class AsyncBaseDb(ABC):
             type(self).__name__, self.goals_table_name, "_declarations"
         )
         self.sources_table_name = sources_table or "agno_company_sources"
+        self.findings_table_name = findings_table or "agno_company_findings"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
         self.schedule_runs_table_name = schedule_runs_table or "agno_schedule_runs"
@@ -3100,6 +3118,7 @@ class AsyncBaseDb(ABC):
             "schedules_table": self.schedules_table_name,
             "goals_table": self.goals_table_name,
             "sources_table": self.sources_table_name,
+            "findings_table": self.findings_table_name,
             "projects_table": self.projects_table_name,
             "tasks_table": self.tasks_table_name,
             "schedule_runs_table": self.schedule_runs_table_name,
@@ -3138,6 +3157,7 @@ class AsyncBaseDb(ABC):
             schedules_table=data.get("schedules_table"),
             goals_table=goals_table_from_dict(data),
             sources_table=data.get("sources_table"),
+            findings_table=data.get("findings_table"),
             projects_table=data.get("projects_table"),
             tasks_table=data.get("tasks_table"),
             schedule_runs_table=data.get("schedule_runs_table"),
@@ -4290,6 +4310,18 @@ class AsyncBaseDb(ABC):
         """Atomically append a Routine id without overwriting Goal metadata."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
+    async def create_finding(self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def get_findings(self, goal_id: str, limit: int = 20, page: int = 1) -> Tuple[List[Dict[str, Any]], int]:
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def acknowledge_finding(self, finding_id: str, acknowledged_by: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
     async def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
         """Create a Source; reuse atomically returns an identical reference or refuses conflicting settings."""
         raise NotImplementedError("Company sources not supported by the configured database")
@@ -4425,7 +4457,7 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError("Company projects not supported by the configured database")
 
     async def get_attention_candidates(
-        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None, findings: bool = False
     ) -> List[Dict[str, Any]]:
         """Read pending Company records and their parent status without initializing Company tables."""
         raise NotImplementedError("Company Attention is not supported by the configured database")

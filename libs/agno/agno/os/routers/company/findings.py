@@ -1,0 +1,69 @@
+"""Read and acknowledge the Findings on a Company Goal."""
+
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel
+
+from agno.company.execution import _call, _ExecutorAuthorization
+from agno.company.routines import _require_routine_goal
+from agno.db.schemas.findings import Finding
+from agno.os.auth import get_authentication_dependency
+from agno.os.authz.run_context import request_authorization
+from agno.os.middleware.jwt import is_reserved_principal
+from agno.os.middleware.user_scope import resolve_run_user_id
+from agno.os.schema import PaginatedResponse, PaginationInfo
+
+
+class Acknowledgement(BaseModel):
+    user_id: Optional[str] = None
+
+
+def get_findings_router(agent_os: Any) -> APIRouter:
+    router = APIRouter(dependencies=[Depends(get_authentication_dependency(agent_os.settings))])
+
+    async def read(method, *args):
+        if agent_os._company_db is None:
+            raise HTTPException(503, "Company requires a database")
+        try:
+            return await _call(agent_os._company_db, method, *args)
+        except NotImplementedError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    def check_goal(request, goal_id):
+        try:
+            _require_routine_goal(goal_id, request_authorization(request))
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+
+    @router.get("/goals/{goal_id}/findings", response_model=PaginatedResponse[Finding])
+    async def list_findings(goal_id: str, request: Request, page: int = Query(1, ge=1),
+                            limit: int = Query(20, ge=1, le=1000)):
+        check_goal(request, goal_id)
+        if await read("get_goal", goal_id) is None:
+            raise HTTPException(404, "Goal not found")
+        rows, total = await read("get_findings", goal_id, limit, page)
+        return PaginatedResponse(data=rows, meta=PaginationInfo(page=page, limit=limit, total_count=total,
+                                                                 total_pages=(total+limit-1)//limit))
+
+    @router.get("/findings/{finding_id}", response_model=Finding)
+    async def get_finding(finding_id: str, request: Request):
+        finding = await read("get_finding", finding_id)
+        if finding is None:
+            raise HTTPException(404, "Finding not found")
+        check_goal(request, finding["goal_id"])
+        return finding
+
+    @router.post("/findings/{finding_id}/acknowledge", response_model=Finding)
+    async def acknowledge_finding(finding_id: str, request: Request, body: Optional[Acknowledgement] = None):
+        authority = request_authorization(request)
+        user_id = resolve_run_user_id(request, body.user_id if body and authority is None else None)
+        if (isinstance(authority, _ExecutorAuthorization) or getattr(request.state, "is_internal_service", False)
+                or not user_id or is_reserved_principal(user_id)):
+            raise HTTPException(403, "Acknowledging a Finding requires a person")
+        finding = await read("acknowledge_finding", finding_id, user_id)
+        if finding is None:
+            raise HTTPException(404, "Finding not found")
+        return finding
+
+    return router

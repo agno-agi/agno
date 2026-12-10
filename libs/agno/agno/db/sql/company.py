@@ -829,7 +829,7 @@ def update_company_details(
 
 
 def attention_candidates(
-    sess: Any, projects: Any, tasks: Any, goals: Any, read_projects: bool, goal_id: Optional[str]
+    sess: Any, projects: Any, tasks: Any, goals: Any, read_projects: bool, goal_id: Optional[str], findings: Any = None
 ) -> List[Dict[str, Any]]:
     """Read only records that can hold a decision, excluding archived parents and blocked Project work."""
 
@@ -840,6 +840,13 @@ def attention_candidates(
         return active_parents(stmt, table, goals) if goals is not None else stmt.where(table.c.goal_id.is_(None))
 
     rows: List[Dict[str, Any]] = []
+    if findings is not None and goals is not None:
+        pending = active_parents(select(findings), findings, goals).where(findings.c.acknowledged_at.is_(None))
+        if tasks is not None:
+            pending = pending.where(findings.c.task_id.is_(None))
+        if goal_id is not None:
+            pending = pending.where(findings.c.goal_id == goal_id)
+        rows.extend(dict(row) for row in sess.execute(pending).mappings())
     if read_projects and projects is not None:
         stmt = select(
             projects.c.id,
@@ -891,5 +898,9 @@ def attention_candidates(
                 )
             )
             stmt = stmt.add_columns(projects.c.status.label("project_status"))
+        if findings is not None:
+            stmt = stmt.outerjoin(findings, and_(findings.c.task_id == tasks.c.id, findings.c.goal_id == tasks.c.goal_id)).add_columns(
+                findings.c.id.label("finding_id"), findings.c.why_it_matters.label("finding_reason")
+            )
         rows.extend(dict(row) for row in sess.execute(visible(stmt, tasks)).mappings())
     return rows

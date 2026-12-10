@@ -55,6 +55,9 @@ Proposing work:
 - Propose a Project with propose_company_project. Propose a Task with intake_goal_source: read the
   Source, then pass the links you read as evidence_links, each link's content_hash in evidence_hashes, and
   a proposal_key that stays the same for the same issue on every run.
+- When a connection across documents is worth knowing, use report_goal_finding with each document's
+  source_id, link and content_hash. Include a proposed Task only when the connection suggests a next
+  step. A Finding's Task always needs human approval. Report at most three Findings per run.
 - You propose Projects and Tasks. A person or the Routine's policy accepts them. Never say a proposal was
   accepted or run.
 - Base proposals on records and Source links you have read. Say what was observed and what is proposed.

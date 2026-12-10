@@ -2,13 +2,15 @@
 
 from typing import Any, Dict, Literal, Optional
 
-DecisionKind = Literal["project_proposed", "proposed", "needs_input", "in_review", "failed"]
+DecisionKind = Literal["finding", "project_proposed", "proposed", "needs_input", "in_review", "failed"]
 
 
 def decision_kind(row: Dict[str, Any], project: bool = False) -> Optional[DecisionKind]:
     """What the item waits on a person for, or None when it waits on nobody."""
     from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, task_attempt_answered
 
+    if "finding_key" in row:
+        return "finding" if row.get("acknowledged_at") is None else None
     status = row.get("status")
     if project:
         return "project_proposed" if status == "proposed" else None

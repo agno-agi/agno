@@ -126,6 +126,7 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
                 "add_goal_source",
                 "read_goal_source",
                 "intake_goal_source",
+                "report_goal_finding",
                 "propose_company_task",
                 "update_goal_status",
                 "write_company_file",
@@ -1293,6 +1294,8 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
         payload = schedule.get("payload") or {}
         metadata = payload.get("metadata") or {}
         grant = payload.get("_agno_company_acceptance")
+        if (task.get("metadata") or {}).get("finding_id"):
+            raise _AutomationSkip("A Task proposed with a Finding needs human approval")
         if not metadata.get("auto_accept") or grant is None:
             raise _AutomationSkip("Routine has no human automatic acceptance authorization")
         policy, legacy = _stored_policy(metadata["auto_accept"])

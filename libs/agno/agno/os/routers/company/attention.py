@@ -18,7 +18,7 @@ from agno.os.schema import PaginatedResponse, PaginationInfo
 
 
 class AttentionAction(BaseModel):
-    name: Literal["open", "answer"]
+    name: Literal["open", "answer", "acknowledge"]
     label: str
     attempt: Optional[int] = None
 
@@ -63,7 +63,8 @@ class AttentionSource(BaseModel):
 
 class AttentionItem(BaseModel):
     kind: DecisionKind
-    record_type: Literal["project", "task"]
+    record_type: Literal["project", "task", "finding"]
+    finding_id: Optional[str] = None
     record_id: str
     title: str
     project_id: Optional[str]
@@ -145,8 +146,9 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         authority = request_authorization(request)
         tasks = await _allowed(authority, "tasks", "read")
         projects = await _allowed(authority, "projects", "read")
-        if not (tasks or projects):
-            raise HTTPException(403, "Attention requires tasks:read or projects:read")
+        findings = await _allowed(authority, "findings", "read") and await _allowed(authority, "goals", "read")
+        if not (tasks or projects or findings):
+            raise HTTPException(403, "Attention requires access to Tasks, Projects or Findings")
         # A deployment security key authenticates a request but carries no personal identity.
         user = (
             getattr(request.state, "user_id", None)
@@ -159,7 +161,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             raise HTTPException(503, "Company requires a database")
         try:
             rows = await _call(
-                agent_os._company_db, "get_attention_candidates", projects=projects, tasks=tasks, goal_id=goal_id
+                agent_os._company_db, "get_attention_candidates", projects=projects, tasks=tasks, goal_id=goal_id, findings=findings
             )
         except NotImplementedError as exc:
             raise HTTPException(503, str(exc)) from exc
@@ -207,6 +209,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         data = []
         authority = request_authorization(request)
         can_write = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "tasks", "write")
+        can_acknowledge = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "findings", "write") and not getattr(request.state, "is_internal_service", False) and not is_reserved_principal(getattr(request.state, "user_id", None))
         can_read_sources = await _allowed(authority, "sources", "read")
         # Each Source is read once for the page, however many Tasks were proposed from it.
         known: Dict[str, Dict[str, Any]] = {}
@@ -236,6 +239,10 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             project = kind == "project_proposed"
             result = row.get("result") or {}
             actions = [AttentionAction(name="open", label="Open Project" if project else "Open Task")]
+            if kind == "finding":
+                actions = [AttentionAction(name="open", label="Open Finding")]
+                if can_acknowledge:
+                    actions.append(AttentionAction(name="acknowledge", label="Acknowledge"))
             if kind == "needs_input" and can_write and await _can_answer(request, agent_os.registry, row, attempt):
                 actions.append(
                     AttentionAction(name="answer", label="Answer and return to Ready", attempt=attempt["attempt"])
@@ -243,6 +250,10 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             reason = (
                 row.get("outcome") if project else row.get("brief") if kind == "proposed" else result.get("content")
             )
+            if kind == "finding":
+                reason = row["why_it_matters"]
+            elif kind == "proposed" and row.get("finding_id"):
+                reason = row["finding_reason"]
             if not isinstance(reason, str):
                 reason = next(
                     (entry["reason"] for entry in reversed(row.get("transitions") or []) if entry.get("reason")), None
@@ -250,7 +261,8 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             data.append(
                 AttentionItem(
                     kind=kind,
-                    record_type="project" if project else "task",
+                    record_type="finding" if kind == "finding" else "project" if project else "task",
+                    finding_id=row["id"] if kind == "finding" else row.get("finding_id"),
                     record_id=row["id"],
                     title=row["name"] if project else row["title"],
                     project_id=row["id"] if project else row.get("project_id"),
@@ -258,7 +270,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                     question=result.get("needs_input") if kind == "needs_input" else None,
                     reason=reason,
                     created_by=creator,
-                    sources=[] if project else await sources(row),
+                    sources=[AttentionSource.model_validate(item) for item in row["evidence"]] if kind == "finding" else [] if project else await sources(row),
                     waiting_on_user_id=recipient,
                     waiting_since=since,
                     actions=actions,

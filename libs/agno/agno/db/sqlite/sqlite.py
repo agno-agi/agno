@@ -197,6 +197,7 @@ class SqliteDb(BaseDb):
         mcp_oauth_keys_table: Optional[str] = None,
         id: Optional[str] = None,
         products_table: Optional[str] = None,
+        findings_table: Optional[str] = None,
     ):
         """
         Interface for interacting with a SQLite database.
@@ -273,6 +274,7 @@ class SqliteDb(BaseDb):
             schedules_table=schedules_table,
             goals_table=goals_table_argument(goals_table, products_table),
             sources_table=sources_table,
+            findings_table=findings_table,
             projects_table=projects_table,
             tasks_table=tasks_table,
             schedule_runs_table=schedule_runs_table,
@@ -400,6 +402,7 @@ class SqliteDb(BaseDb):
             schedules_table=data.get("schedules_table"),
             goals_table=goals_table_from_dict(data),
             sources_table=data.get("sources_table"),
+            findings_table=data.get("findings_table"),
             projects_table=data.get("projects_table"),
             tasks_table=data.get("tasks_table"),
             schedule_runs_table=data.get("schedule_runs_table"),
@@ -865,6 +868,13 @@ class SqliteDb(BaseDb):
             return self._get_or_create_table(
                 table_name=self.sources_table_name,
                 table_type="sources",
+                create_table_if_not_found=create_table_if_not_found,
+            )
+
+        elif table_type == "findings":
+            return self._get_or_create_table(
+                table_name=self.findings_table_name,
+                table_type="findings",
                 create_table_if_not_found=create_table_if_not_found,
             )
 
@@ -9362,6 +9372,47 @@ class SqliteDb(BaseDb):
 
     # --- Sources ---
 
+    def create_finding(self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        from agno.db.sql.findings import create_finding
+
+        findings = self._get_table(table_type="findings", create_table_if_not_found=True)
+        goals = self._get_table(table_type="goals", create_table_if_not_found=True)
+        sources_table = self._get_table(table_type="sources")
+        tasks = self._get_table(table_type="tasks", create_table_if_not_found=True) if task is not None else None
+        projects = self._get_table(table_type="projects") if task is not None else None
+        with self.Session() as sess, sess.begin():
+            return create_finding(sess, goals, findings, sources_table, tasks, projects, finding, sources, task)
+
+    def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import get_finding
+
+        findings = self._get_table(table_type="findings")
+        goals = self._get_table(table_type="goals")
+        if findings is None or goals is None:
+            return None
+        with self.Session() as sess:
+            return get_finding(sess, goals, findings, finding_id)
+
+    def get_findings(self, goal_id: str, limit: int = 20, page: int = 1) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql.findings import get_findings
+
+        findings = self._get_table(table_type="findings")
+        goals = self._get_table(table_type="goals")
+        if findings is None or goals is None:
+            return [], 0
+        with self.Session() as sess:
+            return get_findings(sess, goals, findings, goal_id, limit, page)
+
+    def acknowledge_finding(self, finding_id: str, acknowledged_by: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import acknowledge_finding
+
+        findings = self._get_table(table_type="findings")
+        goals = self._get_table(table_type="goals")
+        if findings is None or goals is None:
+            return None
+        with self.Session() as sess, sess.begin():
+            return acknowledge_finding(sess, goals, findings, finding_id, acknowledged_by)
+
     def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
         from agno.db.sql.company import create_company_source
 
@@ -9699,16 +9750,18 @@ class SqliteDb(BaseDb):
             return dict(result._mapping) if result else None
 
     def get_attention_candidates(
-        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None, findings: bool = False
     ) -> List[Dict[str, Any]]:
         """Read pending Company records and their parent status without initializing Company tables."""
         from agno.db.sql.company import attention_candidates
+
+        finding_table = self._get_table(table_type="findings") if findings else None
 
         project_table = self._get_table(table_type="projects")
         task_table = self._get_table(table_type="tasks") if tasks else None
         goals = self._get_table(table_type="goals")
         with self.Session() as sess:
-            return attention_candidates(sess, project_table, task_table, goals, projects, goal_id)
+            return attention_candidates(sess, project_table, task_table, goals, projects, goal_id, finding_table)
 
     def get_projects(
         self,

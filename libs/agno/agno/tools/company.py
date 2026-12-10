@@ -22,6 +22,7 @@ from agno.company.playbook import PageNotFound
 from agno.company.routines import _require_routine_goal, _RoutineAuthorization, _run_kind
 from agno.company.sources import SourceNotFound, SourceUnavailable, is_remote_git
 from agno.db.base import AsyncBaseDb
+from agno.db.schemas.findings import FindingEvidence, FindingReport, FindingTask
 from agno.db.schemas.goals import ObjectiveChanged
 from agno.db.schemas.projects import refuse_default_project
 from agno.run.authorization import current_authorization, requires_permission
@@ -472,6 +473,9 @@ class CompanyTools(Toolkit):
             "update_company_details",
             "confirm_company_details",
             "list_goal_sources",
+            "list_goal_findings",
+            "get_company_finding",
+            "report_goal_finding",
             "add_goal_source",
             "read_goal_source",
             "intake_goal_source",
@@ -550,7 +554,8 @@ class CompanyTools(Toolkit):
         )
 
     def _declare_goal(self, name, objective, sources, routines, agent, team, run_context):
-        from agno.db.schemas.goals import validate_goal_fields
+        from agno.db.schemas.findings import FindingEvidence, FindingReport, FindingTask
+from agno.db.schemas.goals import validate_goal_fields
 
         goal = Goal(name=name, objective=_empty_to_none(objective), sources=sources or [], routines=routines or [])
         validate_goal_fields({"name": goal.name, "objective": goal.objective})
@@ -2024,6 +2029,48 @@ class CompanyTools(Toolkit):
         return _public_json({"skipped": "Source not found", "source_id": source_id})
 
     @requires_permission()
+    def report_goal_finding(self, finding_key: str, title: str, found: str, why_it_matters: str, uncertainty: str,
+                            evidence: List[FindingEvidence], proposed_task: Optional[FindingTask] = None,
+                            _agno_run_context: Optional[Any] = None) -> str:
+        """Report a connection worth sharing on this Routine's Goal. Reuse the same key for the same matter.
+
+        Cite the source_id, link and content_hash from each document read this run. Include one proposed Task
+        with title and brief when the evidence points to work a person can approve.
+        """
+        authority = _authority(_agno_run_context)
+        if not isinstance(authority, _RoutineAuthorization):
+            raise PermissionError("Only a Goal's Routine can report a Finding")
+        _permission("goals", "read", _agno_run_context)
+        _permission("sources", "read", _agno_run_context)
+        _permission("findings", "write", _agno_run_context)
+        if proposed_task is not None:
+            _permission("tasks", "write", _agno_run_context)
+        report = FindingReport(finding_key=finding_key, title=title, found=found, why_it_matters=why_it_matters,
+                               uncertainty=uncertainty, evidence=evidence, proposed_task=proposed_task)
+        return _public_json(self._sync().report_finding(report, _agno_run_context, authority, _identity(_agno_run_context)))
+
+    @requires_permission()
+    def list_goal_findings(self, goal_id: str, limit: int = 20, page: int = 1, _agno_run_context: Optional[Any] = None) -> str:
+        """List the Goal's Findings, newest first, including acknowledged Findings."""
+        _permission("goals", "read", _agno_run_context)
+        _permission("findings", "read", _agno_run_context)
+        _require_routine_goal(goal_id, _authority(_agno_run_context))
+        if not 1 <= limit <= 1000 or page < 1:
+            raise ValueError("Use a positive page and a limit between 1 and 1000")
+        return _page(self._sync().list_findings(goal_id, limit, page), limit, page)
+
+    @requires_permission()
+    def get_company_finding(self, finding_id: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Read a Finding with its citations, acknowledgement and proposed Task."""
+        _permission("goals", "read", _agno_run_context)
+        _permission("findings", "read", _agno_run_context)
+        finding = self._sync().get_finding(finding_id)
+        if finding is None:
+            raise LookupError("Finding not found")
+        _require_routine_goal(finding["goal_id"], _authority(_agno_run_context))
+        return _public_json(finding)
+
+    @requires_permission()
     def intake_goal_source(
         self,
         source_id: str,
@@ -2293,6 +2340,48 @@ class CompanyTools(Toolkit):
                     break
                 source_id = candidate
         return _public_json({"skipped": "Source not found", "source_id": source_id})
+
+    @requires_permission()
+    async def areport_goal_finding(self, finding_key: str, title: str, found: str, why_it_matters: str, uncertainty: str,
+                            evidence: List[FindingEvidence], proposed_task: Optional[FindingTask] = None,
+                            _agno_run_context: Optional[Any] = None) -> str:
+        """Report a connection worth sharing on this Routine's Goal. Reuse the same key for the same matter.
+
+        Cite the source_id, link and content_hash from each document read this run. Include one proposed Task
+        with title and brief when the evidence points to work a person can approve.
+        """
+        authority = _authority(_agno_run_context)
+        if not isinstance(authority, _RoutineAuthorization):
+            raise PermissionError("Only a Goal's Routine can report a Finding")
+        await _apermission("goals", "read", _agno_run_context)
+        await _apermission("sources", "read", _agno_run_context)
+        await _apermission("findings", "write", _agno_run_context)
+        if proposed_task is not None:
+            await _apermission("tasks", "write", _agno_run_context)
+        report = FindingReport(finding_key=finding_key, title=title, found=found, why_it_matters=why_it_matters,
+                               uncertainty=uncertainty, evidence=evidence, proposed_task=proposed_task)
+        return _public_json(await self._async().report_finding(report, _agno_run_context, authority, _identity(_agno_run_context)))
+
+    @requires_permission()
+    async def alist_goal_findings(self, goal_id: str, limit: int = 20, page: int = 1, _agno_run_context: Optional[Any] = None) -> str:
+        """List the Goal's Findings, newest first, including acknowledged Findings."""
+        await _apermission("goals", "read", _agno_run_context)
+        await _apermission("findings", "read", _agno_run_context)
+        _require_routine_goal(goal_id, _authority(_agno_run_context))
+        if not 1 <= limit <= 1000 or page < 1:
+            raise ValueError("Use a positive page and a limit between 1 and 1000")
+        return _page(await self._async().list_findings(goal_id, limit, page), limit, page)
+
+    @requires_permission()
+    async def aget_company_finding(self, finding_id: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Read a Finding with its citations, acknowledgement and proposed Task."""
+        await _apermission("goals", "read", _agno_run_context)
+        await _apermission("findings", "read", _agno_run_context)
+        finding = await self._async().get_finding(finding_id)
+        if finding is None:
+            raise LookupError("Finding not found")
+        _require_routine_goal(finding["goal_id"], _authority(_agno_run_context))
+        return _public_json(finding)
 
     @requires_permission()
     async def aintake_goal_source(

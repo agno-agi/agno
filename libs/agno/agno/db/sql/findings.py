@@ -1,0 +1,58 @@
+"""Finding transactions shared by the synchronous and asynchronous SQL adapters."""
+
+import time
+
+from sqlalchemy import func, select
+
+from agno.db.sql.company import active_parents, lock_goal, require_project, require_proposal_source
+
+
+def create_finding(sess, goals, findings, sources, tasks, projects, finding, source_rows, task):
+    goal_id = finding["goal_id"]
+    lock_goal(sess, goals, goal_id)
+    for source in source_rows:
+        require_proposal_source(sess, sources, goal_id, source)
+
+    on_goal = select(findings).where(findings.c.goal_id == goal_id)
+    existing = sess.execute(on_goal.where(findings.c.finding_key == finding["finding_key"])).mappings().first()
+    if existing is not None:
+        return dict(existing)
+
+    # A single earlier Finding must cover every link. A union of unrelated Findings is insufficient.
+    links = {item["link"] for item in finding["evidence"]}
+    cited = select(findings.c.id, findings.c.evidence).where(findings.c.goal_id == goal_id)
+    for previous_id, evidence in sess.execute(cited.order_by(findings.c.created_at, findings.c.id)):
+        if links.issubset(item["link"] for item in evidence):
+            return dict(sess.execute(on_goal.where(findings.c.id == previous_id)).mappings().one())
+
+    count = sess.scalar(select(func.count()).select_from(findings).where(findings.c.run_id == finding["run_id"]))
+    if count >= 3:
+        raise ValueError("A Routine may report at most three Findings per run")
+    if task is not None:
+        require_project(sess, projects, task["project_id"], goal_id, "backlog")
+        sess.execute(tasks.insert().values(**task))
+    row = sess.execute(findings.insert().values(**finding).returning(findings)).mappings().one()
+    return dict(row)
+
+
+def get_finding(sess, goals, findings, finding_id):
+    stmt = active_parents(select(findings), findings, goals).where(findings.c.id == finding_id)
+    row = sess.execute(stmt).mappings().first()
+    return dict(row) if row is not None else None
+
+
+def get_findings(sess, goals, findings, goal_id, limit, page):
+    if limit < 1 or page < 1:
+        raise ValueError("limit and page must be positive")
+    stmt = active_parents(select(findings), findings, goals).where(findings.c.goal_id == goal_id)
+    total = sess.scalar(select(func.count()).select_from(stmt.subquery()))
+    stmt = stmt.order_by(findings.c.created_at.desc(), findings.c.id.desc()).limit(limit).offset((page - 1) * limit)
+    return [dict(row) for row in sess.execute(stmt).mappings()], total
+
+
+def acknowledge_finding(sess, goals, findings, finding_id, acknowledged_by):
+    stmt = active_parents(findings.update(), findings, goals).where(
+        findings.c.id == finding_id, findings.c.acknowledged_at.is_(None)
+    )
+    sess.execute(stmt.values(acknowledged_at=int(time.time()), acknowledged_by=acknowledged_by, acknowledged_via="agentos"))
+    return get_finding(sess, goals, findings, finding_id)

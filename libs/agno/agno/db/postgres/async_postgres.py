@@ -199,6 +199,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         create_schema: bool = True,
         sandbox_table: Optional[str] = None,
         products_table: Optional[str] = None,
+        findings_table: Optional[str] = None,
     ):
         """
         Async interface for interacting with a PostgreSQL database.
@@ -290,6 +291,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             schedules_table=schedules_table,
             goals_table=goals_table_argument(goals_table, products_table),
             sources_table=sources_table,
+            findings_table=findings_table,
             projects_table=projects_table,
             tasks_table=tasks_table,
             schedule_runs_table=schedule_runs_table,
@@ -363,6 +365,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             schedules_table=data.get("schedules_table"),
             goals_table=goals_table_from_dict(data),
             sources_table=data.get("sources_table"),
+            findings_table=data.get("findings_table"),
             projects_table=data.get("projects_table"),
             tasks_table=data.get("tasks_table"),
             schedule_runs_table=data.get("schedule_runs_table"),
@@ -718,6 +721,13 @@ class AsyncPostgresDb(AsyncBaseDb):
             return await self._get_or_create_table(
                 table_name=self.sources_table_name,
                 table_type="sources",
+                create_table_if_not_found=create_table_if_not_found,
+            )
+
+        if table_type == "findings":
+            return await self._get_or_create_table(
+                table_name=self.findings_table_name,
+                table_type="findings",
                 create_table_if_not_found=create_table_if_not_found,
             )
 
@@ -7724,6 +7734,47 @@ class AsyncPostgresDb(AsyncBaseDb):
 
     # --- Sources ---
 
+    async def create_finding(self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        from agno.db.sql.findings import create_finding
+
+        findings = await self._get_table(table_type="findings", create_table_if_not_found=True)
+        goals = await self._get_table(table_type="goals", create_table_if_not_found=True)
+        sources_table = await self._get_table(table_type="sources")
+        tasks = await self._get_table(table_type="tasks", create_table_if_not_found=True) if task is not None else None
+        projects = await self._get_table(table_type="projects") if task is not None else None
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(create_finding, goals, findings, sources_table, tasks, projects, finding, sources, task)
+
+    async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import get_finding
+
+        findings = await self._get_table(table_type="findings")
+        goals = await self._get_table(table_type="goals")
+        if findings is None or goals is None:
+            return None
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(get_finding, goals, findings, finding_id)
+
+    async def get_findings(self, goal_id: str, limit: int = 20, page: int = 1) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql.findings import get_findings
+
+        findings = await self._get_table(table_type="findings")
+        goals = await self._get_table(table_type="goals")
+        if findings is None or goals is None:
+            return [], 0
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(get_findings, goals, findings, goal_id, limit, page)
+
+    async def acknowledge_finding(self, finding_id: str, acknowledged_by: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import acknowledge_finding
+
+        findings = await self._get_table(table_type="findings")
+        goals = await self._get_table(table_type="goals")
+        if findings is None or goals is None:
+            return None
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(acknowledge_finding, goals, findings, finding_id, acknowledged_by)
+
     async def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
         from agno.db.sql.company import create_company_source
 
@@ -8067,16 +8118,18 @@ class AsyncPostgresDb(AsyncBaseDb):
             return dict(result._mapping) if result else None
 
     async def get_attention_candidates(
-        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None, findings: bool = False
     ) -> List[Dict[str, Any]]:
         """Read pending Company records and their parent status without initializing Company tables."""
         from agno.db.sql.company import attention_candidates
+
+        finding_table = await self._get_table(table_type="findings") if findings else None
 
         project_table = await self._get_table(table_type="projects")
         task_table = await self._get_table(table_type="tasks") if tasks else None
         goals = await self._get_table(table_type="goals")
         async with self.async_session_factory() as sess:
-            return await sess.run_sync(attention_candidates, project_table, task_table, goals, projects, goal_id)
+            return await sess.run_sync(attention_candidates, project_table, task_table, goals, projects, goal_id, finding_table)
 
     async def get_projects(
         self,

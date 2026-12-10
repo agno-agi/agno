@@ -1341,6 +1341,34 @@ class CompanyManager:
         source = self._slack_bound(source)
         return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
+    def report_finding(self, report, run_context, authority, user_id=None):
+        from agno.company.findings import observed_evidence, records, verify_documents
+        from agno.company.routines import _RoutineAuthorization
+
+        if not isinstance(authority, _RoutineAuthorization) or not authority.goal_id or not authority.routine_id:
+            raise PermissionError("Only a Goal's Routine can report a Finding")
+        groups = observed_evidence(run_context, report)
+        sources = []
+        evidence = []
+        for source_id, expected in groups.items():
+            source = self.get_source(source_id)
+            if source is None or source["goal_id"] != authority.goal_id:
+                raise ValueError("Finding evidence must belong to the Routine's Goal")
+            docs = self.read_source(source_id, run_context.run_id, links=list(expected), fresh=True)
+            verify_documents(expected, docs)
+            sources.append(source)
+            evidence.extend(expected.values())
+        project = self._task_project(None, None) if report.proposed_task else None
+        finding, task = records(report, authority.goal_id, authority.routine_id, run_context.run_id, evidence,
+                                project["id"] if project else None, user_id)
+        return self.db.create_finding(finding, sources, task)
+
+    def list_findings(self, goal_id: str, limit: int = 20, page: int = 1):
+        return self.db.get_findings(goal_id, limit, page)
+
+    def get_finding(self, finding_id: str):
+        return self.db.get_finding(finding_id)
+
     def intake(
         self,
         *,
@@ -2587,6 +2615,34 @@ class AsyncCompanyManager:
             raise SourceNotFound("Source not found")
         source = await self._slack_bound(source)
         return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+
+    async def report_finding(self, report, run_context, authority, user_id=None):
+        from agno.company.findings import observed_evidence, records, verify_documents
+        from agno.company.routines import _RoutineAuthorization
+
+        if not isinstance(authority, _RoutineAuthorization) or not authority.goal_id or not authority.routine_id:
+            raise PermissionError("Only a Goal's Routine can report a Finding")
+        groups = observed_evidence(run_context, report)
+        sources = []
+        evidence = []
+        for source_id, expected in groups.items():
+            source = await self.get_source(source_id)
+            if source is None or source["goal_id"] != authority.goal_id:
+                raise ValueError("Finding evidence must belong to the Routine's Goal")
+            docs = await self.read_source(source_id, run_context.run_id, links=list(expected), fresh=True)
+            verify_documents(expected, docs)
+            sources.append(source)
+            evidence.extend(expected.values())
+        project = await self._task_project(None, None) if report.proposed_task else None
+        finding, task = records(report, authority.goal_id, authority.routine_id, run_context.run_id, evidence,
+                                project["id"] if project else None, user_id)
+        return await self.db.create_finding(finding, sources, task)
+
+    async def list_findings(self, goal_id: str, limit: int = 20, page: int = 1):
+        return await self.db.get_findings(goal_id, limit, page)
+
+    async def get_finding(self, finding_id: str):
+        return await self.db.get_finding(finding_id)
 
     async def intake(
         self,

@@ -10,7 +10,13 @@ for an outcome that needs several Tasks, and report that it needs human approval
 Tasks can be accepted or run.
 Use read_goal_source to inspect evidence, then decide whether it supports
 actionable work. Reading or changing a file alone is not a reason for a Task.
-For each useful proposal, call intake_goal_source with a concise title and
+When evidence reveals something the team should know, call report_goal_finding. Explain what you found,
+why it matters and what is still unsure. Cite each document with its source_id, link and content_hash.
+Evidence may span Sources of this Goal. Use a stable finding_key for the underlying matter. Include
+one proposed_task (title and brief) only if there is work to approve. Never propose that Task again
+through Intake. Report at most three Findings per run. A quiet scan reports none.
+
+For each ordinary Task proposal, call intake_goal_source with a concise title and
 brief, the selected evidence_links and their observed content_hash values in
 evidence_hashes (a mapping from link to hash), and a stable Source-local proposal_key for
 the underlying issue. Reuse that key across scans, file edits and wording changes.

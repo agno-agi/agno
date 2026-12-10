@@ -673,7 +673,10 @@ def get_company_runs_router(os: Any) -> APIRouter:
     auth = get_authentication_dependency(os.settings)
     from agno.os.routers.company.attention import get_attention_router
 
+    from agno.os.routers.company.findings import get_findings_router
+
     router.include_router(get_attention_router(os))
+    router.include_router(get_findings_router(os))
     starter = _TaskStarter(os)
     db, manager = starter.db, starter.manager
     task, executor, endpoint = starter.task, starter.executor, starter.endpoint
