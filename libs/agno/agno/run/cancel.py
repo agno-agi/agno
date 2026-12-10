@@ -116,8 +116,13 @@ async def aget_active_runs() -> Dict[str, bool]:
     return await _cancellation_manager.aget_active_runs()
 
 
-async def ais_run_executing(run_id: str) -> bool:
+def is_run_executing(run_id: str) -> bool:
     """Whether a run is registered as executing and nobody asked to cancel it."""
+    return _cancellation_manager.is_executing(run_id)
+
+
+async def ais_run_executing(run_id: str) -> bool:
+    """Whether a run is registered as executing and nobody asked to cancel it (async version)."""
     return await _cancellation_manager.ais_executing(run_id)
 
 

@@ -398,15 +398,32 @@ def _cancellation_managers() -> List[Any]:
 @pytest.mark.parametrize("cancellation", _cancellation_managers(), ids=lambda m: type(m).__name__)
 @pytest.mark.asyncio
 async def test_a_run_is_executing_from_its_registration_to_its_cleanup(cancellation: Any):
-    assert await cancellation.ais_executing("r1") is False
+    async def _executing(run_id: str) -> bool:
+        # The sync and the async query agree.
+        assert cancellation.is_executing(run_id) == await cancellation.ais_executing(run_id)
+        return cancellation.is_executing(run_id)
+
+    assert await _executing("r1") is False
 
     await cancellation.aregister_run("r1")
-    assert await cancellation.ais_executing("r1") is True
-    assert await cancellation.ais_executing("r2") is False
+    assert await _executing("r1") is True
+    assert await _executing("r2") is False
 
     await cancellation.acancel_run("r1")
-    assert await cancellation.ais_executing("r1") is False
+    assert await _executing("r1") is False
 
-    await cancellation.aregister_run("r3")
-    await cancellation.acleanup_run("r3")
-    assert await cancellation.ais_executing("r3") is False
+    cancellation.register_run("r3")
+    assert await _executing("r3") is True
+    cancellation.cleanup_run("r3")
+    assert await _executing("r3") is False
+
+
+def test_the_module_asks_the_installed_manager_whether_a_run_is_executing():
+    from agno.run.cancel import cleanup_run, is_run_executing, register_run
+
+    register_run("r-module")
+    try:
+        assert is_run_executing("r-module") is True
+    finally:
+        cleanup_run("r-module")
+    assert is_run_executing("r-module") is False
