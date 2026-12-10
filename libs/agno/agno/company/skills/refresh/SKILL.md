@@ -13,9 +13,9 @@ Reflect observed progress and failures in status.md using its current version.
 On a conflict, read again and incorporate intervening changes. Propose changes
 for human review; never accept work or mark a Task Ready or Done.
 Remove references to archived work from status.md so it no longer enters executor
-context. Keep brief.md and status.md; maintenance only deletes recognized generated
-pages older than the window. If nothing changed, return a quiet successful check
-without writing duplicate pages. Report a maintenance failure instead of claiming success.
+context. Maintenance only deletes recognized generated pages older than the
+window. If nothing changed, return a quiet successful check without writing
+duplicate pages. Report a maintenance failure instead of claiming success.
 
 For each Source, call read_goal_source without path for a paged, content-free
 index. Use pattern and next_offset to narrow discovery. Pass a returned path to

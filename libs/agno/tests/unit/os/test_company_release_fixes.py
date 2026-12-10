@@ -1110,7 +1110,7 @@ def test_one_task_filling_its_folder_does_not_refuse_another_tasks_or_the_wikis_
     smaller = tree_call(files, "write_company_file", None, use_async, path=f"{first}/report.md", content="x" * 10)
     assert smaller["version"] == 2
     assert tree_call(files, "write_company_file", None, use_async, path=f"{second}/report.md", content="y" * 1000)
-    wiki = CompanyManager(system.db).write_wiki(goal_id=None, path="people.md", content="Ada\n", expected_version=0)
+    wiki = CompanyManager(system.db).write_wiki(goal_id=None, path="pricing.md", content="Ada\n", expected_version=0)
     assert wiki.version == 1
 
 
@@ -1648,21 +1648,27 @@ def test_a_placeholder_is_not_an_executor_a_person_accepts_a_task_on(system):
     assert system.db.get_task(task["id"])["status"] == "backlog"
 
 
-# ----------------------------------------------------------------- notes/ is shared, and a private fact is not a note
+# ----------------------------------------------------------------- notes are shared, and a private fact is not a note
 
 
-def super_agent_prompt(tmp_path, company=True, **manager_options):
+def super_agent_prompt(tmp_path, company=True, notes=True, **manager_options):
+    from agno.db.sqlite import SqliteDb
+    from agno.fs import FileSystem
     from agno.os import CompanyConfig, OSManager
 
+    files = SqliteDb(db_file=str(tmp_path / "notes.db"))
+    if notes:
+        manager_options["notes"] = FileSystem(files, namespace="shared-notes")
     manager = OSManager(model=ScriptedModel(), **manager_options)
     agent_os, db = deployment(tmp_path, manager=manager, **({"company": CompanyConfig()} if company else {}))
     try:
         return " ".join("\n".join(agent_os.manager.instructions()).split())
     finally:
         db.close()
+        files.close()
 
 
-SHARED = "notes/ is shared with everyone who uses this AgentOS"
+SHARED = "The notebook is shared with everyone who uses this AgentOS"
 
 
 @pytest.mark.parametrize("company", [True, False])
@@ -1670,6 +1676,7 @@ def test_super_agent_with_no_personal_memory_is_told_it_has_no_private_place(tmp
     prompt = super_agent_prompt(tmp_path, company=company)
     assert SHARED in prompt, prompt
     assert "You have no private place" in prompt and "write nothing" in prompt
+    assert "you keep no memory of a person between conversations" in prompt
     assert "your own notes" not in prompt and "your own folder" not in prompt
 
 
@@ -1681,7 +1688,8 @@ def test_super_agent_with_personal_memory_is_told_a_private_fact_goes_there(tmp_
     learning = True if stores is None else LearningMachine(**stores)
     prompt = super_agent_prompt(tmp_path, company=company, learning=learning)
     assert SHARED in prompt, prompt
-    assert "your memory of that person" in prompt and "no private place" not in prompt
+    assert "your memory of that person, never in a note" in prompt and "no private place" not in prompt
+    assert "your memory of that person, never a file" in prompt
 
 
 def test_a_learning_machine_that_keeps_nothing_about_a_person_is_not_a_private_place(tmp_path):
@@ -1691,6 +1699,13 @@ def test_a_learning_machine_that_keeps_nothing_about_a_person_is_not_a_private_p
     assert "You have no private place" in prompt and "your memory of that person" not in prompt
 
 
+@pytest.mark.parametrize("company", [True, False])
+def test_super_agent_with_no_notes_is_told_nothing_of_a_notebook(tmp_path, company):
+    prompt = super_agent_prompt(tmp_path, company=company, notes=False)
+    assert "notebook" not in prompt and "Notes:" not in prompt and "notes_" not in prompt
+    assert "you have nowhere to keep it between conversations" in prompt
+
+
 def test_the_file_tools_say_that_every_file_is_shared():
     from agno.tools.company_files import CompanyFileTools
 
@@ -1698,9 +1713,6 @@ def test_the_file_tools_say_that_every_file_is_shared():
         described = " ".join(getattr(CompanyFileTools, name).__doc__.split())
         assert "shared with everyone who uses this AgentOS" in described, described
         assert "private" in described
-    for name in ("list_company_files", "alist_company_files"):
-        described = " ".join(getattr(CompanyFileTools, name).__doc__.split())
-        assert "own notes" not in described and "shared with everyone" in described, described
 
 
 # ----------------------------------------------------------------- what Super Agent says about Company work
@@ -1713,7 +1725,8 @@ def test_the_file_tools_say_that_every_file_is_shared():
         "say a person accepts it by asking here or in the Company pages",
         # A fact or a decision said in passing is not a page to save.
         "Save a page only when asked to",
-        "said in passing is not a request",
+        # A standing rule said in passing gets one offer, and is saved only on a yes.
+        "then offer once, in one line, to save it as a rule in wiki/rules.md, and save it only on a yes",
         # A Ready Task is not blocked by who runs it.
         "A Ready Task is not blocked by its executor",
         # A Routine runs on Mini Agent or a named component, and never on Super Agent.

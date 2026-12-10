@@ -43,6 +43,10 @@ class _TaskRunUnavailable(ValueError):
     """The original execution store or component is unavailable for recovery."""
 
 
+class _TaskRunEnded(ValueError):
+    """The run has already ended, so there is nothing to cancel."""
+
+
 class _TaskRunRefused(InputCheckError):
     """A claimed Company run (a Task or a routine) may no longer start; the queue fails it without retrying."""
 

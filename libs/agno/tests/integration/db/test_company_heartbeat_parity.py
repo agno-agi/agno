@@ -751,7 +751,7 @@ async def test_summary_retention_preserves_delivery_state(heartbeat, monkeypatch
     report = delivery.await_args.args[-1]
     assert "Added Task B" in report and "Added Task A" not in report
     wiki = await call("get_wiki", goal["id"])
-    assert {page.path for page in await wiki.backend.filesystem.alist()} == {"brief.md", "status.md", "summary.md"}
+    assert {page.path for page in await wiki.backend.filesystem.alist()} == {"summary.md"}
 
 
 @pytest.mark.asyncio

@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
 from agno.db.schemas import UserMemory
 from agno.db.schemas.evals import EvalFilterType, EvalRunRecord, EvalType
+from agno.db.schemas.goals import _UNSET_OBJECTIVE
 from agno.db.schemas.knowledge import KnowledgeRow
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
@@ -2067,8 +2068,20 @@ class BaseDb(ABC):
         """List Goals and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
-    def update_goal(self, goal_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
-        """Update descriptive fields on an active Goal within the owner scope."""
+    def update_goal(
+        self,
+        goal_id: str,
+        user_id: Optional[str] = None,
+        expected_objective: Optional[str] = _UNSET_OBJECTIVE,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Update descriptive fields on an active Goal within the owner scope.
+
+        expected_objective is the objective the caller read. With it the Goal is written only while it
+        still holds that text, spacing aside, and the comparison and the write are one transaction.
+        Returns None when the Goal is missing or archived. Raises ObjectiveChanged, which carries the
+        objective the Goal holds now, when it holds another text.
+        """
         raise NotImplementedError("Company goals not supported by the configured database")
 
     def get_goal_counts(self, goal_ids: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -4269,8 +4282,20 @@ class AsyncBaseDb(ABC):
         """List Goals and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
-    async def update_goal(self, goal_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
-        """Update descriptive fields on an active Goal within the owner scope."""
+    async def update_goal(
+        self,
+        goal_id: str,
+        user_id: Optional[str] = None,
+        expected_objective: Optional[str] = _UNSET_OBJECTIVE,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Update descriptive fields on an active Goal within the owner scope.
+
+        expected_objective is the objective the caller read. With it the Goal is written only while it
+        still holds that text, spacing aside, and the comparison and the write are one transaction.
+        Returns None when the Goal is missing or archived. Raises ObjectiveChanged, which carries the
+        objective the Goal holds now, when it holds another text.
+        """
         raise NotImplementedError("Company goals not supported by the configured database")
 
     async def get_goal_counts(self, goal_ids: List[str]) -> Dict[str, Dict[str, Any]]:

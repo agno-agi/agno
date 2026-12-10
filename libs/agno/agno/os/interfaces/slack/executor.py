@@ -32,6 +32,7 @@ from agno.os.interfaces.slack.durable import (
     continue_payload,
     live_reply_mark,
     turn_payload,
+    waits_behind_stop,
 )
 from agno.os.interfaces.slack.events import STOPPED_TEXT, WORKFLOW_PAUSED_TEXT, _normalize_event, process_event
 from agno.os.interfaces.slack.helpers import (
@@ -54,7 +55,12 @@ from agno.os.interfaces.slack.security import can_act
 from agno.os.interfaces.slack.state import StreamState
 from agno.os.interfaces.slack.stream import SlackStream, StreamStopped
 from agno.os.interfaces.slack.types import tool_args, tool_name, truncate
-from agno.os.job_queue import acontinue_via_queue, araise_if_ticket_owns_continue, get_active_queue_worker
+from agno.os.job_queue import (
+    WORKER_LOST_REPLY,
+    acontinue_via_queue,
+    araise_if_ticket_owns_continue,
+    get_active_queue_worker,
+)
 from agno.os.services.runs import cancel_component_run
 from agno.os.utils import (
     acomplete_continue_stream,
@@ -69,7 +75,7 @@ from agno.run.background import (
     map_background_stream_to_run_events,
     terminal_run_event_from_run_output,
 )
-from agno.run.base import RunStatus
+from agno.run.base import RunErrorCause, RunStatus
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_error
 from agno.workflow import RemoteWorkflow, Workflow
@@ -89,6 +95,7 @@ _STOP_ELSEWHERE_MESSAGE = (
     "This cannot be stopped from here: another server is running it. Its reply will still be posted."
 )
 _STOPPED_NOTE = "Stopped by user"
+_WAITS_FOR_STOP_MESSAGE = "The stopped reply ends at its next step. Yours runs after it."
 APPROVAL_NOT_RECORDED_MESSAGE = "Could not record the decision. Please try again."
 NO_LONGER_ACTIVE_MESSAGE = "This approval is no longer active."
 
@@ -104,6 +111,9 @@ _TICKET_SETTLED_SECONDS = 10.0
 
 # Stands for the stored run of a ticket a worker has not settled yet
 _UNSETTLED_RUN = SimpleNamespace(status=RunStatus.running)
+
+# The causes of a run AgentOS failed because the server running it stopped
+_SERVER_STOPPED = frozenset({RunErrorCause.worker_lost.value, RunErrorCause.worker_shutdown.value})
 
 # A stored run in one of these states answered its message, or is answering it elsewhere
 _HANDLED_STATUSES = frozenset({RunStatus.completed.value, RunStatus.cancelled.value, RunStatus.running.value})
@@ -199,6 +209,11 @@ async def _queued_events(
         except Exception:
             event_context.queued = False
             raise
+        # A stopped turn holds the session until its next step, so a turn behind it says why it waits
+        if await waits_behind_stop(event_context.run_id):
+            await post_ephemeral(
+                ctx.web(), event_context.channel, event_context.owner, _WAITS_FOR_STOP_MESSAGE, event_context.thread_ts
+            )
     events = map_background_stream_to_run_events(
         queued_run_tail_streamer(event_context.run_id, from_index=tail_from),
         ctx.entity,
@@ -661,7 +676,13 @@ async def post_response(
     status = response.status
     if status == RunStatus.error:
         log_error(f"Error processing message: {response.content}")
-        await _reply(client, ctx, event_context, f"{_ERROR_MESSAGE} Please try again later.", metadata)
+        cause = getattr(response, "error_cause", None)
+        # A run cut by a stopped server says so, as its stored run does; its content may be the draft it was cut in
+        if getattr(cause, "value", cause) in _SERVER_STOPPED:
+            message = WORKER_LOST_REPLY
+        else:
+            message = f"{_ERROR_MESSAGE} Please try again later."
+        await _reply(client, ctx, event_context, message, metadata)
         ctx.runs.record_reply(metadata)
         return False
     if status == RunStatus.cancelled:

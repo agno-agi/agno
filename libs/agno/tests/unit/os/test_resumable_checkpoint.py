@@ -88,6 +88,12 @@ def test_checkpoint_that_ends_on_an_unanswered_tool_call_snaps_back():
     assert resumable_checkpoint_index(_run(messages, 4)) == 3
 
 
+def test_tool_call_that_reuses_an_answered_id_is_not_taken_as_answered():
+    messages = [*ONE_BATCH, _call("c1"), _result("c1")]
+
+    assert resumable_checkpoint_index(_run(messages, 4)) == 3
+
+
 def test_nothing_finished_before_the_checkpoint_does_not_resume():
     messages = [Message(role="user", content="go"), _call("c1")]
 

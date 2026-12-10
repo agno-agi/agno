@@ -1,38 +1,29 @@
-"""The Company file tree: the wiki, each Goal, each Task and Super Agent's notes.
+"""The Company file tree: the wiki, each Goal and each Task.
 
     wiki/
     goals/<goal-id>/
     tasks/<task-id>/
-    notes/
 
 Every file is stored at its path in the tree, in the Company file system: one store in the Company
 database. The folder of a Goal or a Task is its id written as one path segment, so an id with a
-slash or a space is stored under an escaped name. Without a Company database the same store in the
-AgentOS database holds notes/ alone.
+slash or a space is stored under an escaped name.
 
-The store is shared. The tree is not isolated by user, including when user isolation is on, so
-notes/ is one folder for everyone who talks to Super Agent.
+The store is shared. The tree is not isolated by user, including when user isolation is on.
 """
 
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
 from agno.company.execution import _call
-from agno.company.filesystem import (
-    CompanyFilesUnsettledError,
-    arequire_company_notes_moved,
-    company_folder,
-    folder_name,
-    require_company_notes_moved,
-)
+from agno.company.filesystem import CompanyFilesUnsettledError, company_folder, folder_name
 from agno.db.base import AsyncBaseDb
 from agno.fs import FileSystem
 from agno.fs._paths import normalize_directory, normalize_path
 from agno.fs.errors import VersionConflictError
 
-AREAS = ("wiki", "goals", "tasks", "notes")
+AREAS = ("wiki", "goals", "tasks")
 _KEYED = ("goals", "tasks")
-_GRAMMAR = "Paths start with wiki/, goals/<goal-id>/, tasks/<task-id>/ or notes/."
+_GRAMMAR = "Paths start with wiki/, goals/<goal-id>/ or tasks/<task-id>/."
 
 # One read returns at most this many characters; next_offset continues a longer file.
 READ_CHARS = 40_000
@@ -77,8 +68,8 @@ class _Location:
 
     @property
     def agreed(self) -> bool:
-        """Agreed direction: the company wiki and a Goal's brief. A person confirms each change."""
-        return self.area == "wiki" or (self.area == "goals" and self.path == "brief.md")
+        """Agreed direction: the company wiki. A person confirms each change."""
+        return self.area == "wiki"
 
 
 def _locate(path: str, *, folder: bool = False) -> _Location:
@@ -126,7 +117,9 @@ def _edited(tree_path: str, current: Optional[str], old_text: Optional[str], new
         return current.replace(old_text, new_text, 1)
     if not new_text.strip():
         raise ValueError("new_text is empty.")
-    return current.rstrip("\n") + "\n\n" + new_text.strip("\n") + "\n"
+    # A page with nothing in it takes the new text as its whole content.
+    before = current.rstrip("\n") + "\n\n" if current.strip() else ""
+    return before + new_text.strip("\n") + "\n"
 
 
 def _changed(tree_path: str, actual: Optional[int]) -> ValueError:
@@ -137,6 +130,17 @@ def _changed(tree_path: str, actual: Optional[int]) -> ValueError:
     )
 
 
+def _version_of_an_empty_page(data: Any) -> int:
+    """The version a save made for a new page is written at: 0, or the version of a page that holds nothing.
+
+    A page with no text has nothing a save could lose, so a save that names no version takes it as
+    a new page. A page that holds text is still refused.
+    """
+    if data is not None and not data.content.strip():
+        return data.metadata.version
+    return 0
+
+
 def _require_page(location: _Location) -> None:
     if location.area in ("wiki", "goals") and not location.path.endswith(".md"):
         raise ValueError("Pages in wiki/ and goals/ are Markdown: the path must end in .md.")
@@ -145,21 +149,13 @@ def _require_page(location: _Location) -> None:
 class CompanyFiles:
     """Read and write the tree by path.
 
-    ``db`` is the Company database; without it only ``notes/`` exists. ``notes_db`` says whether the
-    tree has ``notes/``: without it there is none. ``notes/`` is a folder of the Company file system,
-    so it is in the Company database whenever there is one, whatever database ``notes_db`` names.
-    Without a Company database it is in ``notes_db``. Each folder is opened as a view that reaches no file
-    outside it. Goal writes keep a Routine or Task run on its own Goal. Every other limit on who may
-    write is the caller's to check.
+    ``db`` is the Company database. Each folder is opened as a view that reaches no file outside it.
+    Goal writes keep a Routine or Task run on its own Goal. Every other limit on who may write is
+    the caller's to check.
     """
 
-    def __init__(self, db: Any = None, notes_db: Any = None):
+    def __init__(self, db: Any):
         self.db = db
-        self.notes_db = (db if db is not None else notes_db) if notes_db is not None else None
-
-    @property
-    def areas(self) -> List[str]:
-        return [*(AREAS[:3] if self.db is not None else []), *(["notes"] if self.notes_db is not None else [])]
 
     def _manager(self) -> Any:
         from agno.company.manager import AsyncCompanyManager, CompanyManager
@@ -171,33 +167,21 @@ class CompanyFiles:
             raise TypeError("Use the async company file methods with an asynchronous database")
         return self._manager()
 
-    def _require_area(self, location: _Location) -> None:
-        if location.area and location.area not in self.areas:
-            raise ValueError(f"{location.area}/ is not available here. Available: {', '.join(self.areas) or 'none'}.")
-
-    def _own_store(self, location: _Location) -> FileSystem:
-        """The folder of notes/ or of one Task, which need no Company record to open."""
-        if location.area == "notes":
-            return company_folder(self.notes_db, "notes")
+    def _task_store(self, location: _Location) -> FileSystem:
+        """The folder of one Task, which needs no Company record to open."""
         return company_folder(self.db, location.stored_folder, max_folder_bytes=TASK_FOLDER_BYTES)
 
     def _filesystem(self, location: _Location) -> FileSystem:
-        self._require_area(location)
         if location.area in ("wiki", "goals"):
             return self._sync_manager().get_wiki(location.record_id).backend.filesystem
-        if isinstance(self.db if location.area == "tasks" else self.notes_db, AsyncBaseDb):
+        if isinstance(self.db, AsyncBaseDb):
             raise TypeError("Use the async company file methods with an asynchronous database")
-        if location.area == "notes":
-            require_company_notes_moved(self.notes_db)
-        return self._own_store(location)
+        return self._task_store(location)
 
     async def _afilesystem(self, location: _Location) -> FileSystem:
-        self._require_area(location)
         if location.area in ("wiki", "goals"):
             return (await _call(self._manager(), "get_wiki", location.record_id)).backend.filesystem
-        if location.area == "notes":
-            await arequire_company_notes_moved(self.notes_db)
-        return self._own_store(location)
+        return self._task_store(location)
 
     @staticmethod
     def _read_result(location: _Location, data: Any, offset: int) -> Dict[str, Any]:
@@ -219,7 +203,7 @@ class CompanyFiles:
         return result
 
     def _root(self) -> Dict[str, Any]:
-        return {"folder": "", "folders": [area + "/" for area in self.areas]}
+        return {"folder": "", "folders": [area + "/" for area in AREAS]}
 
     @staticmethod
     def _paged(result: Dict[str, Any], total: int, page: int) -> Dict[str, Any]:
@@ -292,20 +276,15 @@ class CompanyFiles:
         """The folders one search opens."""
         goals = [_Location("goals", goal_id) for goal_id in goal_ids]
         tasks = [_Location("tasks", task_id) for task_id in task_ids]
-        if location.record_id is not None or location.area in ("wiki", "notes"):
+        if location.record_id is not None or location.area == "wiki":
             return [location]
         if location.area:
             return goals if location.area == "goals" else tasks
-        return [
-            *([_Location("wiki")] if "wiki" in self.areas else []),
-            *([_Location("notes")] if "notes" in self.areas else []),
-            *(goals if "goals" in self.areas else []),
-            *(tasks if "tasks" in self.areas else []),
-        ]
+        return [_Location("wiki"), *goals, *tasks]
 
     def _spans(self, location: _Location, area: str) -> bool:
         """Whether a search of this folder covers every folder of goals/ or of tasks/."""
-        return self.db is not None and (not location.area or (location.area == area and location.record_id is None))
+        return not location.area or (location.area == area and location.record_id is None)
 
     # ------------------------------------------------------------------ sync
 
@@ -326,7 +305,6 @@ class CompanyFiles:
     def list(self, folder: str = "", page: int = 1) -> Dict[str, Any]:
         """List a folder, LIST_ENTRIES entries a page. Goals are listed for every caller."""
         location = _locate(folder, folder=True)
-        self._require_area(location)
         page = max(page, 1)
         if not location.area:
             return self._root()
@@ -342,7 +320,6 @@ class CompanyFiles:
     def search(self, query: str, folder: str = "", limit: int = 10) -> Dict[str, Any]:
         """Search file content, case-insensitive, in one folder or in the whole tree."""
         location = _locate(folder, folder=True)
-        self._require_area(location)
         totals: Dict[str, int] = {}
         goal_ids = self._newest("goals", location, totals)
         task_ids = self._newest("tasks", location, totals)
@@ -365,7 +342,6 @@ class CompanyFiles:
     def write(self, path: str, content: str, expected_version: Optional[int] = None) -> Dict[str, Any]:
         """Create or replace a file. ``expected_version`` is the version read; 0 creates only."""
         location = _locate(path)
-        self._require_area(location)
         _require_page(location)
         if location.area in ("wiki", "goals"):
             if expected_version is None:
@@ -387,13 +363,14 @@ class CompanyFiles:
     ) -> Dict[str, Any]:
         """Apply one change to a page at the version given: replace ``old_text``, or add ``new_text`` at the end."""
         location = _locate(path)
-        self._require_area(location)
         _require_page(location)
         if location.area not in ("wiki", "goals"):
             raise ValueError("save_page changes pages in wiki/ and goals/.")
         current = None
-        if expected_version != 0:
-            data = self._filesystem(location).read_with_meta(location.path)
+        data = self._filesystem(location).read_with_meta(location.path)
+        if expected_version == 0:
+            expected_version = _version_of_an_empty_page(data)
+        else:
             if data is None or data.metadata.version != expected_version:
                 raise _changed(location.tree_path, data.metadata.version if data else None)
             current = data.content
@@ -408,16 +385,6 @@ class CompanyFiles:
         except VersionConflictError as exc:
             raise _changed(location.tree_path, exc.actual) from exc
         return {"path": location.tree_path, "version": meta.version, "size_bytes": meta.size_bytes}
-
-    def delete(self, path: str) -> Dict[str, Any]:
-        """Delete a file in notes/."""
-        location = _locate(path)
-        self._require_area(location)
-        if location.area != "notes":
-            raise PermissionError("Only files in notes/ can be deleted.")
-        if not self._filesystem(location).delete(location.store_path):
-            raise LookupError(f"{location.tree_path} not found")
-        return {"path": location.tree_path, "deleted": True}
 
     # ------------------------------------------------------------------ async
 
@@ -437,7 +404,6 @@ class CompanyFiles:
     async def alist(self, folder: str = "", page: int = 1) -> Dict[str, Any]:
         """List a folder, LIST_ENTRIES entries a page. Goals are listed for every caller."""
         location = _locate(folder, folder=True)
-        self._require_area(location)
         page = max(page, 1)
         if not location.area:
             return self._root()
@@ -453,7 +419,6 @@ class CompanyFiles:
     async def asearch(self, query: str, folder: str = "", limit: int = 10) -> Dict[str, Any]:
         """Search file content, case-insensitive, in one folder or in the whole tree."""
         location = _locate(folder, folder=True)
-        self._require_area(location)
         totals: Dict[str, int] = {}
         goal_ids = await self._anewest("goals", location, totals)
         task_ids = await self._anewest("tasks", location, totals)
@@ -476,7 +441,6 @@ class CompanyFiles:
     async def awrite(self, path: str, content: str, expected_version: Optional[int] = None) -> Dict[str, Any]:
         """Create or replace a file. ``expected_version`` is the version read; 0 creates only."""
         location = _locate(path)
-        self._require_area(location)
         _require_page(location)
         if location.area in ("wiki", "goals"):
             if expected_version is None:
@@ -501,13 +465,14 @@ class CompanyFiles:
     ) -> Dict[str, Any]:
         """Apply one change to a page at the version given: replace ``old_text``, or add ``new_text`` at the end."""
         location = _locate(path)
-        self._require_area(location)
         _require_page(location)
         if location.area not in ("wiki", "goals"):
             raise ValueError("save_page changes pages in wiki/ and goals/.")
         current = None
-        if expected_version != 0:
-            data = await (await self._afilesystem(location)).aread_with_meta(location.path)
+        data = await (await self._afilesystem(location)).aread_with_meta(location.path)
+        if expected_version == 0:
+            expected_version = _version_of_an_empty_page(data)
+        else:
             if data is None or data.metadata.version != expected_version:
                 raise _changed(location.tree_path, data.metadata.version if data else None)
             current = data.content
@@ -524,13 +489,3 @@ class CompanyFiles:
         except VersionConflictError as exc:
             raise _changed(location.tree_path, exc.actual) from exc
         return {"path": location.tree_path, "version": meta.version, "size_bytes": meta.size_bytes}
-
-    async def adelete(self, path: str) -> Dict[str, Any]:
-        """Delete a file in notes/."""
-        location = _locate(path)
-        self._require_area(location)
-        if location.area != "notes":
-            raise PermissionError("Only files in notes/ can be deleted.")
-        if not await (await self._afilesystem(location)).adelete(location.store_path):
-            raise LookupError(f"{location.tree_path} not found")
-        return {"path": location.tree_path, "deleted": True}

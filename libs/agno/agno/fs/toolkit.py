@@ -161,7 +161,10 @@ class FileSystemTools(Toolkit):
         # both read the pre-edit content and the second write wins, with both
         # tool results reporting success. Same guard entity memory takes for
         # its rows, and the same honesty: single process only.
-        self._write_locks: Any = WeakKeyDictionary()
+        # The locks are kept on the FileSystem, so every toolkit made from one FileSystem object
+        # shares them: an agent's toolkit and Super Agent's notes toolkit edit one note in turn.
+        locks = getattr(fs, "_write_locks", None)
+        self._write_locks: Any = locks if locks is not None else WeakKeyDictionary()
         if read_only and allow_delete:
             raise ValueError("allow_delete=True contradicts read_only=True; pick one.")
         if instructions is None:

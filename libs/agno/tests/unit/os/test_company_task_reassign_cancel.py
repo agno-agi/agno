@@ -862,6 +862,19 @@ def test_a_task_that_was_not_started_is_cancelled_with_no_run_to_stop(system):
     assert db.get_task(task["id"])["status"] == "cancelled"
 
 
+def test_cancelling_a_run_that_has_ended_is_refused_first_to_a_person_who_may_not_run_its_executor(system):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    run_id = queued(client, task["id"])
+    finish(db, queue, task["id"])
+    without = [scope for scope in EVERYONE if scope != "agents:writer:run"]
+    refused = client.post(f"/company/runs/{run_id}/cancel", headers=headers(scopes=without))
+    assert refused.status_code == 403, refused.text
+    ended = client.post(f"/company/runs/{run_id}/cancel", headers=headers(scopes=EVERYONE))
+    assert ended.status_code == 409, ended.text
+    assert ended.json()["detail"] == "Company run has already ended"
+
+
 def test_a_cancelled_task_comes_back_accepted_and_not_started(system):
     client, db, agent_os, queue = system
     _, task = records(client)

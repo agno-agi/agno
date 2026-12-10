@@ -1367,6 +1367,31 @@ async def test_a_routine_names_the_tools_as_they_are_now(database):
     assert INSTRUCTIONS_3_2_0 in (await _call(db.get_schedule, "a-persons-schedule"))["payload"]["message"]
 
 
+async def test_a_routine_names_the_goal_in_the_line_its_message_starts_with(database):
+    _write_3_2_0(database)
+    _name_the_3_2_0_tools(database)
+    db = database.db()
+
+    await MigrationManager(db).up()
+
+    message = (await _call(db.get_schedule, ROUTINE))["payload"]["message"]
+    assert message.startswith(f'Operate only on Goal "{GOAL}".\n\n')
+    # A schedule that is not a Routine keeps its own message.
+    kept = (await _call(db.get_schedule, "a-persons-schedule"))["payload"]["message"]
+    assert kept == f'Operate only on Product "{GOAL}".\n\n{INSTRUCTIONS_3_2_0}'
+
+
+def test_a_routine_in_mongodb_names_the_goal_in_the_line_its_message_starts_with():
+    routine = _stored_routine(0)
+    message = f'Operate only on Product "{GOAL}".\n\nReview the guide.'
+    db = MongoDb([{**routine, "payload": {**routine["payload"], "message": message}}], [])
+
+    assert v3_3_0.up(db, "schedules", "agno_schedules") is True
+
+    assert db.schedules["routine-0"]["payload"]["message"] == f'Operate only on Goal "{GOAL}".\n\nReview the guide.'
+    assert v3_3_0.up(db, "schedules", "agno_schedules") is False
+
+
 def _run_on_the_former_executor(database: _Database, routine: str) -> None:
     """A Routine as agno 3.1 created it: the built-in agent of that release runs it."""
     database.execute(

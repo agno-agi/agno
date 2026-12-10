@@ -2208,6 +2208,35 @@ class QueueWorker:
         )
         return {"continue_from": index, "kwargs": kwargs}
 
+    async def _aforget_stuck_checkpoint(self, component: Any, job: Dict[str, Any], resumed_from: Optional[int]) -> None:
+        """Take the checkpoint off the run row of a resumed attempt that failed without getting past it,
+        so the retry runs from the input. A resume that got further is resumed again."""
+        if resumed_from is None or job["attempt"] >= self._failure_attempts(job):
+            return
+        run = await self._aread_earlier_attempt_run(component, job)
+        index = getattr(run, "last_checkpoint_at_message_index", None)
+        if run is None or not isinstance(index, int) or index > resumed_from:
+            return
+        from agno.run.status_persist import apersist_run_transition
+
+        run.last_checkpoint_at_message_index = None
+        try:
+            await apersist_run_transition(
+                component,
+                job.get("component_type", ""),
+                job["session_id"],
+                run,
+                user_id=job.get("user_id"),
+                extra_fields={"last_checkpoint_at_message_index": None},
+                expected_attempt=job["attempt"],
+            )
+            log_info(
+                f"Job queue: job {job['id']} (attempt {job['attempt']}) failed where it resumed; "
+                "its next attempt runs from the input"
+            )
+        except Exception as e:
+            log_warning(f"Job queue: could not drop the checkpoint of job {job['id']} after a failed resume: {e}")
+
     @staticmethod
     def _failure_attempts(job: Dict[str, Any]) -> int:
         """How many executions a ticket allows a run that fails by itself: an error, an exception, a timeout.
@@ -2716,7 +2745,7 @@ class QueueWorker:
         return exec_task.result()
 
     async def _execute_claimed_inner(self, job: Dict[str, Any], ownership: Any = None) -> None:
-        from agno.exceptions import AgentBusyError, RunCancelledException
+        from agno.exceptions import AgentBusyError, RunCancelledException, RunNotContinuableError, RunNotFoundError
         from agno.run.base import RunStatus
 
         job_id, attempt = job["id"], job["attempt"]
@@ -2808,10 +2837,13 @@ class QueueWorker:
             # A requeue of a continued leg runs that continue again. Its input is not added a second
             # time when the run the lost leg saved already holds it.
             earlier = await self._aread_earlier_attempt_run(component_for_stamp, job)
-            if earlier is not None and _count_user_messages(earlier, cont["input"]) > cont["input_seen"]:
+            seen = _count_user_messages(earlier, cont["input"], component_for_stamp) if earlier is not None else 0
+            if seen > cont["input_seen"]:
                 job = {**job, "payload": {**payload, "continue": {k: v for k, v in cont.items() if k != "input"}}}
                 payload = job["payload"]
         resumed = bool((payload.get("continue") or {}).get("after_failure"))
+        # The checkpoint this attempt resumes from, when the worker decided to resume.
+        resumed_from: Optional[int] = None
         if attempt > 1 and job_type == "run" and component_for_stamp is not None and not payload.get("continue"):
             # Read after the attempt stamp: from here a write of the earlier attempt is refused.
             earlier_run = await self._aread_earlier_attempt_run(component_for_stamp, job)
@@ -2823,6 +2855,7 @@ class QueueWorker:
                 job = {**job, "payload": {**payload, "continue": resume}}
                 payload = job["payload"]
                 resumed = True
+                resumed_from = resume["continue_from"]
         if job_type != "run":
             # Forward-compat: a newer producer enqueued a job type this worker
             # has no executor for. Fail it visibly rather than guessing.
@@ -2988,6 +3021,7 @@ class QueueWorker:
                     )
                     await self._asettle_ticket(job_id, attempt, "failed", error_content)
                 else:
+                    await self._aforget_stuck_checkpoint(component, job, resumed_from)
                     await self._aretry_or_fail_ticket(job_id, attempt, error_content, self._retry_delay(attempt))
             else:
                 await self._asettle_ticket(job_id, attempt, "completed")
@@ -3087,6 +3121,9 @@ class QueueWorker:
             if busy and await self._arelease_ticket(component, job):
                 return
             permanent = self._is_permanent_failure(e, job.get("component_type") if payload.get("continue") else None)
+            if resumed_from is not None and isinstance(e, (RunNotContinuableError, RunNotFoundError)):
+                # The worker chose to resume: a run it cannot continue can still be executed from its input.
+                permanent = False
             if permanent or attempt >= self._failure_attempts(job):
                 # Terminal outcome either way: the run-row persist gates the
                 # terminal ticket write below. On failure, leave the job stale
@@ -3108,6 +3145,7 @@ class QueueWorker:
                 with contextlib.suppress(Exception):
                     await self._terminate_stream_view(job)
             else:
+                await self._aforget_stuck_checkpoint(component, job, resumed_from)
                 outcome = await self._aretry_or_fail_ticket(job_id, attempt, str(e), self._retry_delay(attempt))
                 if busy and outcome != "queued":
                     # The stream was left open for a hand-back that did not happen.
@@ -3457,6 +3495,8 @@ async def acontinue_after_failure(
     user_id: Optional[str],
     continue_payload: Dict[str, Any],
     stream_requested: bool = False,
+    replace_original: Optional[bool] = None,
+    additional_instructions: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Put the continue of a run whose queue ticket failed back on that ticket.
 
@@ -3466,14 +3506,20 @@ async def acontinue_after_failure(
 
     Returns the acontinue_via_queue result when the continue was accepted ("queued") or joins one
     already accepted ("attach"). Returns None when this does not apply and the caller continues as
-    it did before: no failed ticket for this component, a run that is paused or finished, a
-    streaming caller on a ticket submitted without streaming, or a store that cannot flip a
-    failed ticket.
+    it did before: no failed ticket for this component, a run that is paused or finished, or a
+    store that cannot flip a failed ticket.
+
+    Raises 400 for fields the inline continue refuses, and 409 for a streaming caller on a ticket
+    submitted without streaming: the leg publishes no events to tail, and executed in the accepting
+    process it would be invisible to the next continue of the same run.
     """
     reader = getattr(component, "aget_run_output", None)
     if queue_worker is None or not callable(reader):
         return None
+    from fastapi import HTTPException
+
     from agno.run.base import RunStatus
+    from agno.utils.agent import continue_field_conflict
 
     # The ticket first: most continues are of runs with no failed ticket, and need no row read here.
     current: Optional[Dict[str, Any]] = None
@@ -3486,11 +3532,20 @@ async def acontinue_after_failure(
         return None
     run = await reader(run_id, session_id=session_id, user_id=user_id)
     raw = getattr(run, "status", None)
-    if str(getattr(raw, "value", raw) or "").upper() not in (RunStatus.running.value, RunStatus.error.value):
+    mid_flight = [RunStatus.running.value, RunStatus.error.value]
+    queued_continue = ((current.get("payload") or {}).get("continue") or {}).get("after_failure")
+    if current.get("status") == "queued" and queued_continue:
+        # A continue that was already accepted reads PENDING until a worker claims it.
+        mid_flight.append(RunStatus.pending.value)
+    if str(getattr(raw, "value", raw) or "").upper() not in mid_flight:
         return None
+    conflict = continue_field_conflict(False, replace_original, additional_instructions, continue_payload.get("input"))
+    if conflict is not None:
+        raise HTTPException(status_code=400, detail=conflict)
     if continue_payload.get("input") is not None:
         # A requeue of this leg reads it to tell whether the leg already saved its input.
-        continue_payload = {**continue_payload, "input_seen": _count_user_messages(run, continue_payload["input"])}
+        seen = _count_user_messages(run, continue_payload["input"], component)
+        continue_payload = {**continue_payload, "input_seen": seen}
     accepted = await acontinue_via_queue(
         queue_worker,
         run_id,
@@ -3500,12 +3555,18 @@ async def acontinue_after_failure(
         component_id=component_id,
         after_failure=True,
     )
+    if accepted is not None and accepted.get("outcome") == "stream_mismatch":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {run_id} was submitted without streaming; continue it with stream=false and poll the run",
+        )
     if accepted is None or accepted.get("outcome") not in ("queued", "attach"):
         return None
     ticket = accepted.get("job") or {}
     if accepted["outcome"] == "queued" and ticket.get("session_id"):
-        # A poll reads the run row, which says ERROR until a worker claims the ticket. Fenced on
-        # the failed attempt, so it cannot land over a leg that has already started.
+        # A poll reads the run row, which says ERROR until a worker claims the ticket. PENDING, like
+        # a queued run that has not started. Fenced on the failed attempt, so it cannot land over a
+        # leg that has already started.
         from agno.run.status_persist import apersist_run_status
 
         try:
@@ -3514,20 +3575,22 @@ async def acontinue_after_failure(
                 component_type,
                 session_id=ticket["session_id"],
                 run_id=run_id,
-                fields={"status": RunStatus.running.value},
+                fields={"status": RunStatus.pending.value},
                 user_id=ticket.get("user_id"),
                 expected_attempt=ticket.get("attempt"),
             )
         except Exception as e:
-            log_warning(f"Job queue: RUNNING stamp failed for the queued continue of run {run_id}: {e}")
+            log_warning(f"Job queue: PENDING stamp failed for the queued continue of run {run_id}: {e}")
     return accepted
 
 
 CONTINUE_START_TIMEOUT_SECONDS = 30.0
 
 
-def _count_user_messages(run: Any, content: Any) -> int:
-    return sum(1 for m in getattr(run, "messages", None) or [] if m.role == "user" and m.content == content)
+def _count_user_messages(run: Any, content: Any, component: Any = None) -> int:
+    # An Agent adds a continue's input under its own user role.
+    role = getattr(component, "user_message_role", None) or "user"
+    return sum(1 for m in getattr(run, "messages", None) or [] if m.role == role and m.content == content)
 
 
 async def await_continued_leg(

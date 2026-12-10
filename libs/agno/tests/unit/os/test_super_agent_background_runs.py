@@ -373,7 +373,14 @@ def test_who_asked_is_stored_on_the_run_and_on_the_job(system):
         return system.row(receipt["run_id"]), job
 
     stored, job = scenario(steps)
-    asked = {"session_id": "chat", "run_id": "chat-run", "team_id": "superagent", "user_id": "alice"}
+    # Started outside the run route, as from a chat interface
+    asked = {
+        "session_id": "chat",
+        "run_id": "chat-run",
+        "team_id": "superagent",
+        "user_id": "alice",
+        "reports_shown": False,
+    }
     metadata = stored["run_data"]["metadata"]
     assert metadata[REQUESTED_FROM_METADATA_KEY] == asked
     # The lineage a run in the turn would carry: Super Agent is in it, one hop down.

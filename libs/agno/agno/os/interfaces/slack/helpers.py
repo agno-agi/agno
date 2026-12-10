@@ -14,6 +14,8 @@ DEFAULT_SUGGESTED_PROMPTS: List[Dict[str, str]] = [{"title": "Get started", "mes
 # Slack error codes a users.info or bots.info lookup fails with on every attempt: no users:read scope,
 # no such user, no such bot, or a token whose own user or workspace is deactivated
 _PERMANENT_LOOKUP_ERRORS = frozenset({"missing_scope", "user_not_found", "bot_not_found", "account_inactive"})
+# Slack's streaming_state of a message whose stream is still open
+_STREAMING = "in_progress"
 
 
 def slack_error_code(exc: BaseException) -> Optional[str]:
@@ -130,14 +132,20 @@ def extract_event_context(event: dict) -> Dict[str, Any]:
 
 
 def strip_bot_mention(text: str, bot_user_id: Optional[str], bot_name: Optional[str] = None) -> str:
-    """Replace the bot's own @mention with its display name (or remove if no name).
+    """Remove the bot's own @mention, or put its display name in its place inside a sentence.
 
     Slack encodes mentions as ``<@U123>``. When a user @-mentions the bot,
     the agent shouldn't see its own ID in the text — it just adds noise and
     causes the model to echo back the raw mention tag.
 
     If bot_name is provided, the mention is replaced with that name so the
-    agent sees "hi Scout" instead of "hi " when the user types "hi @Scout".
+    agent sees "hey Scout add a task" instead of "hey add a task" when the
+    user types "hey @Scout add a task".
+
+    The mention that opens or closes a message only addresses the bot, so it
+    is removed: as a name it reads as part of the request ("Scout create a
+    project" names the project Scout). A message that is only the mention
+    keeps the name.
 
     Only processes the *bot's* mention; other users' mentions are preserved.
     """
@@ -145,8 +153,15 @@ def strip_bot_mention(text: str, bot_user_id: Optional[str], bot_name: Optional[
         return text
     import re
 
+    mention = rf"\s*<@{re.escape(bot_user_id)}>\s*"
+    if bot_name:
+        # The comma after an address goes with it; a closing mention may be followed by the sentence's punctuation
+        request = re.sub(rf"^(?:{mention})+[,:]?\s*|[,:]?(?:{mention})+(?=[.!?]*$)", "", text)
+        # A message that is only the mention, with or without punctuation, keeps the name
+        text = request if request.strip(".!?") else bot_name + request
     replacement = f" {bot_name} " if bot_name else " "
-    return re.sub(rf"\s*<@{re.escape(bot_user_id)}>\s*", replacement, text).strip()
+    # A function, so a backslash in the bot's name is not read as a group reference
+    return re.sub(mention, lambda match: replacement, text).strip()
 
 
 def confirmed_email(member: Dict[str, Any]) -> Optional[str]:
@@ -586,6 +601,58 @@ async def clear_status(async_client: Any, channel: str, thread_ts: str) -> None:
         await async_client.assistant_threads_setStatus(channel_id=channel, thread_ts=thread_ts, status="")
     except Exception:
         pass
+
+
+async def streaming_messages(async_client: Any, channel: str, thread_ts: str, oldest: str) -> List[Dict[str, Any]]:
+    """The thread's messages from ``oldest`` on whose stream is still open, as Slack stores them."""
+    messages: List[Dict[str, Any]] = []
+    cursor: Optional[str] = None
+    while True:
+        kwargs: Dict[str, Any] = {"channel": channel, "ts": thread_ts, "oldest": oldest, "inclusive": True}
+        if cursor:
+            kwargs["cursor"] = cursor
+        response = await async_client.conversations_replies(**kwargs)
+        messages += [m for m in response.get("messages") or [] if m.get("streaming_state") == _STREAMING]
+        cursor = (response.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            return messages
+
+
+def _stored_open_cards(message: Dict[str, Any], suffix: str) -> List[Dict[str, Any]]:
+    """The task updates that close the open cards of a message as Slack stores it."""
+    # A plan block holds its cards; in the timeline each card is a block of its own
+    cards: List[Dict[str, Any]] = []
+    for block in message.get("blocks") or []:
+        if block.get("type") == "plan":
+            cards += block.get("tasks") or []
+        elif block.get("type") == "task_card":
+            cards.append(block)
+    return [
+        {
+            "type": "task_update",
+            "id": card["task_id"],
+            "title": f"{card.get('title', '')}: {suffix}",
+            "status": "complete",
+        }
+        for card in cards
+        if card.get("status") == "in_progress"
+    ]
+
+
+async def stop_streams(async_client: Any, channel: str, messages: List[Dict[str, Any]], suffix: str) -> None:
+    """Stop streamed messages no run here writes to, such as those of a process that died mid-reply."""
+    for message in messages:
+        # Open cards would show as failed in a stopped message, so they close as complete here
+        chunks = _stored_open_cards(message, suffix)
+        # A refused chunk leaves the message streaming, so a bare stop follows it
+        attempts = [chunks, None] if chunks else [None]
+        for attempt in attempts:
+            try:
+                await async_client.chat_stopStream(channel=channel, ts=message["ts"], chunks=attempt)
+                break
+            except Exception:
+                # Slack ended it already, e.g. at its 10-minute cutoff
+                pass
 
 
 async def set_title(async_client: Any, channel: str, thread_ts: str, text: str) -> None:

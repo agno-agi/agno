@@ -134,13 +134,16 @@ def _refusal(authority: Any) -> Optional[str]:
     return None
 
 
-def _requested_from(run_context: Any) -> Dict[str, str]:
+def _requested_from(run_context: Any) -> Dict[str, Any]:
+    from agno.run.background import turn_from_run_route
+
     conversation = {
         "session_id": getattr(run_context, "session_id", None),
         "run_id": getattr(run_context, "run_id", None),
         "team_id": "superagent",
     }
-    return {key: item for key, item in conversation.items() if isinstance(item, str)}
+    ids: Dict[str, Any] = {key: item for key, item in conversation.items() if isinstance(item, str)}
+    return {**ids, "reports_shown": turn_from_run_route.get()}
 
 
 # The most Tasks one chat run creates already accepted. Past it a Task is recorded as a proposal,
@@ -1120,7 +1123,7 @@ class CompanyTaskTools(Toolkit):
         """
         from fastapi import HTTPException
 
-        from agno.company.execution import _TaskRunConflict, _TaskRunUnavailable
+        from agno.company.execution import _TaskRunConflict, _TaskRunEnded, _TaskRunUnavailable
 
         run_id = value.get("job_id")
         if value["status"] != "in_progress" or not run_id:
@@ -1134,6 +1137,9 @@ class CompanyTaskTools(Toolkit):
                 # Nothing is queued or stored for this run, so nothing is going.
                 return None, None
             return None, str(exc.detail)
+        except _TaskRunEnded:
+            # The run has already ended, so nothing is going.
+            return None, None
         except (_TaskRunConflict, _TaskRunUnavailable, PermissionError) as exc:
             return None, str(exc)
         if response.status_code >= 300:

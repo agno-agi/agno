@@ -1,5 +1,21 @@
 # Test log
 
+## Notes are a declared FileSystem, 2026-12-03
+
+### manager_with_resources.py
+
+**Status:** PASS
+
+**Description:** Imported `cookbook/05_agent_os/29_manager/manager_with_resources.py` with `.venv/bin/python`
+and this branch's `agno` on the path, with a placeholder key and no model call. The example declares one
+`FileSystem`, gives it to Super Agent as `OSManager(notes=...)` and puts its tools in the registry as `notes`.
+A note was written through Super Agent's tool as one user and read through the registry's toolkit as another.
+
+**Result:** Super Agent holds seven tools named `notes_...`. The registry toolkit holds the same seven under
+their plain names. The note written as `alice` was read as `bob`. The server was not started and no chat was run.
+
+---
+
 ## Compaction, 2026-11-28
 
 ### manager_compaction.py

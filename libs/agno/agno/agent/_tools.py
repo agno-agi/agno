@@ -139,13 +139,23 @@ def _namespace_filesystem_toolkit(toolkit: FileSystemTools, index: int) -> FileS
     are not qualified.
     """
     import re
+
+    namespace = toolkit.fs.namespace
+    label = re.sub(r"[^a-zA-Z0-9_]", "_", namespace)[:24]
+    return _prefixed_filesystem_toolkit(toolkit, f"fs_{index}_{label}", f"Filesystem namespace: {namespace!r}.")
+
+
+def _prefixed_filesystem_toolkit(toolkit: FileSystemTools, prefix: str, header: str) -> FileSystemTools:
+    """A copy of a store's toolkit with every tool named ``<prefix>_<tool>``.
+
+    ``header`` opens each tool's description and the toolkit's instructions, followed by the
+    store's description. The supplied toolkit is not changed.
+    """
+    import re
     from copy import copy
 
     from agno.tools.function import get_entrypoint_docstring
 
-    namespace = toolkit.fs.namespace
-    label = re.sub(r"[^a-zA-Z0-9_]", "_", namespace)[:24]
-    prefix = f"fs_{index}_{label}"
     renamed = copy(toolkit)
     renamed.name = prefix
     renamed.id = prefix
@@ -155,10 +165,8 @@ def _namespace_filesystem_toolkit(toolkit: FileSystemTools, index: int) -> FileS
     def qualify(text: str) -> str:
         return pattern.sub(lambda match: names[match.group(0)], text)
 
-    header = f"Filesystem namespace: {namespace!r}."
     described = toolkit.description_line
-    if described:
-        header = f"{header} {described}"
+    tool_header = f"{header} {described}" if described else header
 
     def rename_functions(functions: Dict[str, Function]) -> Dict[str, Function]:
         result: Dict[str, Function] = {}
@@ -168,7 +176,7 @@ def _namespace_filesystem_toolkit(toolkit: FileSystemTools, index: int) -> FileS
             description = function.description or (
                 get_entrypoint_docstring(function.entrypoint) if function.entrypoint else ""
             )
-            renamed_function.description = f"{header}\n{qualify(description)}"
+            renamed_function.description = f"{tool_header}\n{qualify(description)}"
             renamed_function.source_toolkit = renamed
             result[renamed_function.name] = renamed_function
         return result
@@ -182,7 +190,7 @@ def _namespace_filesystem_toolkit(toolkit: FileSystemTools, index: int) -> FileS
             # The description leads the toolkit's instructions and is not qualified.
             lead = f"{described}\n"
             guidance = guidance[len(lead) :]
-        renamed.instructions = f"Filesystem namespace: {namespace!r}.\n{lead}{qualify(guidance)}"
+        renamed.instructions = f"{header}\n{lead}{qualify(guidance)}"
     return renamed
 
 

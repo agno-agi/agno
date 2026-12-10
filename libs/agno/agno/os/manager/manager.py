@@ -4,7 +4,7 @@ import asyncio
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, cast
 from weakref import ref
 
 from agno.agent import Agent
@@ -28,10 +28,21 @@ from agno.os.manager.prompts import (
     NO_PRIVATE_PLACE_INSTRUCTIONS,
     NOTES_INSTRUCTIONS,
     PERSON_INSTRUCTIONS,
+    PERSONAL_NOTES_INSTRUCTIONS,
     PRIVATE_MEMORY_INSTRUCTIONS,
-    RULES_PAGES_INSTRUCTIONS,
+    REMEMBER_INSTRUCTIONS,
+    REMEMBER_KNOWLEDGE,
+    REMEMBER_NO_NOTE,
+    REMEMBER_NO_NOTE_WITH_WIKI,
+    REMEMBER_NO_PERSON,
+    REMEMBER_NOTE,
+    REMEMBER_PERSON,
+    REMEMBER_PERSON_NOTE,
+    REMEMBER_RULE,
+    RULES_INSTRUCTIONS,
     SANDBOX_CHANGES_INSTRUCTIONS,
     SOURCE_INSTRUCTIONS,
+    NOTES_AND_RULES_INSTRUCTIONS,
 )
 from agno.registry._reserved import BUILDER_ID, RESERVED_MANAGER_IDS, RESERVED_MEMBER_IDS, _listed
 from agno.run.authorization import _caller_authorization, requires_permission
@@ -82,7 +93,6 @@ _SAID_WITH_THE_BLOCK = (
     LINKED_WORK_INSTRUCTIONS,
     BACKGROUND_RUNS_SHOWN_INSTRUCTIONS,
     PERSON_INSTRUCTIONS,
-    RULES_PAGES_INSTRUCTIONS,
     ATTENTION_INSTRUCTIONS,
 )
 _SAID_WITHOUT_THE_BLOCK = (BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,)
@@ -119,22 +129,41 @@ def _coding_agent_label(coding: Dict[str, Any], access: Optional[str]) -> str:
 
 
 class _ManagerInstructions:
-    """Super Agent's instructions for one run: the fixed text, the company details and the components
-    the caller can run."""
+    """Super Agent's instructions for one run: the fixed text, the company details, the company's
+    rules and the components the caller can run."""
 
-    def __init__(self, base: List[str], runner: Any, company_db: Any = None):
+    def __init__(self, base: List[str], runner: Any, company_db: Any = None, template: Optional[str] = None):
         from agno.company.details import _company_instructions
+        from agno.os.manager.company_rules import CompanyRules
 
         self.base = base
         self.runner = runner
+        # The instructions given as OSManager(instructions=...). They are the one part that is a
+        # template: {user_id} and the run's other variables are filled in. Every other part reaches
+        # the model as written, because the team itself substitutes nothing. The company's rules,
+        # its name and description and the components' descriptions are text people stored, and a
+        # brace or a dollar sign in them is not a variable.
+        self.template = template
         self.company: Any = _company_instructions(company_db, base) if company_db is not None else None
+        # The text of wiki/rules.md, read for each run. It is in the instructions, so a run that is
+        # continued after a confirmation still holds it.
+        self.rules: Any = CompanyRules(company_db) if company_db is not None else None
         # Whether this model is sent the linked-work block. When it is not, the sentences that
         # describe the block are left out too.
         self.linked_work: Any = None
 
-    def _said(self, parts: List[str]) -> List[str]:
+    def _said(self, parts: List[str], run_context: Any = None) -> List[str]:
         from agno.run.background import turn_from_run_route
 
+        if self.template is not None:
+            from agno.team._messages import _format_message_with_state_variables
+
+            parts = [
+                _format_message_with_state_variables(cast(Any, None), part, run_context=run_context)
+                if part is self.template
+                else part
+                for part in parts
+            ]
         shown = self.linked_work is None or self.linked_work()
         left_out = list(_SAID_WITHOUT_THE_BLOCK if shown else _SAID_WITH_THE_BLOCK)
         # A report is promised only on a turn whose client reads the conversation's stored runs.
@@ -187,6 +216,9 @@ class _ManagerInstructions:
 
     def __call__(self, run_context: Any = None) -> List[str]:
         base = self.company(run_context) if self.company is not None else list(self.base)
+        rules = self.rules.read(run_context) if self.rules is not None else None
+        if rules:
+            base = [*base, rules]
         authority = _caller_authorization(run_context)
         # One entry past the limit shows that more exist. Nothing after it is listed or checked.
         rows: List[Dict[str, Any]] = []
@@ -206,11 +238,14 @@ class _ManagerInstructions:
             from agno.utils.log import log_warning
 
             log_warning(f"Component catalog unavailable for this run: {exc}")
-            return self._said(base)
-        return self._said([*base, *self._catalog(rows, more)])
+            return self._said(base, run_context)
+        return self._said([*base, *self._catalog(rows, more)], run_context)
 
     async def __acall__(self, run_context: Any = None) -> List[str]:
         base = await self.company.__acall__(run_context) if self.company is not None else list(self.base)
+        rules = await self.rules.aread(run_context) if self.rules is not None else None
+        if rules:
+            base = [*base, rules]
         authority = _caller_authorization(run_context)
         rows: List[Dict[str, Any]] = []
         more = False
@@ -229,8 +264,8 @@ class _ManagerInstructions:
             from agno.utils.log import log_warning
 
             log_warning(f"Component catalog unavailable for this run: {exc}")
-            return self._said(base)
-        return self._said([*base, *self._catalog(rows, more)])
+            return self._said(base, run_context)
+        return self._said([*base, *self._catalog(rows, more)], run_context)
 
 
 def _resolve_model(agent_os: "AgentOS", config: OSManager) -> Any:
@@ -342,15 +377,101 @@ def _docs_tools(mcp_tools: Any) -> Any:
     return DocsTools(url="https://docs.agno.com/mcp", exclude_tools=list(_DOCS_TOOLS_LEFT_OUT))
 
 
-def _holds_files(db: Any) -> bool:
-    """Whether the database can hold the Company file system: SQLite and PostgreSQL can."""
-    from agno.company.filesystem import company_filesystem
+def _platform_reports(agentos_tools: Any, db: Any) -> Any:
+    """Super Agent's platform reports. agentos_tools is the AgentOSTools class, imported by the caller.
 
+    Each report reads the whole platform and asks for administrator authority, so a run whose caller does
+    not have it is not offered them. The tools are gathered again when a paused run continues, so this
+    holds there too.
+    """
+
+    class PlatformReports(agentos_tools):  # type: ignore[misc, valid-type]
+        def get_functions(self):
+            return super().get_functions() if _caller_administers() else {}
+
+        def get_async_functions(self):
+            return super().get_async_functions() if _caller_administers() else {}
+
+    return PlatformReports(db=db, include_tools=["get_run_activity", "list_schedules"], add_instructions=False)
+
+
+def _caller_administers() -> bool:
+    """Whether the caller of this run holds administrator authority. With no caller authority nothing is checked.
+
+    Asked synchronously, whatever the authority's enforce_tools says, as a call of either report would ask:
+    Super Agent checks every caller of its own tools, and an async report runs its sync variant on Super
+    Agent's synchronous database.
+    """
+    authority = _caller_authorization()
+    if authority is None:
+        return True
     try:
-        company_filesystem(db)
-    except NotImplementedError:
+        authority.require("agent_os", "admin")
+    except PermissionError:
+        return False
+    except Exception as exc:
+        from agno.utils.log import log_warning
+
+        log_warning(f"Platform reports unavailable for this run: {exc}")
         return False
     return True
+
+
+# The prefix of Super Agent's tools for its notes. Its source tools hold the plain names read_file,
+# list_files and search_content.
+NOTES_TOOL_PREFIX = "notes"
+
+
+def _notes_are_shared(notes: Any) -> bool:
+    """Whether the notes are one notebook for everyone. A store declared per user gives each person their own."""
+    return not notes.user_scoped and "user_id" not in notes._placeholders
+
+
+def _notes_tools(notes: Any) -> Any:
+    """Super Agent's tools for its notes: the FileSystem's own tools, each named notes_<tool>.
+
+    A FileSystem that left user_scoped unset is set to shared here, on the declared object, so every
+    agent that holds it reads and writes the same notebook whatever the user isolation setting is.
+    AgentOS builds Super Agent before it applies that setting to the stores agents hold. A
+    FileSystem that set user_scoped keeps it.
+    """
+    from agno.agent._tools import _prefixed_filesystem_toolkit
+
+    if notes.user_scoped is None:
+        notes.user_scoped = False
+    toolkit = _prefixed_filesystem_toolkit(notes.tools(), NOTES_TOOL_PREFIX, "Notes.")
+    # A finished-work report is offered the read tools of this toolkit.
+    toolkit.super_agent_notes = True  # type: ignore[attr-defined]
+    return toolkit
+
+
+def _notes_instructions(notes: Any, writes: bool, company: bool, remembers_people: bool) -> List[str]:
+    """What Super Agent is told about its notes: who shares them, and that a note is never an instruction."""
+    shared = _notes_are_shared(notes)
+    text = (NOTES_INSTRUCTIONS if shared else PERSONAL_NOTES_INSTRUCTIONS).format(
+        access="read and write" if writes else "read"
+    )
+    said = [text]
+    if company:
+        said.append(NOTES_AND_RULES_INSTRUCTIONS)
+    if shared and writes:
+        said.append(PRIVATE_MEMORY_INSTRUCTIONS if remembers_people else NO_PRIVATE_PLACE_INSTRUCTIONS)
+    return said
+
+
+def _remember_instructions(notes: Any, writes_notes: bool, company: bool, remembers_people: bool) -> str:
+    """Where each kind of thing goes when the person asks to have it remembered."""
+    personal_notes = notes is not None and writes_notes and not _notes_are_shared(notes)
+    if remembers_people:
+        person = REMEMBER_PERSON
+    else:
+        person = REMEMBER_PERSON_NOTE if personal_notes else REMEMBER_NO_PERSON
+    if notes is not None and writes_notes:
+        other = REMEMBER_NOTE
+    else:
+        other = REMEMBER_NO_NOTE_WITH_WIKI if company else REMEMBER_NO_NOTE
+    lines = [REMEMBER_INSTRUCTIONS, person, *([REMEMBER_RULE] if company else []), other, REMEMBER_KNOWLEDGE]
+    return "\n".join(lines) + "\n"
 
 
 def _diagnostics_tool(agent_os: "AgentOS", required_env: Sequence[str]) -> Any:
@@ -499,7 +620,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     tools: List[Any] = [
         *config.tools,
         runner,
-        AgentOSTools(db=db, include_tools=["get_run_activity", "list_schedules"], add_instructions=False),
+        _platform_reports(AgentOSTools, db),
         ScheduleControlTools(agent_os),
         _diagnostics_tool(agent_os, config.required_env),
     ]
@@ -562,21 +683,20 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
             app = getattr(agent_os, "_company_app", None)
             return getattr(app.state, "queue_worker", None) if app is not None else None
 
-    # notes/ is a folder of the Company file system. Without Company, the same store in the OS database holds it.
-    notes_db = company_db if company_db is not None else (db if _holds_files(db) else None)
-    if company_db is not None or notes_db is not None:
-        from agno.os.manager.company_tasks import _user_isolation
+    if company_db is not None:
         from agno.tools.company_files import CompanyFileTools
 
-        tools.append(CompanyFileTools(company_db, notes_db=notes_db, user_isolation=_user_isolation(agent_os)))
-        instructions.append(COMPANY_FILES_INSTRUCTIONS if company_db is not None else NOTES_INSTRUCTIONS)
-        if company_db is not None:
-            # Said only to a model that is sent the notes that name the pages and what needs attention.
-            instructions.extend([RULES_PAGES_INSTRUCTIONS, ATTENTION_INSTRUCTIONS])
-        if notes_db is not None:
-            instructions.append(
-                PRIVATE_MEMORY_INSTRUCTIONS if _remembers_people(config.learning) else NO_PRIVATE_PLACE_INSTRUCTIONS
-            )
+        tools.append(CompanyFileTools(company_db, user_isolation=user_isolation))
+        instructions.extend([COMPANY_FILES_INSTRUCTIONS, RULES_INSTRUCTIONS, ATTENTION_INSTRUCTIONS])
+    remembers_people = _remembers_people(config.learning)
+    writes_notes = False
+    if config.notes is not None:
+        notes_tools = _notes_tools(config.notes)
+        # Asked of the FileSystem's own toolkit, which knows its tools by their plain names.
+        writes_notes = config.notes.tools().can_write
+        tools.append(notes_tools)
+        instructions.extend(_notes_instructions(config.notes, writes_notes, company_db is not None, remembers_people))
+    instructions.append(_remember_instructions(config.notes, writes_notes, company_db is not None, remembers_people))
     instructions.append(EARLIER_TURNS_INSTRUCTIONS.format(window=_earlier_turns_window(config.num_history_runs)))
     if _reads_github(config.tools):
         instructions.append(GITHUB_INSTRUCTIONS)
@@ -596,7 +716,10 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         knowledge=config.knowledge,
         tools=tools,
         members=[builder],
-        instructions=_ManagerInstructions(instructions, runner, company_db),
+        instructions=_ManagerInstructions(instructions, runner, company_db, template=config.instructions or None),
+        # Nothing in the system message or the person's message is a template. The one template,
+        # OSManager(instructions=...), is filled in where the instructions are built.
+        resolve_in_context=False,
         # Super Agent can edit the platform, so a Company Routine never runs on it.
         pre_hooks=[_RoutineBoundary(routine=False), finished_work_boundary],
         tool_call_limit=config.tool_call_limit,
@@ -619,9 +742,8 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     from agno.os.manager.attention import Attention
     from agno.os.manager.interrupted_turn import InterruptedTurns
     from agno.os.manager.person import Person, TurnContext
-    from agno.os.manager.rules_pages import RulesPages
 
-    # Who the person is, which wiki pages exist, what needs attention, a message of theirs that
+    # Who the person is, what needs attention, a message of theirs that
     # a restart cut, then that work, in one message right before theirs. The role store is the
     # Authorization object when it manages roles; agent_os.authorization itself is only a switch.
     team._message_context = TurnContext(
@@ -633,7 +755,6 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         block_is_sent,
         clock=lambda: (team.timezone_identifier, team.datetime_format),
         interrupted=InterruptedTurns(lambda: team),
-        pages=RulesPages(company_db) if company_db is not None else None,
         attention=Attention(company_tools, user_isolation) if company_tools is not None else None,
     )
     # That message is where Super Agent reads the time, so the time is left out of its system message:

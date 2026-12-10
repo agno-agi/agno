@@ -3,15 +3,17 @@
     wiki/
     goals/<folder of the Goal>/
     tasks/<folder of the Task>/
-    notes/
 
 The store is the namespace ``company`` of the Company database. It is shared: it belongs to the
 company and is not partitioned by user. One size limit covers the whole store. The folder of a
 Goal or a Task is its id written as one path segment, by ``folder_name``.
 
-A version of Agno before 3.3.0 kept each folder in a namespace of its own, and notes in the AgentOS
-database. Until the 3.3.0 migration has moved them the store refuses every use, with the error that
-names the migration: files left where they were would look like an empty store.
+A version of Agno before 3.3.0 kept each folder in a namespace of its own. Until the 3.3.0
+migration has moved them the store refuses every use, with the error that names the migration:
+files left where they were would look like an empty store.
+
+Agno 3.3.0 also kept Super Agent's notes here, under ``notes/``. Files stored there stay where
+they are. No part of the tree reads or writes them.
 """
 
 from contextlib import contextmanager
@@ -187,71 +189,6 @@ def company_filesystem(db: Any) -> FileSystem:
         raise NotImplementedError("Company files require a supported FileSystem database") from exc
 
 
-# Notes left in the AgentOS database
-
-# The AgentOS database of a Company database that is kept apart from it: where notes were before 3.3.0.
-_notes_sources: "WeakKeyDictionary[Any, Any]" = WeakKeyDictionary()
-# Company databases whose AgentOS database holds no note to move, and those known to hold one.
-_notes_moved: "WeakSet[Any]" = WeakSet()
-_notes_wait: "WeakSet[Any]" = WeakSet()
-
-
-def set_company_notes_source(company_db: Any, source_db: Any) -> None:
-    """Name the AgentOS database of a Company database kept apart from it."""
-    _notes_sources[company_db] = source_db
-
-
-def _notes_wait_error(unchecked: bool = False) -> MigrationRequiredError:
-    found = (
-        "Notes may still be in the AgentOS database, and synchronous code cannot check while either database is "
-        "asynchronous: use the async methods, which check, or move them first. "
-        if unchecked
-        else "Notes are stored in the AgentOS database, and from 3.3.0 they belong in the Company database. "
-    )
-    return MigrationRequiredError(
-        table_name="company/notes",
-        message=(
-            found + "Move them once with `move_company_notes(agent_os_db, company_db)` (import it from "
-            "`agno.db.migrations.versions.v3_3_0`; use `await amove_company_notes(...)` when either database "
-            "is asynchronous). Each note keeps its content, version and timestamps."
-        ),
-    )
-
-
-def require_company_notes_moved(company_db: Any) -> None:
-    """Refuse notes/ while the AgentOS database still holds notes that belong in the Company database."""
-    source = _notes_sources.get(company_db)
-    if source is None or company_db in _notes_moved:
-        return
-    from agno.db.base import AsyncBaseDb
-
-    if isinstance(source, AsyncBaseDb) or isinstance(company_db, AsyncBaseDb):
-        # An asynchronous database cannot be asked from here, so notes/ is refused until an asynchronous check
-        # finds nothing waiting.
-        raise _notes_wait_error(unchecked=True)
-    from agno.db.migrations.versions.v3_3_0 import company_notes_to_move
-
-    _settle_notes(company_db, company_notes_to_move(source, company_db))
-
-
-async def arequire_company_notes_moved(company_db: Any) -> None:
-    """Async variant of ``require_company_notes_moved``. Either database may be synchronous."""
-    source = _notes_sources.get(company_db)
-    if source is None or company_db in _notes_moved:
-        return
-    from agno.db.migrations.versions.v3_3_0 import acompany_notes_to_move
-
-    _settle_notes(company_db, await acompany_notes_to_move(source, company_db))
-
-
-def _settle_notes(company_db: Any, waiting: bool) -> None:
-    if waiting:
-        _notes_wait.add(company_db)
-        raise _notes_wait_error()
-    _notes_wait.discard(company_db)
-    _notes_moved.add(company_db)
-
-
 def reserve_company_namespace(db: Any) -> None:
     """Keep the Company namespace of this database from the filesystems agents hold."""
     try:
@@ -264,15 +201,13 @@ def reserve_company_namespace(db: Any) -> None:
 def company_folder(db: Any, folder: str, max_folder_bytes: Optional[int] = None) -> FileSystem:
     """One folder of the Company file system, as a file system of its own.
 
-    Paths are inside the folder: ``brief.md`` in the folder ``goals/<goal-id>`` is the stored file
-    ``goals/<goal-id>/brief.md``. No path reaches a file outside the folder. The size limit of the
+    Paths are inside the folder: ``status.md`` in the folder ``goals/<goal-id>`` is the stored file
+    ``goals/<goal-id>/status.md``. No path reaches a file outside the folder. The size limit of the
     whole store holds, and ``max_folder_bytes`` adds a limit for the files of this folder.
     """
     whole = company_filesystem(db)
     whole.backend.company_folder = folder  # type: ignore[attr-defined]
-    if folder != "notes":
-        # Without Company the store holds Super Agent's notes alone, and the namespace is not kept for it.
-        reserve_namespace(whole.backend, COMPANY_NAMESPACE)
+    reserve_namespace(whole.backend, COMPANY_NAMESPACE)
     return FileSystem(
         backend=_Folder(whole.backend, folder, max_folder_bytes),
         namespace=COMPANY_NAMESPACE,

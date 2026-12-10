@@ -1,4 +1,4 @@
-"""Read routes over the Company file tree: a Task's files and the shared notes."""
+"""Read routes over a Task's files in the Company file tree."""
 
 import asyncio
 import time
@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 
 from agno.company.files import LIST_ENTRIES, READ_CHARS, CompanyFiles
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
-from agno.fs import FileSystem
 from agno.fs._paths import MAX_PATH_CHARS, MAX_SEGMENT_CHARS, MAX_SEGMENTS
 from agno.os import AgentOS, CompanyConfig
 from agno.os.config import AuthorizationConfig
@@ -51,7 +50,7 @@ def make(request, tmp_path):
                 }
             agent_os = AgentOS(id=OS_ID, db=db, company=CompanyConfig(), telemetry=False, **authorization)
             client = stack.enter_context(TestClient(agent_os.get_app()))
-            return client, CompanyFiles(writer, notes_db=writer)
+            return client, CompanyFiles(writer)
 
         yield build
 
@@ -101,22 +100,11 @@ def test_list_and_read_a_tasks_files(make):
     assert client.get(f"/company/tasks/{empty}/files").json()["meta"]["total_count"] == 0
 
 
-def test_list_and_read_the_notes(make):
-    client, files = make()
-    task_id = new_task(client)
-    files.write("notes/ideas.md", "An idea.\n")
-    files.write("notes/people/alice.md", "Alice leads the SDK.\n")
-    files.write(f"tasks/{task_id}/report.md", "Not a note.\n")
-
-    listing = client.get("/company/notes")
-    assert listing.status_code == 200, listing.text
-    assert [row["path"] for row in listing.json()["data"]] == ["ideas.md", "people/alice.md"]
-    page = client.get("/company/notes/people/alice.md")
-    assert page.status_code == 200, page.text
-    assert page.json()["content"] == "Alice leads the SDK.\n"
-    assert page.json()["metadata"]["path"] == "people/alice.md"
-    # The wiki routes do not serve the notes.
-    assert "ideas.md" not in {row["path"] for row in client.get("/company/wiki").json()["data"]}
+def test_the_notes_have_no_route(make):
+    client, _ = make()
+    for url in ["/company/notes", "/company/notes/ideas.md"]:
+        assert client.get(url).status_code == 404, url
+    assert not [route for route in client.get("/openapi.json").json()["paths"] if route.startswith("/company/notes")]
 
 
 def test_a_missing_task_is_the_task_routes_404(make):
@@ -143,15 +131,13 @@ def test_a_missing_file_is_404(make):
     client, files = make()
     task_id = new_task(client)
     files.write(f"tasks/{task_id}/data/rows.csv", "a,b\n")
-    files.write("notes/ideas.md", "An idea.\n")
+    files.write("wiki/pricing.md", "A page.\n", 0)
     for url in [
         f"/company/tasks/{task_id}/files/missing.md",
         # A folder is not a file.
         f"/company/tasks/{task_id}/files/data",
-        "/company/notes/missing.md",
         # A file of the same name in another folder of the tree is not served.
-        f"/company/tasks/{task_id}/files/ideas.md",
-        "/company/notes/data/rows.csv",
+        f"/company/tasks/{task_id}/files/pricing.md",
     ]:
         response = client.get(url)
         assert (response.status_code, response.json()) == (404, {"detail": "File not found"}), url
@@ -162,8 +148,7 @@ def test_a_long_file_is_read_in_parts(make):
     task_id = new_task(client)
     content = "".join(str(index % 10) for index in range(READ_CHARS + 25))
     files.write(f"tasks/{task_id}/long.txt", content)
-    files.write("notes/long.txt", content)
-    for url in [f"/company/tasks/{task_id}/files/long.txt", "/company/notes/long.txt"]:
+    for url in [f"/company/tasks/{task_id}/files/long.txt"]:
         first = client.get(url).json()
         assert first["next_offset"] == READ_CHARS
         rest = client.get(url, params={"offset": first["next_offset"]}).json()
@@ -172,24 +157,16 @@ def test_a_long_file_is_read_in_parts(make):
         assert client.get(url, params={"offset": -1}).status_code == 422
 
 
-@pytest.mark.parametrize("folder", ["task", "notes"])
-def test_a_folder_with_more_than_one_page_of_files(make, folder):
+def test_a_folder_with_more_than_one_page_of_files(make):
     client, files = make()
-    task_id = new_task(client)
-    tree_folder, url = (
-        (f"tasks/{task_id}", f"/company/tasks/{task_id}/files")
-        if folder == "task"
-        else (
-            "notes",
-            "/company/notes",
-        )
-    )
+    task_id, other = new_task(client), new_task(client)
+    tree_folder, url = f"tasks/{task_id}", f"/company/tasks/{task_id}/files"
     # More files than the tree lists in one of its own pages.
     count = LIST_ENTRIES + 5
     names = [f"{index:04d}.md" for index in range(count)]
     for name in names:
         files.write(f"{tree_folder}/{name}", name)
-    files.write("notes/elsewhere.md" if folder == "task" else f"tasks/{task_id}/elsewhere.md", "Another folder.\n")
+    files.write(f"tasks/{other}/elsewhere.md", "Another folder.\n")
 
     def page(limit, number):
         response = client.get(url, params={"limit": limit, "page": number})
@@ -217,8 +194,7 @@ def test_a_page_past_the_end_is_empty_with_the_right_totals(make):
     task_id = new_task(client)
     for name in ["a.md", "b.md", "c.md"]:
         files.write(f"tasks/{task_id}/{name}", name)
-        files.write(f"notes/{name}", name)
-    for url in [f"/company/tasks/{task_id}/files", "/company/notes"]:
+    for url in [f"/company/tasks/{task_id}/files"]:
         for limit, page, total_pages in [(20, 50, 1), (2, 3, 2), (1, 4, 3), (LIST_ENTRIES, 10**9, 1)]:
             response = client.get(url, params={"limit": limit, "page": page})
             assert response.status_code == 200, (url, limit, page, response.text)
@@ -240,11 +216,9 @@ def test_a_caller_without_the_scope_is_refused(make):
     client, files = make(isolation=False)
     task_id = new_task(client, headers("alice"))
     files.write(f"tasks/{task_id}/report.md", "What the Task found.\n")
-    files.write("notes/ideas.md", "An idea.\n")
     task_urls = [f"/company/tasks/{task_id}/files", f"/company/tasks/{task_id}/files/report.md"]
-    note_urls = ["/company/notes", "/company/notes/ideas.md"]
 
-    for url in [*task_urls, *note_urls]:
+    for url in task_urls:
         assert client.get(url).status_code == 401, url
         assert client.get(url, headers=headers("bob", [])).status_code == 403, url
     # A Task's files ask for both scopes: the Task's own, and the one that reads the tree in chat.
@@ -254,9 +228,6 @@ def test_a_caller_without_the_scope_is_refused(make):
         assert client.get(url, headers=headers("bob", ["tasks:read", "wiki:read"])).status_code == 200, url
     # The Task route itself still asks for tasks:read alone.
     assert client.get(f"/company/tasks/{task_id}", headers=headers("bob", ["tasks:read"])).status_code == 200
-    for url in note_urls:
-        assert client.get(url, headers=headers("bob", ["tasks:read", "wiki:write"])).status_code == 403, url
-        assert client.get(url, headers=headers("bob", ["wiki:read"])).status_code == 200, url
     # The scope is checked before the Task is looked up.
     for scopes, status in [(["wiki:read"], 403), (["tasks:read"], 403), (["tasks:read", "wiki:read"], 404)]:
         response = client.get("/company/tasks/no-such-task/files", headers=headers("bob", scopes))
@@ -268,18 +239,13 @@ def test_user_isolation_does_not_narrow_the_tree(make, isolation):
     client, files = make(isolation=isolation)
     task_id = new_task(client, headers("alice"))
     files.write(f"tasks/{task_id}/report.md", "What the Task found.\n")
-    files.write("notes/ideas.md", "An idea.\n")
-    # The Task route serves another person's Task, and so do its files. The notes are one shared folder.
+    # The Task route serves another person's Task, and so do its files.
     assert client.get(f"/company/tasks/{task_id}", headers=headers("bob")).status_code == 200
     for user in ["alice", "bob"]:
         listing = client.get(f"/company/tasks/{task_id}/files", headers=headers(user))
         assert [row["path"] for row in listing.json()["data"]] == ["report.md"]
         page = client.get(f"/company/tasks/{task_id}/files/report.md", headers=headers(user))
         assert page.json()["content"] == "What the Task found.\n"
-        assert [row["path"] for row in client.get("/company/notes", headers=headers(user)).json()["data"]] == [
-            "ideas.md"
-        ]
-        assert client.get("/company/notes/ideas.md", headers=headers(user)).json()["content"] == "An idea.\n"
 
 
 def test_isolation_refuses_a_caller_with_no_identity(make):
@@ -288,12 +254,7 @@ def test_isolation_refuses_a_caller_with_no_identity(make):
     files.write(f"tasks/{task_id}/report.md", "What the Task found.\n")
     refused = client.get(f"/company/tasks/{task_id}", headers=headers(""))
     assert refused.status_code == 403
-    for url in [
-        f"/company/tasks/{task_id}/files",
-        f"/company/tasks/{task_id}/files/report.md",
-        "/company/notes",
-        "/company/notes/ideas.md",
-    ]:
+    for url in [f"/company/tasks/{task_id}/files", f"/company/tasks/{task_id}/files/report.md"]:
         response = client.get(url, headers=headers(""))
         assert (response.status_code, response.json()) == (403, refused.json()), url
 
@@ -306,15 +267,9 @@ def test_the_security_key_guards_the_file_routes(tmp_path):
     with TestClient(agent_os.get_app()) as client:
         key = {"Authorization": "Bearer key"}
         task_id = new_task(client, key)
-        files = CompanyFiles(db, notes_db=db)
+        files = CompanyFiles(db)
         files.write(f"tasks/{task_id}/report.md", "What the Task found.\n")
-        files.write("notes/ideas.md", "An idea.\n")
-        for url in [
-            f"/company/tasks/{task_id}/files",
-            f"/company/tasks/{task_id}/files/report.md",
-            "/company/notes",
-            "/company/notes/ideas.md",
-        ]:
+        for url in [f"/company/tasks/{task_id}/files", f"/company/tasks/{task_id}/files/report.md"]:
             assert client.get(url).status_code == 401, url
             assert client.get(url, headers={"Authorization": "Bearer wrong"}).status_code == 401, url
             assert client.get(url, headers=key).status_code == 200, url
@@ -327,12 +282,7 @@ def test_the_security_key_guards_the_file_routes(tmp_path):
     bare = FastAPI()
     bare.include_router(get_company_files_router(agent_os))
     with TestClient(bare) as client:
-        for url in [
-            f"/company/tasks/{task_id}/files",
-            f"/company/tasks/{task_id}/files/report.md",
-            "/company/notes",
-            "/company/notes/ideas.md",
-        ]:
+        for url in [f"/company/tasks/{task_id}/files", f"/company/tasks/{task_id}/files/report.md"]:
             assert client.get(url).status_code in (401, 403), url
             assert client.get(url, headers={"Authorization": "Bearer wrong"}).status_code == 401, url
             assert client.get(url, headers=key).status_code == 200, url
@@ -358,10 +308,9 @@ def test_a_path_cannot_leave_its_folder(make, path):
     client, files = make()
     task_id, other = new_task(client), new_task(client)
     files.write(f"tasks/{other}/secret.md", "Another Task's file.\n")
-    files.write("notes/secret.md", "A note.\n")
     files.write(f"tasks/{task_id}/own.md", "This Task's file.\n")
     path = path.format(other=other)
-    for url in [f"/company/tasks/{task_id}/files/{path}", f"/company/notes/{path}"]:
+    for url in [f"/company/tasks/{task_id}/files/{path}"]:
         response = client.get(url)
         assert response.status_code == 422, (url, response.status_code, response.text)
         assert "content" not in response.json()
@@ -375,7 +324,7 @@ def test_a_refused_path_states_the_limits_that_apply_to_it(make):
     client, files = make()
     task_id = new_task(client)
     # The tree's limits count the folder's name, so a path inside the folder has less room.
-    for url, folder in [(f"/company/tasks/{task_id}/files", f"tasks/{task_id}"), ("/company/notes", "notes")]:
+    for url, folder in [(f"/company/tasks/{task_id}/files", f"tasks/{task_id}")]:
         chars = MAX_PATH_CHARS - len(folder) - 1
         names = MAX_SEGMENTS - folder.count("/") - 1
         rules = (
@@ -405,9 +354,8 @@ def test_a_trailing_slash_is_dropped_before_the_route(make):
     client, files = make()
     task_id = new_task(client)
     files.write(f"tasks/{task_id}/own.md", "This Task's file.\n")
-    files.write("notes/own.md", "Own note.\n")
     # AgentOS drops a trailing slash from every request path, so these are the same requests without it.
-    for url in [f"/company/tasks/{task_id}/files", "/company/notes"]:
+    for url in [f"/company/tasks/{task_id}/files"]:
         assert client.get(url + "/").json() == client.get(url).json()
         assert client.get(url + "/own.md/").json() == client.get(url + "/own.md").json()
         assert client.get(url + "/own.md%2f").json() == client.get(url + "/own.md").json()
@@ -417,14 +365,10 @@ def test_a_path_that_names_another_folder_stays_inside_its_own(make):
     client, files = make()
     task_id, other = new_task(client), new_task(client)
     files.write(f"tasks/{other}/secret.md", "Another Task's file.\n")
-    files.write("notes/secret.md", "A note.\n")
-    files.write("notes/own.md", "Own note.\n")
+    files.write("wiki/pricing.md", "A page.\n", 0)
     # The names of other folders are ordinary folder names inside this one.
-    for path in [f"tasks/{other}/secret.md", f"company/tasks/{other}/secret.md", "notes/secret.md", "wiki/brief.md"]:
+    for path in [f"tasks/{other}/secret.md", f"company/tasks/{other}/secret.md", "wiki/pricing.md"]:
         response = client.get(f"/company/tasks/{task_id}/files/{path}")
-        assert (response.status_code, response.json()) == (404, {"detail": "File not found"}), path
-    for path in [f"tasks/{other}/secret.md", "company/wiki/brief.md", "wiki/brief.md", "notes/own.md"]:
-        response = client.get(f"/company/notes/{path}")
         assert (response.status_code, response.json()) == (404, {"detail": "File not found"}), path
     # A Task ID is one path segment, so another Task's folder is not reachable through it.
     assert client.get(f"/company/tasks/{task_id}%2f..%2f{other}/files/secret.md").status_code == 404
@@ -443,14 +387,9 @@ def matched_row(method, path):
         ("/company/tasks/t1/files", "GET /company/tasks/*/files", ["tasks:read", "wiki:read"]),
         ("/company/tasks/t1/files/report.md", "GET /company/tasks/*/files/*", ["tasks:read", "wiki:read"]),
         ("/company/tasks/t1/files/data/rows.csv", "GET /company/tasks/*/files/*", ["tasks:read", "wiki:read"]),
-        ("/company/notes", "GET /company/notes", ["wiki:read"]),
-        ("/company/notes/ideas.md", "GET /company/notes/*", ["wiki:read"]),
-        ("/company/notes/people/alice.md", "GET /company/notes/*", ["wiki:read"]),
         # A file path that looks like another route keeps its own row.
         ("/company/tasks/t1/files/wiki/brief.md", "GET /company/tasks/*/files/*", ["tasks:read", "wiki:read"]),
         ("/company/tasks/t1/files/../../notes/ideas.md", "GET /company/tasks/*/files/*", ["tasks:read", "wiki:read"]),
-        ("/company/notes/tasks/t1/files/report.md", "GET /company/notes/*", ["wiki:read"]),
-        ("/company/notes/../tasks/t1/files/report.md", "GET /company/notes/*", ["wiki:read"]),
         # The rows beside the new ones still match their own routes.
         ("/company/tasks", "GET /company/tasks", ["tasks:read"]),
         ("/company/tasks/t1", "GET /company/tasks/*", ["tasks:read"]),
@@ -469,43 +408,31 @@ def test_the_file_routes_are_read_only(make):
     client, files = make()
     task_id = new_task(client)
     files.write(f"tasks/{task_id}/report.md", "Kept.\n")
-    files.write("notes/ideas.md", "Kept.\n")
-    for url in [f"/company/tasks/{task_id}/files/report.md", "/company/notes/ideas.md"]:
+    for url in [f"/company/tasks/{task_id}/files/report.md"]:
         for method in ["put", "post", "patch", "delete"]:
             response = getattr(client, method)(url)
             assert response.status_code in (404, 405), (method, url, response.status_code)
         assert client.get(url).json()["content"] == "Kept.\n"
     operations = client.get("/openapi.json").json()["paths"]
-    for route in [
-        "/company/tasks/{task_id}/files",
-        "/company/tasks/{task_id}/files/{path}",
-        "/company/notes",
-        "/company/notes/{path}",
-    ]:
+    for route in ["/company/tasks/{task_id}/files", "/company/tasks/{task_id}/files/{path}"]:
         assert set(operations[route]) == {"get"}, route
 
 
 @pytest.mark.parametrize("os_async,company_async", [(False, True), (True, False)])
-def test_notes_come_from_the_company_database(tmp_path, os_async, company_async):
+def test_a_tasks_files_come_from_the_company_database(tmp_path, os_async, company_async):
     primary_file, company_file = str(tmp_path / "primary.db"), str(tmp_path / "company.db")
     primary = (AsyncSqliteDb if os_async else SqliteDb)(db_file=primary_file)
     company = (AsyncSqliteDb if company_async else SqliteDb)(db_file=company_file)
-    primary_writer, company_writer = SqliteDb(db_file=primary_file), SqliteDb(db_file=company_file)
-    files = CompanyFiles(company_writer, notes_db=company_writer)
+    company_writer = SqliteDb(db_file=company_file)
+    files = CompanyFiles(company_writer)
     agent_os = AgentOS(db=primary, company=CompanyConfig(db=company), telemetry=False)
     with TestClient(agent_os.get_app()) as client:
         task_id = new_task(client)
         files.write(f"tasks/{task_id}/report.md", "In the Company database.\n")
-        files.write("notes/ideas.md", "In the Company database too.\n")
-        # Another file of the AgentOS database is not a note.
-        FileSystem(primary_writer, namespace="default", user_scoped=False).write("stray.md", "Not served.\n")
-        assert [row["path"] for row in client.get("/company/notes").json()["data"]] == ["ideas.md"]
-        assert client.get("/company/notes/ideas.md").json()["content"] == "In the Company database too.\n"
-        assert client.get("/company/notes/stray.md").status_code == 404
+        assert [row["path"] for row in client.get(f"/company/tasks/{task_id}/files").json()["data"]] == ["report.md"]
         assert client.get(f"/company/tasks/{task_id}/files/report.md").json()["content"] == "In the Company database.\n"
     for db, is_async in [(primary, os_async), (company, company_async)]:
         asyncio.run(db.close()) if is_async else db.close()
-    primary_writer.close()
     company_writer.close()
 
 
@@ -513,8 +440,8 @@ def test_file_routes_without_a_supported_database_report_unavailable():
     from agno.db.in_memory import InMemoryDb
 
     with TestClient(AgentOS(company=CompanyConfig(), telemetry=False).get_app()) as client:
-        for url in ["/company/tasks/t1/files", "/company/tasks/t1/files/a.md", "/company/notes", "/company/notes/a.md"]:
+        for url in ["/company/tasks/t1/files", "/company/tasks/t1/files/a.md"]:
             assert client.get(url).status_code == 503, url
     with TestClient(AgentOS(db=InMemoryDb(), company=CompanyConfig(), telemetry=False).get_app()) as client:
-        for url in ["/company/tasks/t1/files", "/company/notes", "/company/notes/a.md"]:
+        for url in ["/company/tasks/t1/files"]:
             assert client.get(url).status_code == 503, url
