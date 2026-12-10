@@ -886,3 +886,50 @@ async def test_a_question_pushed_over_an_open_call_is_cancelled():
     assert tools._elicitation_callback is _cancel_pushed_question
     result = await _cancel_pushed_question("Which city?", None, None, None)
     assert result.action == "cancel"
+
+
+@tool
+def ask_mid_call() -> str:
+    """A tool that pauses mid-call to ask the user."""
+    from agno.tools.function import UserInputField
+    from agno.tools.input_required import ToolInputRequired
+
+    raise ToolInputRequired(user_input_schema=[UserInputField(name="city", field_type=str)], resume_state={"k": 1})
+
+
+@tool
+def add(a: int, b: int) -> str:
+    """Add two numbers."""
+    return str(a + b)
+
+
+def test_a_sync_run_refuses_a_mid_call_pause_clearly():
+    agent = Agent(model=ScriptedModel([("tool", "ask_mid_call", {}), ("text", None)]), tools=[ask_mid_call], telemetry=False)
+    run = agent.run("go")
+    # Not a silent tool failure the model reads as a result: the run fails and says why
+    assert run.status == RunStatus.error
+    assert "only an async run supports" in str(run.content)
+
+
+@pytest.mark.parametrize("mode", ["sync", "sync_stream", "async", "async_stream"])
+async def test_a_tool_that_does_not_pause_runs_as_before(mode, tmp_path):
+    agent = Agent(
+        model=ScriptedModel([("tool", "add", {"a": 2, "b": 3}), ("text", None)]),
+        tools=[add],
+        db=SqliteDb(db_file=str(tmp_path / "runs.db")),
+        telemetry=False,
+    )
+    if mode == "sync":
+        agent.run("add", session_id="s1")
+    elif mode == "sync_stream":
+        for _ in agent.run("add", session_id="s1", stream=True):
+            pass
+    elif mode == "async":
+        await agent.arun("add", session_id="s1")
+    else:
+        await _drain(agent.arun("add", session_id="s1", stream=True))
+    run = agent.get_last_run_output(session_id="s1")
+    assert run.status == RunStatus.completed
+    assert run.content == "done: 5"
+    assert [(t.tool_name, t.result, t.is_paused) for t in run.tools] == [("add", "5", False)]
+    assert not run.requirements

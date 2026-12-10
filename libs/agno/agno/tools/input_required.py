@@ -12,7 +12,10 @@ from agno.tools.function import UserInputField
 
 
 class ToolInputRequired(AgentRunException):
-    """Raised by a tool that needs the user's answers before it can finish."""
+    """Raised by a tool that needs the user's answers before it can finish.
+
+    Async only: an async run (arun) pauses on it and acontinue_run resumes the call. A sync run raises ValueError.
+    """
 
     def __init__(
         self,

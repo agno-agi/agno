@@ -2291,6 +2291,12 @@ class Model(ABC):
         stop_after_tool_call_from_exception = False
         try:
             function_execution_result = function_call.execute()
+        except ToolInputRequired:
+            # A mid-call pause is resumed by acontinue_run only, so a sync run cannot take one
+            raise ValueError(
+                f"Tool {function_call.function.name} paused mid-call to ask the user, which only an async run "
+                "supports: use arun() and acontinue_run()"
+            )
         except AgentRunException as a_exc:
             # Update additional messages from function call
             _handle_agent_exception(a_exc, additional_input)
