@@ -24,6 +24,7 @@ ONE_MODEL_CALL = "deltas of one model call, the way its assistant message is bui
 AUDIO = "audio bytes, not text content"
 USER_GENERATOR_TOOL = "result of a generator tool that yields no ToolResult"
 REASONING = "text of a reasoning model's single call"
+USER_GENERATOR_STEP = "what a user-written generator step or function workflow yields"
 PROMPT = "message text put into a prompt"
 REMOTE_STREAM = "remote A2A agent: the stream is all the client receives"
 
@@ -53,8 +54,14 @@ ALLOWED = {
     "reasoning/openai.py": {"reasoning_content += event.content": (2, REASONING)},
     "reasoning/groq.py": {"reasoning_content += event.content": (2, REASONING)},
     "reasoning/ollama.py": {"reasoning_content += event.content": (2, REASONING)},
+    "workflow/step.py": {
+        "content += chunk.content": (3, USER_GENERATOR_STEP),
+        "content += str(chunk.content)": (1, USER_GENERATOR_STEP),
+        "content += event.content": (3, USER_GENERATOR_STEP),
+    },
     "workflow/workflow.py": {
         "partial_step_content += event.content": (1, "partial step text kept when a workflow is cancelled"),
+        "content += chunk.content": (6, USER_GENERATOR_STEP),
     },
     "client/a2a/utils.py": {"accumulated_content += event.content": (3, REMOTE_STREAM)},
     "agents/_response.py": {

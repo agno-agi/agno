@@ -106,9 +106,9 @@ class Message(BaseModel):
     tool_call_error: Optional[bool] = None
     # If True, the agent will stop executing after this tool call.
     stop_after_tool_call: bool = False
-    # If True, this tool result is shown to the user as part of the run content.
+    # If True, this tool call showed its output to the user, so the output is part of the run content.
     show_result: bool = False
-    # The full result shown to the user, kept when the content was replaced by a pointer to the stored result.
+    # What the tool call showed the user, when that differs from the content the model reads.
     shown_content: Optional[str] = None
     # When True, the message will be added to the agent's memory.
     add_to_agent_memory: bool = True

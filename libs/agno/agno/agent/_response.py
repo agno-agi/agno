@@ -364,8 +364,9 @@ def parse_response_with_parser_model(
 
     if output_schema is not None:
         parser_response_format = get_response_format(agent, agent.parser_model, run_context=run_context)
-        # The parser reads the run's content, derived the same way in every run mode
-        model_response.content = run_messages.get_content(default=model_response.content)
+        # The parser reads the answer, derived the same way in every run mode, or the output model's reply
+        if agent.output_model is None:
+            model_response.content = run_messages.get_content(default=model_response.content, include_shown=False)
         messages_for_parser_model = get_messages_for_parser_model(
             agent, model_response, parser_response_format, run_context=run_context
         )
@@ -414,8 +415,9 @@ async def aparse_response_with_parser_model(
 
     if output_schema is not None:
         parser_response_format = get_response_format(agent, agent.parser_model, run_context=run_context)
-        # The parser reads the run's content, derived the same way in every run mode
-        model_response.content = run_messages.get_content(default=model_response.content)
+        # The parser reads the answer, derived the same way in every run mode, or the output model's reply
+        if agent.output_model is None:
+            model_response.content = run_messages.get_content(default=model_response.content, include_shown=False)
         messages_for_parser_model = get_messages_for_parser_model(
             agent, model_response, parser_response_format, run_context=run_context
         )
@@ -663,9 +665,6 @@ def generate_response_with_output_model_stream(
     # Update the RunResponse messages
     run_response.messages = messages_for_run_response
 
-    # The content is derived from the run's messages, the same way in every run mode
-    run_response.content = run_messages.get_content(default=run_response.content)
-
 
 async def agenerate_response_with_output_model(
     agent: Agent, model_response: ModelResponse, run_messages: RunMessages, run_response: Optional[RunOutput] = None
@@ -749,9 +748,6 @@ async def agenerate_response_with_output_model_stream(
     messages_for_run_response = [m for m in run_messages.messages if m.add_to_agent_memory]
     # Update the RunResponse messages
     run_response.messages = messages_for_run_response
-
-    # The content is derived from the run's messages, the same way in every run mode
-    run_response.content = run_messages.get_content(default=run_response.content)
 
 
 # ---------------------------------------------------------------------------
@@ -971,9 +967,14 @@ def update_run_response(
             run_response.content = model_response.parsed
             # Update the run_response content_type with the structured output class name
             run_response.content_type = "dict" if isinstance(output_schema, dict) else output_schema.__name__
+    elif agent.output_model is not None:
+        # The output model's reply is the whole content
+        run_response.content = model_response.content
     else:
         # The content is derived from the run's messages, the same way in every run mode
-        run_response.content = run_messages.get_content(default=model_response.content)
+        run_response.content = run_messages.get_content(
+            default=model_response.content, include_shown=output_schema is None
+        )
 
     # Update the run_response reasoning content with the model response reasoning content
     if model_response.reasoning_content is not None:
@@ -1084,7 +1085,6 @@ def handle_model_response_stream(
                 # A new model call starts a new assistant message, so the text streamed so far is not carried over
                 if model_response.content:
                     model_response.content = ""
-                    run_response.content = None
                 if stream_events:
                     yield handle_event(  # type: ignore
                         create_model_request_started_event(
@@ -1166,7 +1166,7 @@ def handle_model_response_stream(
     run_response.messages = messages_for_run_response
 
     # The content is derived from the run's messages, the same way in every run mode
-    run_response.content = run_messages.get_content(default=run_response.content)
+    run_response.content = run_messages.get_content(default=run_response.content, include_shown=output_schema is None)
     if should_parse_structured_output:
         convert_response_to_structured_format(agent, run_response, run_context=run_context)
 
@@ -1259,7 +1259,6 @@ async def ahandle_model_response_stream(
                 # A new model call starts a new assistant message, so the text streamed so far is not carried over
                 if model_response.content:
                     model_response.content = ""
-                    run_response.content = None
                 if stream_events:
                     yield handle_event(  # type: ignore
                         create_model_request_started_event(
@@ -1342,7 +1341,7 @@ async def ahandle_model_response_stream(
     run_response.messages = messages_for_run_response
 
     # The content is derived from the run's messages, the same way in every run mode
-    run_response.content = run_messages.get_content(default=run_response.content)
+    run_response.content = run_messages.get_content(default=run_response.content, include_shown=output_schema is None)
     if should_parse_structured_output:
         convert_response_to_structured_format(agent, run_response, run_context=run_context)
 

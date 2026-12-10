@@ -1537,15 +1537,13 @@ def _member_result_text(member_run_response: Union[RunOutput, TeamRunOutput]) ->
     """The text a finished member run hands back to the team leader, None when it has nothing to say."""
     content = member_run_response.content
     tools = member_run_response.tools or []
-    if content is None and not tools:
-        return "No response from the member agent."
-    if isinstance(content, str):
-        if content.strip():
+    if content is None or isinstance(content, str):
+        if content and content.strip():
             return content
-        # The content is empty but we have tool calls
+        # The member wrote no text but ran tools
         if tools:
             return ",".join(str(tool.result) for tool in tools if tool.result)
-        return None
+        return "No response from the member agent." if content is None else None
     if isinstance(content, BaseModel):
         return content.model_dump_json(indent=2)
     return json.dumps(content, indent=2, ensure_ascii=False)

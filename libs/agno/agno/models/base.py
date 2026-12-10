@@ -517,22 +517,12 @@ class Model(ABC):
                 if time() - cached_data["timestamp"] > self.cache_ttl:
                     return None
 
-            # Entries written before messages were cached cannot be replayed
-            if "messages" not in cached_data:
-                return None
-
             return cached_data
         except Exception:
             return None
 
-    def _save_model_response_to_cache(
-        self,
-        cache_key: str,
-        result: ModelResponse,
-        is_streaming: bool = False,
-        messages: Optional[List[Message]] = None,
-    ) -> None:
-        """Save a model response, and the messages it produced, to cache."""
+    def _save_model_response_to_cache(self, cache_key: str, result: ModelResponse, is_streaming: bool = False) -> None:
+        """Save a model response to cache."""
         try:
             cache_file = self._get_model_cache_file_path(cache_key)
 
@@ -540,24 +530,20 @@ class Model(ABC):
                 "timestamp": int(time()),
                 "is_streaming": is_streaming,
                 "result": result.to_dict(),
-                "messages": [m.to_dict() for m in messages or []],
             }
             with open(cache_file, "w", encoding="utf-8") as f:
                 json.dump(cache_data, f)
         except Exception:
             pass
 
-    def _save_streaming_responses_to_cache(
-        self, cache_key: str, responses: List[ModelResponse], messages: Optional[List[Message]] = None
-    ) -> None:
-        """Save streaming responses, and the messages they produced, to cache."""
+    def _save_streaming_responses_to_cache(self, cache_key: str, responses: List[ModelResponse]) -> None:
+        """Save streaming responses to cache."""
         cache_file = self._get_model_cache_file_path(cache_key)
 
         cache_data = {
             "timestamp": int(time()),
             "is_streaming": True,
             "streaming_responses": [r.to_dict() for r in responses],
-            "messages": [m.to_dict() for m in messages or []],
         }
 
         try:
@@ -569,10 +555,6 @@ class Model(ABC):
     def _model_response_from_cache(self, cached_data: Dict[str, Any]) -> ModelResponse:
         """Reconstruct a ModelResponse from cached data."""
         return ModelResponse.from_dict(cached_data["result"])
-
-    def _messages_from_cache(self, cached_data: Dict[str, Any]) -> List[Message]:
-        """Reconstruct the messages a cached response produced."""
-        return [Message.from_dict(message) for message in cached_data["messages"]]
 
     def _streaming_responses_from_cache(self, cached_data: list) -> Iterator[ModelResponse]:
         """Reconstruct streaming responses from cached data."""
@@ -720,7 +702,6 @@ class Model(ABC):
 
             if cached_data:
                 log_info("Cache hit for model response")
-                messages.extend(self._messages_from_cache(cached_data))
                 return self._model_response_from_cache(cached_data)
 
         log_debug(f"{self.get_provider()} Response Start", center=True, symbol="-")
@@ -922,9 +903,7 @@ class Model(ABC):
 
         # Save to cache if enabled
         if self.cache_response:
-            self._save_model_response_to_cache(
-                cache_key, model_response, is_streaming=False, messages=messages[response_start:]
-            )
+            self._save_model_response_to_cache(cache_key, model_response, is_streaming=False)
 
         return model_response
 
@@ -958,7 +937,6 @@ class Model(ABC):
 
             if cached_data:
                 log_info("Cache hit for model response")
-                messages.extend(self._messages_from_cache(cached_data))
                 return self._model_response_from_cache(cached_data)
 
         log_debug(f"{self.get_provider()} Async Response Start", center=True, symbol="-")
@@ -1158,9 +1136,7 @@ class Model(ABC):
 
         # Save to cache if enabled
         if self.cache_response:
-            self._save_model_response_to_cache(
-                cache_key, model_response, is_streaming=False, messages=messages[response_start:]
-            )
+            self._save_model_response_to_cache(cache_key, model_response, is_streaming=False)
 
         return model_response
 
@@ -1444,14 +1420,12 @@ class Model(ABC):
                 # Yield cached responses
                 for response in self._streaming_responses_from_cache(cached_data["streaming_responses"]):
                     yield response
-                messages.extend(self._messages_from_cache(cached_data))
                 return
 
             log_info("Cache miss for streaming model response")
 
         # Track streaming responses for caching
         streaming_responses: List[ModelResponse] = []
-        response_start = len(messages)
 
         log_debug(f"{self.get_provider()} Response Stream Start", center=True, symbol="-")
         log_debug(f"Model: {self.id}", center=True, symbol="-")
@@ -1656,7 +1630,7 @@ class Model(ABC):
 
         # Save streaming responses to cache if enabled
         if self.cache_response and cache_key and streaming_responses:
-            self._save_streaming_responses_to_cache(cache_key, streaming_responses, messages=messages[response_start:])
+            self._save_streaming_responses_to_cache(cache_key, streaming_responses)
 
     async def aprocess_response_stream(
         self,
@@ -1727,14 +1701,12 @@ class Model(ABC):
                 # Yield cached responses
                 for response in self._streaming_responses_from_cache(cached_data["streaming_responses"]):
                     yield response
-                messages.extend(self._messages_from_cache(cached_data))
                 return
 
             log_info("Cache miss for async streaming model response")
 
         # Track streaming responses for caching
         streaming_responses: List[ModelResponse] = []
-        response_start = len(messages)
 
         log_debug(f"{self.get_provider()} Async Response Stream Start", center=True, symbol="-")
         log_debug(f"Model: {self.id}", center=True, symbol="-")
@@ -1949,7 +1921,7 @@ class Model(ABC):
 
         # Save streaming responses to cache if enabled
         if self.cache_response and cache_key and streaming_responses:
-            self._save_streaming_responses_to_cache(cache_key, streaming_responses, messages=messages[response_start:])
+            self._save_streaming_responses_to_cache(cache_key, streaming_responses)
 
     def _populate_assistant_message_from_stream_data(
         self, assistant_message: Message, stream_data: MessageData
@@ -2237,7 +2209,7 @@ class Model(ABC):
     ) -> Message:
         """Create a function call result message.
 
-        shown_output is the full result of a show_result tool, passed when output holds a pointer to it instead.
+        shown_output is what the tool call showed the user, None when it showed nothing.
         """
         kwargs: Dict[str, Any] = {}
         # Tool messages don't get metrics - only assistant messages do
@@ -2255,22 +2227,30 @@ class Model(ABC):
             audios = function_execution_result.audios
             files = function_execution_result.files
 
+        content = output if success else function_call.error
         return Message(
             role=self.tool_message_role,
-            content=output if success else function_call.error,
+            content=content,
             tool_call_id=function_call.call_id,
             tool_name=function_call.function.name,
             tool_args=function_call.arguments,
             tool_call_error=not success,
             stop_after_tool_call=function_call.function.stop_after_tool_call,
-            show_result=function_call.function.show_result and success,
-            shown_content=shown_output if function_call.function.show_result and success else None,
+            show_result=shown_output is not None,
+            shown_content=shown_output if shown_output != content else None,
             images=images,
             videos=videos,
             audio=audios,
             files=files,
             **kwargs,  # type: ignore
         )
+
+    @staticmethod
+    def _shown_text(content: Any) -> str:
+        """The text of a piece of content a tool showed the user."""
+        if isinstance(content, BaseModel):
+            return content.model_dump_json()
+        return content if isinstance(content, str) else str(content)
 
     @staticmethod
     def _apply_tool_result(function_execution_result: FunctionExecutionResult, tool_result: ToolResult) -> str:
@@ -2366,6 +2346,9 @@ class Model(ABC):
 
         # Process function call output
         function_call_output: str = ""
+        # What the call showed the user, recorded as it is shown
+        shown_output: Optional[str] = None
+        show_result = function_call.function.show_result
 
         if isinstance(function_execution_result.result, (GeneratorType, collections.abc.Iterator)):
             try:
@@ -2373,6 +2356,10 @@ class Model(ABC):
                     # A yielded ToolResult is the tool's result, replacing what was streamed before it
                     if isinstance(item, ToolResult):
                         function_call_output = self._apply_tool_result(function_execution_result, item)
+                        if show_result:
+                            if not shown_output:
+                                yield ModelResponse(content=function_call_output)
+                            shown_output = function_call_output
                     # This function yields agent/team/workflow run events
                     elif isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
                         # We only capture content events for output accumulation
@@ -2383,7 +2370,8 @@ class Model(ABC):
                                 # Capture output
                                 function_call_output += item.content or ""
 
-                            if function_call.function.show_result and item.content is not None:
+                            if show_result and item.content is not None:
+                                shown_output = (shown_output or "") + self._shown_text(item.content)
                                 yield ModelResponse(content=item.content)
 
                         if isinstance(item, CustomEvent):
@@ -2407,7 +2395,8 @@ class Model(ABC):
 
                     else:
                         function_call_output += str(item)
-                        if function_call.function.show_result and item is not None:
+                        if show_result and item is not None:
+                            shown_output = (shown_output or "") + str(item)
                             yield ModelResponse(content=str(item))
             except RunCancelledException:
                 raise
@@ -2438,7 +2427,8 @@ class Model(ABC):
             else:
                 function_call_output = str(function_execution_result.result)
 
-            if function_call.function.show_result and function_call_output is not None:
+            if show_result and function_call_success:
+                shown_output = function_call_output
                 yield ModelResponse(content=function_call_output)
 
         tool_metrics = _tool_call_metrics(function_call_timer, clock_offset)
@@ -2446,7 +2436,6 @@ class Model(ABC):
         # Replace an oversized successful result with its stored envelope
         # BEFORE the tool message (and the ToolExecution derived from it) is
         # built. With no result_store this is a no-op passthrough.
-        full_output = function_call_output
         if result_store is not None:
             function_call_output = self._substitute_tool_result(
                 result_store, function_call, function_call_success, function_call_output
@@ -2458,7 +2447,7 @@ class Model(ABC):
             output=function_call_output,
             timer=function_call_timer,
             function_execution_result=function_execution_result,
-            shown_output=full_output if function_call_output != full_output else None,
+            shown_output=shown_output,
         )
         # Override stop_after_tool_call if set by exception
         if stop_after_tool_call_from_exception:
@@ -2966,6 +2955,8 @@ class Model(ABC):
 
         # Process async generators with real-time event streaming using asyncio.Queue
         async_generator_outputs: Dict[int, Tuple[Any, str, Optional[BaseException]]] = {}
+        # What each async generator call showed the user, recorded as it is shown
+        async_generator_shown: Dict[int, str] = {}
         event_queue: asyncio.Queue = asyncio.Queue()
         active_generators_count: int = len(async_generator_results)
 
@@ -2983,6 +2974,10 @@ class Model(ABC):
                     # A yielded ToolResult is the tool's result, replacing what was streamed before it
                     if isinstance(item, ToolResult):
                         function_call_output = self._apply_tool_result(function_execution_result, item)
+                        if function_call.function.show_result:
+                            if not async_generator_shown.get(id(function_call)):
+                                await event_queue.put(ModelResponse(content=function_call_output))
+                            async_generator_shown[id(function_call)] = function_call_output
                     # This function yields agent/team/workflow run events
                     elif isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
                         # We only capture content events
@@ -2994,6 +2989,8 @@ class Model(ABC):
                                 function_call_output += item.content or ""
 
                             if function_call.function.show_result and item.content is not None:
+                                shown = async_generator_shown.get(id(function_call), "")
+                                async_generator_shown[id(function_call)] = shown + self._shown_text(item.content)
                                 await event_queue.put(ModelResponse(content=item.content))
                                 continue
 
@@ -3018,6 +3015,8 @@ class Model(ABC):
                     else:
                         function_call_output += str(item)
                         if function_call.function.show_result and item is not None:
+                            shown = async_generator_shown.get(id(function_call), "")
+                            async_generator_shown[id(function_call)] = shown + str(item)
                             await event_queue.put(ModelResponse(content=str(item)))
 
                 # Store the final output for this generator
@@ -3132,6 +3131,9 @@ class Model(ABC):
 
             # Process function call output
             function_call_output: str = ""
+            # What the call showed the user, recorded as it is shown
+            shown_output: Optional[str] = async_generator_shown.get(id(function_call))
+            show_result = function_call.function.show_result
 
             # Check if this was an async generator that was already processed
             if async_function_call_output is not None:
@@ -3147,6 +3149,10 @@ class Model(ABC):
                         # A yielded ToolResult is the tool's result, replacing what was streamed before it
                         if isinstance(item, ToolResult):
                             function_call_output = self._apply_tool_result(function_execution_result, item)
+                            if show_result:
+                                if not shown_output:
+                                    yield ModelResponse(content=function_call_output)
+                                shown_output = function_call_output
                         # This function yields agent/team/workflow run events
                         elif isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
                             # We only capture content events
@@ -3157,7 +3163,8 @@ class Model(ABC):
                                     # Capture output
                                     function_call_output += item.content or ""
 
-                                if function_call.function.show_result and item.content is not None:
+                                if show_result and item.content is not None:
+                                    shown_output = (shown_output or "") + self._shown_text(item.content)
                                     yield ModelResponse(content=item.content)
                                     continue
 
@@ -3169,7 +3176,8 @@ class Model(ABC):
                             yield item
                         else:
                             function_call_output += str(item)
-                            if function_call.function.show_result and item is not None:
+                            if show_result and item is not None:
+                                shown_output = (shown_output or "") + str(item)
                                 yield ModelResponse(content=str(item))
                 except RunCancelledException:
                     raise
@@ -3211,7 +3219,8 @@ class Model(ABC):
                 else:
                     function_call_output = str(function_call.result)
 
-                if function_call.function.show_result and function_call_output is not None:
+                if show_result and function_call_success:
+                    shown_output = function_call_output
                     yield ModelResponse(content=function_call_output)
 
             tool_metrics = _tool_call_metrics(function_call_timer, clock_offset)
@@ -3219,7 +3228,6 @@ class Model(ABC):
             # Replace an oversized successful result with its stored envelope
             # BEFORE the tool message (and the ToolExecution derived from it)
             # is built. Async parity: the a-prefixed store methods do the I/O.
-            full_output = function_call_output
             if result_store is not None:
                 function_call_output = await self._asubstitute_tool_result(
                     result_store, function_call, function_call_success, function_call_output
@@ -3231,7 +3239,7 @@ class Model(ABC):
                 output=function_call_output,
                 timer=function_call_timer,
                 function_execution_result=function_execution_result,
-                shown_output=full_output if function_call_output != full_output else None,
+                shown_output=shown_output,
             )
             # Override stop_after_tool_call if set by exception
             if stop_after_tool_call_from_exception:

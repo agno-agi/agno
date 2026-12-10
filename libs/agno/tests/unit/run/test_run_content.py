@@ -1,6 +1,5 @@
 """The run content is derived from the messages a run produced."""
 
-import json
 from collections.abc import Iterator
 from typing import Any
 
@@ -41,7 +40,7 @@ def test_shown_tool_results_are_kept_in_message_order():
     assert get_run_content(after) == "Looking it up.TOOL-OUT"
 
 
-def test_shown_result_replaced_by_a_pointer_is_shown_in_full():
+def test_what_was_shown_wins_over_what_the_model_reads():
     offloaded = Message(role="tool", content="<result id=...>", tool_call_id="call_1", show_result=True)
     offloaded.shown_content = "FULL TABLE"
     assert get_run_content([assistant(tool_call=True), offloaded, assistant("Here it is.")]) == "FULL TABLEHere it is."
@@ -73,16 +72,41 @@ def test_response_messages_exclude_the_run_input_and_history():
     assert run_messages.get_content() == "The answer."
 
 
-def test_reasoning_added_before_the_model_call_is_not_the_content():
+def test_context_added_before_the_model_call_is_not_the_content():
     user = Message(role="user", content="q")
     thinking = Message(role="assistant", content="<thinking>\nhmm\n</thinking>", reasoning_content="hmm")
     run_messages = RunMessages(messages=[user], user_message=user)
-    run_messages.add_reasoning_message(thinking)
+    run_messages.add_context_message(thinking)
     assert run_messages.messages == [user, thinking]
     assert run_messages.get_content(default="from the model") == "from the model"
 
     run_messages.messages.append(assistant(tool_call=True))
     assert run_messages.get_content() is None
+
+
+def test_what_a_run_produced_before_it_stopped_is_not_the_continuation_content():
+    user = Message(role="user", content="q")
+    before = [assistant("Shall I?", tool_call=True), tool_result("TABLE", show_result=True)]
+    run_messages = RunMessages(messages=[user, *before], user_message=user, context_messages=[user, *before])
+    run_messages.messages.append(tool_result("deleted"))
+    run_messages.messages.append(assistant(None))
+    assert run_messages.get_content() is None
+
+    run_messages.messages.append(assistant("All done."))
+    assert run_messages.get_content() == "All done."
+
+
+def test_the_answer_alone_is_returned_for_parsing():
+    messages = [assistant(tool_call=True), tool_result("TABLE", show_result=True), assistant('{"name": "x"}')]
+    assert get_run_content(messages) == 'TABLE{"name": "x"}'
+    assert get_run_content(messages, include_shown=False) == '{"name": "x"}'
+
+
+def test_a_message_a_tool_attached_to_stop_the_run_is_not_the_answer():
+    stop_note = Message(role="assistant", content="Stopping.", stop_after_tool_call=True)
+    assert (
+        get_run_content([assistant("Let me try.", tool_call=True), tool_result("refused"), stop_note]) == "Let me try."
+    )
 
 
 def test_input_assistant_messages_are_never_the_content():
@@ -120,30 +144,6 @@ def test_model_response_content_is_the_answer_of_the_tool_loop():
     response = model.response(messages=messages, tools=[Function.from_callable(add_to_cart)])
     assert response.content == "Final."
     assert [m.role for m in messages] == ["user", "assistant", "tool", "assistant"]
-
-
-def test_cache_hit_restores_the_messages_of_the_response(tmp_path):
-    tools = [Function.from_callable(add_to_cart)]
-    results = []
-    for _ in ("miss", "hit"):
-        model = ScriptedModel(NARRATED_SCRIPT)
-        model.cache_response = True
-        model.cache_dir = str(tmp_path)
-        messages = [Message(role="user", content="q")]
-        response = model.response(messages=messages, tools=tools)
-        results.append((model.calls, response.content, [(m.role, m.content) for m in messages]))
-
-    miss, hit = results
-    assert (miss[0], hit[0]) == (2, 0)
-    assert hit[1:] == miss[1:]
-
-
-def test_cache_entry_without_messages_is_a_miss(tmp_path):
-    model = ScriptedModel(NARRATED_SCRIPT)
-    model.cache_dir = str(tmp_path)
-    cache_file = model._get_model_cache_file_path("old-entry")
-    cache_file.write_text(json.dumps({"timestamp": 0, "is_streaming": False, "result": {"content": "glued"}}))
-    assert model._get_cached_model_response("old-entry") is None
 
 
 def run_generator_tool(entrypoint: Any) -> str:
