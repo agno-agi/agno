@@ -19,13 +19,18 @@ PAUSE_LABELS = {
     "user_input": "⏸ *Awaiting input for* `{tool}`…",
     "user_feedback": "⏸ *Awaiting feedback*…",
     "external_execution": "⏸ *Awaiting output for* `{tool}`…",
+    # Slack shows no link pauses yet (MCP URL elicitation): the user opens the link from AgentOS
+    "url_action": "⏸ `{tool}` *asks you to open a link*: continue the run in AgentOS.",
 }
+
+# A pause type Slack does not know yet still gets a label, never a KeyError
+_DEFAULT_PAUSE_LABEL = "⏸ `{tool}` *is waiting*: continue the run in AgentOS."
 
 _CARD_FAILED_MESSAGE = "The approval form could not be shown here. Resolve the paused run in AgentOS."
 
 
 def pause_labels(requirements: List["RunRequirement"]) -> List[str]:
-    return [PAUSE_LABELS[r.pause_type].format(tool=tool_name(r)) for r in requirements]
+    return [PAUSE_LABELS.get(r.pause_type, _DEFAULT_PAUSE_LABEL).format(tool=tool_name(r)) for r in requirements]
 
 
 async def finalize_pause(

@@ -4,11 +4,11 @@ import math
 import re
 from collections import Counter
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 from uuid import uuid4
 from urllib.parse import urlparse
 
-from mcp.types import ElicitRequestFormParams, ElicitResult, InputRequiredResult
+from mcp.types import ElicitRequestFormParams, ElicitRequestURLParams, ElicitResult, InputRequiredResult
 
 from agno.tools.function import UserInputField
 from agno.tools.input_required import ToolInputRequired, ToolResume
@@ -34,17 +34,24 @@ def can_pause(run_context: Any, agent: Any, team: Any) -> bool:
     return getattr(run_context, "workflow_id", None) is None
 
 
-def input_required(tool_name: str, arguments: Dict[str, Any], result: InputRequiredResult) -> Optional[ToolInputRequired]:
-    """The pause for a server's questions, or None when one cannot be asked as a form."""
+def input_required(
+    tool_name: str, arguments: Dict[str, Any], result: InputRequiredResult
+) -> Union[ToolInputRequired, str]:
+    """The pause for a server's questions, or why they cannot be asked."""
+    requests = {request_id: getattr(request, "params", None) for request_id, request in (result.input_requests or {}).items()}
+    links = {request_id: params for request_id, params in requests.items() if isinstance(params, ElicitRequestURLParams)}
+    if links:
+        if len(links) != len(requests):
+            return "asked for a link and other input in the same step, which is not supported yet"
+        return _url_pause(tool_name, arguments, result, links)
     forms: List[Tuple[str, str, Dict[str, Any], List[str]]] = []
-    for request_id, request in (result.input_requests or {}).items():
-        params = getattr(request, "params", None)
+    for request_id, params in requests.items():
         if not isinstance(params, ElicitRequestFormParams):
-            return None
+            return "asked for input that cannot be shown as a form"
         schema = params.requested_schema or {}
         properties = schema.get("properties") or {}
         if not properties:
-            return None
+            return "asked for input that cannot be shown as a form"
         forms.append((request_id, params.message, properties, list(schema.get("required") or [])))
 
     field_names = _field_names(forms)
@@ -54,7 +61,7 @@ def input_required(tool_name: str, arguments: Dict[str, Any], result: InputRequi
         for name, spec in properties.items():
             json_type = spec.get("type") if isinstance(spec, dict) else None
             if json_type not in _FIELD_TYPES:
-                return None
+                return "asked for input that cannot be shown as a form"
             field_name = field_names[(request_id, name)]
             constraints, choices = _constraints(spec)
             # A field whose id differs from its name keeps the name, or the form's title, as its label
@@ -88,6 +95,29 @@ def input_required(tool_name: str, arguments: Dict[str, Any], result: InputRequi
         "fields": mapping,
     }
     return ToolInputRequired(user_input_schema=fields, resume_state=state, source=PAUSE_SOURCE, pause_id=pause_id)
+
+
+def _url_pause(
+    tool_name: str, arguments: Dict[str, Any], result: InputRequiredResult, links: Dict[str, ElicitRequestURLParams]
+) -> Union[ToolInputRequired, str]:
+    """The pause asking the user to open the server's links, then to continue or decline."""
+    # Only a web link is offered to the user: any other scheme could open a local file or an app
+    if any(urlparse(params.url).scheme not in ("http", "https") for params in links.values()):
+        return "asked the user to open a link that is not an http(s) URL"
+    url_requests = [{"url": params.url, "message": params.message} for params in links.values()]
+    pause_id = str(uuid4())
+    state = {
+        "kind": _STATE_KIND,
+        "pause_id": pause_id,
+        "tool": tool_name,
+        "arguments": arguments,
+        "request_state": result.request_state,
+        "urls": list(links),
+        "url_requests": url_requests,
+    }
+    return ToolInputRequired(
+        user_input_schema=[], resume_state=state, source=PAUSE_SOURCE, pause_id=pause_id, url_requests=url_requests
+    )
 
 
 def _field_names(forms: List[Tuple[str, str, Dict[str, Any], List[str]]]) -> Dict[Tuple[str, str], str]:
@@ -223,6 +253,8 @@ def resume_call(
     state = resume.state
     if state.get("kind") != _STATE_KIND or state.get("tool") != tool_name:
         raise ValueError(f"No paused call of MCP tool '{tool_name}' to resume")
+    if "urls" in state:
+        return _resume_url_call(state, "decline" if resume.declined else resume.answers.get("action"))
     if resume.declined:
         # Every question of the round is declined; the server decides what follows
         request_ids = dict.fromkeys(field["request"] for field in state["fields"].values())
@@ -266,3 +298,21 @@ def _ask_again(state: Dict[str, Any], problems: Dict[str, str]) -> ToolInputRequ
     return ToolInputRequired(
         user_input_schema=fields, resume_state=dict(state), source=PAUSE_SOURCE, pause_id=state.get("pause_id")
     )
+
+
+def _resume_url_call(
+    state: Dict[str, Any], action: Any
+) -> Tuple[Dict[str, Any], Dict[str, ElicitResult], Optional[str]]:
+    """Retry a call that asked the user to open links: "continue" accepts them, "decline" declines them."""
+    if action not in ("continue", "decline"):
+        # No reply yet: the same links are asked again, under the same pause id
+        raise ToolInputRequired(
+            user_input_schema=[],
+            resume_state=dict(state),
+            source=PAUSE_SOURCE,
+            pause_id=state.get("pause_id"),
+            url_requests=state.get("url_requests"),
+        )
+    reply = "accept" if action == "continue" else "decline"
+    responses = {request_id: ElicitResult(action=reply) for request_id in state["urls"]}
+    return state["arguments"], responses, state.get("request_state")

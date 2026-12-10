@@ -23,6 +23,7 @@ class ToolInputRequired(AgentRunException):
         resume_state: Dict[str, Any],
         source: Optional[str] = None,
         pause_id: Optional[str] = None,
+        url_requests: Optional[List[Dict[str, str]]] = None,
     ):
         super().__init__("Tool call needs user input")
         self.user_input_schema = user_input_schema
@@ -32,6 +33,8 @@ class ToolInputRequired(AgentRunException):
         self.source = source
         # The tool's own record of the paused call, stored with the run and handed back on resume
         self.resume_state = resume_state
+        # Links the user opens to finish a step outside Agno, each {"url", "message"}: asked instead of a form
+        self.url_requests = url_requests
 
 
 @dataclass

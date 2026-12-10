@@ -806,3 +806,21 @@ class TestSlackLimits:
         assert (req_id, run_id, owner) == ("r1", "run-1", "U_OWNER")
         # No awaiting indicator stays None, so "Check again" can never delete the thread root
         assert awaiting_ts is None
+
+
+def test_a_link_pause_gets_a_label_pointing_to_agentos_and_no_card():
+    from agno.os.interfaces.slack.pause import pause_labels
+
+    link = _make_requirement(
+        tool_name="connect_calendar",
+        requires_url_action=True,
+        url_requests=[{"url": "https://example.com/connect", "message": "Sign in"}],
+    )
+    assert link.pause_type == "url_action"
+    [label] = pause_labels([link])
+    assert "connect_calendar" in label and "AgentOS" in label
+    # No form row and no Submit button: Slack cannot resolve it
+    assert build_pause_message("A1", [link]) == []
+    # And the reply parser ignores it
+    decisions, errors = parse_submit_payload(_submit_payload(), [link])
+    assert decisions == [] and errors == []

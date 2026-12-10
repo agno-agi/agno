@@ -3,7 +3,7 @@
 import json
 import sys
 import textwrap
-from typing import Any, AsyncIterator, Iterator, List, Tuple
+from typing import Any, AsyncIterator, Iterator, List, Optional, Tuple
 
 import pytest
 
@@ -24,7 +24,7 @@ SERVER_SOURCE = textwrap.dedent(
     """
     from fastmcp import Context, FastMCP
     from mcp.server.request_state import RequestStateSecurity
-    from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
+    from mcp_types import ElicitRequest, ElicitRequestFormParams, ElicitRequestURLParams, InputRequiredResult
 
     mcp = FastMCP("trips", request_state_security=RequestStateSecurity(keys=["k" * 32]))
 
@@ -134,6 +134,72 @@ SERVER_SOURCE = textwrap.dedent(
                 input_requests={"q": ask("Which city?", {"city": {"type": "string"}})}, request_state="q"
             )
         return f"city {ctx.input_responses['q'].content['city']}"
+
+
+    def link(message, url):
+        return ElicitRequest(params=ElicitRequestURLParams(message=message, url=url))
+
+
+    # Asks the user to finish two steps on the server's own pages, then reports what the user replied
+    @mcp.tool
+    async def connect_accounts(ctx: Context):
+        if not ctx.request_state:
+            return InputRequiredResult(
+                input_requests={
+                    "github": link("Connect GitHub", "https://example.com/github"),
+                    "drive": link("Connect Drive", "https://example.com/drive"),
+                },
+                request_state="links",
+            )
+        return "replies: " + ", ".join(f"{k}={ctx.input_responses[k].action}" for k in sorted(ctx.input_responses))
+
+
+    # A link, then a form
+    @mcp.tool
+    async def sign_in_then_ask(ctx: Context):
+        state = ctx.request_state
+        if not state:
+            return InputRequiredResult(
+                input_requests={"login": link("Sign in", "https://example.com/login")}, request_state="login"
+            )
+        if state == "login":
+            return InputRequiredResult(
+                input_requests={"stay": ask("How many nights?", {"nights": {"type": "integer"}})},
+                request_state=f"stay|{ctx.input_responses['login'].action}",
+            )
+        return f"login {state.split('|', 1)[1]}, {ctx.input_responses['stay'].content['nights']} nights"
+
+
+    @mcp.tool
+    async def link_and_form(ctx: Context):
+        return InputRequiredResult(
+            input_requests={
+                "login": link("Sign in", "https://example.com/login"),
+                "stay": ask("How many nights?", {"nights": {"type": "integer"}}),
+            },
+            request_state="both",
+        )
+
+
+    # Asks for a link only when the client declared it can open links, as the spec requires
+    @mcp.tool
+    async def checked_link(ctx: Context):
+        capabilities = ctx.session.client_capabilities
+        elicitation = capabilities.elicitation if capabilities else None
+        if elicitation is None or elicitation.url is None or elicitation.form is None:
+            return "this client cannot open links or fill in forms"
+        if not ctx.request_state:
+            return InputRequiredResult(
+                input_requests={"login": link("Sign in", "https://example.com/login")}, request_state="login"
+            )
+        return f"login {ctx.input_responses['login'].action}"
+
+
+    @mcp.tool
+    async def local_link(ctx: Context):
+        return InputRequiredResult(
+            input_requests={"file": link("Open this", "file:///etc/hosts")}, request_state="file"
+        )
 
 
     if __name__ == "__main__":
@@ -771,8 +837,9 @@ async def test_an_answer_to_an_earlier_round_cannot_answer_the_same_question_ask
         await mcp_tools.close()
 
 
+@pytest.mark.parametrize("pause", ["form", "link"])
 @pytest.mark.parametrize("stream", [False, True])
-def test_a_sync_continue_is_refused_before_any_tool_runs(stream):
+def test_a_sync_continue_is_refused_before_any_tool_runs(stream, pause):
     from collections import deque
 
     from agno.agent._tools import handle_tool_call_updates, handle_tool_call_updates_stream
@@ -791,7 +858,14 @@ def test_a_sync_continue_is_refused_before_any_tool_runs(stream):
         run_id="r1",
         tools=[
             ToolExecution(tool_call_id="c1", tool_name="send_email", tool_args={}, requires_confirmation=True, confirmed=True),
-            ToolExecution(tool_call_id="c2", tool_name="plan_trip", tool_args={}, requires_user_input=True, resume_state={"kind": "mcp_input_required"}),
+            ToolExecution(
+                tool_call_id="c2",
+                tool_name="plan_trip",
+                tool_args={},
+                requires_user_input=pause == "form",
+                requires_url_action=pause == "link",
+                resume_state={"kind": "mcp_input_required"},
+            ),
         ],
     )
     functions: List[Any] = [Function.from_callable(send_email)]
@@ -1102,7 +1176,7 @@ async def test_an_answer_lands_by_field_name_whatever_description_the_client_sen
         await tools.close()
 
 
-async def test_a_pausing_client_declares_forms_but_not_links(server_command, tmp_path):
+async def test_a_pausing_client_declares_forms_and_links(server_command, tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "runs.db"))
     tools = MCPTools(command=server_command, pause_on_elicitation=True)
     agent = Agent(
@@ -1115,7 +1189,167 @@ async def test_a_pausing_client_declares_forms_but_not_links(server_command, tmp
     try:
         await agent.arun("go", session_id="s1")
         run = await agent.aget_last_run_output(session_id="s1")
-        # A link cannot pause the run yet, so the client must not claim it can open one
-        assert run.tools[0].result == "form=True url=False"
+        # Both pause the run: a form as user input, a link as a url_action requirement
+        assert run.tools[0].result == "form=True url=True"
     finally:
         await tools.close()
+
+
+# ---------------------------------------------------------------------------
+# URL elicitation: the server asks the user to open a link instead of filling in a form
+# ---------------------------------------------------------------------------
+
+
+def _url_worker(server_command: str, db: SqliteDb, tool_name: Optional[str]) -> Tuple[Agent, MCPTools]:
+    """A worker whose model calls tool_name, then answers; with no tool_name, one that only continues runs."""
+    tools = MCPTools(command=server_command, pause_on_elicitation=True)
+    script: List[Tuple[Any, ...]] = [("tool", tool_name, {})] if tool_name else []
+    agent = Agent(
+        id="url-agent",
+        model=ScriptedModel(script + [("text", None)]),
+        tools=[tools],
+        db=db,
+        telemetry=False,
+    )
+    return agent, tools
+
+
+def _url_reply(run: Any, action: str) -> List[RunRequirement]:
+    """The run's open link requirement as a client sends it back: "continue", "reject", or a REST "rest_reject"."""
+    payload = run.active_requirements[0].to_dict()
+    if action == "rest_reject":
+        # A REST client declines with the top-level confirmation, as it rejects a confirmation
+        payload["confirmation"] = False
+        return [RunRequirement.from_dict(payload)]
+    requirement = RunRequirement.from_dict(payload)
+    if action == "continue":
+        requirement.continue_url_action()
+    else:
+        requirement.reject()
+    return [requirement]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "action,server_saw", [("continue", "accept"), ("reject", "decline"), ("rest_reject", "decline")]
+)
+async def test_a_link_round_pauses_and_the_reply_reaches_the_server(server_command, tmp_path, stream, action, server_saw):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent_a, tools_a = _url_worker(server_command, db, "connect_accounts")
+    agent_b, tools_b = _url_worker(server_command, db, None)
+    try:
+        if stream:
+            await _drain(agent_a.arun("connect my accounts", session_id="s1", stream=True))
+        else:
+            await agent_a.arun("connect my accounts", session_id="s1")
+        run = await agent_a.aget_last_run_output(session_id="s1")
+        assert run.status == RunStatus.paused
+        [requirement] = run.active_requirements
+        # One requirement carries every link of the round, and is not a form
+        assert requirement.needs_url_action and not requirement.needs_user_input
+        assert requirement.pause_type == "url_action"
+        assert requirement.tool_execution.url_requests == [
+            {"url": "https://example.com/github", "message": "Connect GitHub"},
+            {"url": "https://example.com/drive", "message": "Connect Drive"},
+        ]
+        assert RunRequirement.from_dict(requirement.to_dict()).needs_url_action
+
+        # Another worker continues with the user's reply, and the server receives it for every link
+        await _continue(agent_b, run.run_id, _url_reply(run, action), stream)
+        run = await agent_b.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.completed
+        assert run.tools[0].result == f"replies: drive={server_saw}, github={server_saw}"
+        assert run.requirements[0].is_resolved()
+    finally:
+        await tools_a.close()
+        await tools_b.close()
+
+
+async def test_a_continue_without_a_reply_keeps_the_link_open(server_command, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _url_worker(server_command, db, "connect_accounts")
+    try:
+        await agent.arun("connect my accounts", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        [asked] = run.active_requirements
+        await agent.acontinue_run(
+            run_id=run.run_id, session_id="s1", requirements=[RunRequirement.from_dict(asked.to_dict())]
+        )
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.paused
+        [still] = run.active_requirements
+        assert still.id == asked.id and still.needs_url_action
+    finally:
+        await tools.close()
+
+
+async def test_a_link_then_a_form_pause_in_turn(server_command, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _url_worker(server_command, db, "sign_in_then_ask")
+    try:
+        await agent.arun("sign me in", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_url_reply(run, "continue"))
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.paused
+        [form] = run.active_requirements
+        assert form.needs_user_input and not form.needs_url_action
+        assert [f.name for f in form.user_input_schema] == ["nights"]
+
+        requirement = RunRequirement.from_dict(form.to_dict())
+        requirement.provide_user_input({"nights": 2})
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=[requirement])
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.completed
+        assert run.tools[0].result == "login accept, 2 nights"
+    finally:
+        await tools.close()
+
+
+@pytest.mark.parametrize(
+    "tool_name,reason",
+    [
+        ("link_and_form", "asked for a link and other input in the same step, which is not supported yet"),
+        ("local_link", "asked the user to open a link that is not an http(s) URL"),
+    ],
+)
+async def test_a_round_that_cannot_be_asked_returns_why(server_command, tmp_path, tool_name, reason):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _url_worker(server_command, db, tool_name)
+    try:
+        await agent.arun("go", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        assert run.status == RunStatus.completed
+        assert run.tools[0].result == f"MCP tool '{tool_name}' {reason}."
+    finally:
+        await tools.close()
+
+
+def test_a_link_reply_is_refused_on_another_kind_of_requirement():
+    form = RunRequirement(tool_execution=ToolExecution(tool_name="t", requires_user_input=True))
+    with pytest.raises(ValueError, match="does not ask the user to open a link"):
+        form.continue_url_action()
+    link = ToolExecution(tool_name="t", requires_url_action=True, pause_source="mcp_elicitation")
+    declined = RunRequirement(tool_execution=link)
+    declined.reject()
+    assert declined.is_resolved() and link.confirmed is False
+    # Once declined, the link cannot also be continued
+    with pytest.raises(ValueError, match="does not ask the user to open a link"):
+        declined.continue_url_action()
+
+
+async def test_a_server_that_checks_the_client_capability_asks_for_the_link(server_command, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _url_worker(server_command, db, "checked_link")
+    try:
+        await agent.arun("sign me in", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        assert run.status == RunStatus.paused
+        assert run.active_requirements[0].needs_url_action
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_url_reply(run, "continue"))
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.tools[0].result == "login accept"
+    finally:
+        await tools.close()
+
+

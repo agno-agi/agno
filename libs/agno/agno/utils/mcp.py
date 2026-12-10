@@ -284,8 +284,8 @@ def get_entrypoint_for_tool(
                     content=f"MCP tool '{tool_name}' needs user input, but only an agent's own run can pause for it."
                 )
             paused = pause.input_required(tool_name, arguments, result)
-            if paused is None:
-                return ToolResult(content=f"MCP tool '{tool_name}' asked for input that cannot be shown as a form.")
+            if isinstance(paused, str):
+                return ToolResult(content=f"MCP tool '{tool_name}' {paused}.")
             raise paused
 
         async def _call_with_session(active_session: MCPSession) -> ToolResult:

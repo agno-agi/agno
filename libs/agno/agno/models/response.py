@@ -78,9 +78,20 @@ class ToolExecution:
     # answer to an earlier round (even one asking the same question) cannot answer this one.
     pause_id: Optional[str] = None
 
+    # A mid-call pause that asks the user to open links, each {"url", "message"}, instead of a form
+    requires_url_action: Optional[bool] = None
+    url_requests: Optional[List[Dict[str, str]]] = None
+    # "continue" once the user is done with the links: the tool retries. Declining is reject() (confirmed=False)
+    url_action: Optional[str] = None
+
     @property
     def is_paused(self) -> bool:
-        return bool(self.requires_confirmation or self.requires_user_input or self.external_execution_required)
+        return bool(
+            self.requires_confirmation
+            or self.requires_user_input
+            or self.external_execution_required
+            or self.requires_url_action
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         _dict = asdict(self)
@@ -125,6 +136,9 @@ class ToolExecution:
             resume_state=data.get("resume_state"),
             pause_source=data.get("pause_source"),
             pause_id=data.get("pause_id"),
+            requires_url_action=data.get("requires_url_action"),
+            url_requests=data.get("url_requests"),
+            url_action=data.get("url_action"),
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )
