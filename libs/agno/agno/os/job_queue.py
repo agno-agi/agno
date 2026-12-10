@@ -4043,8 +4043,8 @@ def warn_unfenced_session_stores(agent_os: Any) -> None:
 
     The fencing architecture - zombie/attempt fences, the worker's RUNNING
     and attempt stamps, the terminal-row guard's atomic path - lives in the
-    session store's ``update_run_in_session``. Only the Postgres adapters
-    implement it; on any other store the stamps are silently skipped and the
+    session store's ``update_run_in_session``. Only the Postgres adapters and
+    InMemoryDb implement it; on any other store the stamps are silently skipped and the
     transitions fall back to unfenced whole-session saves. That must never
     be silent. (Implementing the primitive family per adapter - option B -
     is parked, evidence-gated: it becomes cheap after the runs/sessions
