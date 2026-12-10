@@ -21,6 +21,7 @@ an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
 | `stateless.py` | Serve `/mcp` with no session between requests, so any replica can answer any request. |
 | `elicitation.py` + `elicitation_client.py` | Ask the MCP client's user to confirm a tool call or supply input when a run pauses. |
 | `tasks.py` + `tasks_client.py` | Run an agent as an MCP task: get a task id at once, poll it, answer its question, or cancel it. |
+| `tasks_durable.py` + `tasks_client.py` | The same, with tasks on a durable queue (Postgres): any worker claims the run, and it survives a restart. |
 | `oauth_builtin.py` | Run AgentOS's database-backed OAuth authorization server. |
 | `oauth_agno.py` | Run the same server with sign-in on os.agno.com instead of a connect secret. |
 | `oauth_authkit.py` | Use WorkOS AuthKit as an external authorization server. |
@@ -359,6 +360,14 @@ agent_os = AgentOS(agents=[agent], db=db, mcp=MCPConfig(default_tools=True, enab
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks.py
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py          # answer and print the result
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py cancel   # cancel instead
+```
+
+On a durable queue (`tasks_durable.py`, Postgres from `./cookbook/scripts/run_pgvector.sh`), start two workers and point the client at either:
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_durable.py
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_durable.py --port 7778
+AGENTOS_MCP_URL=http://localhost:7778/mcp .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py
 ```
 
 - The task is the run: there is no separate task store. Every tasks method checks the

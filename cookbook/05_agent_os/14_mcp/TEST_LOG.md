@@ -450,3 +450,13 @@ the budget governs every published tool, not just the built-in ones.
 **Result:** Approve: the task returned at once as `working`, moved to `input_required` with "Allow publish_report to run with {...}?", and after `y` (sent with `tasks/update`) completed with the report and "Published: yes." Cancel: `tasks/cancel` while working; `tasks/get` said `working` until the run reached its next checkpoint, then `cancelled`. No errors in the server log.
 
 ---
+
+### tasks_durable.py + tasks_client.py
+
+**Status:** PASS
+
+**Description:** The report agent (`gpt-5.6-luna`) with `MCPConfig(enable_tasks=True)` and `QueueConfig(durable=True)` on Postgres (pgvector on 5532). Two workers ran on ports 7777 and 7778 against the same database; `tasks_client.py` was run once against each and approved the publish. Run on 2026-12-10.
+
+**Result:** Each worker logged "Agent queued: report-agent", so the task's run was a durable job, not an in-process background run. Each task went `working`, then `input_required` with the `publish_report` confirmation, and after `y` completed with the report and "Published successfully." `ai.agno_jobs` shows both jobs `completed` with attempt 2: the leg up to the pause, and the continuation after the answer. With SQLite the server refuses to start, as a durable queue needs a store that claims jobs atomically.
+
+---
