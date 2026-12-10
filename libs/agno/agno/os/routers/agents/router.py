@@ -106,6 +106,7 @@ from agno.os.utils import (
     factory_row_handle,
     find_factory_by_id,
     format_sse_event,
+    public_payload,
     get_agent_by_id,
     get_request_kwargs,
     is_form_field_omitted,
@@ -1225,7 +1226,7 @@ def get_agent_router(
                         **kwargs,
                     ),
                 )
-                return run_response.to_dict()
+                return public_payload(run_response.to_dict())
 
             except InputCheckError as e:
                 raise HTTPException(status_code=400, detail=str(e))
@@ -1642,7 +1643,7 @@ def get_agent_router(
                             native_agent, run_id, session_id, user_id, len(submitted.events or []), answered
                         ):
                             if not isinstance(event, RunOutput):
-                                yield f"event: {event.event}\ndata: {event.to_json()}\n\n"
+                                yield format_sse_event(event)
 
                     return StreamingResponse(stored_native_events(), media_type="text/event-stream")
                 return StreamingResponse(
@@ -1890,7 +1891,7 @@ def get_agent_router(
                         only_if_tracked=True,
                         final_status=getattr(run_response_obj, "status", None),
                     )
-                return run_response_obj.to_dict()
+                return public_payload(run_response_obj.to_dict())
 
             except RunNotFoundError as e:
                 raise HTTPException(status_code=404, detail=str(e))
@@ -2412,7 +2413,9 @@ def get_agent_router(
         if not run_matches_component(run_output, "agents", agent_id):
             raise HTTPException(status_code=404, detail="Run not found")
 
-        return await aattach_waiting_on(getattr(request.app.state, "queue_worker", None), run_id, run_output.to_dict())
+        return await aattach_waiting_on(
+            getattr(request.app.state, "queue_worker", None), run_id, public_payload(run_output.to_dict())
+        )
 
     @router.get(
         "/agents/{agent_id}/runs/{run_id}/checkpoints",
@@ -2740,7 +2743,7 @@ def get_agent_router(
         for run in runs:
             if not run_matches_component(run, "agents", agent_id):
                 continue
-            run_dict = run.to_dict()
+            run_dict = public_payload(run.to_dict())
             if status and run_dict.get("status") != status:
                 continue
             result.append(RunSchema.from_dict(run_dict))
