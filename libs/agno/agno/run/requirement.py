@@ -73,9 +73,12 @@ class RunRequirement:
             return False
         if self.tool_execution.answered is True:
             return False
+        # A declined mid-call question has nothing left to answer
+        if self.tool_execution.pause_source and self.tool_execution.confirmed is False:
+            return False
         if self.tool_execution.requires_user_input:
             return True
-        if self.user_input_schema and not all(field.value is not None for field in self.user_input_schema):
+        if self.user_input_schema and not all(field.is_filled for field in self.user_input_schema):
             return True
 
         return False
@@ -89,6 +92,12 @@ class RunRequirement:
         if self.user_feedback_schema and not all(q.selected_options is not None for q in self.user_feedback_schema):
             return True
         return False
+
+    @property
+    def _is_open_mid_call_question(self) -> bool:
+        """An unanswered question a tool asked mid-call, such as an MCP server's form."""
+        tool = self.tool_execution
+        return bool(tool and tool.pause_source and tool.requires_user_input and self.needs_user_input)
 
     @property
     def needs_external_execution(self) -> bool:
@@ -114,6 +123,14 @@ class RunRequirement:
             self.tool_execution.confirmed = True
 
     def reject(self, note: Optional[str] = None):
+        if self._is_open_mid_call_question:
+            # Declines a question a tool asked mid-call: the tool tells its server, which decides what follows
+            self.confirmation = False
+            self.confirmation_note = note
+            self.tool_execution.confirmed = False  # type: ignore[union-attr]
+            self.tool_execution.confirmation_note = note  # type: ignore[union-attr]
+            self.tool_execution.answered = True  # type: ignore[union-attr]
+            return
         if not self.needs_confirmation:
             raise ValueError("This requirement does not require confirmation")
         self.confirmation = False
@@ -140,7 +157,7 @@ class RunRequirement:
                     if tool_input_field.name in values:
                         tool_input_field.value = values[tool_input_field.name]
             # Only mark as answered when all fields have values
-            if all(f.value is not None for f in self.user_input_schema) and self.tool_execution:
+            if all(f.is_filled for f in self.user_input_schema) and self.tool_execution:
                 self.tool_execution.answered = True
 
     def provide_user_feedback(self, selections: Dict[str, List[str]]) -> None:
@@ -331,7 +348,7 @@ class RunRequirement:
                     if (
                         input_merged
                         and requirement.tool_execution.answered is None
-                        and all(f.value is not None for f in tool_input_schema)
+                        and all(f.is_filled for f in tool_input_schema)
                     ):
                         requirement.tool_execution.answered = True
             if requirement.user_feedback_schema:
