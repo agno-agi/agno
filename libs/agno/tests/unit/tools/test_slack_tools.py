@@ -298,6 +298,72 @@ def test_get_thread(slack_tools):
     assert data["messages"][0]["user"] == "User One"
 
 
+def test_get_thread_reads_a_message_with_only_blocks(slack_tools):
+    slack_tools.client.conversations_replies.return_value = {
+        "messages": [{"ts": "1", "blocks": [{"type": "markdown", "text": "Build passed"}]}]
+    }
+    assert json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]["text"] == "Build passed"
+
+
+@pytest.mark.parametrize("mention", [None, "<!subteam^S123>", "<!subteam^S123|@oncall>"])
+def test_get_thread_preserves_usergroup_mention_once(slack_tools, mention):
+    section = {
+        "type": "rich_text_section",
+        "elements": [
+            {"type": "text", "text": "Please ask "},
+            {"type": "usergroup", "usergroup_id": "S123"},
+            {"type": "text", "text": " before releasing."},
+        ],
+    }
+    message = {"ts": "1", "blocks": [{"type": "rich_text", "elements": [section]}]}
+    if mention:
+        message["text"] = f"Please ask {mention} before releasing."
+    slack_tools.client.conversations_replies.return_value = {"messages": [message]}
+
+    result = json.loads(slack_tools.get_thread("C1", "1"))
+    assert result["messages"][0]["text"] == f"Please ask {mention or '<!subteam^S123>'} before releasing."
+
+
+def test_get_thread_includes_block_details_alongside_notification_text(slack_tools):
+    slack_tools.client.conversations_replies.return_value = {
+        "messages": [
+            {
+                "ts": "1",
+                "text": "Build report",
+                "blocks": [
+                    {"type": "header", "text": {"type": "plain_text", "text": "Build report"}},
+                    {"type": "section", "text": {"type": "mrkdwn", "text": "The build passed."}},
+                ],
+            }
+        ]
+    }
+    assert json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]["text"] == "Build report\nThe build passed."
+
+
+def test_get_thread_keeps_link_previews_and_file_names_out_of_message_text(slack_tools):
+    link = "https://example.com/report"
+    text = f"See <{link}>"
+    attachments = [{"title": "Report preview", "title_link": link}]
+    section = {
+        "type": "rich_text_section",
+        "elements": [{"type": "text", "text": "See "}, {"type": "link", "url": link}],
+    }
+    slack_tools.client.conversations_replies.return_value = {
+        "messages": [
+            {
+                "ts": "1",
+                "text": text,
+                "blocks": [{"type": "rich_text", "elements": [section]}],
+                "attachments": attachments,
+                "files": [{"name": "report.pdf"}],
+            }
+        ]
+    }
+    message = json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]
+    assert message["text"] == text
+    assert message["attachments"] == attachments
+
+
 def test_get_thread_resolves_channel_name(slack_tools):
     slack_tools.client.conversations_list.return_value = {
         "channels": [{"id": "C1", "name": "agents"}],

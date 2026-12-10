@@ -50,6 +50,7 @@ from agno.os.interfaces.slack.helpers import (
     update_message,
     upload_response_media_async,
 )
+from agno.os.interfaces.slack.message_links import with_linked_messages
 from agno.os.interfaces.slack.pause import finalize_pause, pause_labels, post_pause_card
 from agno.os.interfaces.slack.security import can_act
 from agno.os.interfaces.slack.state import StreamState
@@ -560,11 +561,13 @@ async def run_event(event_context: "EventContext", client: Any, ctx: "SlackConte
             ctx.runs.unregister(event_context.run_id)
 
 
-async def _prepare(event_context: "EventContext", ctx: "SlackContext") -> tuple:
+async def _prepare(event_context: "EventContext", ctx: "SlackContext", client: Any) -> tuple:
     files, images, videos, audio, skipped = await download_event_files_async(
         ctx.token, event_context.event, ctx.max_file_size, ctx.ssl
     )
-    message_text = event_context.text
+    message_text = await with_linked_messages(
+        event_context.text, event_context.channel, client, event_context.event.get("attachments")
+    )
     if skipped:
         message_text = f"[Skipped files: {', '.join(skipped)}]\n{message_text}"
     run_kwargs = _run_kwargs(event_context, ctx, (files, images, videos, audio))
@@ -586,7 +589,7 @@ async def _run_streaming(
     stream: Optional[SlackStream] = None
     await start_status(client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages)
     try:
-        message_text, run_kwargs = await _prepare(event_context, ctx)
+        message_text, run_kwargs = await _prepare(event_context, ctx, client)
         run_kwargs.update(stream=True, stream_events=True)
         if event_context.stopped:
             await clear_status(client, event_context.channel, event_context.thread_ts)
@@ -621,7 +624,7 @@ async def _run_non_streaming(
     await start_status(client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages)
     status_cleared = False
     try:
-        message_text, run_kwargs = await _prepare(event_context, ctx)
+        message_text, run_kwargs = await _prepare(event_context, ctx, client)
         if event_context.stopped:
             return False
         ctx.runs.mark_started(event_context.run_id)
