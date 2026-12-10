@@ -663,7 +663,7 @@ def _markdown_blocks(text: str) -> Iterator[Tuple[str, bool]]:
     yield text[start:], bool(fence)
 
 
-def _format_markdown(text: str, *, reasoning: bool) -> str:
+def _format_markdown(text: str, *, reasoning: bool, headings: bool = True) -> str:
     chunks = []
     for block, fenced in _markdown_blocks(text):
         if fenced:
@@ -689,7 +689,7 @@ def _format_markdown(text: str, *, reasoning: bool) -> str:
             if re.match(rf" {{0,3}}(?:>|{_LIST_MARKER})", raw):
                 in_container = True
             heading = _ATX_HEADING.fullmatch(raw)
-            if heading and not inside_code:
+            if heading and headings and not inside_code:
                 prefix, title = heading.groups()
                 title = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", title).strip()
                 if title and not re.fullmatch(r"(?:\*\*.+\*\*|__.+__)", title):

@@ -22,6 +22,9 @@ from agno.os.interfaces.msteams.helpers import (
     typing_indicator_async,
 )
 from agno.os.interfaces.msteams.security import _matches_teams_tenant, validate_bot_framework_jwt
+from agno.os.interfaces.msteams.stream import MSTeamsStream
+from agno.run.agent import RunEvent, RunOutput
+from agno.run.team import TeamRunEvent, TeamRunOutput
 from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
 from agno.session.workflow import WorkflowSession
@@ -31,6 +34,7 @@ from agno.utils.log import log_error, log_info, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
 _ERROR_MESSAGE = "Sorry, there was an error processing your message. Please try again later."
+_APPROVAL_MESSAGE = "This request needs an approval step, which isn't available in Microsoft Teams yet."
 _SESSION_RESET_MESSAGE = "New conversation started!"
 _UNREADABLE_FILE_MESSAGE = "I couldn't read that file. Please attach a fresh copy from your device in this chat."
 _SHARED_FILE_MESSAGE = (
@@ -96,6 +100,7 @@ def attach_routes(
     workflow: Optional[Union[Workflow, RemoteWorkflow]] = None,
     show_reasoning: bool = False,
     send_user_id_to_context: bool = False,
+    streaming: bool = True,
     app_id: Optional[str] = None,
     app_password: Optional[str] = None,
     tenant_id: Optional[str] = None,
@@ -208,6 +213,7 @@ def attach_routes(
             log_warning("Activity missing serviceUrl / conversation.id / from.id, skipping")
             return
 
+        stream: Optional[MSTeamsStream] = None
         try:
             await typing_indicator_async(service_url, conversation_id, config, activity_id, bot_identity=bot_identity)
 
@@ -358,8 +364,62 @@ def attach_routes(
                     pass
 
             typing_task = asyncio.create_task(_keep_typing())
+            # Reasoning goes before the answer, and tags for people the message names need the whole reply
+            tags_people = any(person_id != sender.get("id") for person_id in parsed.mention_ids.values())
+            streaming_entity = (
+                entity
+                if streaming and not show_reasoning and not tags_people and isinstance(entity, (Agent, Team))
+                else None
+            )
+            if streaming_entity is not None:
+                stream = MSTeamsStream(
+                    service_url,
+                    conversation_id,
+                    config,
+                    reply_to_activity_id=activity_id,
+                    bot_identity=bot_identity,
+                )
             try:
-                response = await entity.arun(parsed.text, stream=False, **run_kwargs)  # type: ignore[union-attr]
+                if streaming_entity is None or stream is None:
+                    response = await entity.arun(parsed.text, stream=False, **run_kwargs)  # type: ignore[union-attr]
+                else:
+                    final: Optional[Union[RunOutput, TeamRunOutput]] = None
+                    run_error = None
+                    async for event in streaming_entity.arun(
+                        parsed.text, stream=True, stream_events=True, yield_run_output=True, **run_kwargs
+                    ):
+                        if isinstance(event, (RunOutput, TeamRunOutput)):
+                            final = event
+                            continue
+                        # A Team's members, and nested Teams, stream their own events; only the leader's are the reply
+                        member = isinstance(streaming_entity, Team) and (
+                            getattr(event, "team_id", None) is None or getattr(event, "parent_run_id", None) is not None
+                        )
+                        if event.event in (RunEvent.tool_call_started.value, TeamRunEvent.tool_call_started.value):
+                            tool = getattr(event, "tool", None)
+                            tool_name = tool.tool_name if tool is not None else None
+                            # The leader's hand-off to a member is shown by the member's own tools
+                            if tool_name and not tool_name.startswith("delegate_task_to_member"):
+                                name = getattr(event, "agent_name", None) if member else None
+                                # Text written before a tool runs is shown before the tool's wait
+                                await stream.flush()
+                                await stream.inform(f"Running {name}: {tool_name}" if name else f"Running {tool_name}")
+                        elif member:
+                            continue
+                        elif event.event in (RunEvent.run_content.value, TeamRunEvent.run_content.value):
+                            content = getattr(event, "content", None)
+                            if isinstance(content, str) and content:
+                                typing_task.cancel()
+                                await stream.append(content)
+                        elif event.event in (RunEvent.run_error.value, TeamRunEvent.run_error.value):
+                            run_error = event
+                    if final is None and run_error is not None:
+                        await stream.stop(notice=_ERROR_MESSAGE)
+                        log_warning("MSTeams run did not complete")
+                        return
+                    if final is None:
+                        raise RuntimeError("Streamed run ended without its run output")
+                    response = final
             finally:
                 typing_task.cancel()
 
@@ -383,27 +443,33 @@ def attach_routes(
                     )
 
             if response.status in ("ERROR", "CANCELLED"):
-                await send_teams_message_async(
-                    service_url,
-                    conversation_id,
-                    _ERROR_MESSAGE,
-                    config,
-                    reply_to_activity_id=activity_id,
-                    bot_identity=bot_identity,
-                )
+                if stream is not None:
+                    await stream.stop(notice=_ERROR_MESSAGE)
+                else:
+                    await send_teams_message_async(
+                        service_url,
+                        conversation_id,
+                        _ERROR_MESSAGE,
+                        config,
+                        reply_to_activity_id=activity_id,
+                        bot_identity=bot_identity,
+                    )
                 log_warning("MSTeams run did not complete")
                 return
 
             if getattr(response, "is_paused", False):
                 log_warning("MSTeams run needs approval")
-                await send_teams_message_async(
-                    service_url,
-                    conversation_id,
-                    "This request needs an approval step, which isn't available in Microsoft Teams yet.",
-                    config,
-                    reply_to_activity_id=activity_id,
-                    bot_identity=bot_identity,
-                )
+                if stream is not None:
+                    await stream.stop(notice=_APPROVAL_MESSAGE)
+                else:
+                    await send_teams_message_async(
+                        service_url,
+                        conversation_id,
+                        _APPROVAL_MESSAGE,
+                        config,
+                        reply_to_activity_id=activity_id,
+                        bot_identity=bot_identity,
+                    )
                 return
 
             if show_reasoning and hasattr(response, "reasoning_content") and response.reasoning_content:
@@ -419,17 +485,25 @@ def attach_routes(
                         bot_identity=bot_identity,
                     )
 
-            if response.content:
+            if stream is not None or response.content:
                 try:
-                    await send_teams_message_async(
-                        service_url,
-                        conversation_id,
-                        response.content,
-                        config,
-                        reply_to_activity_id=activity_id,
-                        bot_identity=bot_identity,
-                        mention_ids=parsed.mention_ids,
-                    )
+                    if stream is not None:
+                        content = response.content
+                        if content is not None and not isinstance(content, str):
+                            content = (
+                                content.model_dump_json(indent=2) if isinstance(content, BaseModel) else str(content)
+                            )
+                        await stream.stop(content or None)
+                    else:
+                        await send_teams_message_async(
+                            service_url,
+                            conversation_id,
+                            response.content,
+                            config,
+                            reply_to_activity_id=activity_id,
+                            bot_identity=bot_identity,
+                            mention_ids=parsed.mention_ids,
+                        )
                 except Exception as e:
                     log_error(f"Final Teams reply failed: {_format_exception(e)}", exc_info=False)
                     try:
@@ -448,6 +522,9 @@ def attach_routes(
         except Exception as e:
             log_error(f"Error processing Teams activity: {_format_exception(e)}", exc_info=False)
             try:
+                if stream is not None and not stream.closed:
+                    await stream.stop(notice=_ERROR_MESSAGE)
+                    return
                 await send_teams_message_async(
                     service_url,
                     conversation_id,
@@ -458,5 +535,8 @@ def attach_routes(
                 )
             except Exception as send_error:
                 log_error(f"Error sending error message: {_format_exception(send_error)}", exc_info=False)
+        finally:
+            if stream is not None:
+                stream.close()
 
     return router

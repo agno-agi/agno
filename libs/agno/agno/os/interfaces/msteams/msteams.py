@@ -40,6 +40,7 @@ class MSTeams(BaseInterface):
         tags: Optional[List[str]] = None,
         show_reasoning: bool = False,
         send_user_id_to_context: bool = False,
+        streaming: bool = True,
         app_id: Optional[str] = None,
         app_password: Optional[str] = None,
         tenant_id: Optional[str] = None,
@@ -53,6 +54,7 @@ class MSTeams(BaseInterface):
         self.tags = tags or ["Microsoft Teams"]
         self.show_reasoning = show_reasoning
         self.send_user_id_to_context = send_user_id_to_context
+        self.streaming = streaming
         self.app_id = app_id
         self.app_password = app_password
         self.tenant_id = tenant_id
@@ -85,6 +87,7 @@ class MSTeams(BaseInterface):
             workflow=self.workflow,
             show_reasoning=self.show_reasoning,
             send_user_id_to_context=self.send_user_id_to_context,
+            streaming=self.streaming,
             config=self._get_config(),
             max_file_size=self.max_file_size,
         )

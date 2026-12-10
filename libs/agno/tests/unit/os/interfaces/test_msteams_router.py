@@ -73,8 +73,10 @@ def test_sync_session_db_calls_run_off_event_loop(text):
         env.stop()
 
 
+@pytest.mark.parametrize("tagged", [False, True])
+@pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
-def test_streaming_entity_configuration_still_sends_one_final_reply(kind):
+def test_agents_and_teams_stream_their_reply_and_workflows_send_one(kind, streaming, tagged):
     from unittest.mock import AsyncMock
 
     from agno.agent import Agent
@@ -113,26 +115,42 @@ def test_streaming_entity_configuration_still_sends_one_final_reply(kind):
         entity = Team(id="team", model=ReplyModel(), members=[member], stream=True, telemetry=False)
     else:
         entity = Workflow(id="workflow", steps=[Step(name="Reply", agent=member)], stream=True, telemetry=False)
-    client, env = _build_test_client(**{kind: entity})
+    client, env = _build_test_client(**{kind: entity}, streaming=streaming)
     try:
         with (
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
             patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
+            patch(
+                "agno.os.interfaces.msteams.stream._post_activity", new_callable=AsyncMock, return_value={"id": "s1"}
+            ) as streamed,
         ):
             response = client.post(
                 "/messages",
                 json={
                     "type": "message",
                     "id": "request",
-                    "text": "hello",
+                    "text": "hello <at>Ravi</at>" if tagged else "hello",
                     "serviceUrl": "https://svc",
-                    "from": {"id": "u"},
+                    # Teams names the sender on every message, so the sender alone never stops streaming
+                    "from": {"id": "u", "name": "Priti"},
                     "conversation": {"id": "c"},
+                    "entities": (
+                        [{"type": "mention", "text": "<at>Ravi</at>", "mentioned": {"id": "29:ravi", "name": "Ravi"}}]
+                        if tagged
+                        else []
+                    ),
                 },
             )
         assert response.status_code == 200
-        send.assert_awaited_once()
-        assert send.call_args.args[2] == "final reply"
+        if kind == "workflow" or not streaming or tagged:
+            # A workflow, streaming off, or a message tagging people sends the reply as one message
+            send.assert_awaited_once()
+            assert send.call_args.args[2] == "final reply"
+        else:
+            # An agent or team streams one message and finishes it with the reply
+            send.assert_not_awaited()
+            final = streamed.call_args.args[2]
+            assert final["text"] == "final reply" and final["entities"][0]["streamType"] == "final"
         assert entity.stream is True
     finally:
         env.stop()
@@ -478,7 +496,7 @@ def _stub_agent_with_db():
     return SimpleNamespace(id="agent-1", name="Stub Agent", db=fake_db)
 
 
-def _build_test_client(agent=None, team=None, workflow=None, *, show_reasoning=False):
+def _build_test_client(agent=None, team=None, workflow=None, *, show_reasoning=False, streaming=True):
     """No credentials plus the bypass flag: the only shape in which the bypass
     applies. Caller must ``env_patch.stop()`` after the request runs, since the
     flag is read lazily inside the webhook."""
@@ -489,7 +507,7 @@ def _build_test_client(agent=None, team=None, workflow=None, *, show_reasoning=F
         clear=True,
     )
     env_patch.start()
-    attach_routes(router, agent=agent, team=team, workflow=workflow, show_reasoning=show_reasoning)
+    attach_routes(router, agent=agent, team=team, workflow=workflow, show_reasoning=show_reasoning, streaming=streaming)
     app = FastAPI()
     app.include_router(router)
     return TestClient(app), env_patch

@@ -286,16 +286,24 @@ schemes are reported as unreadable. Cross-origin redirects drop `Authorization`.
 There is no private-network blocking or DNS/IP filtering; HTTPS alone is not an
 SSRF boundary.
 
-HITL approval, outbound/generated media, and streaming replies are not supported
-yet. Runs explicitly request `stream=False` even when the entity's default is
-streaming. A paused run produces an approval-unavailable notice. A cancelled
-run produces a generic error notice, without partial output. Replies and
-reasoning use bold text for Markdown ATX headings. Long replies are sent in
+Replies from an agent or team stream into one message as they are generated, at
+most one update a second, and a short status such as `Running search_web` shows
+until the first words arrive. The message is then finished with the full reply.
+A reply longer than one message, or still streaming after nine minutes (Teams
+ends a stream at ten), continues in a new message marked _(continued)_. A status
+shown before any text, such as a tool still running at nine minutes, stays as
+that status in its own message. Set `MSTeams(streaming=False)` to send the reply
+only at the end. Workflows, remote entities, `show_reasoning=True`, and replies
+to a message that tags other people always send at the end, so the reply can tag
+them too. HITL approval and outbound/generated media are not supported yet. A paused run produces an
+approval-unavailable notice. A failed or cancelled run produces a generic error
+notice; a streamed run keeps the text it wrote before either notice. Replies sent
+at the end and reasoning use bold text for Markdown ATX headings; a streamed
+reply keeps them as headings. Long replies are sent in
 order as parts of at most 80,000 bytes of UTF-16 text, preferring line breaks.
 Markdown hard breaks preserve line breaks in plain paragraphs. This bounds text
-per part, not the serialized JSON
-payload, and does not make delivery atomic: an earlier part can succeed before
-a later part fails.
+per part, not the serialized JSON payload, and does not make delivery atomic:
+an earlier part can succeed before a later part fails.
 
 ## Delivery and Resource Ownership
 
