@@ -50,6 +50,7 @@ from agno.os.interfaces.slack.helpers import (
     update_message,
     upload_response_media_async,
 )
+from agno.os.interfaces.slack.message_links import with_linked_messages
 from agno.os.interfaces.slack.pause import finalize_pause, pause_labels, post_pause_card
 from agno.os.interfaces.slack.security import can_act
 from agno.os.interfaces.slack.state import StreamState
@@ -61,6 +62,7 @@ from agno.os.job_queue import (
     araise_if_ticket_owns_continue,
     get_active_queue_worker,
 )
+from agno.os.manager.proactive import PROACTIVE_THREAD_DEPENDENCY
 from agno.os.services.runs import cancel_component_run
 from agno.os.utils import (
     acomplete_continue_stream,
@@ -137,6 +139,9 @@ def _slack_dependencies(event_context: "EventContext") -> Dict[str, Any]:
     # Only a human sender can be mentioned; a bot sender's id is left out
     if event_context.event.get("user"):
         dependencies["Slack user_id"] = event_context.owner
+    # A reply under a proactive post is given the post, its requested action and what its item is now.
+    if event_context.proactive_thread:
+        dependencies[PROACTIVE_THREAD_DEPENDENCY] = event_context.proactive_thread
     return dependencies
 
 
@@ -157,6 +162,8 @@ def _run_kwargs(event_context: "EventContext", ctx: "SlackContext", media: tuple
                 # A sandbox request carries run metadata, which agent code inside the sandbox could read
                 "action_token": None if sandboxed else event_context.action_token,
                 "message_ts": event_context.message_ts,
+                # The workspace the message came from, for tools that act on "this channel"
+                "team_id": event_context.team_id,
             },
         ),
         "dependencies": _slack_dependencies(event_context),
@@ -554,11 +561,13 @@ async def run_event(event_context: "EventContext", client: Any, ctx: "SlackConte
             ctx.runs.unregister(event_context.run_id)
 
 
-async def _prepare(event_context: "EventContext", ctx: "SlackContext") -> tuple:
+async def _prepare(event_context: "EventContext", ctx: "SlackContext", client: Any) -> tuple:
     files, images, videos, audio, skipped = await download_event_files_async(
         ctx.token, event_context.event, ctx.max_file_size, ctx.ssl
     )
-    message_text = event_context.text
+    message_text = await with_linked_messages(
+        event_context.text, event_context.channel, client, event_context.event.get("attachments")
+    )
     if skipped:
         message_text = f"[Skipped files: {', '.join(skipped)}]\n{message_text}"
     run_kwargs = _run_kwargs(event_context, ctx, (files, images, videos, audio))
@@ -580,7 +589,7 @@ async def _run_streaming(
     stream: Optional[SlackStream] = None
     await start_status(client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages)
     try:
-        message_text, run_kwargs = await _prepare(event_context, ctx)
+        message_text, run_kwargs = await _prepare(event_context, ctx, client)
         run_kwargs.update(stream=True, stream_events=True)
         if event_context.stopped:
             await clear_status(client, event_context.channel, event_context.thread_ts)
@@ -615,7 +624,7 @@ async def _run_non_streaming(
     await start_status(client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages)
     status_cleared = False
     try:
-        message_text, run_kwargs = await _prepare(event_context, ctx)
+        message_text, run_kwargs = await _prepare(event_context, ctx, client)
         if event_context.stopped:
             return False
         ctx.runs.mark_started(event_context.run_id)

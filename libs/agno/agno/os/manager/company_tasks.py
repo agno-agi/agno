@@ -20,7 +20,7 @@ from weakref import ReferenceType, ref
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING
+from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING, task_needs_input
 from agno.os.manager.linked_work import link_task
 from agno.run.authorization import FINISHED_WORK_REPORT_REFUSAL, in_finished_work_report
 from agno.tools import Toolkit
@@ -134,6 +134,17 @@ def _refusal(authority: Any) -> Optional[str]:
     return None
 
 
+def _posted_failed_attempt(run_context: Any, task_id: str) -> Optional[int]:
+    """The failed attempt a proactive post was about, when the run answers a reply under that post about this Task."""
+    from agno.os.manager.proactive import PROACTIVE_THREAD_DEPENDENCY
+
+    thread = (getattr(run_context, "dependencies", None) or {}).get(PROACTIVE_THREAD_DEPENDENCY)
+    if not isinstance(thread, dict) or thread.get("item id") != task_id:
+        return None
+    attempt = thread.get("failed attempt")
+    return attempt if isinstance(attempt, int) else None
+
+
 def _requested_from(run_context: Any) -> Dict[str, Any]:
     from agno.run.background import turn_from_run_route
 
@@ -236,7 +247,9 @@ class CompanyTaskTools(Toolkit):
         context: _OptionalContext = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Add a Company Task the person asked for, already accepted, and start it when they asked for it to be done.
+        """Record work the person asked to track as a Company Task. Set start=true if they also asked to do it.
+
+        If they simply ask to run a named agent, team or workflow, use its run tool.
 
         Args:
             title: The Task's title.
@@ -262,14 +275,12 @@ class CompanyTaskTools(Toolkit):
         context: _OptionalContext = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Add a Company Task the person asked for, already accepted, and start it when they asked for it
-        to be done. The person's request is the acceptance: the Task is Ready, with that person recorded
-        as the one who accepted it, and the run does not pause.
+        """Record work the person asked to track as a Company Task. Set start=true if they also asked to do it.
 
-        Call this only for work the person asked for in this conversation, in their words: to add a
-        Task, or to do a task. When they ask you to do a task, call this with start true instead of
-        doing the work in the conversation or running a component. Work you suggest yourself is a
-        proposal: use propose_company_task.
+        If they simply ask to run a named agent, team or workflow, use its run tool. Use
+        propose_company_task for work you suggest. A request to record work in this conversation
+        normally creates a Ready Task with the requester recorded as the person who accepted it.
+
         When the work sends, publishes, pushes or spends, say what it involves and ask the person before
         calling this, unless the executor is a coding agent in a sandbox: its Task waits for the
         person's confirmation, which is the ask. A request gets a new Task, also when an existing Task
@@ -394,7 +405,7 @@ class CompanyTaskTools(Toolkit):
                 )
             added = f"Added {named}, accepted for {kind} {name}."
             if not start:
-                return f"{added} It is Ready and not started."
+                return f"{added} It is Ready and waits until someone starts it."
             if app is None:
                 return f"{added} Not started: Company execution is not running here. Start it from AgentOS."
             return f"{added} " + await self._start(agent_os, app, authority, user_id, _agno_run_context, task["id"])
@@ -505,34 +516,54 @@ class CompanyTaskTools(Toolkit):
 
         return await self._decide(call)
 
-    def start_company_task(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
-        """Start an accepted Company Task in the background and return its run.
+    def start_company_task(
+        self, task_id: str, failed_attempt: _OptionalInt = None, _agno_run_context: Optional[Any] = None
+    ) -> str:
+        """Start a Ready Company Task in the background, including a requested revision after send-back.
 
         Args:
             task_id: The accepted (Ready) Task to start.
+            failed_attempt: The attempt whose failure the person saw, when this is a retry; null otherwise.
         """
         return "Starting a Task needs an asynchronous run. Start it from AgentOS instead."
 
-    async def astart_company_task(self, task_id: str, _agno_run_context: Optional[Any] = None) -> str:
-        """Start an accepted Company Task in the background and return its run.
+    async def astart_company_task(
+        self, task_id: str, failed_attempt: _OptionalInt = None, _agno_run_context: Optional[Any] = None
+    ) -> str:
+        """Start a Ready Company Task in the background, including a requested revision after send-back.
 
         The Task runs in its own session; this conversation continues, and the turn does not end:
         start each Task the person asked for, then answer. The result is a receipt, not the work.
         A Task whose last run failed or was cancelled is started again the same way.
 
+        A retry names the attempt whose failure the person saw, read from the Task where they read it.
+        Only the attempt after that one is started. When the Task has run again since, nothing starts
+        and the result says where the Task is now: tell the person that.
+
         Args:
             task_id: The accepted (Ready) Task to start, or the Task to retry after a failed run.
+            failed_attempt: The attempt whose failure the person saw, when this is a retry; null otherwise.
         """
         agent_os, app, authority, user_id, refusal = self._caller_context(_agno_run_context)
         if refusal is not None:
             return refusal
-        return await self._start(agent_os, app, authority, user_id, _agno_run_context, task_id)
+        if failed_attempt is None:
+            # A reply under a post about a failed run retries that run, whatever the model passed on.
+            failed_attempt = _posted_failed_attempt(_agno_run_context, task_id)
+        return await self._start(agent_os, app, authority, user_id, _agno_run_context, task_id, failed_attempt)
 
     async def _start(
-        self, agent_os: Any, app: Any, authority: Any, user_id: Any, run_context: Any, task_id: str
+        self,
+        agent_os: Any,
+        app: Any,
+        authority: Any,
+        user_id: Any,
+        run_context: Any,
+        task_id: str,
+        retry_of: Optional[int] = None,
     ) -> str:
         """Queue an accepted Task's run through the start route's own path, as a caller already checked."""
-        return (await self._queue(agent_os, app, authority, user_id, run_context, task_id))[1]
+        return (await self._queue(agent_os, app, authority, user_id, run_context, task_id, retry_of=retry_of))[1]
 
     async def _queue(
         self,
@@ -543,20 +574,34 @@ class CompanyTaskTools(Toolkit):
         run_context: Any,
         task_id: str,
         attempt: Optional[int] = None,
+        retry_of: Optional[int] = None,
     ) -> Tuple[bool, str]:
         """Queue a Task's run and say whether the queue holds it, with the receipt or the refusal.
 
         With an attempt, only that attempt is queued or joined: a Task that moved on is refused.
+        With retry_of, the failed attempt a person saw, only the attempt after it is queued or joined.
         """
         from fastapi import HTTPException
 
         from agno.company.execution import _pending_task_attempt, _TaskRunConflict, _TaskRunUnavailable
+        from agno.db.schemas.tasks import task_attempt
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
 
         starter = _TaskStarter(agent_os)
         try:
             value = await starter.task(task_id)
             title = value.get("title") or task_id
+            if retry_of is not None:
+                latest = task_attempt(value)
+                if latest != retry_of:
+                    # The retry is for the failure the person saw. A later attempt is not theirs to restart unseen.
+                    meaning = TASK_STATUS_MEANING.get(value["status"], value["status"])
+                    return False, (
+                        f"Not started: the retry is for attempt {retry_of} of '{title}', which is on attempt "
+                        f"{latest}, now {meaning}. Tell the person that; retry attempt {latest} only when they ask."
+                    )
+                # Named, the next attempt is queued once: a second retry of the same failure joins it.
+                attempt = retry_of + 1
             if value["status"] == "backlog":
                 return (
                     False,
@@ -569,6 +614,8 @@ class CompanyTaskTools(Toolkit):
                 "ERROR",
                 "CANCELLED",
             )
+            if task_needs_input(value) is not None:
+                return False, f"'{title}' needs input. The person answers its question: message_company_task."
             if value["status"] == "in_review" and not ended:
                 return False, f"'{title}' is waiting for review. The person completes it or sends it back."
             if value["status"] != "ready" and _pending_task_attempt(value) is None and not ended:
@@ -597,7 +644,12 @@ class CompanyTaskTools(Toolkit):
         return response.status_code == 202, _receipt("Queued", title, task_id, response)
 
     def message_company_task(
-        self, task_id: str, message: str, context: _OptionalContext = None, _agno_run_context: Optional[Any] = None
+        self,
+        task_id: str,
+        message: str,
+        context: _OptionalContext = None,
+        attempt: _OptionalInt = None,
+        _agno_run_context: Optional[Any] = None,
     ) -> str:
         """Send the person's message to a Company Task that has run, and start its next attempt with it.
 
@@ -605,11 +657,17 @@ class CompanyTaskTools(Toolkit):
             task_id: The Task to message: one waiting for review, or one whose last run failed or was cancelled.
             message: What the person asked for, in their words.
             context: More for the run to read beside the brief; null attaches nothing.
+            attempt: The attempt in the Task's needs_input, when the message answers its question; null otherwise.
         """
         return "Messaging a Task needs an asynchronous run. Send the Task back from AgentOS instead."
 
     async def amessage_company_task(
-        self, task_id: str, message: str, context: _OptionalContext = None, _agno_run_context: Optional[Any] = None
+        self,
+        task_id: str,
+        message: str,
+        context: _OptionalContext = None,
+        attempt: _OptionalInt = None,
+        _agno_run_context: Optional[Any] = None,
     ) -> str:
         """Send the person's message to a Company Task that has run, and start its next attempt with it.
         The Task continues in its own session with its earlier work in view, and its executor receives
@@ -626,10 +684,15 @@ class CompanyTaskTools(Toolkit):
         result says to send it through review_company_task, which you call in the same turn without
         asking. The turn does not end: the result is a receipt, not the work.
 
+        A Task that needs input lists needs_input: its question and the attempt that asked it. To answer,
+        pass that attempt, read from the Task where the person read the question. An answer to an earlier
+        attempt's question is refused, and the result says what the Task asks now: tell the person that.
+
         Args:
             task_id: The Task to message.
             message: What the person asked for, in their words, addressed to the Task's executor.
             context: More for the run to read beside the brief; null attaches nothing. CONTEXT_KINDS
+            attempt: The attempt in the Task's needs_input, when the message answers its question; null otherwise.
         """
         from dataclasses import replace
 
@@ -637,7 +700,7 @@ class CompanyTaskTools(Toolkit):
         from agno.company.execution import _call, _project_run_block
         from agno.company.routines import _manager_call
         from agno.company.sandbox import _is_sandboxed
-        from agno.db.schemas.tasks import task_next_attempt
+        from agno.db.schemas.tasks import task_attempt, task_next_attempt
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
         from agno.registry._reserved import MINI_AGENT_ID
         from agno.run.authorization import authorization_scope
@@ -689,6 +752,20 @@ class CompanyTaskTools(Toolkit):
                 )
             if status != "in_review" and not ended:
                 return f"Not sent: '{title}' is {status}, and a message does not reopen a closed Task."
+            # An answer goes to the attempt whose question the person read, and to no later one.
+            asked, latest = task_needs_input(value), task_attempt(value)
+            asks = f" It now asks, in attempt {latest}: {asked['question']}" if asked else ""
+            if attempt is not None and attempt != latest:
+                return (
+                    f"Not sent: the message answers attempt {attempt} of '{title}', which is on attempt {latest}."
+                    f"{asks} Tell the person where the Task stands; nothing was sent."
+                )
+            if asked and attempt is None:
+                return (
+                    f"Not sent: '{title}' needs input.{asks} If the person's message answers that question, "
+                    f"send it again with attempt {latest}. If they answered another question, tell them what "
+                    "the Task asks now. Nothing was sent."
+                )
             # The return to Ready is a fresh acceptance of the same executor, or of Mini Agent when the
             # Task names none: the person must be allowed to run that executor themselves.
             kind, name = value.get("executor_type"), value.get("executor_id")
@@ -763,15 +840,15 @@ class CompanyTaskTools(Toolkit):
                 return f"Not sent: '{title}' changed while the message was being sent.{attached} Read it again."
             link_task(_agno_run_context, record)
             # Only the attempt that follows this return carries the message as its reply.
-            attempt = task_next_attempt(record)
+            following = task_next_attempt(record)
             try:
                 queued, receipt = await self._queue(
-                    agent_os, app, authority, user_id, _agno_run_context, task_id, attempt
+                    agent_os, app, authority, user_id, _agno_run_context, task_id, following
                 )
             except Exception as exc:
                 queued, receipt = False, f"Not started: {exc}"
             if queued:
-                return f"Sent the message to '{title}' as attempt {attempt}, in the Task's own session. {receipt}"
+                return f"Sent the message to '{title}' as attempt {following}, in the Task's own session. {receipt}"
             now = await _call(starter.db, "get_task", task_id) or {}
             if now.get("status") == "ready":
                 then = "It is Ready: start it with start_company_task and the message goes with it."
@@ -1675,6 +1752,9 @@ class CompanyTaskTools(Toolkit):
     ) -> str:
         """Complete a Company Task in review, or send it back. The run pauses for the person to confirm.
 
+        Sending it back puts it in Ready. If the person requested revised work, use start_company_task
+        after the send-back succeeds. Leave it in Ready if they asked to hold it.
+
         Args:
             task_title: The Task's title, as stored.
             outcome: complete or send_back.
@@ -1703,14 +1783,16 @@ class CompanyTaskTools(Toolkit):
         Call this only when the person asked, in this conversation, to complete this Task or send it
         back, or when message_company_task's result says to send their message through it. Show them
         the saved result first when they have not seen it. complete moves the Task to
-        Done. send_back returns it to Ready with the same executor; the reason is given to the executor
-        on its next attempt, which starts when the person asks, with start_company_task. A Task that
+        Done. send_back returns it to Ready with the same executor, who gets the reason on the next
+        attempt. If the person asked for changes, call start_company_task on that Task as soon as
+        the send-back succeeds. If they only asked to move it to Ready or to wait, stop there. A Task that
         names no executor is sent back to Mini Agent: pass agent and miniagent, so the person confirms it.
 
         Args:
             task_title: The Task's title, as stored. The person confirms this title.
             outcome: complete or send_back.
-            reason: The person's reason, in their words. Required to send a Task back.
+            reason: The change the person asked for, in their words. The executor reads it, so leave out
+                when to start. Required to send a Task back.
             task_id: The Task in review.
             reviewed_run_id: The run_id returned by get_company_task_status for the result being reviewed.
             executor_type: Null. Pass agent only to send back a Task that names no executor.
@@ -1784,7 +1866,8 @@ class CompanyTaskTools(Toolkit):
                 return f"Completed '{title}' (Task {task_id}). It is Done."
             return (
                 f"Sent '{title}' (Task {task_id}) back to Ready for {executor['executor_type']} "
-                f"{executor['executor_id']}. It is not started."
+                f"{executor['executor_id']}. It is not started. If the person asked for revised work, "
+                f"call start_company_task with task_id {task_id} now. If they asked to wait, leave it in Ready."
             )
 
         return await self._decide(call)

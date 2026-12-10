@@ -633,6 +633,8 @@ def _derive_entrypoint_schema(
         # Filter out return type and only process parameters
         excluded_params = ["return", "self", *FRAMEWORK_INJECTED_PARAMS]
         excluded_params.extend(name for name in sig.parameters if name in AGNO_INJECTED_PARAMS)
+        # Names in _agno_hidden_params stay out of the schema; a caller can still pass them.
+        excluded_params.extend(getattr(entrypoint, "_agno_hidden_params", ()))
 
         # Also exclude parameters whose types are framework-injected,
         # even if the parameter name differs (e.g. my_agent: Agent). See issue #6344.
@@ -1022,6 +1024,12 @@ class UserInputField:
     field_type: Type
     description: Optional[str] = None
     value: Optional[Any] = None
+    # An optional field may stay empty: it does not hold the requirement open
+    required: bool = True
+
+    @property
+    def is_filled(self) -> bool:
+        return self.value is not None or not self.required
 
     def to_dict(self) -> Dict[str, Any]:
         if isinstance(self.field_type, type):
@@ -1031,12 +1039,16 @@ class UserInputField:
             # PEP 604 unions (e.g. `int | None`) and typing special forms have no
             # __name__; fall back to str() so serialization never crashes.
             serialized_field_type = str(self.field_type)
-        return {
+        data = {
             "name": self.name,
             "field_type": serialized_field_type,
             "description": self.description,
             "value": self.value,
         }
+        # Written only when False, so a required field serializes as it always has
+        if not self.required:
+            data["required"] = False
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "UserInputField":
@@ -1053,6 +1065,7 @@ class UserInputField:
             field_type=field_type,
             description=data["description"],
             value=data["value"],
+            required=data.get("required", True),
         )
 
 
@@ -1628,6 +1641,7 @@ class Function(BaseModel):
                 and name not in FRAMEWORK_INJECTED_PARAMS
                 and name not in AGNO_INJECTED_PARAMS
                 and name not in framework_typed_params
+                and name not in getattr(c, "_agno_hidden_params", ())
             }
 
             # Parse docstring for parameters

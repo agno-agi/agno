@@ -113,6 +113,8 @@ def task_transition_blocker(task: Dict[str, Any], target: str, run_holding: bool
             return "Select a registered agent, team or workflow executor"
         if task["status"] == "in_review" and not attempted:
             return "A revision requires a previous Task attempt"
+        if task_needs_input(task) is not None:
+            return NEEDS_INPUT_BLOCKER
         return None
     if target not in TASK_TRANSITIONS.get(task["status"], set()):
         return f"Invalid task transition from {task['status']} to {target}"
@@ -189,6 +191,10 @@ def task_transition_fields(
         # A proposal that was cancelled comes back with the executor it suggests. Nothing was accepted.
         if not _cancelled_proposal(existing):
             fields.update(executor_type=None, executor_id=None)
+    asked = task_needs_input(existing)
+    if target == "ready" and asked is not None and "worker_changed" not in entry:
+        # The reason of this return is a person's answer, kept with the question and the attempt it answers.
+        entry["answers"] = {"attempt": asked["attempt"], "question": asked["question"]}
     fields["transitions"] = [*(existing.get("transitions") or []), entry]
     ended = (existing.get("result") or {}).get("status") in ("ERROR", "CANCELLED")
     if target == "ready" and existing["status"] == "in_progress" and ended:
@@ -272,17 +278,22 @@ _RUN_END_REASONS = {
     "CANCELLED": "Run cancelled; a person retries the Task, sends it back or closes it",
 }
 
+# The key of a Task result that holds the question its run left for a person.
+NEEDS_INPUT_KEY = "needs_input"
+
 
 def task_run_end_fields(existing: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
     """The lifecycle fields of a Task whose run has ended; callers persist them with the result.
 
     Every ended run moves the Task to review, whatever its outcome, so a Task is In progress only
     while something is queued or running for it. The result says whether the run completed, failed
-    or was cancelled.
+    or was cancelled, and holds the question of a run that ended to ask a person.
     """
     reason = _RUN_END_REASONS.get(
         str(result.get("status")), "Run failed; a person retries the Task, sends it back or closes it"
     )
+    if result.get(NEEDS_INPUT_KEY):
+        reason = "Run ended with a question for a person; their answer starts the next attempt"
     fields = task_transition_fields(existing, "in_review", reason)
     if result.get("status") != "COMPLETED":
         # This review follows a run that did not finish. What people replied to the Task before that
@@ -291,12 +302,78 @@ def task_run_end_fields(existing: Dict[str, Any], result: Dict[str, Any]) -> Dic
     return fields
 
 
+def task_waiting_since(task: Dict[str, Any]) -> Optional[int]:
+    """When the Task entered its current status: its last change of status, or its creation when it has none.
+
+    An edit of the Task adds nothing to its history. A move to another Project and a Ready Task given to
+    another executor are in the history without a change of status. None of them restarts the wait.
+    """
+    for entry in reversed(task.get("transitions") or []):
+        changed = entry.get("target") and entry.get("from") != entry["target"]
+        if changed and entry.get("created_at") is not None:
+            return entry["created_at"]
+    return task.get("created_at")
+
+
+def task_attempt(task: Dict[str, Any]) -> Optional[int]:
+    """The number of the Task's latest attempt, or None when it has not run."""
+    attempts = [entry["attempt"] for entry in task.get("transitions") or [] if entry.get("attempt")]
+    return attempts[-1] if attempts else None
+
+
+def task_attempt_answered(task: Dict[str, Any]) -> bool:
+    """Whether a person already answered the latest attempt's question."""
+    for entry in reversed(task.get("transitions") or []):
+        if entry.get("answers"):
+            return True
+        if entry.get("attempt"):
+            break
+    return False
+
+
+# What a Task that needs input is called where a status is put in words.
+NEEDS_INPUT_MEANING = "its run asked a person a question, waiting for the answer"
+# What a person does with a Task that needs input, as a name for code and a label for a page.
+NEEDS_INPUT_ACTION = {"name": "answer_and_retry", "label": "Answer and retry"}
+NEEDS_INPUT_BLOCKER = "This Task needs input: answer its question, and the next attempt starts with the answer"
+
+
+def task_needs_input(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What a Task in review waits on a person for, or None when its run asked nothing.
+
+    The item holds the question, the attempt that asked it and the action that is open. An answer names
+    that attempt, so it reaches the question the person read and no later one. The answer starts a new
+    attempt of the Task. A component that paused inside the attempt is not continued by it.
+    """
+    result = task.get("result") or {}
+    if task.get("status") != "in_review" or not result.get(NEEDS_INPUT_KEY) or task_attempt_answered(task):
+        return None
+    effect = "The answer is given to a new attempt of the Task, with the question."
+    paused = [entry for entry in result.get("invoked") or [] if entry.get("status") == "PAUSED"]
+    if paused:
+        names = ", ".join(f"{entry.get('type')} {entry.get('id')}" for entry in paused)
+        effect += f" The paused run of {names} is not continued: the new attempt works from the answer."
+    # The item repeats the Task's ids and title, so it can be shown or kept apart from the Task.
+    return {
+        "kind": NEEDS_INPUT_KEY,
+        "task_id": task.get("id"),
+        "goal_id": task.get("goal_id"),
+        "title": task.get("title"),
+        "attempt": task_attempt(task),
+        "question": result[NEEDS_INPUT_KEY],
+        "waiting_since": task_waiting_since(task),
+        "action": {**NEEDS_INPUT_ACTION, "effect": effect},
+    }
+
+
 def public_task(task: Dict[str, Any]) -> Dict[str, Any]:
-    """Keep persisted caller claims out of API and tool results."""
+    """Keep persisted caller claims out of API and tool results, and say what the Task waits on and since when."""
     from agno.run.authorization import AUTHORIZATION_KEY
 
     return {
         **task,
+        "waiting_since": task_waiting_since(task),
+        "needs_input": task_needs_input(task),
         "transitions": [
             {k: v for k, v in entry.items() if k != AUTHORIZATION_KEY} for entry in task.get("transitions", [])
         ],
@@ -334,6 +411,7 @@ def task_run_fields(
     session_user_id: Optional[str] = None,
     requested_from: Optional[Dict[str, Any]] = None,
     context_sent: Optional[List[Dict[str, Any]]] = None,
+    automatic_dispatch: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Reserve execution in the Task lifecycle, retaining the session across attempts.
 
@@ -366,6 +444,7 @@ def task_run_fields(
                 "reason": "Task execution requested",
                 "user_id": user_id,
                 "started_by": user_id,
+                **({"automatic_dispatch": automatic_dispatch} if automatic_dispatch is not None else {}),
                 "session_user_id": session_user_id if session_user_id is not None else existing.get("user_id"),
                 "created_at": now,
                 "attempt": attempt,

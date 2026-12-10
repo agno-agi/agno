@@ -44,6 +44,23 @@ reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 
 ---
 
+### thread_followups.py
+
+**Status:** PASS
+
+**Description:** Untagged replies in a channel thread after the bot is mentioned in it.
+
+**Result:**
+- Signed delivery: "My project is Cedar" with a mention, then an untagged "What
+  is my project?" in the thread, was answered "Your project is *Cedar*."
+- Test server, signed delivery: a tagged reply in the middle of a thread opened
+  it to untagged replies, and so did a stored mid-thread mention and a bot post
+  without a mention. An untagged reply in a thread found without the bot got no
+  answer. The bot then posted in that thread, unseen by the cached answer, and an
+  untagged reply was answered once that answer expired after a minute.
+
+---
+
 ### streaming_ux.py
 
 **Status:** PASS

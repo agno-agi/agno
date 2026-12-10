@@ -2092,6 +2092,7 @@ def run_dispatch(
         # Create a new run_response for this attempt
         run_response = TeamRunOutput(
             run_id=run_id,
+            parent_run_id=kwargs.pop("_parent_run_id", None),
             session_id=session_id,
             user_id=user_id,
             team_id=team.id,
@@ -4313,6 +4314,7 @@ def arun_dispatch(  # type: ignore
     # Create a new run_response for this attempt
     run_response = TeamRunOutput(
         run_id=run_id,
+        parent_run_id=kwargs.pop("_parent_run_id", None),
         user_id=user_id,
         session_id=session_id,
         team_id=team.id,
