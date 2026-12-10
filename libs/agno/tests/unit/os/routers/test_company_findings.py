@@ -81,6 +81,13 @@ async def test_pilot_and_webhook(system, tmp_path):
         assert ("production credentials" if citation["source_id"] == "sales" else "sandbox") in opened.text
     (item,) = client.get(attention, headers=auth).json()["data"]
     assert (item["kind"], item["record_id"], item["reason"]) == ("finding", finding["id"], finding["why_it_matters"])
+    from tests.unit.os.test_built_in_wildcards import _auth
+
+    reader = _auth("findings-reader", ["goals:read", "findings:read"])
+    (limited,) = client.get(attention, headers=reader).json()["data"]
+    assert limited["record_id"] == finding["id"] and limited["sources"] == []
+    assert client.get(finding["evidence"][0]["open_url"], headers=reader).status_code == 403
+    assert item["sources"] and all(source["link"] for source in item["sources"])
     denied = system.caller("member", "role")
     assert client.get(collection, headers=denied).status_code == 403
     assert client.get(path, headers=denied).status_code == 403
@@ -129,3 +136,81 @@ def test_chat_cannot_report(tmp_path):
     tools = CompanyTools(SqliteDb(db_file=str(tmp_path / "chat.db")))
     with pytest.raises(PermissionError, match="Only a Goal's Routine"):
         tools.report_goal_finding("matter", "title", "found", "why", "", [])
+
+
+@pytest.mark.asyncio
+async def test_changed_evidence_recovers_only_after_same_finding_is_saved(system, tmp_path):
+    from copy import deepcopy
+
+    from agno.scheduler.executor import terminal_run_result
+
+    def stale(results):
+        (tmp_path / "sales/pilot.md").write_text("The pilot has an update about production credentials.")
+        return report(results)
+
+    def retry(results):
+        args = report(results)
+        # The second read supersedes the original hash. The other Source did not change.
+        args["evidence"] = args["evidence"][-2:]
+        args["uncertainty"] = "We still need to check sandbox access."
+        return args
+
+    indexes = [read(s) for s in ("eng", "sales", "support")]
+    run = await scan(
+        system,
+        [
+            *indexes,
+            read("sales", "pilot.md"),
+            read("eng", "sandbox.md"),
+            ("report_goal_finding", stale),
+            read("sales", "pilot.md"),
+            ("report_goal_finding", retry),
+        ],
+        "complete",
+    )
+    assert len(run_output(system, run)["findings"]) == 1
+    # Replay the recorded calls with the recovery removed or changed. No other success settles this refusal.
+    for case in ("no read", "other key", "other links", "unsaved"):
+        data = deepcopy(run.to_dict())
+        tools = data["tools"]
+        if case == "no read":
+            del tools[-2]
+        elif case == "other key":
+            tools[-1]["tool_args"]["finding_key"] = "another matter"
+        elif case == "other links":
+            tools[-1]["tool_args"]["evidence"].pop()
+        else:
+            tools[-1]["result"] = '{"status":"finding_limit_reached"}'
+        settled = terminal_run_result(data, company_routine=True)
+        assert settled["status"] == "failed" and "Finding evidence changed" in settled["error"]
+
+
+@pytest.mark.asyncio
+async def test_fourth_finding_is_reported_as_a_limit(system):
+    from agno.scheduler.executor import terminal_run_result
+
+    def latest(results):
+        args = report(results, task=True)
+        args["evidence"] = args["evidence"][-1:]
+        args["finding_key"] = args["evidence"][0]["link"]
+        return args
+
+    steps = [read(s) for s in ("eng", "sales", "support")]
+    for source, path in [
+        ("sales", "pilot.md"),
+        ("support", "case-0.md"),
+        ("support", "case-1.md"),
+        ("support", "case-2.md"),
+    ]:
+        steps.extend([read(source, path), ("report_goal_finding", latest)])
+    run = await scan(system, steps, "complete")
+    saved = run_output(system, run)
+    assert saved["finding_limit_reached"] and saved["finding_limit_note"] in run.content
+    assert len(saved["findings"]) == len(saved["tasks"]) == 3
+    assert system.db.get_findings("triage")[1] == system.db.get_tasks(goal_id="triage")[1] == 3
+
+    data = run.to_dict()
+    data["metadata"]["template"] = None
+    data["content"] = "Review finished"
+    custom = terminal_run_result(data, company_routine=True)
+    assert custom["status"] == "success" and saved["finding_limit_note"] in custom["output"]["content"]

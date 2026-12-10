@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.company.intake import _current_reads
-from agno.db.schemas.findings import FindingReport
+from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FindingReport
 
 
 def observed_evidence(context, report: FindingReport):
@@ -29,7 +29,7 @@ def observed_evidence(context, report: FindingReport):
 def verify_documents(expected, documents):
     actual = {doc["link"]: doc["content_hash"] for doc in documents}
     if actual != {link: item["content_hash"] for link, item in expected.items()}:
-        raise ValueError("Finding evidence changed; read the Source again before reporting")
+        raise ValueError(FINDING_EVIDENCE_CHANGED)
 
 
 def records(

@@ -7,8 +7,9 @@ from typing import Any, Dict, List, Optional
 
 from agno.company.declarations import Routine
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
-from agno.company.intake import intake_report, legacy_read_skip
+from agno.company.intake import _object, finding_limit_reached, intake_report, legacy_read_skip
 from agno.company.scheduler import CompanyScheduleExecutor
+from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FINDING_LIMIT_NOTE
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
 from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
 from agno.guardrails.base import BaseGuardrail
@@ -100,6 +101,44 @@ def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
     )
 
 
+def _finding_hashes(args):
+    return {
+        (item["source_id"], item["link"]): item["content_hash"]
+        for item in args.get("evidence") or []
+        if isinstance(item, dict) and all(isinstance(item.get(k), str) for k in ("source_id", "link", "content_hash"))
+    }
+
+
+def _recovered_finding(tool, later_tools):
+    """A fresh document read and a saved report must settle the same matter and citations."""
+    if tool.get("result") != FINDING_EVIDENCE_CHANGED:
+        return False
+    original = tool.get("tool_args") or {}
+    hashes = _finding_hashes(original)
+    if not original.get("finding_key") or not hashes:
+        return False
+    reads = set()
+    for later in later_tools:
+        if later.get("tool_call_error"):
+            continue
+        name = later.get("tool_name")
+        if name == "read_goal_source":
+            doc = _object(later.get("result"))
+            if doc.get("content") and doc.get("path"):
+                reads.add((doc.get("source_id"), doc.get("link"), doc.get("content_hash")))
+        elif name == "report_goal_finding":
+            args = later.get("tool_args") or {}
+            if args.get("finding_key") != original["finding_key"] or not _object(later.get("result")).get("id"):
+                continue
+            updated = _finding_hashes(args)
+            if updated.keys() != hashes.keys():
+                continue
+            reread = {key for key, digest in updated.items() if (*key, digest) in reads}
+            if reread and all(key in reread or digest == hashes[key] for key, digest in updated.items()):
+                return True
+    return False
+
+
 def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
     """Read structured execution results, never infer success from model prose."""
     if hasattr(output, "to_dict"):
@@ -136,6 +175,8 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
                 if tool["tool_name"] == "update_goal_status" and _recovered_status_conflict(tool, tools[index + 1 :]):
                     continue
                 if tool["tool_name"] == "intake_goal_source" and _recovered_proposal(tool, tools[index + 1 :]):
+                    continue
+                if tool["tool_name"] == "report_goal_finding" and _recovered_finding(tool, tools[index + 1 :]):
                     continue
                 return str(tool["tool_name"]) + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_name") in {"run_agent", "run_team", "run_workflow"}:
@@ -201,6 +242,15 @@ def _routine_result(output, *, child_run=False):
                 report["content"] = error + "\n\n" + report["content"]
         if report["outcome"] == "failed":
             error = report["content"]
+    if isinstance(output, dict) and finding_limit_reached(output):
+        if report is None:
+            report = {"content": output.get("content")}
+        report["finding_limit_reached"] = True
+        report["finding_limit_note"] = FINDING_LIMIT_NOTE
+        content = report["content"]
+        if content is None or isinstance(content, str):
+            if FINDING_LIMIT_NOTE not in (content or ""):
+                report["content"] = ((content or "") + "\n\n" + FINDING_LIMIT_NOTE).strip()
     return error, report
 
 

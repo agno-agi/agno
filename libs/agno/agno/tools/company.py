@@ -22,7 +22,14 @@ from agno.company.playbook import PageNotFound
 from agno.company.routines import _require_routine_goal, _RoutineAuthorization, _run_kind
 from agno.company.sources import SourceNotFound, SourceUnavailable, is_remote_git
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.findings import Finding, FindingEvidence, FindingReport, FindingTask
+from agno.db.schemas.findings import (
+    FINDING_LIMIT_NOTE,
+    Finding,
+    FindingEvidence,
+    FindingLimitReached,
+    FindingReport,
+    FindingTask,
+)
 from agno.db.schemas.goals import ObjectiveChanged
 from agno.db.schemas.projects import refuse_default_project
 from agno.run.authorization import current_authorization, requires_permission
@@ -2065,9 +2072,11 @@ class CompanyTools(Toolkit):
             evidence=evidence,
             proposed_task=proposed_task,
         )
-        return _public_json(
-            self._sync().report_finding(report, _agno_run_context, authority, _identity(_agno_run_context))
-        )
+        try:
+            finding = self._sync().report_finding(report, _agno_run_context, authority, _identity(_agno_run_context))
+        except FindingLimitReached:
+            return _public_json({"status": "finding_limit_reached", "note": FINDING_LIMIT_NOTE})
+        return _public_json(finding)
 
     @requires_permission()
     def list_goal_findings(
@@ -2408,9 +2417,13 @@ class CompanyTools(Toolkit):
             evidence=evidence,
             proposed_task=proposed_task,
         )
-        return _public_json(
-            await self._async().report_finding(report, _agno_run_context, authority, _identity(_agno_run_context))
-        )
+        try:
+            finding = await self._async().report_finding(
+                report, _agno_run_context, authority, _identity(_agno_run_context)
+            )
+        except FindingLimitReached:
+            return _public_json({"status": "finding_limit_reached", "note": FINDING_LIMIT_NOTE})
+        return _public_json(finding)
 
     @requires_permission()
     async def alist_goal_findings(

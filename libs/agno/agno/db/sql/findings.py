@@ -4,6 +4,7 @@ import time
 
 from sqlalchemy import func, select
 
+from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FindingLimitReached
 from agno.db.sql.company import active_parents, lock_goal, require_project, require_proposal_source
 
 
@@ -11,7 +12,7 @@ def create_finding(sess, goals, findings, sources, tasks, projects, finding, sou
     goal_id = finding["goal_id"]
     lock_goal(sess, goals, goal_id)
     for source in source_rows:
-        require_proposal_source(sess, sources, goal_id, source)
+        require_proposal_source(sess, sources, goal_id, source, changed_message=FINDING_EVIDENCE_CHANGED)
 
     on_goal = select(findings).where(findings.c.goal_id == goal_id)
     existing = sess.execute(on_goal.where(findings.c.finding_key == finding["finding_key"])).mappings().first()
@@ -27,7 +28,7 @@ def create_finding(sess, goals, findings, sources, tasks, projects, finding, sou
 
     count = sess.scalar(select(func.count()).select_from(findings).where(findings.c.run_id == finding["run_id"]))
     if count >= 3:
-        raise ValueError("A Routine may report at most three Findings per run")
+        raise FindingLimitReached("A Routine may report at most three Findings per run")
     if task is not None:
         require_project(sess, projects, task["project_id"], goal_id, "backlog")
         sess.execute(tasks.insert().values(**task))

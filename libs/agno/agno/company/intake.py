@@ -154,6 +154,15 @@ def _tool_results(output, seen_runs, workflow_run_id=None):
         yield from _tool_results(output.get("step_executor_runs"), seen_runs, run_id)
 
 
+def finding_limit_reached(output):
+    return any(
+        tool.get("tool_name") == "report_goal_finding"
+        and not tool.get("tool_call_error")
+        and _object(tool.get("result")).get("status") == "finding_limit_reached"
+        for _, tool in _tool_results(output, set())
+    )
+
+
 def _tool_completion_time(entry):
     _, tool = entry
     return (tool.get("metrics") or {}).get("end_time") or tool.get("created_at") or 0

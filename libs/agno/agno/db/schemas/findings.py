@@ -5,6 +5,13 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+FINDING_EVIDENCE_CHANGED = "Finding evidence changed; read the Source again before reporting"
+FINDING_LIMIT_NOTE = "This run reached its limit of three Findings. Additional Findings were not saved."
+
+
+class FindingLimitReached(ValueError):
+    """The run has already saved its three Findings."""
+
 
 class FindingEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid")

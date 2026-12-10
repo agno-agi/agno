@@ -248,6 +248,8 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             return found_sources
 
         def finding_sources(row):
+            if not can_read_sources:
+                return []
             links = []
             for index, item in enumerate(row["evidence"]):
                 source = AttentionSource.model_validate(item)

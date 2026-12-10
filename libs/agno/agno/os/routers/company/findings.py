@@ -65,6 +65,12 @@ def get_findings_router(agent_os: Any) -> APIRouter:
 
     @router.get("/findings/{finding_id}/evidence/{index}", response_class=PlainTextResponse)
     async def open_evidence(finding_id: str, index: int, request: Request):
+        authority = request_authorization(request)
+        if isinstance(authority, _ExecutorAuthorization):
+            try:
+                await authority.arequire("sources", "read")
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
         finding = await get_finding(finding_id, request)
         if not 0 <= index < len(finding["evidence"]):
             raise HTTPException(404, "Citation not found")

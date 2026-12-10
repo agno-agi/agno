@@ -700,7 +700,14 @@ def edit_company_source(sess, goals, table, original, reference, config, binding
     return dict(sess.execute(changed.returning(table)).mappings().one())
 
 
-def require_proposal_source(sess, table, goal_id, source):
+def require_proposal_source(
+    sess,
+    table,
+    goal_id,
+    source,
+    *,
+    changed_message="Proposal evidence changed; read the Source again before proposing work",
+):
     """The Goal lock serializes the insertion with edits after the reader returned."""
     from agno.db.schemas.sources import source_revision
 
@@ -714,7 +721,7 @@ def require_proposal_source(sess, table, goal_id, source):
         else None
     )
     if row is None or source_revision(dict(row)) != source_revision(source) or row["reference"] != source["reference"]:
-        raise ValueError("Proposal evidence changed; read the Source again before proposing work")
+        raise ValueError(changed_message)
 
 
 def link_goal_routine(sess: Any, goals: Any, goal_id: str, schedule_id: str) -> Dict[str, Any]:

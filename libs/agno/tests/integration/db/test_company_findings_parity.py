@@ -64,8 +64,7 @@ async def test_report_and_acknowledgement_parity(system, tmp_path):  # noqa: F81
     # The two links occur in separate Findings. Together they support a new connection.
     third, replay = await asyncio.gather(report("third", 1, 2), report("third-retry", 1, 2))
     assert third == replay and len({first["id"], second["id"], third["id"]}) == 3
-    with pytest.raises(ValueError, match="at most three"):
-        await report("fourth", 3, task=True)
+    assert (await report("fourth", 3, task=True))["status"] == "finding_limit_reached"
     assert (await _call(db, "get_tasks", goal_id=goal))[1] == 1
     results = await asyncio.gather(*(_call(db, "acknowledge_finding", first["id"], actor) for actor in ["alex", "sam"]))
     assert results[0] == results[1] and results[0]["acknowledged_by"] in {"alex", "sam"}

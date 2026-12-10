@@ -649,6 +649,7 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
                 # wiki routes before goals/*: matching is first-match and *
                 # spans slashes, so the generic Goal pattern also matches wiki.
                 "GET /company/goals/*/findings": ["goals:read", "findings:read"],
+                "GET /company/findings/*/evidence/*": ["goals:read", "findings:read", "sources:read"],
                 "GET /company/findings/*": ["goals:read", "findings:read"],
                 "POST /company/findings/*/acknowledge": ["goals:read", "findings:read", "findings:write"],
                 "GET /company/goals/*/wiki": ["wiki:read"],
