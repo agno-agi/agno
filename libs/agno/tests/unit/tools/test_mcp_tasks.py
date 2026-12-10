@@ -74,9 +74,11 @@ SERVER_SOURCE = textwrap.dedent(
 )
 
 
-def test_enable_tasks_requires_auto_protocol_mode():
-    with pytest.raises(ValueError, match='requires protocol_mode="auto"'):
-        MCPTools(command="echo hi", enable_tasks=True)
+def test_enable_tasks_implies_auto_protocol_mode():
+    assert MCPTools(command="echo hi", enable_tasks=True).protocol_mode == "auto"
+    # Only an explicit legacy mode conflicts with tasks
+    with pytest.raises(ValueError, match='needs protocol_mode="auto"'):
+        MCPTools(command="echo hi", enable_tasks=True, protocol_mode="legacy")
 
 
 def test_enable_tasks_with_session_raises():
