@@ -654,6 +654,7 @@ def _markdown_blocks(text: str) -> Iterator[Tuple[str, bool]]:
             quotes.count(">") == quote_depth
             and len(indent) <= max_indent
             and marker.startswith(fence)
+            and not list_marker
             and not rest.strip()
         ):
             yield text[start : match.end()], True

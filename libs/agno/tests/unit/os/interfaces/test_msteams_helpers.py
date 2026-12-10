@@ -575,6 +575,7 @@ async def test_teams_headings_and_structured_markdown(reasoning):
     original = (
         "   ##\tTitle ###\r\n\r\n> ### Quote #\r\n> Continued\r\n\r\n"
         "- #### **Existing** ##\r\n  continuation\r\n\r\n"
+        "```txt\r\n- ```\r\n## Still inside the fence\r\n```\r\n\r\n"
         "- ```txt\r\n  ## Code\r\n  ```\r\n\r\n"
         "  - ~~~\r\n    ## Nested code\r\n    ~~~\r\n\r\n"
         "Summary## Title\r\nA field like __init__ or _private_value\r\n\r\n"
