@@ -349,7 +349,8 @@ class MCPTools(Toolkit):
             exclude_tools: Optional list of tool names to exclude (if None, excludes none)
             transport: The transport protocol to use, either "stdio" or "sse" or "streamable-http".
                        Defaults to "streamable-http" when url is provided, otherwise defaults to "stdio".
-            refresh_connection: If True, the connection and tools will be refreshed on each run
+            refresh_connection: If True, the connection and tools will be refreshed on each run.
+                The tool list is read with the connect-time headers, not the run's.
             headers: Optional static HTTP headers applied when establishing the MCP session
                 (connect/handshake) and merged into per-run sessions. Only relevant with
                 HTTP transports (Streamable HTTP or SSE). Prefer this for connect-time auth
@@ -357,7 +358,8 @@ class MCPTools(Toolkit):
             header_provider: Optional function to generate dynamic HTTP headers.
                 Only relevant with HTTP transports (Streamable HTTP or SSE).
                 Invoked during connect() so secured servers receive auth on the handshake,
-                and again per agent run when run context is available.
+                and again per agent run when run context is available. Tools are listed
+                with the connect() headers; the per-run headers apply to tool calls only.
             protocol_mode: Which MCP protocol era to negotiate. "legacy" (the default)
                 keeps the session-based era (<= 2025-11-25), where the connection is
                 long-lived and liveness checks work. "auto" negotiates the newest era both
@@ -531,6 +533,8 @@ class MCPTools(Toolkit):
             ]
 
         self._initialized = False
+        # Names the last tools/list registered, so a rebuild can drop the ones no longer listed
+        self._listed_function_names: set[str] = set()
         self._connection_task = None
         self._active_contexts: list[Any] = []
         self._context = None
@@ -1060,6 +1064,7 @@ class MCPTools(Toolkit):
                 tool_name_prefix = self.tool_name_prefix + "_"
 
             # Register the tools with the toolkit
+            listed_functions: dict[str, Function] = {}
             for tool in filtered_tools:
                 try:
                     # Get an entrypoint for the tool
@@ -1092,11 +1097,16 @@ class MCPTools(Toolkit):
                         cache_ttl=self.cache_ttl,
                     )
 
-                    # Register the Function with the toolkit
-                    self.functions[f.name] = f
+                    listed_functions[f.name] = f
                     log_debug(f"Function: {f.name} registered with {self.name}")
                 except Exception as e:
                     log_error(f"Failed to register tool {tool.name}: {str(e)}")
+
+            # Drop tools an earlier listing registered that this one no longer returns
+            for stale_name in self._listed_function_names - listed_functions.keys():
+                self.functions.pop(stale_name, None)
+            self.functions.update(listed_functions)
+            self._listed_function_names = set(listed_functions)
 
         except Exception:
             log_error(f"Failed to get tools for {str(self)}")

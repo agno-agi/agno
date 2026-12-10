@@ -1602,7 +1602,11 @@ def test_tool_result_model_dump_roundtrip_preserves_metadata():
 
 
 @pytest.mark.asyncio
-async def test_mcp_tool_mcperror_returns_actionable_tool_result():
+@pytest.mark.parametrize(
+    "code, message",
+    [(-32001, "Timed out while waiting for response to ClientRequest."), (-32000, "Connection closed")],
+)
+async def test_mcp_tool_mcperror_returns_actionable_tool_result(code, message):
     """When the MCP server dies mid-call, call_tool raises MCPError. The wrapper
     must return a short, actionable ToolResult."""
     from mcp.shared.exceptions import MCPError
@@ -1612,9 +1616,7 @@ async def test_mcp_tool_mcperror_returns_actionable_tool_result():
 
     session = AsyncMock()
     session.send_ping = AsyncMock()
-    session.call_tool = AsyncMock(
-        side_effect=MCPError(-32001, "Timed out while waiting for response to ClientRequest.")
-    )
+    session.call_tool = AsyncMock(side_effect=MCPError(code, message))
 
     entrypoint = get_entrypoint_for_tool(mock_tool, session)
     result = await entrypoint()
@@ -1622,6 +1624,26 @@ async def test_mcp_tool_mcperror_returns_actionable_tool_result():
     assert isinstance(result, ToolResult)
     assert "slow_tool" in result.content
     assert "MCP server may be unreachable" in result.content
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_server_rejection_is_not_reported_as_unreachable():
+    """An error the server answered with (unknown or denied tool, bad arguments) is not a
+    connection problem, so the model must not be told the server may be unreachable."""
+    from mcp.shared.exceptions import MCPError
+
+    mock_tool = MagicMock()
+    mock_tool.name = "reset_ledger"
+
+    session = AsyncMock()
+    session.send_ping = AsyncMock()
+    session.call_tool = AsyncMock(side_effect=MCPError(-32602, "unknown resource"))
+
+    entrypoint = get_entrypoint_for_tool(mock_tool, session)
+    result = await entrypoint()
+
+    assert isinstance(result, ToolResult)
+    assert result.content == "MCP tool 'reset_ledger' failed: unknown resource"
 
 
 @pytest.mark.asyncio
@@ -1886,6 +1908,56 @@ async def test_mcp_build_tools_propagates_cancelled_error():
 
     with pytest.raises(asyncio.CancelledError):
         await tools.build_tools()
+
+
+@pytest.mark.asyncio
+async def test_mcp_build_tools_drops_tools_the_server_no_longer_lists():
+    """A rebuild removes tools an earlier listing registered and this one omits, and
+    leaves functions the caller registered directly."""
+    from mcp.types import Tool
+
+    def listed(*names):
+        return [Tool(name=name, input_schema={"type": "object", "properties": {}}) for name in names]
+
+    def local_helper():
+        return "local"
+
+    tools = MCPTools(url="http://localhost:8080/mcp")
+    tools.register(local_helper)
+    session = AsyncMock()
+    session.list_tools = AsyncMock(side_effect=[listed("add", "reset_ledger"), listed("add", "subtract")])
+    tools.session = session
+
+    await tools.build_tools()
+    assert list(tools.functions) == ["local_helper", "add", "reset_ledger"]
+
+    await tools.build_tools()
+    assert list(tools.functions) == ["local_helper", "add", "subtract"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_build_tools_keeps_listed_tools_when_a_rebuild_fails():
+    """A failed listing must not drop the tools the previous one registered."""
+    from mcp.types import Tool
+
+    tools = MCPTools(url="http://localhost:8080/mcp")
+    session = AsyncMock()
+    session.list_tools = AsyncMock(
+        side_effect=[
+            [Tool(name="add", input_schema={"type": "object", "properties": {}})],
+            RuntimeError("list failed"),
+            [],
+        ]
+    )
+    tools.session = session
+
+    await tools.build_tools()
+    with pytest.raises(RuntimeError):
+        await tools.build_tools()
+    assert list(tools.functions) == ["add"]
+
+    await tools.build_tools()
+    assert list(tools.functions) == []
 
 
 @pytest.mark.asyncio

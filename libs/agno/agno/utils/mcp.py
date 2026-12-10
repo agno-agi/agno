@@ -18,6 +18,9 @@ except ModuleNotFoundError:
 from agno.media import Audio, Image
 from agno.tools.function import ToolResult
 
+# JSON-RPC codes the MCP client raises itself for a closed connection and a request timeout
+_MCP_CONNECTION_ERROR_CODES = (-32000, -32001)
+
 
 @runtime_checkable
 class MCPSession(Protocol):
@@ -412,7 +415,9 @@ def get_entrypoint_for_tool(
         except (asyncio.CancelledError, RunCancelledException):
             raise
         except MCPError as e:
-            msg = f"MCP tool '{tool_name}' failed: {e}. The MCP server may be unreachable or the request timed out."
+            msg = f"MCP tool '{tool_name}' failed: {e}"
+            if e.code in _MCP_CONNECTION_ERROR_CODES:
+                msg += ". The MCP server may be unreachable or the request timed out."
             log_error(msg)
             return ToolResult(content=msg)
         except Exception as e:
