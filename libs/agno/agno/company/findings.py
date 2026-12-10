@@ -12,7 +12,9 @@ def observed_evidence(context, report: FindingReport):
     observed = {
         (doc.get("source_id"), doc.get("link"), doc.get("content_hash")): doc["path"]
         for args, doc in _current_reads(context)
-        if args.get("path") and doc.get("path") == args["path"] and doc.get("run_id") == context.run_id
+        if args.get("path")
+        and doc.get("path") == args["path"]
+        and doc.get("run_id") == context.run_id
         and doc.get("content")
     }
     groups: Dict[str, Dict[str, dict]] = {}
@@ -30,20 +32,41 @@ def verify_documents(expected, documents):
         raise ValueError("Finding evidence changed; read the Source again before reporting")
 
 
-def records(report: FindingReport, goal_id: str, routine_id: str, run_id: str, evidence: List[dict],
-            project_id: Optional[str], user_id: Optional[str]) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+def records(
+    report: FindingReport,
+    goal_id: str,
+    routine_id: str,
+    run_id: str,
+    evidence: List[dict],
+    project_id: Optional[str],
+    user_id: Optional[str],
+) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
     finding = {
         **report.model_dump(exclude={"evidence", "proposed_task"}),
-        "id": str(uuid4()), "goal_id": goal_id, "routine_id": routine_id, "run_id": run_id,
-        "created_at": int(time.time()), "evidence": evidence, "task_id": None,
+        "id": str(uuid4()),
+        "goal_id": goal_id,
+        "routine_id": routine_id,
+        "run_id": run_id,
+        "created_at": int(time.time()),
+        "evidence": evidence,
+        "task_id": None,
     }
     task = None
     if report.proposed_task is not None:
         task = {
-            **report.proposed_task.model_dump(), "id": str(uuid4()), "goal_id": goal_id, "routine_id": routine_id,
-            "project_id": project_id, "origin": "routine", "status": "backlog", "session_id": str(uuid4()),
-            "transitions": [], "evidence": evidence, "metadata": {"finding_id": finding["id"]},
-            "user_id": user_id, "created_at": finding["created_at"],
+            **report.proposed_task.model_dump(),
+            "id": str(uuid4()),
+            "goal_id": goal_id,
+            "routine_id": routine_id,
+            "project_id": project_id,
+            "origin": "routine",
+            "status": "backlog",
+            "session_id": str(uuid4()),
+            "transitions": [],
+            "evidence": evidence,
+            "metadata": {"finding_id": finding["id"]},
+            "user_id": user_id,
+            "created_at": finding["created_at"],
         }
         finding["task_id"] = task["id"]
     return finding, task

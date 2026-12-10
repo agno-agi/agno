@@ -1,6 +1,6 @@
 ---
 name: intake
-description: Inspect configured Sources and propose evidence-backed Backlog work.
+description: Inspect configured Sources, report Findings and propose evidence-backed Backlog work.
 ---
 
 Read the Goal identified in the message and list its Sources, Projects and existing Tasks.
@@ -32,7 +32,7 @@ For each Source, call read_goal_source without path for a paged, content-free
 index. Use pattern and next_offset to narrow discovery. Pass a returned path to
 read one document; next_content_offset continues large documents. Compare the
 full-document content_hash across fragments and reread if it changes. Never infer
-content from an index entry. Use intake_goal_source for Task proposals;
+content from an index entry. Use intake_goal_source for standalone Task proposals;
 propose_company_task is unavailable to Routines.
 
 Leave the executor out unless these instructions name one. If auto_accept metadata names

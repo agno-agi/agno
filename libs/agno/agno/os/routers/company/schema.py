@@ -3,7 +3,7 @@
 from typing import Any, Dict, List, Literal, Optional, Union
 
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agno.company.context import ContextRef
 from agno.db.schemas.tasks import MAX_TASK_CONTEXT_ENTRIES
@@ -253,6 +253,8 @@ class TaskTransitionOption(BaseModel):
 
 
 class TaskResponse(BaseModel):
+    finding_id: Optional[str] = Field(None, validation_alias=AliasPath("metadata", "finding_id"))
+
     @field_validator("transitions", mode="before")
     @classmethod
     def public_transitions(cls, value):

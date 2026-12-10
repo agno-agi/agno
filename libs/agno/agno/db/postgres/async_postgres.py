@@ -7734,16 +7734,20 @@ class AsyncPostgresDb(AsyncBaseDb):
 
     # --- Sources ---
 
-    async def create_finding(self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    async def create_finding(
+        self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         from agno.db.sql.findings import create_finding
 
-        findings = await self._get_table(table_type="findings", create_table_if_not_found=True)
+        findings = await self._get_table_on_first_use("findings", self.findings_table_name)
         goals = await self._get_table(table_type="goals", create_table_if_not_found=True)
         sources_table = await self._get_table(table_type="sources")
         tasks = await self._get_table(table_type="tasks", create_table_if_not_found=True) if task is not None else None
         projects = await self._get_table(table_type="projects") if task is not None else None
         async with self.async_session_factory() as sess, sess.begin():
-            return await sess.run_sync(create_finding, goals, findings, sources_table, tasks, projects, finding, sources, task)
+            return await sess.run_sync(
+                create_finding, goals, findings, sources_table, tasks, projects, finding, sources, task
+            )
 
     async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
         from agno.db.sql.findings import get_finding
@@ -8129,7 +8133,9 @@ class AsyncPostgresDb(AsyncBaseDb):
         task_table = await self._get_table(table_type="tasks") if tasks else None
         goals = await self._get_table(table_type="goals")
         async with self.async_session_factory() as sess:
-            return await sess.run_sync(attention_candidates, project_table, task_table, goals, projects, goal_id, finding_table)
+            return await sess.run_sync(
+                attention_candidates, project_table, task_table, goals, projects, goal_id, finding_table
+            )
 
     async def get_projects(
         self,

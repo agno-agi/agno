@@ -10465,10 +10465,12 @@ class PostgresDb(BaseDb):
 
     # --- Sources ---
 
-    def create_finding(self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def create_finding(
+        self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         from agno.db.sql.findings import create_finding
 
-        findings = self._get_table(table_type="findings", create_table_if_not_found=True)
+        findings = self._get_table_on_first_use("findings", self.findings_table_name)
         goals = self._get_table(table_type="goals", create_table_if_not_found=True)
         sources_table = self._get_table(table_type="sources")
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True) if task is not None else None

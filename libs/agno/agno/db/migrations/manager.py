@@ -19,6 +19,7 @@ _COMPANY_TABLE_ATTRS = {
 # Every table type the manager migrates, with the db attribute that holds the table's name.
 TABLE_TYPE_TO_ATTR = {
     **_COMPANY_TABLE_ATTRS,
+    "findings": "findings_table_name",
     "memories": "memory_table_name",
     "sessions": "session_table_name",
     "metrics": "metrics_table_name",

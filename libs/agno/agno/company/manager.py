@@ -1359,8 +1359,15 @@ class CompanyManager:
             sources.append(source)
             evidence.extend(expected.values())
         project = self._task_project(None, None) if report.proposed_task else None
-        finding, task = records(report, authority.goal_id, authority.routine_id, run_context.run_id, evidence,
-                                project["id"] if project else None, user_id)
+        finding, task = records(
+            report,
+            authority.goal_id,
+            authority.routine_id,
+            run_context.run_id,
+            evidence,
+            project["id"] if project else None,
+            user_id,
+        )
         return self.db.create_finding(finding, sources, task)
 
     def list_findings(self, goal_id: str, limit: int = 20, page: int = 1):
@@ -2634,8 +2641,15 @@ class AsyncCompanyManager:
             sources.append(source)
             evidence.extend(expected.values())
         project = await self._task_project(None, None) if report.proposed_task else None
-        finding, task = records(report, authority.goal_id, authority.routine_id, run_context.run_id, evidence,
-                                project["id"] if project else None, user_id)
+        finding, task = records(
+            report,
+            authority.goal_id,
+            authority.routine_id,
+            run_context.run_id,
+            evidence,
+            project["id"] if project else None,
+            user_id,
+        )
         return await self.db.create_finding(finding, sources, task)
 
     async def list_findings(self, goal_id: str, limit: int = 20, page: int = 1):

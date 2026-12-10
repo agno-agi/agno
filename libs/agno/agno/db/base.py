@@ -2024,7 +2024,9 @@ class BaseDb(ABC):
         """Atomically append a Routine id without overwriting Goal metadata."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
-    def create_finding(self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def create_finding(
+        self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
@@ -4310,7 +4312,9 @@ class AsyncBaseDb(ABC):
         """Atomically append a Routine id without overwriting Goal metadata."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
-    async def create_finding(self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    async def create_finding(
+        self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from agno.company.attention import DecisionKind, decision_kind
 from agno.company.execution import _call, _executor, _ExecutorAuthorization
+from agno.db.schemas.findings import citation_url
 from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
 from agno.db.schemas.tasks import task_run_id, task_waiting_since
 from agno.os.auth import INTERNAL_SCHEDULER_USER_ID, get_authentication_dependency
@@ -65,6 +66,7 @@ class AttentionItem(BaseModel):
     kind: DecisionKind
     record_type: Literal["project", "task", "finding"]
     finding_id: Optional[str] = None
+    proposal_brief: Optional[str] = None
     record_id: str
     title: str
     project_id: Optional[str]
@@ -161,7 +163,12 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             raise HTTPException(503, "Company requires a database")
         try:
             rows = await _call(
-                agent_os._company_db, "get_attention_candidates", projects=projects, tasks=tasks, goal_id=goal_id, findings=findings
+                agent_os._company_db,
+                "get_attention_candidates",
+                projects=projects,
+                tasks=tasks,
+                goal_id=goal_id,
+                findings=findings,
             )
         except NotImplementedError as exc:
             raise HTTPException(503, str(exc)) from exc
@@ -209,7 +216,12 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         data = []
         authority = request_authorization(request)
         can_write = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "tasks", "write")
-        can_acknowledge = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "findings", "write") and not getattr(request.state, "is_internal_service", False) and not is_reserved_principal(getattr(request.state, "user_id", None))
+        can_acknowledge = (
+            not isinstance(authority, _ExecutorAuthorization)
+            and await _allowed(authority, "findings", "write")
+            and not getattr(request.state, "is_internal_service", False)
+            and not is_reserved_principal(getattr(request.state, "user_id", None))
+        )
         can_read_sources = await _allowed(authority, "sources", "read")
         # Each Source is read once for the page, however many Tasks were proposed from it.
         known: Dict[str, Dict[str, Any]] = {}
@@ -234,6 +246,15 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                 source.type, source.reference = saved.get("type"), saved.get("reference")
                 found_sources.append(source)
             return found_sources
+
+        def finding_sources(row):
+            links = []
+            for index, item in enumerate(row["evidence"]):
+                source = AttentionSource.model_validate(item)
+                if item["link"].startswith("file://"):
+                    source.link = citation_url(row["id"], index, item["link"])
+                links.append(source)
+            return links
 
         for kind, row, attempt, since, creator, recipient in found[(page - 1) * limit : page * limit]:
             project = kind == "project_proposed"
@@ -263,6 +284,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                     kind=kind,
                     record_type="finding" if kind == "finding" else "project" if project else "task",
                     finding_id=row["id"] if kind == "finding" else row.get("finding_id"),
+                    proposal_brief=row.get("brief") if kind == "proposed" and row.get("finding_id") else None,
                     record_id=row["id"],
                     title=row["name"] if project else row["title"],
                     project_id=row["id"] if project else row.get("project_id"),
@@ -270,7 +292,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                     question=result.get("needs_input") if kind == "needs_input" else None,
                     reason=reason,
                     created_by=creator,
-                    sources=[AttentionSource.model_validate(item) for item in row["evidence"]] if kind == "finding" else [] if project else await sources(row),
+                    sources=finding_sources(row) if kind == "finding" else [] if project else await sources(row),
                     waiting_on_user_id=recipient,
                     waiting_since=since,
                     actions=actions,

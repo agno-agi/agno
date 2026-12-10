@@ -188,6 +188,7 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     listed_at: Dict[str, int] = {}
     missing_ids = {}
     skipped: Dict[Tuple[str, tuple], str] = {}
+    findings: Dict[str, dict] = {}
     task_links: Dict[str, str] = {}
     tasks: Dict[str, dict] = {}
     counts: Counter = Counter()
@@ -197,7 +198,13 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     total_sources = None
     for position, (evidence_run_ids, tool) in enumerate(_tool_results(output, set())):
         name = tool.get("tool_name")
-        if name not in {"list_goal_sources", "read_goal_source", "intake_goal_source", "propose_company_project"}:
+        if name not in {
+            "list_goal_sources",
+            "read_goal_source",
+            "intake_goal_source",
+            "propose_company_project",
+            "report_goal_finding",
+        }:
             continue
         args = tool.get("tool_args") or {}
         if tool.get("tool_call_error"):
@@ -227,6 +234,16 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if name == "propose_company_project":
             if result.get("id") and result.get("goal_id") == metadata.get("goal_id"):
                 projects[result["id"]] = result
+            continue
+        if name == "report_goal_finding":
+            if result.get("id") and result.get("goal_id") == metadata.get("goal_id"):
+                created = result.get("run_id") in evidence_run_ids
+                findings[result["id"]] = {
+                    "finding_id": result["id"],
+                    "title": result["title"],
+                    "created": created,
+                    "task_id": result.get("task_id"),
+                }
             continue
         requested_id = args.get("source_id")
         if not isinstance(requested_id, str):
@@ -320,7 +337,14 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         else:
             noun = "proposal matched an existing Task" if count == 1 else "proposals matched existing Tasks"
             sentences.append(f"{count} {noun} from {provider}.")
-    if not any(created for _, created in counts):
+    for finding in findings.values():
+        if finding["created"]:
+            sentences.append(f"Finding reported: {finding['title']}.")
+            if finding["task_id"]:
+                sentences.append("One Task proposed with the Finding.")
+        else:
+            sentences.append(f"Matched existing Finding: {finding['title']}.")
+    if not any(created for _, created in counts) and not any(f["created"] and f["task_id"] for f in findings.values()):
         sentences.insert(0, "0 new Tasks proposed.")
     if not read:
         sentences.insert(0, "No Source could be read.")
@@ -375,4 +399,5 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "content": content,
         "sources": list(coverage.values()),
         "tasks": list(tasks.values()),
+        **({"findings": list(findings.values())} if findings else {}),
     }

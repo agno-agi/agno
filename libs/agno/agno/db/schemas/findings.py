@@ -1,8 +1,9 @@
 """Inputs and saved records for Company Findings."""
 
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class FindingEvidence(BaseModel):
@@ -32,12 +33,32 @@ class FindingReport(BaseModel):
     proposed_task: Optional[FindingTask] = None
 
 
+def citation_url(finding_id: str, index: int, link: str) -> str:
+    if link.startswith("file://"):
+        return f"/company/findings/{quote(finding_id, safe='')}/evidence/{index}"
+    return link
+
+
 class FindingCitation(FindingEvidence):
+    open_url: str
     run_id: str
     path: str
 
 
 class Finding(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def citation_urls(cls, row):
+        if isinstance(row, dict):
+            return {
+                **row,
+                "evidence": [
+                    {**item, "open_url": citation_url(row["id"], index, item["link"])}
+                    for index, item in enumerate(row["evidence"])
+                ],
+            }
+        return row
+
     id: str
     finding_key: str
     goal_id: str

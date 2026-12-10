@@ -54,5 +54,7 @@ def acknowledge_finding(sess, goals, findings, finding_id, acknowledged_by):
     stmt = active_parents(findings.update(), findings, goals).where(
         findings.c.id == finding_id, findings.c.acknowledged_at.is_(None)
     )
-    sess.execute(stmt.values(acknowledged_at=int(time.time()), acknowledged_by=acknowledged_by, acknowledged_via="agentos"))
+    sess.execute(
+        stmt.values(acknowledged_at=int(time.time()), acknowledged_by=acknowledged_by, acknowledged_via="agentos")
+    )
     return get_finding(sess, goals, findings, finding_id)
