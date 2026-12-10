@@ -1113,3 +1113,27 @@ async def test_deploy_syncs_skills_with_their_instructions(system):
     redeployed = await deploy(template=None, skills=["scan-sources"])
     assert redeployed["payload"]["message"] == edited.json()["payload"]["message"]
     assert redeployed["payload"]["metadata"]["skills"] == ["propose-task"]
+
+
+@pytest.mark.asyncio
+async def test_conflicted_template_migration_keeps_intake_and_human_edit(system):
+    from agno.company import Goal, Routine
+
+    client, db, _, os, _ = system
+    routine = Routine(name="daily", template="intake", executor_type="agent", executor_id="writer")
+    goal = Goal(id="triage", name="Triage", routines=[routine], sync_on_deploy=True)
+    row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+    (sid,) = row["metadata"]["routine_ids"]
+    edited = await client.patch("/company/routines/" + sid, json={"instructions": "Track release blockers."})
+    assert edited.status_code == 200, edited.text
+
+    goal.routines = [
+        routine.model_copy(update={"template": None, "skills": ["scan-sources", "propose-task"], "cron": "0 9 * * *"})
+    ]
+    for _ in range(2):
+        await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        saved = await _call(db, "get_schedule", sid)
+        assert saved["payload"]["metadata"]["template"] == "intake"
+        assert "skills" not in saved["payload"]["metadata"]
+        assert saved["payload"]["message"] == edited.json()["payload"]["message"]
+        assert saved["cron_expr"] == "0 9 * * *"

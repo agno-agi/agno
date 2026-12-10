@@ -129,9 +129,12 @@ async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, i
     run = await scan(intake, steps, "complete" if indexed else "partial")
     (task,) = intake.db.get_tasks(goal_id="triage")[0]
     assert task["evidence"][0]["link"].endswith("/issues/12039" if indexed else "/issues/7")
-    assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
-    assert "1 Task proposed from GitHub." in run.content
-    assert ("Source not found" in run.content and "issues/12039" in run.content) == (not indexed)
+    if run.metadata.get("template") == "intake":
+        assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
+        assert "1 Task proposed from GitHub." in run.content
+        assert ("Source not found" in run.content and "issues/12039" in run.content) == (not indexed)
+    else:
+        assert run.content == "Review complete"
     output = run_output(intake, run)
     assert output["tasks"] == [
         {
@@ -262,6 +265,31 @@ async def test_explicit_relist_and_corrected_document(intake, github):  # noqa: 
     run = await scan(intake, steps, "partial")
     assert "Source not found" not in run.content
     assert "1 Task proposed from GitHub. Slack skipped" in run.content
+
+
+@pytest.mark.parametrize("answer", ["Three regressions need attention.", {"regressions": 3}])
+def test_summary_scan_keeps_the_executor_answer_and_reports_coverage(answer):
+    from agno.scheduler.executor import terminal_run_result
+
+    data = {
+        "status": "COMPLETED",
+        "metadata": {"goal_id": "g", "template": "summary", "skills": ["scan-sources"]},
+        "content": answer,
+        "tools": [
+            {
+                "tool_name": "list_goal_sources",
+                "tool_args": {"goal_id": "g"},
+                "result": {"data": [{"id": "repo", "readable": True}], "meta": {"total_count": 1}},
+            },
+            {"tool_name": "read_goal_source", "tool_args": {"source_id": "repo"}, "result": {"data": []}},
+        ],
+    }
+    result = terminal_run_result(data, company_routine=True)
+    assert result["status"] == "success"
+    assert result["output"]["content"] == answer
+    assert result["output"]["outcome"] == "complete"
+    assert result["output"]["sources"][0]["read"] is True
+    assert result["output"]["tasks"] == []
 
 
 def test_polling_mixed_version_read_errors():

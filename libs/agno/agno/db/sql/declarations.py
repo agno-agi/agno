@@ -207,11 +207,16 @@ def reserve_routine_target(sess, schedules, schedule_id, endpoint):
 def _routine_fields(row):
     payload = row.get("payload") or {}
     # Merge the skill selection and rendered instructions together. Older baselines store only the message.
-    skills = (payload.get("metadata") or {}).get("skills")
-    message = payload.get("message")
+    metadata = payload.get("metadata") or {}
+    skills = metadata.get("skills")
+    instructions = payload.get("message")
+    if skills:
+        instructions = {"skills": skills, "message": instructions}
+        if "instructions" in metadata:
+            instructions["instructions"] = metadata["instructions"]
     return {
-        "instructions": {"skills": skills, "message": message} if skills else message,
-        "template": (payload.get("metadata") or {}).get("template"),
+        "instructions": instructions,
+        "template": metadata.get("template"),
         "executor": row["endpoint"],
         "cron": row["cron_expr"],
         "timezone": row["timezone"],
@@ -242,6 +247,18 @@ def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous, ado
         return previous, []
     considered = {key: declared[key] for key in fields["explicit"]} if adopt else declared
     changes, conflicts = _merge_declaration(saved, previous, considered)
+    # A migration changes both the rendered instructions and the template that controls run behavior.
+    # If one half stays at its saved value after a human edit, leave the whole definition in place.
+    if (
+        (metadata.get("skills") or fields["payload"]["metadata"].get("skills"))
+        and saved["template"] != declared["template"]
+        and saved["instructions"] != declared["instructions"]
+    ):
+        definition_changes = changes.keys() & {"template", "instructions"}
+        if len(definition_changes) == 1:
+            key = definition_changes.pop()
+            del changes[key]
+            conflicts.append(key)
     if not changes:
         return declared, conflicts
     schedule = Schedule.from_dict(dict(row))
@@ -285,8 +302,10 @@ def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous, ado
         skills = fields["payload"]["metadata"].get("skills")
         if skills:
             metadata["skills"] = skills
+            metadata["instructions"] = fields["payload"]["metadata"]["instructions"]
         else:
             metadata.pop("skills", None)
+            metadata.pop("instructions", None)
         payload["metadata"] = metadata
     if "template" in changes:
         metadata["template"] = changes["template"]

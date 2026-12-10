@@ -219,6 +219,9 @@ def _routine_result(output, *, child_run=False):
                 report["content"] = error + "\n\n" + report["content"]
         if report["outcome"] == "failed":
             error = report["content"]
+        elif (output.get("metadata") or {}).get("template") != "intake":
+            # Only the Intake template replaces the executor's answer with its formatted report.
+            del report["content"]
     return error, report
 
 
@@ -241,7 +244,7 @@ class _RoutineResultGuardrail(BaseGuardrail):
             if error:
                 run_output.content = error
                 raise OutputCheckError(error)
-            if report:
+            if report and "content" in report:
                 run_output.content = report["content"]
 
     async def async_check(self, run_input: Any = None, run_output: Any = None, run_context: Any = None) -> None:
@@ -364,7 +367,7 @@ def _schedule_fields(
             "metadata": {
                 "goal_id": goal_id,
                 "template": routine.template,
-                **({"skills": routine.skills} if routine.skills else {}),
+                **({"skills": routine.skills, "instructions": routine.instructions or ""} if routine.skills else {}),
                 "auto_accept": False,
                 "routine_origin": "deployment" if trusted else "caller",
             },

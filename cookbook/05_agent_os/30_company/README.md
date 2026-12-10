@@ -1877,14 +1877,17 @@ across a crash after sending but before recording its receipt; interfaces do not
 provide a common transactional delivery guarantee.
 
 Run `08_custom_routines.py` to create a Routine with `skills=["scan-sources", "propose-task"]`
-and release-specific instructions, then add an attributed website through `CompanyTools`.
+and release-specific instructions. Index its local release notes, then add an attributed
+website through `CompanyTools`.
 The example is offline; the integration tests execute custom and search-style
 Routines through the scheduler and durable queue on all four SQL adapters.
 
 A Routine can supply instructions, skills, a template, or a combination. Agno copies
 the selected skills into the scheduled message in list order, followed by the
 Routine's instructions. `scan-sources` enables the same per-Source coverage report
-as `template="intake"`. Use `propose-task` alone for work based on known documents.
+as `template="intake"`. A successful skill-based scan keeps the executor's answer
+in `output.content`, with coverage and proposals in `output.sources` and `output.tasks`.
+Use `propose-task` alone for work based on known documents.
 The existing `template=` supplies default instructions when explicit instructions
 are omitted. Name, instructions, executor type/id, cron expression and timezone can
 be edited with PATCH. Executor edits reuse scheduler authorization and target
@@ -1892,7 +1895,8 @@ checks. If a policy is present, executor edits also recheck the human's permissi
 to run the policy executor and re-stamp the grant. Editing instructions preserves
 the policy fingerprint and its spent acceptance budget. Each run uses the saved
 message. Editing instructions on a Routine with `skills` reapplies those skills
-to the new text.
+to the new text. On skills Routines, `payload.metadata.instructions` holds the
+authored text and is empty when the skills supply all instructions.
 A Routine with `template: null` never completes Projects automatically, even
 when its policy sets `complete_projects: true`.
 A custom Routine does maintenance only when it calls the Refresh tool, and

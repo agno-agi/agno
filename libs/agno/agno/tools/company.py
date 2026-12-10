@@ -818,7 +818,7 @@ class CompanyTools(Toolkit):
             executor_id: ID of that component; null with a null executor_type.
             template: Optional intake, refresh or summary template supplying default instructions.
             skills: Ordered built-in skills to apply alongside the instructions.
-            instructions: Custom instructions; null uses the selected template.
+            instructions: Custom instructions after the selected skills. If omitted, any template supplies defaults.
             cron: Cron expression; null creates an on-demand Routine.
             timezone: Schedule timezone; null uses UTC.
             enabled: Whether the new Routine starts enabled; null uses true. False requires a human to resume it.
@@ -976,7 +976,7 @@ class CompanyTools(Toolkit):
             executor_id: ID of that component; null with a null executor_type.
             template: Optional intake, refresh or summary template supplying default instructions.
             skills: Ordered built-in skills to apply alongside the instructions.
-            instructions: Custom instructions; null uses the selected template.
+            instructions: Custom instructions after the selected skills. If omitted, any template supplies defaults.
             cron: Cron expression; null creates an on-demand Routine.
             timezone: Schedule timezone; null uses UTC.
             enabled: Whether the new Routine starts enabled; null uses true. False requires a human to resume it.

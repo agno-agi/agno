@@ -1100,10 +1100,25 @@ def test_schedule_composes_skills_and_preserves_template_overrides(system, selec
     assert row["payload"]["message"] == "\n\n".join(prefix + sections + ([custom] if custom else []))
     assert row["payload"]["metadata"].get("skills") == selection.get("skills")
 
+    metadata = client.get("/company/routines/" + row["id"]).json()["payload"]["metadata"]
+    if selection.get("skills"):
+        assert metadata["instructions"] == (custom or "")
+    else:
+        assert "instructions" not in metadata
     updated = client.patch("/company/routines/" + row["id"], json={"instructions": "Track regressions."})
     assert updated.status_code == 200, updated.text
     selected = [library.get_skill(name).instructions for name in selection.get("skills", [])]
     assert updated.json()["payload"]["message"] == "\n\n".join(prefix + selected + ["Track regressions."])
+    if selection.get("skills"):
+        assert updated.json()["payload"]["metadata"]["instructions"] == "Track regressions."
+        path = "/company/routines/" + row["id"]
+        saved = client.patch(path, json={"instructions": updated.json()["payload"]["metadata"]["instructions"]})
+        assert saved.json()["payload"] == updated.json()["payload"]
+        cleared = client.patch(path, json={"instructions": ""})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["payload"]["metadata"]["instructions"] == ""
+        defaults = [library.get_skill(selection["template"]).instructions] if selection.get("template") else []
+        assert cleared.json()["payload"]["message"] == "\n\n".join(prefix + selected + defaults)
 
 
 @pytest.mark.parametrize("skills", [["missing"], ["scan-sources", "scan-sources"], "scan-sources", []])

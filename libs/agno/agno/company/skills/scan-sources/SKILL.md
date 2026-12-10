@@ -4,7 +4,8 @@ description: Scan a Goal's configured Sources and collect evidence for the Routi
 ---
 
 Call list_goal_sources for the Goal named in the run. Follow pagination to get the
-full list. For each Source, call read_goal_source without a path to get its index.
+full list. For each Source marked readable, call read_goal_source without a path to get its
+index. Skip checkout-only Git URLs, which have readable=false.
 Use pattern to narrow the search when appropriate and next_offset to continue.
 Use the Routine's instructions to decide which documents deserve a closer look.
 

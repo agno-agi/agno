@@ -351,6 +351,8 @@ async def arehydrate_goal(
             explicit = routine.model_fields_set & {"cron", "timezone", "instructions", "template"}
             if routine.template is not None or "skills" in routine.model_fields_set:
                 explicit.add("instructions")
+            if routine.skills:
+                explicit.add("template")
             if "executor_id" in routine.model_fields_set:
                 explicit.add("executor")
             # Split declarations can agree on a default while only one explicitly supplies it.

@@ -7,7 +7,8 @@
 **Description:** Ran `cookbook/05_agent_os/30_company/08_custom_routines.py` against temporary SQLite.
 
 **Result:** The saved Routine selected both skills and included the Task proposal instructions.
-Scheduling, repeated Source discovery and archiving assertions passed.
+The Routine indexed its local release notes. Scheduling, repeated website discovery and
+archiving assertions passed.
 
 ---
 

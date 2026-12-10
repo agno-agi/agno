@@ -10,9 +10,11 @@ document alone is insufficient.
 Read the supporting documents with read_goal_source. Reuse evidence already read in
 this run. A failed read supplies no evidence for a proposal.
 
-Call intake_goal_source with the primary source_id, a concise title and brief,
+Call intake_goal_source with one source_id, a concise title and brief,
 evidence_links, evidence_hashes and a stable proposal_key. Map each evidence link to
-the content_hash observed when it was read. Use the source_id returned by a corrected read.
+the content_hash observed when it was read. All evidence_links and evidence_hashes must
+belong to that Source. Include corroborating links from other Sources in the brief.
+Use the source_id returned by a corrected read.
 
 Use the proposal key specified by the Routine. Otherwise choose a Source-local key for
 the underlying work and reuse it across scans, edits and title changes. If the tool
