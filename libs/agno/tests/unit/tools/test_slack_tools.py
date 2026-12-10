@@ -305,6 +305,25 @@ def test_get_thread_reads_a_message_with_only_blocks(slack_tools):
     assert json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]["text"] == "Build passed"
 
 
+@pytest.mark.parametrize("mention", [None, "<!subteam^S123>", "<!subteam^S123|@oncall>"])
+def test_get_thread_preserves_usergroup_mention_once(slack_tools, mention):
+    section = {
+        "type": "rich_text_section",
+        "elements": [
+            {"type": "text", "text": "Please ask "},
+            {"type": "usergroup", "usergroup_id": "S123"},
+            {"type": "text", "text": " before releasing."},
+        ],
+    }
+    message = {"ts": "1", "blocks": [{"type": "rich_text", "elements": [section]}]}
+    if mention:
+        message["text"] = f"Please ask {mention} before releasing."
+    slack_tools.client.conversations_replies.return_value = {"messages": [message]}
+
+    result = json.loads(slack_tools.get_thread("C1", "1"))
+    assert result["messages"][0]["text"] == f"Please ask {mention or '<!subteam^S123>'} before releasing."
+
+
 def test_get_thread_includes_block_details_alongside_notification_text(slack_tools):
     slack_tools.client.conversations_replies.return_value = {
         "messages": [
