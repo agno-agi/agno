@@ -80,7 +80,11 @@ class WebSocketHandler:
             if run_id and "run_id" not in data:
                 data["run_id"] = run_id
 
-            await self.websocket.send_text(self.format_sse_event(json.dumps(data, default=json_serializer)))
+            from agno.os.utils import public_payload
+
+            await self.websocket.send_text(
+                self.format_sse_event(json.dumps(public_payload(data), default=json_serializer))
+            )
 
         except WebSocketDisconnect:
             # The send raced the client's disconnect: same treatment as a
