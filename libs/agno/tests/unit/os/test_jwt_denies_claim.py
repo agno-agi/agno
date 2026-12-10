@@ -72,6 +72,12 @@ class TestRouteGate:
         headers = _headers(agent_os, ["agents:*:read"], ["agents:x:read"])
         assert client.get("/agents/x", headers=headers).status_code == 403
 
+    def test_type_wide_deny_blocks_a_built_in_component(self, agent_os, client):
+        allowed = _headers(agent_os, ["teams:superagent:read"])
+        assert client.get("/teams/superagent", headers=allowed).status_code != 403
+        denied = _headers(agent_os, ["teams:superagent:read"], ["teams:read"])
+        assert client.get("/teams/superagent", headers=denied).status_code == 403
+
     def test_malformed_denies_claim_grants_nothing(self, agent_os, client):
         headers = _headers(agent_os, ["agent_os:admin"], {"tasks": "delete"})
         assert client.get("/company/tasks", headers=headers).status_code == 403
