@@ -15,8 +15,11 @@ from agno.os.interfaces.msteams.helpers import (
 )
 from agno.os.interfaces.msteams.router import _SESSION_DISPATCH, attach_routes
 from agno.team import RemoteTeam, Team
-from agno.utils.log import log_warning
+from agno.utils.log import log_info, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
+
+_ALERT_PAGE_SIZE = 50
+_ALERT_MAX_PAGES = 5
 
 
 class MSTeams(BaseInterface):
@@ -95,7 +98,10 @@ class MSTeams(BaseInterface):
         return self.router
 
     async def asend_alert(self, user_id: str, text: str) -> bool:
-        """Send to a saved personal chat; reject blank text and return False when no chat is found."""
+        """Send to a saved personal chat among the 250 newest sessions; reject blank text.
+
+        A missing chat returns False. Logs distinguish no sessions (wrong ID or no history) from no reference found.
+        """
         if not text.strip():
             raise ValueError("text must not be blank")
         entity, entity_type = self._resolve_entity()
@@ -110,7 +116,7 @@ class MSTeams(BaseInterface):
             session_type=_SESSION_DISPATCH[entity_type][0],
             user_id=user_id,
             component_id=entity_id,
-            limit=50,
+            limit=_ALERT_PAGE_SIZE,
             deserialize=False,
             # created_at, not updated_at: upsert rewrites updated_at on every save,
             # which lets a write to an older session float it above the current one.
@@ -118,28 +124,33 @@ class MSTeams(BaseInterface):
             sort_order="desc",
         )
         ref = None
-        page = 1
+        saw_sessions = False
         try:
-            while not ref:
+            for page in range(1, _ALERT_MAX_PAGES + 1):
                 if isinstance(db, AsyncBaseDb):
                     result = await db.get_sessions(**session_filter, page=page)  # type: ignore[arg-type]
                 else:
                     result = await asyncio.to_thread(db.get_sessions, **session_filter, page=page)  # type: ignore[arg-type]
                 sessions, total = result if isinstance(result, tuple) else (result, len(result))
-                for session in cast(List[dict], sessions):
+                saw_sessions |= bool(sessions)
+                for session in cast(List[dict], sessions)[:_ALERT_PAGE_SIZE]:
                     data = session.get("session_data")
                     if isinstance(data, str):
                         data = json.loads(data)
                     ref = extract_conversation_ref(data)
                     if ref:
                         break
-                if not sessions or page * 50 >= total:
+                if ref or not sessions or page * _ALERT_PAGE_SIZE >= total:
                     break
-                page += 1
         except Exception as e:
             log_warning(f"MSTeams.asend_alert: session lookup failed: {_format_exception(e)}", exc_info=False)
             return False
         if not ref:
+            log_info(
+                "MSTeams.asend_alert: Sessions found but no personal-chat reference in lookup"
+                if saw_sessions
+                else "MSTeams.asend_alert: No sessions for this user"
+            )
             return False
 
         config = self._get_config()
@@ -150,6 +161,7 @@ class MSTeams(BaseInterface):
             message=text,
             config=config,
             bot_identity=ref.get("bot_identity"),
+            proactive=True,
         )
         return True
 

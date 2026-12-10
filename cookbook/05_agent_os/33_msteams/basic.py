@@ -8,7 +8,8 @@ and posts the Agent's response back through the Bot Connector API.
 
 Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md
 Run: python cookbook/05_agent_os/33_msteams/basic.py
-Try: GET http://localhost:7777/msteams/status, then message the bot from Teams
+Try: Message the bot, paste an image, or upload a PDF in a personal chat and
+ask for a summary. Set `supportsFiles: true` in the Teams app manifest for uploads.
 """
 
 from agno.agent import Agent

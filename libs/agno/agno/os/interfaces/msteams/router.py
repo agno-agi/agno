@@ -17,6 +17,7 @@ from agno.os.interfaces.msteams.helpers import (
     build_conversation_ref,
     download_attachments_async,
     extract_activity_content,
+    extract_conversation_ref,
     merge_conversation_ref,
     send_teams_message_async,
     typing_indicator_async,
@@ -30,7 +31,7 @@ from agno.session.team import TeamSession
 from agno.session.workflow import WorkflowSession
 from agno.team.remote import RemoteTeam
 from agno.team.team import Team
-from agno.utils.log import log_error, log_info, log_warning
+from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
 _ERROR_MESSAGE = "Sorry, there was an error processing your message. Please try again later."
@@ -423,24 +424,44 @@ def attach_routes(
             finally:
                 typing_task.cancel()
 
-            if session_config.has_db and conversation.get("conversationType") == "personal":
-                try:
-                    # By exact session_id, not latest-by-user: concurrent messages
-                    # from one user would otherwise land the ref on the other run's
-                    # session. `or session_id` covers the cancellation path, whose
-                    # RunOutput carries none.
-                    run_session_id = response.session_id or session_id
-                    current = await entity.aget_session(session_id=run_session_id)  # type: ignore[union-attr]
-                    if current is not None:
-                        ref = build_conversation_ref(service_url, conversation_id, bot_identity)
-                        current.session_data = merge_conversation_ref(current.session_data, ref)
-                        # aget_session returns the session union; each entity's
-                        # asave_session narrows to its own type, which mypy cannot see.
-                        await entity.asave_session(current)  # type: ignore[union-attr, arg-type]
-                except Exception as e:
-                    log_warning(
-                        f"Could not persist conversation reference (non-fatal): {_format_exception(e)}", exc_info=False
+            if conversation.get("conversationType") == "personal":
+                if session_config.has_db:
+                    get_session = getattr(entity, "aget_session", None)
+                    save_session = getattr(entity, "asave_session", None)
+                    entity_store = (
+                        (get_session, save_session) if callable(get_session) and callable(save_session) else None
                     )
+                    db = session_config.db
+                    # Use the run's exact session, not a newer concurrent session.
+                    run_session_id = response.session_id or session_id
+                    lookup = dict(session_id=run_session_id, session_type=session_config.session_type, user_id=user_id)
+                    try:
+                        if entity_store is not None:
+                            current = await entity_store[0](session_id=run_session_id)
+                        elif session_config.is_async_db:
+                            current = await db.get_session(**lookup)
+                        else:
+                            current = await asyncio.to_thread(db.get_session, **lookup)
+                        ref = build_conversation_ref(service_url, conversation_id, bot_identity)
+                        if current is None or (
+                            entity_store is None and not isinstance(current, session_config.session_class)
+                        ):
+                            log_debug("MSTeams: no persisted session for alert reference")
+                        elif extract_conversation_ref(current.session_data) != ref:
+                            current.session_data = merge_conversation_ref(current.session_data, ref)
+                            if entity_store is not None:
+                                await entity_store[1](current)
+                            elif session_config.is_async_db:
+                                await db.upsert_session(current)
+                            else:
+                                await asyncio.to_thread(db.upsert_session, current)
+                    except Exception as e:
+                        log_warning(
+                            f"Could not persist conversation reference (non-fatal): {_format_exception(e)}",
+                            exc_info=False,
+                        )
+                else:
+                    log_debug("MSTeams: alerts require a local session store")
 
             if response.status in ("ERROR", "CANCELLED"):
                 if stream is not None:

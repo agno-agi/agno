@@ -285,16 +285,16 @@ halves and record both observations.
 
 ### 33_msteams
 
-- Verify all seven examples expose their status and POST message routes;
-  `multiple_instances.py` uses `/basic` and `/research` with separate app credentials.
-- Run the four `test_msteams_*.py` unit files offline, including real-signature JWT
+- Verify all six examples expose their status and POST message routes;
+  `multiple_bots.py` uses `/basic` and `/research` with separate app credentials.
+- Run the five `test_msteams_*.py` unit files offline, including real-signature JWT
   tests, Teams channel and tenant checks, conversation-scoped deduplication and
   reset selection, personal-only alerts past 60 newer sessions, attachment
   token/size/type rules, safe failure logs, mentions, paused runs and Connector retries.
 - With owner-provided Azure/Teams credentials and a public HTTPS callback, test
   personal, group and channel-thread isolation, then `/new` in each. Send a
   personal message before testing alerts after a newer channel message.
-- Test pasted/paperclip images, PDF, zip, octet-stream and oversized attachments;
+- Use `basic.py` to test pasted/paperclip images, PDF, zip, octet-stream and oversized attachments;
   confirm skipped files preserve text. Verify mention-only and other-user mentions,
   reasoning output, agent/team/workflow responses, two instances and paused-run notices.
 - Confirm `supportsFiles: true`, required tenant id, 1 GB cap, and the lack of

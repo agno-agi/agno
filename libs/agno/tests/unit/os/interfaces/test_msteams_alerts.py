@@ -157,6 +157,7 @@ async def test_send_alert_delivers_when_ref_saved():
         assert kwargs["conversation_id"] == "conv-1"
         assert kwargs["message"] == "Regulatory update: ..."
         assert kwargs["bot_identity"] == {"id": "28:bot", "name": "Bot"}
+        assert kwargs["proactive"] is True
         # No reply_to_activity_id — proactive messages must not be thread replies
         assert kwargs.get("reply_to_activity_id") is None
     finally:
@@ -167,28 +168,20 @@ async def test_send_alert_delivers_when_ref_saved():
 
 
 @pytest.mark.asyncio
-async def test_send_alert_returns_false_when_no_sessions():
+@pytest.mark.parametrize("total,pages", [(0, 1), (1, 1), (500, 5)])
+async def test_send_alert_bounds_lookup_and_explains_missing_reference(total, pages, caplog):
     teams, agent, env_patch = _build_teams_interface()
     try:
-        agent.db.get_sessions = MagicMock(return_value=[])
-        with patch("agno.os.interfaces.msteams.msteams.send_teams_message_async", new_callable=AsyncMock) as mock_send:
-            ok = await teams.asend_alert(user_id="never-chatted", text="hi")
-        assert ok is False
-        mock_send.assert_not_called()
-    finally:
-        env_patch.stop()
-
-
-@pytest.mark.asyncio
-async def test_send_alert_returns_false_when_session_has_no_ref():
-    teams, agent, env_patch = _build_teams_interface()
-    try:
-        stale_session = {"session_id": "s-old", "session_data": {"other": "keys"}}
-        agent.db.get_sessions = MagicMock(return_value=[stale_session])
-        with patch("agno.os.interfaces.msteams.msteams.send_teams_message_async", new_callable=AsyncMock) as mock_send:
-            ok = await teams.asend_alert(user_id="user-1", text="hi")
-        assert ok is False
-        mock_send.assert_not_called()
+        agent.db.get_sessions.return_value = ([{"session_data": {}}] * min(total, 50), total)
+        with patch("agno.os.interfaces.msteams.msteams.send_teams_message_async", new_callable=AsyncMock) as send:
+            assert await teams.asend_alert(user_id="private-user-fixture", text="hi") is False
+        send.assert_not_called()
+        assert [call.kwargs["page"] for call in agent.db.get_sessions.call_args_list] == list(range(1, pages + 1))
+        expected = (
+            "No sessions for this user" if not total else "Sessions found but no personal-chat reference in lookup"
+        )
+        assert expected in caplog.text
+        assert "private-user-fixture" not in caplog.text
     finally:
         env_patch.stop()
 

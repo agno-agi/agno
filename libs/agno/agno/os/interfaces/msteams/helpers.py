@@ -534,15 +534,16 @@ def _reply_endpoint(service_url: str, conversation_id: str, activity_id: Optiona
 
 
 async def _send_with_retry(
-    client: httpx.AsyncClient, url: str, headers: dict[str, str], activity: dict, *, retry: bool
+    client: httpx.AsyncClient, url: str, headers: dict[str, str], activity: dict, *, retry: bool, proactive: bool
 ) -> httpx.Response:
+    retry_statuses = (429, 412, 502, 504) if proactive else (429, 412)
     attempt = 0
     while True:
         response = await client.post(url, headers=headers, json=activity)
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError:
-            if not retry or attempt == 3 or response.status_code not in (429, 412):
+            if not retry or attempt == 3 or response.status_code not in retry_statuses:
                 raise
             retry_after = response.headers.get("Retry-After", "").strip()
             delay: Optional[float] = None
@@ -572,6 +573,7 @@ async def _post_activity(
     reply_to_activity_id: Optional[str] = None,
     *,
     retry: bool = True,
+    proactive: bool = False,
 ) -> Optional[dict]:
     headers = {"Content-Type": "application/json"}
     try:
@@ -585,6 +587,7 @@ async def _post_activity(
                 headers,
                 activity,
                 retry=retry,
+                proactive=proactive,
             )
             try:
                 return resp.json()
@@ -623,6 +626,7 @@ _FENCE_LINE = re.compile(
 )
 _ATX_HEADING = re.compile(rf"^({_CONTAINER_PREFIX})#{{1,6}}[ \t]+(.*)$")
 _INLINE_CODE = re.compile(r"(?<![`\\])(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
+_REASONING_EMPHASIS = re.compile(rf"{_INLINE_CODE.pattern}|\\.|(?P<emphasis>[_*])")
 _NON_PROSE_INLINE = re.compile(
     rf"{_INLINE_CODE.pattern}|^ {{0,3}}(?: {{4}}|\t)[^\n]*"
     r"|!?\[[^\[\]\n]*\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]*\])?"
@@ -679,8 +683,12 @@ def _format_markdown(text: str, *, reasoning: bool, headings: bool = True) -> st
             following = lines[index + 1] if index + 1 < len(lines) else ""
             while span is not None and span.end() <= offset:
                 span = next(code, None)
+            line_end = offset + len(raw)
             inside_code = span is not None and span.start() < offset
-            has_code = span is not None and span.start() < offset + len(raw)
+            has_code = span is not None and span.start() < line_end
+            while span is not None and span.end() <= line_end:
+                span = next(code, None)
+            continues_code = span is not None and span.start() < line_end
             offset += len(line) + 1
             table = "|" in raw and (table or bool(_TABLE_SEPARATOR.fullmatch(following.strip())))
             if blank and not raw.startswith(("  ", "\t")):
@@ -701,7 +709,7 @@ def _format_markdown(text: str, *, reasoning: bool, headings: bool = True) -> st
                 blank
                 or in_container
                 or table
-                or has_code
+                or (has_code and (not reasoning or inside_code or continues_code))
                 or _BLOCK_LINE.match(raw)
                 or _SETEXT_LINE.fullmatch(raw.strip())
                 or _SETEXT_LINE.fullmatch(following.strip())
@@ -710,9 +718,17 @@ def _format_markdown(text: str, *, reasoning: bool, headings: bool = True) -> st
             else:
                 formatted = raw
                 if reasoning:
-                    formatted = "_" + re.sub(r"(?<!\\)_", r"\\_", raw.strip()) + "_"
+                    escaped = _REASONING_EMPHASIS.sub(
+                        lambda match: "\\" + match["emphasis"] if match["emphasis"] else match[0], raw.strip()
+                    )
+                    formatted = f"_{escaped}_"
                 # Teams collapses soft newlines in plain paragraphs.
-                if following.strip() and not _BLOCK_LINE.match(following) and not raw.endswith(("  ", "\\")):
+                if (
+                    not has_code
+                    and following.strip()
+                    and not _BLOCK_LINE.match(following)
+                    and not raw.endswith(("  ", "\\"))
+                ):
                     formatted += "  "
             lines[index] = formatted + line[len(raw) :]
         chunks.append("\n".join(lines))
@@ -801,6 +817,7 @@ async def send_teams_message_async(
     bot_identity: Optional[dict] = None,
     *,
     retry: bool = True,
+    proactive: bool = False,
     mention_ids: Optional[Dict[str, str]] = None,
 ) -> None:
     """Post a markdown message, serialising a pydantic model if given one.
@@ -846,4 +863,6 @@ async def send_teams_message_async(
             activity["replyToId"] = reply_to_activity_id
         if bot_identity:
             activity["from"] = bot_identity
-        await _post_activity(service_url, conversation_id, activity, config, reply_to_activity_id, retry=retry)
+        await _post_activity(
+            service_url, conversation_id, activity, config, reply_to_activity_id, retry=retry, proactive=proactive
+        )

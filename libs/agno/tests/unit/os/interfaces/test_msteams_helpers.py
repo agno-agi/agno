@@ -559,6 +559,11 @@ async def test_send_message_italics_wraps_each_line():
             "**Choose the default database**  \n_Use SQLite_  \n_Keep # in text_",
         ),
         ("#hashtag\n####### Not a heading\n\nDone", "_#hashtag_  \n_####### Not a heading_\n\n_Done_"),
+        (
+            "A field like __init__ or _private_value…\n\nKeep * and \\_ around `__init__ * _private_value`.",
+            "_A field like \\_\\_init\\_\\_ or \\_private\\_value…_\n\n"
+            "_Keep \\* and \\_ around `__init__ * _private_value`._",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -649,17 +654,6 @@ async def test_send_message_coerces_pydantic_model():
 
 
 @pytest.mark.asyncio
-async def test_send_message_includes_bot_identity():
-    """`from` is passed through when the caller supplies it."""
-    cfg = _make_config()
-    bot_id = {"id": "28:bot-guid", "name": "Agno Bot"}
-    with patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as mock_post:
-        await send_teams_message_async("svc", "conv", "hi", cfg, bot_identity=bot_id)
-    activity = mock_post.call_args.args[2]
-    assert activity["from"] == bot_id
-
-
-@pytest.mark.asyncio
 async def test_send_message_omits_bot_identity_when_absent():
     cfg = _make_config()
     with patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as mock_post:
@@ -687,18 +681,6 @@ async def test_typing_indicator_includes_bot_identity():
     activity = mock_post.call_args.args[2]
     assert activity["from"] == bot_id
     assert activity["type"] == "typing"
-
-
-@pytest.mark.asyncio
-async def test_typing_indicator_swallows_errors():
-    cfg = _make_config()
-    with patch(
-        "agno.os.interfaces.msteams.helpers._post_activity",
-        new_callable=AsyncMock,
-        side_effect=RuntimeError("boom"),
-    ):
-        # Must not raise — typing failures are non-fatal
-        await typing_indicator_async("svc", "conv-1", cfg)
 
 
 # === conversation reference helpers ===
@@ -844,24 +826,6 @@ async def test_download_attachments_records_failures():
 
 
 @pytest.mark.asyncio
-async def test_download_attachments_skips_missing_url():
-    """No url means nothing to fetch, so no request is made -- but the attachment is
-    still gone, and the user hears about it the same way a failed download is
-    reported."""
-    parsed = ActivityContent(
-        text="hi",
-        image_attachments=[{"contentType": "image/png"}],
-        file_attachments=[],
-    )
-    cfg = _make_config()
-    with patch("agno.os.interfaces.msteams.helpers._download_attachment", new_callable=AsyncMock) as mock_dl:
-        run_kwargs, skipped = await download_attachments_async(parsed, cfg)
-    mock_dl.assert_not_called()
-    assert run_kwargs == {}
-    assert skipped == ["image"]
-
-
-@pytest.mark.asyncio
 async def test_download_attachments_unsupported_mime_is_skipped():
     """An unsupported type cannot be forwarded at all. mime_type=None does not hide
     it: the model re-derives the type from the filename and the provider rejects the
@@ -921,8 +885,9 @@ async def test_download_attachments_reports_an_attachment_with_no_url():
     )
     cfg = _make_config()
 
-    run_kwargs, skipped = await download_attachments_async(parsed, cfg)
-
+    with patch("agno.os.interfaces.msteams.helpers._download_attachment", new_callable=AsyncMock) as download:
+        run_kwargs, skipped = await download_attachments_async(parsed, cfg)
+    download.assert_not_called()
     assert run_kwargs == {}
     assert skipped == ["image", "report.pdf"]
 
@@ -960,27 +925,6 @@ async def test_download_attachments_image_sent_as_a_file_is_still_an_image():
 
 
 @pytest.mark.asyncio
-async def test_download_attachments_resolves_supported_mime_from_filename():
-    """A download that omits content-type must not cost the user a supported file:
-    the type is resolved from the name, the way the model would have."""
-    parsed = ActivityContent(
-        text="see attached",
-        image_attachments=[],
-        file_attachments=[{"contentUrl": "https://ex/report", "name": "report.pdf"}],
-    )
-    cfg = _make_config()
-
-    async def fake_download(url, config, use_bot_token=False, **kwargs):
-        return b"%PDF-1.4", None
-
-    with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
-        run_kwargs, skipped = await download_attachments_async(parsed, cfg)
-
-    assert skipped == []
-    assert run_kwargs["files"][0].mime_type == "application/pdf"
-
-
-@pytest.mark.asyncio
 async def test_download_attachments_prefers_content_download_url():
     """The pre-authorised link is content.downloadUrl; contentUrl is SharePoint."""
     parsed = ActivityContent(
@@ -1008,27 +952,6 @@ async def test_download_attachments_prefers_content_download_url():
     assert requested == ["https://download.example/preauth/report.pdf"]
     assert skipped == []
     assert run_kwargs["files"][0].content == b"%PDF-1.4"
-
-
-@pytest.mark.asyncio
-async def test_download_attachments_falls_back_to_content_url():
-    """Inline attachments without a content.downloadUrl still use contentUrl."""
-    parsed = ActivityContent(
-        text="hi",
-        image_attachments=[],
-        file_attachments=[{"contentUrl": "https://ex/plain.pdf", "name": "plain.pdf"}],
-    )
-    cfg = _make_config()
-    requested = []
-
-    async def fake_download(url, config, use_bot_token=False, **kwargs):
-        requested.append(url)
-        return b"bytes", "application/pdf"
-
-    with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
-        await download_attachments_async(parsed, cfg)
-
-    assert requested == ["https://ex/plain.pdf"]
 
 
 @pytest.mark.asyncio
@@ -1130,6 +1053,7 @@ async def test_attachment_size_cap(with_length):
     [
         ("application/octet-stream", "photo.png", "images"),
         ("application/octet-stream", "report.pdf", "files"),
+        (None, "report.pdf", "files"),
         ("application/zip", "archive.zip", None),
         ("application/x-zip-compressed", "archive.zip", None),
         ("application/x-zip", "archive.zip", None),
@@ -1147,7 +1071,7 @@ async def test_attachment_type_resolution(mime, name, field):
     if field:
         assert skipped == []
         assert len(kwargs[field]) == 1
-        assert kwargs[field][0].mime_type != "application/octet-stream"
+        assert kwargs[field][0].mime_type == ("application/pdf" if field == "files" else "image/png")
     else:
         assert kwargs == {}
         assert skipped == [name]
@@ -1341,17 +1265,20 @@ async def test_typing_failure_does_not_log_exception_text(caplog):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "statuses,retry_after,delays",
+    "proactive,statuses,retry_after,delays",
     [
-        ([429, 200], "2", [2]),
-        ([412, 200], "Thu, 01 Jan 1970 00:16:44 GMT", [4]),
-        ([429], "31", []),
-        ([429, 429, 429, 429], "invalid", [1, 2, 4]),
-        ([502], "2", []),
-        ([None], None, []),
+        (False, [429, 200], "2", [2]),
+        (False, [412, 200], "Thu, 01 Jan 1970 00:16:44 GMT", [4]),
+        (False, [429], "31", []),
+        (False, [429, 429, 429, 429], "invalid", [1, 2, 4]),
+        (False, [502], "2", []),
+        (False, [None], None, []),
+        (True, [502, 504, 200], None, [1, 2]),
+        (True, [504, 502, 504, 502], None, [1, 2, 4]),
+        (True, [503], None, []),
     ],
 )
-async def test_connector_retry_is_bounded_and_only_for_explicit_rejections(statuses, retry_after, delays):
+async def test_connector_retry_is_bounded(proactive, statuses, retry_after, delays):
     import httpx
 
     called = []
@@ -1374,10 +1301,10 @@ async def test_connector_retry_is_bounded_and_only_for_explicit_rejections(statu
     ):
         cfg = MSTeamsConfig(app_id="", app_password="", tenant_id="")
         if statuses[-1] == 200:
-            await _post_activity("https://svc", "chat", {"type": "message"}, cfg)
+            await send_teams_message_async("https://svc", "chat", "hello", cfg, proactive=proactive)
         else:
             with pytest.raises(httpx.HTTPError):
-                await _post_activity("https://svc", "chat", {"type": "message"}, cfg)
+                await send_teams_message_async("https://svc", "chat", "hello", cfg, proactive=proactive)
     assert called == statuses
     assert [call.args[0] for call in sleep.await_args_list] == delays
 

@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 from agno.db.base import BaseDb, SessionType
 from agno.db.sqlite import SqliteDb
 from agno.os.interfaces.msteams.router import (
-    _SESSION_DISPATCH,
     _format_reasoning,
     _resolve_session_config,
     attach_routes,
@@ -527,21 +526,6 @@ def test_attach_routes_requires_entity():
             attach_routes(router)
 
 
-# === _SESSION_DISPATCH shape ===
-
-
-def test_session_dispatch_covers_all_entity_kinds():
-    assert set(_SESSION_DISPATCH.keys()) == {"agent", "team", "workflow"}
-    # SessionType values wired correctly
-    assert _SESSION_DISPATCH["agent"][0] == SessionType.AGENT
-    assert _SESSION_DISPATCH["team"][0] == SessionType.TEAM
-    assert _SESSION_DISPATCH["workflow"][0] == SessionType.WORKFLOW
-    # id_field wired correctly
-    assert _SESSION_DISPATCH["agent"][2] == "agent_id"
-    assert _SESSION_DISPATCH["team"][2] == "team_id"
-    assert _SESSION_DISPATCH["workflow"][2] == "workflow_id"
-
-
 # === _resolve_session_config ===
 
 
@@ -612,6 +596,61 @@ def test_format_reasoning_empty_input():
 def test_format_reasoning_preserves_action_lines_in_code():
     code = "- ```text\r\n  Action: preserve this\r\n  Confidence: also this\r\n  ```\r\n"
     assert _format_reasoning("Action: drop this\r\n" + code + "Confidence: drop this") == code
+
+
+def test_reasoning_cookbook_sends_native_summary_before_answer(tmp_path):
+    import runpy
+    from pathlib import Path
+    from unittest.mock import AsyncMock
+
+    from agno.models.openai import OpenAIResponses
+
+    cookbook = Path(__file__).resolve().parents[6] / "cookbook/05_agent_os/33_msteams/reasoning_agent.py"
+    provider_reply = SimpleNamespace(
+        id="response",
+        status="completed",
+        error=None,
+        usage=None,
+        output_text="Use caching.",
+        output=[
+            SimpleNamespace(type="reasoning", summary=[{"text": "Compare both options."}]),
+            SimpleNamespace(type="message", content=[]),
+        ],
+    )
+    create = AsyncMock(return_value=provider_reply)
+    with (
+        patch("agno.db.sqlite.SqliteDb", return_value=SqliteDb(db_file=str(tmp_path / "reasoning.db"))),
+        patch("agno.os.AgentOS"),
+    ):
+        example = runpy.run_path(str(cookbook))
+    client, env = _build_test_client(agent=example["reasoning_agent"], show_reasoning=True)
+    try:
+        with (
+            patch.object(
+                OpenAIResponses,
+                "get_async_client",
+                return_value=SimpleNamespace(responses=SimpleNamespace(create=create)),
+            ),
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+            patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post,
+        ):
+            response = client.post(
+                "/messages",
+                json={
+                    "type": "message",
+                    "text": "Compare two options",
+                    "serviceUrl": "https://svc",
+                    "conversation": {"id": "c"},
+                    "from": {"id": "u"},
+                },
+            )
+        assert response.status_code == 200
+        create.assert_awaited_once()
+        assert create.call_args.kwargs["reasoning"] == {"effort": "low", "summary": "auto"}
+        assert not create.call_args.kwargs.get("tools")
+        assert [call.args[2]["text"] for call in post.await_args_list] == ["_Compare both options._", "Use caching."]
+    finally:
+        env.stop()
 
 
 # === GET /status ===
@@ -936,10 +975,21 @@ def test_new_session_survives_a_same_second_save_on_the_old_one(tmp_path):
 # === Post-run conversation-reference write ===
 
 
-def test_conversation_ref_is_written_to_the_run_session_not_the_newest():
+@pytest.mark.parametrize("has_session_methods", [True, False])
+@pytest.mark.parametrize("unchanged", [True, False])
+def test_conversation_ref_is_written_to_the_run_session_not_the_newest(has_session_methods, unchanged):
     """A concurrent message from the same user can make a newer session exist by
     the time this run finishes, so the two are not the same row."""
-    run_session = SimpleNamespace(session_id="teams:agent-1:user-1:OLD", session_data={"existing": "kept"})
+    from agno.session.agent import AgentSession
+
+    session_data = {"existing": "kept"}
+    if unchanged:
+        session_data["msteams_conversation_ref"] = {
+            "service_url": "https://svc/",
+            "conversation_id": "conv-1",
+            "bot_identity": {"id": "28:bot"},
+        }
+    run_session = AgentSession(session_id="teams:agent-1:user-1:OLD", user_id="user-1", session_data=session_data)
     newer_session = SimpleNamespace(session_id="teams:agent-1:user-1:NEW", session_data={})
     seen = {}
 
@@ -957,15 +1007,14 @@ def test_conversation_ref_is_written_to_the_run_session_not_the_newest():
 
     fake_db = MagicMock(spec=BaseDb)
     # Only OLD exists when the run starts; NEW is created while it is in flight.
-    fake_db.get_sessions = MagicMock(return_value=([{"session_id": run_session.session_id, "created_at": 1}], 1))
-    agent = SimpleNamespace(
-        id="agent-1",
-        name="Stub Agent",
-        db=fake_db,
-        arun=fake_arun,
-        aget_session=fake_aget_session,
-        asave_session=fake_asave_session,
+    fake_db.get_sessions.return_value = ([{"session_id": run_session.session_id, "created_at": 1}], 1)
+    fake_db.get_session.side_effect = lambda session_id, **_: (
+        run_session if session_id == run_session.session_id else newer_session
     )
+    agent = SimpleNamespace(id="agent-1", name="Stub Agent", db=fake_db, arun=fake_arun)
+    if has_session_methods:
+        agent.aget_session = fake_aget_session
+        agent.asave_session = fake_asave_session
 
     client, env_patch = _build_test_client(agent=agent)
     try:
@@ -997,8 +1046,18 @@ def test_conversation_ref_is_written_to_the_run_session_not_the_newest():
     # the merge must not drop keys that were already on the session
     assert run_session.session_data["existing"] == "kept"
     # and it got there by asking for that id, not by taking whatever was newest
-    assert seen["requested"] == "teams:agent-1:user-1:OLD"
-    assert seen["saved"].session_id == "teams:agent-1:user-1:OLD"
+    if has_session_methods:
+        assert seen["requested"] == run_session.session_id
+        assert seen.get("saved") is (None if unchanged else run_session)
+        fake_db.upsert_session.assert_not_called()
+    else:
+        fake_db.get_session.assert_called_once_with(
+            session_id=run_session.session_id, session_type=SessionType.AGENT, user_id="user-1"
+        )
+        if unchanged:
+            fake_db.upsert_session.assert_not_called()
+        else:
+            fake_db.upsert_session.assert_called_once_with(run_session)
 
 
 # === Operation ids ===

@@ -4,7 +4,7 @@ Mount Multiple Microsoft Teams Bots
 
 Use two app registrations with separate credentials and callback prefixes.
 Prerequisites: OPENAI_API_KEY and the six bot-specific variables in README.md
-Run: python cookbook/05_agent_os/33_msteams/multiple_instances.py
+Run: python cookbook/05_agent_os/33_msteams/multiple_bots.py
 Try: Message both bots and verify that their histories remain separate.
 """
 

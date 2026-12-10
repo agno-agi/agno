@@ -15,9 +15,8 @@ patterns.
 | `proactive_alert.py` | Push a message to a user's personal chat with `asend_alert` or its blocking `send_alert` wrapper |
 | `team.py` | Route requests to a specialist Team |
 | `workflow.py` | Run a research-then-writing Workflow |
-| `reasoning_agent.py` | Send reasoning separately before the final response, with bold headings and italic body lines |
-| `multiple_instances.py` | Two app registrations with per-instance credentials and prefixes |
-| `media.py` | Analyze inbound images and documents; return text only |
+| `reasoning_agent.py` | Show the model's native reasoning summary before the final reply, when available |
+| `multiple_bots.py` | Two app registrations with per-bot credentials and prefixes |
 
 ## Install
 
@@ -158,11 +157,11 @@ session in this conversation. If it finds none, it uses the base scope.
 
 ## Proactive Alerts
 
-A prior **personal-chat message** is required. Only personal chats persist the
-caller's `serviceUrl`, `conversation.id`, and the bot's `recipient` onto the session that run used
-(`session_data.msteams_conversation_ref`). Any code with a reference to the
-`MSTeams` instance can later push a message without an inbound
-trigger:
+A prior **personal-chat message** and an entity with a supported local session
+store are required. Only personal chats save the `serviceUrl`, `conversation.id`,
+and bot `recipient` on the run's session (`session_data.msteams_conversation_ref`).
+Code with a reference to the `MSTeams` instance can send an alert without an
+inbound message:
 
 ```python
 # Inside a coroutine (scheduled job, background task, another handler)
@@ -172,16 +171,17 @@ await teams.asend_alert(user_id="29:1abc...", text="Analysis complete.")
 teams.send_alert(user_id="29:1abc...", text="Analysis complete.")
 ```
 
-Delivery pages through sessions, 50 at a time, until it finds a personal-chat
-reference or exhausts the user's sessions. Newer group/channel sessions cannot
-redirect an alert. Alerts also work after `/new`, before the next message saves
-a reference. `send_alert` raises `RuntimeError` in a running event loop; await
-`asend_alert` there instead.
+Delivery checks the user's newest sessions first and stops at the first
+personal-chat reference or after five pages of 50 sessions. If an older reference
+falls outside that window, send `/new` and then a message in the personal chat.
+Newer group/channel sessions cannot redirect an alert. `/new` does not remove
+an earlier reference. `send_alert` raises `RuntimeError` in a running event loop;
+await `asend_alert` there instead.
 
-Both return `True` on delivery and `False` when the entity has no database, when
-the session lookup fails, or when none of that user's sessions carries a
-personal-chat reference (typically because they have never messaged the bot personally). Failing to
-deliver to a reference that does exist raises instead of returning `False`.
+Both return `True` on delivery and `False` when the entity has no supported
+store, the lookup fails, or the bounded lookup finds no personal-chat reference.
+Logs distinguish no sessions (a wrong ID and no chat history look the same)
+from sessions found without a usable reference. Delivery failures raise.
 Blank text raises `ValueError("text must not be blank")` before any session
 lookup. Conversation-reference saving is best effort: a failed save does not
 prevent the reply, and a later personal message tries to save the reference again.
@@ -220,12 +220,9 @@ it and the channel-scoped `from.id` otherwise:
    a reference stored while `basic.py` was running is not visible here. Message
    the bot personally once with `proactive_alert.py` running before expecting a delivery.
 
-Proactive delivery only succeeds against a live conversation reference, and its
-two failure modes want opposite handling. `False` means no reference is stored
-yet — retryable, and the thing to wait for. A reference that exists but no longer
-works is rejected by the Bot Connector, which surfaces as a raised
-`httpx.HTTPError` rather than `False`; retrying that address is a loop that never
-ends. The demo also stops on a transport or setup error. It prints a fixed
+The demo waits on `False` so a new personal message can make a reference
+available. If the Connector rejects a saved reference, delivery raises
+`httpx.HTTPError`. The demo stops on delivery or setup errors and prints a fixed
 message without logging the recipient or exception details.
 
 ## Webhook Security
@@ -266,6 +263,10 @@ fetching a bot token. Tenant id is not required. Use this only against a local
 emulator; live Teams delivery in bypass mode has not been verified.
 
 ## Attachments and Limitations
+
+In `basic.py`, paste an image or attach a PDF from your device in a personal
+chat and ask for a summary. Enable `supportsFiles: true` in the app manifest
+for personal-chat uploads. The bot replies with text.
 
 Inbound images and supported documents are downloaded with a 1 GB cap
 (`max_file_size`, default `1_073_741_824` bytes). Downloads exceeding the cap are
@@ -313,13 +314,14 @@ pair for 600 seconds, with at most 4,096 entries. Activities missing either ID
 are not deduplicated. Capacity eviction can admit an earlier retry; a retry
 reaching another worker or replica can run again.
 
-Typing indicators are attempted once. Other Connector activity POSTs retry only
-HTTP 429 and 412, up to three times per
-request. The wait follows `Retry-After` (seconds or HTTP-date); a requested wait
-above 30 seconds stops retries. Without a valid header, waits are 1, 2, and 4
-seconds with jitter. Server errors, timeouts, and dropped connections are not
-retried. If the final reply cannot be delivered, the bot attempts one non-retried
-notice: “Sorry, I couldn't deliver my reply. Please ask again.” It never replays
+Typing indicators are attempted once. Other Connector activity POSTs retry
+HTTP 429 and 412 up to three times per request. Proactive alerts also retry 502
+and 504; this can rarely deliver a duplicate if the first request reached Teams.
+The wait follows `Retry-After` (seconds or HTTP-date); a requested wait above
+30 seconds stops retries. Without a valid header, waits are 1, 2, and 4 seconds
+with jitter. Other server errors, timeouts, and dropped connections are not
+retried. If the final reply cannot be delivered, the bot attempts one notice
+without retrying: “Sorry, I couldn't deliver my reply. Please ask again.” It never replays
 parts already sent, and model errors still get the existing error reply.
 
 Accepted work runs in-process in a background task and can be lost at shutdown.
@@ -340,9 +342,9 @@ is not local session storage: the interface performs no local-session lookup or
 conversation-reference save for them, `/new` returns the storage-required
 message, and alerts return `False`.
 
-## Multiple Instances
+## Multiple Bots
 
-`multiple_instances.py` requires two app registrations and these six variables:
+`multiple_bots.py` requires two app registrations and these six variables:
 `BASIC_MICROSOFT_APP_ID`, `BASIC_MICROSOFT_APP_PASSWORD`,
 `BASIC_MICROSOFT_APP_TENANT_ID`, `RESEARCH_MICROSOFT_APP_ID`,
 `RESEARCH_MICROSOFT_APP_PASSWORD`, and `RESEARCH_MICROSOFT_APP_TENANT_ID`.

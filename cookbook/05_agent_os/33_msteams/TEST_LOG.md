@@ -5,7 +5,8 @@
 **Status:** PENDING - current live round not yet run
 
 **Description:** One persistent Agent behind `MSTeams`. Run with
-`python cookbook/05_agent_os/33_msteams/basic.py`.
+`python cookbook/05_agent_os/33_msteams/basic.py`. Paste an image or upload a PDF
+in a personal chat with `supportsFiles: true` to verify inbound media.
 
 **Result:** In the previous Teams client round (2026-09-02), the bot replied in
 personal chat and channel threads, described images, summarised PDFs, and
@@ -22,15 +23,7 @@ with `python cookbook/05_agent_os/33_msteams/proactive_alert.py`.
 
 **Result:** Delivery against the current personal-chat and tenant rules is not yet verified live.
 
-### media.py
-
-**Status:** PENDING - live round not yet run
-
-**Description:** Read inbound images and supported documents and reply with text.
-
-**Result:** No live result recorded.
-
-### multiple_instances.py
+### multiple_bots.py
 
 **Status:** PENDING - live round not yet run
 
@@ -42,9 +35,10 @@ with `python cookbook/05_agent_os/33_msteams/proactive_alert.py`.
 
 **Status:** PENDING - live round not yet run
 
-**Description:** Send reasoning separately from the final reply.
+**Description:** Send the model's native reasoning summary before its final reply.
 
-**Result:** No live result recorded.
+**Result:** Offline coverage verifies the summary and answer arrive in order.
+The live provider has not been checked.
 
 ### team.py
 
