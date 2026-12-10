@@ -259,3 +259,31 @@ async def test_transition_observes_finding_linked_before_parent_lock(system, mon
         assert pending["status"] == "backlog" and pending["metadata"]["finding_id"] == finding["id"]
     finally:
         peer.close()
+
+
+@pytest.mark.asyncio
+async def test_run_reservation_acknowledges_the_confirmed_finding(system):  # noqa: F811
+    client, db, _, _, _ = system
+    finding, common = await proposal_records(client)
+    task_id = finding["task_id"]
+    await _call(db, "create_finding", finding, [], {**common, "id": task_id, "metadata": {"finding_id": finding["id"]}})
+    await client.post(
+        f"/company/projects/{common['project_id']}/transitions", json={"target": "active", "reason": "Triage"}
+    )
+    ready = await _call(
+        db,
+        "transition_task",
+        task_id,
+        "ready",
+        "Start",
+        accepted_by="alex",
+        executor_type="agent",
+        executor_id="writer",
+        acknowledge_finding_on_start=finding["id"],
+    )
+    assert (await _call(db, "get_finding", finding["id"]))["acknowledged_at"] is None
+    assert await _call(db, "start_task_run", task_id, 1, [], user_id="worker") is None
+    started = await _call(db, "start_task_run", task_id, 1, ready["transitions"], user_id="worker")
+    assert started["status"] == "in_progress"
+    settled = await _call(db, "get_finding", finding["id"])
+    assert settled["acknowledged_by"] == "alex" and settled["acknowledged_at"] == ready["accepted_at"]

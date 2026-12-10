@@ -414,12 +414,20 @@ def test_a_window_longer_than_github_can_be_asked_for_lists_every_item(github):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("finding_first", [False, True])
-async def test_intake_and_finding_share_one_issue_task(chat, finding_first):
+@pytest.mark.parametrize("write_only", [False, True])
+async def test_intake_and_finding_share_one_issue_task(chat, finding_first, write_only):
     from agno.company.routines import _RoutineAuthorization
     from agno.models.message import Message
+    from agno.os.authz.provider import AuthorizationContext
+    from agno.os.authz.scope_provider import ScopeAuthorizationProvider
+    from agno.run.authorization import RunAuthorization
 
     source_id = (await chat.add())["id"]
-    chat.context.authorization = _RoutineAuthorization(None, "triage", chat.goal["id"])
+    scopes = ["goals:read", "sources:read", "tasks:write", "tasks:read", "findings:write"]
+    if not write_only:
+        scopes.append("findings:read")
+    authority = RunAuthorization(ScopeAuthorizationProvider(), AuthorizationContext(scopes=scopes))
+    chat.context.authorization = _RoutineAuthorization(authority, "triage", chat.goal["id"])
     if not finding_first:
         intake = await chat.propose(source_id)
     args = {"source_id": source_id, "path": "issues/1"}
@@ -441,6 +449,9 @@ async def test_intake_and_finding_share_one_issue_task(chat, finding_first):
     (task,) = chat.tasks()
     assert finding["created"] and finding["task_created"] is finding_first
     assert finding["task_id"] == intake["id"] == task["id"]
+    if write_only:
+        allowed = {"created", "task_created", "id", "goal_id", "task_id"}
+        assert set(finding) == (allowed | {"project_id"} if finding_first else allowed)
     assert task["metadata"]["finding_id"] == finding["id"] and task["status"] == "backlog"
     assert task["title"] == ("Debug launch" if finding_first else "Fix the crash on start")
     from agno.company.intake import intake_report

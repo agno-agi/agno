@@ -128,6 +128,10 @@ def task_transition_blocker(task: Dict[str, Any], target: str, run_holding: bool
     return None
 
 
+# A direct start can still be withdrawn until its queue ticket reserves an attempt.
+FINDING_ON_START = "_acknowledge_finding_on_start"
+
+
 def _finding_needs_approval(task: Dict[str, Any]) -> bool:
     if not (task.get("metadata") or {}).get("finding_id"):
         return False
@@ -153,6 +157,7 @@ def task_transition_fields(
     executor_id: Optional[str] = None,
     start_on_request: bool = False,
     automatic: bool = False,
+    acknowledge_finding_on_start: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build lifecycle fields after validating a transition; callers persist atomically.
 
@@ -211,6 +216,13 @@ def task_transition_fields(
         ):
             raise ValueError("Ready requires an executor type and id")
         fields.update(executor_type=executor_type, executor_id=executor_id, accepted_by=accepted_by, accepted_at=now)
+        if (
+            acknowledge_finding_on_start
+            and accepted_by
+            and existing["status"] == "backlog"
+            and (existing.get("metadata") or {}).get("finding_id") == acknowledge_finding_on_start
+        ):
+            entry[FINDING_ON_START] = acknowledge_finding_on_start
         held = task_worker(existing)
         if regiven and held == (executor_type, executor_id):
             raise ValueError("The Task is already Ready for that executor")
@@ -410,7 +422,8 @@ def public_task(task: Dict[str, Any]) -> Dict[str, Any]:
         "waiting_since": task_waiting_since(task),
         "needs_input": task_needs_input(task),
         "transitions": [
-            {k: v for k, v in entry.items() if k != AUTHORIZATION_KEY} for entry in task.get("transitions", [])
+            {k: v for k, v in entry.items() if k not in (AUTHORIZATION_KEY, FINDING_ON_START)}
+            for entry in task.get("transitions", [])
         ],
     }
 

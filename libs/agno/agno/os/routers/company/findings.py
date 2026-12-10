@@ -18,19 +18,12 @@ from agno.os.schema import PaginatedResponse, PaginationInfo
 from agno.run.authorization import _aallowed
 
 
-async def _proposal_acknowledgement(request: Request, task: dict) -> dict:
-    """Only acknowledge the linked Finding the caller saw and has permission to settle."""
-    from agno.db.schemas.tasks import _finding_needs_approval
+async def _proposal_acknowledgement(request: Request, task: dict) -> Optional[str]:
+    from agno.company.findings import _finding_to_acknowledge
 
-    if not _finding_needs_approval(task) or not getattr(request.state, "user_id", None):
-        return {}
-    authority = request_authorization(request)
-    if getattr(request.state, "is_internal_service", False) or isinstance(authority, _ExecutorAuthorization):
-        return {}
-    for resource, action in (("goals", "read"), ("findings", "read"), ("findings", "write")):
-        if not await _aallowed(authority, resource, action):
-            return {}
-    return {"acknowledge_finding_id": task["metadata"]["finding_id"]}
+    if getattr(request.state, "is_internal_service", False):
+        return None
+    return await _finding_to_acknowledge(task, request_authorization(request), getattr(request.state, "user_id", None))
 
 
 class Acknowledgement(BaseModel):

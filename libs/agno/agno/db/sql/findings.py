@@ -93,6 +93,10 @@ def acknowledge_proposal(sess, findings, task, fields, finding_id):
 
     if fields["status"] != "ready" or not fields.get("accepted_by") or not _finding_needs_approval(task):
         return
+    acknowledge_linked_finding(sess, findings, task, finding_id, fields["accepted_by"], fields["accepted_at"])
+
+
+def acknowledge_linked_finding(sess, findings, task, finding_id, actor, accepted_at):
     if (task.get("metadata") or {}).get("finding_id") != finding_id:
         return
     sess.execute(
@@ -104,8 +108,8 @@ def acknowledge_proposal(sess, findings, task, fields, finding_id):
             findings.c.acknowledged_at.is_(None),
         )
         .values(
-            acknowledged_at=fields["accepted_at"],
-            acknowledged_by=fields["accepted_by"],
+            acknowledged_at=accepted_at,
+            acknowledged_by=actor,
             acknowledgement_interface="api",
         )
     )

@@ -8,6 +8,19 @@ from agno.company.intake import _current_reads
 from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FINDING_HASH_NOT_OBSERVED, FindingReport
 
 
+async def _finding_to_acknowledge(task, authority, user_id) -> Optional[str]:
+    from agno.company.execution import _ExecutorAuthorization
+    from agno.db.schemas.tasks import _finding_needs_approval
+    from agno.run.authorization import _aallowed
+
+    if not user_id or not _finding_needs_approval(task) or isinstance(authority, _ExecutorAuthorization):
+        return None
+    for resource, action in (("goals", "read"), ("findings", "read"), ("findings", "write")):
+        if not await _aallowed(authority, resource, action):
+            return None
+    return task["metadata"]["finding_id"]
+
+
 def _linked_evidence(task):
     return task and (task.get("metadata") or {}).get("finding_id") and task.get("evidence")
 

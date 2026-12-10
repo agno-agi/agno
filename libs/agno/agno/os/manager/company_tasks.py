@@ -1654,6 +1654,7 @@ class CompanyTaskTools(Toolkit):
         """
         from dataclasses import replace
 
+        from agno.company.findings import _finding_to_acknowledge
         from agno.company.routines import _manager_call
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
         from agno.registry._reserved import MINI_AGENT_ID
@@ -1723,6 +1724,7 @@ class CompanyTaskTools(Toolkit):
                             expected_updated_at=value["updated_at"],
                             # The answer says the Task is not started, so the automation tick leaves it alone.
                             start_on_request=True,
+                            acknowledge_finding_id=await _finding_to_acknowledge(value, authority, user_id),
                         )
                 except HTTPException as exc:
                     lines.append(f"Not done: '{title}' (Task {value['id']}): {exc.detail}")

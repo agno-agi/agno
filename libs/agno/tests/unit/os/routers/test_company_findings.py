@@ -525,7 +525,8 @@ async def test_team_shares_one_finding_budget_between_member_and_leader(tmp_path
 
 
 @pytest.mark.parametrize("creator", ["finding", "intake"])
-def test_shared_task_report_is_independent_of_completion_order(creator):
+@pytest.mark.parametrize("write_only", [False, True])
+def test_shared_task_report_is_independent_of_completion_order(creator, write_only):
     from agno.company.intake import intake_report
 
     receipt = {
@@ -536,6 +537,13 @@ def test_shared_task_report_is_independent_of_completion_order(creator):
         "project_id": "project",
         "task_created": creator == "finding",
     }
+    if write_only:
+        from agno.tools.company import _finding_receipt
+
+        receipt = _finding_receipt(receipt)
+        assert receipt["task_id"] == "task"
+        assert ("project_id" in receipt) == (creator == "finding")
+        assert "task_id" not in _finding_receipt({**receipt, "created": False, "task_created": False})
     evidence = [{"source_id": "issues", "run_id": "scan"}]
     finding = {
         "tool_name": "report_goal_finding",

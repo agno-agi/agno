@@ -189,6 +189,81 @@ def state(db):
 # ----------------------------------------------------------------- a person decides in chat
 
 
+@pytest.fixture
+def finding_proposal(system):
+    client, db, _, _ = system
+    _, task = records(client)
+    proposal = {
+        **db.get_task(task["id"]),
+        "id": "proposal",
+        "metadata": {"finding_id": "finding"},
+        "origin": "routine",
+        "routine_id": "triage",
+    }
+    db.create_finding(
+        dict(
+            id="finding",
+            goal_id=task["goal_id"],
+            routine_id="triage",
+            reported_by_run_id="scan",
+            dedupe_key="issue",
+            title="Issue",
+            summary="Several reports",
+            why_it_matters="Customers blocked",
+            evidence=[],
+            created_at=1,
+            task_id=proposal["id"],
+        ),
+        [],
+        proposal,
+    )
+    return proposal
+
+
+@pytest.mark.parametrize("can_acknowledge", [False, True])
+def test_chat_acceptance_settles_finding_with_permission(system, finding_proposal, can_acknowledge):
+    _, db, agent_os, _ = system
+    scopes = [*SCOPES, "findings:read"] + (["findings:write"] if can_acknowledge else [])
+    assert "Accepted" in accept(agent_os, context(scopes), finding_proposal)
+    assert db.get_task("proposal")["status"] == "ready"
+    assert db.get_finding("finding")["acknowledged_by"] == ("alice" if can_acknowledge else None)
+
+
+def test_direct_start_settles_finding_only_when_ticket_is_reserved(system, finding_proposal, monkeypatch):
+    from agno.company import execution
+
+    client, db, _, worker = system
+    path = "/company/tasks/proposal/runs"
+    options = dict(
+        headers=headers([*SCOPES, "findings:read", "findings:write"]),
+        json={"executor_type": "agent", "executor_id": "writer"},
+    )
+
+    async def full(*args, **kwargs):
+        return {"accepted": False, "reason": "queue_full", "job": None}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker.store, "enqueue_job", full)
+        refused = client.post(path, **options)
+    assert refused.status_code == 429, refused.text
+    assert db.get_task("proposal")["status"] == "backlog"
+    assert db.get_finding("finding")["acknowledged_at"] is None
+
+    async def stop_after_enqueue(*args, **kwargs):
+        raise RuntimeError("Submitter stopped after enqueue")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(execution, "_reserve_task", stop_after_enqueue)
+        with pytest.raises(RuntimeError, match="Submitter stopped after enqueue"):
+            client.post(path, **options)
+    assert db.get_task("proposal")["status"] == "ready"
+    assert db.get_finding("finding")["acknowledged_at"] is None
+    resumed = client.post(path, **options)
+    assert resumed.status_code == 202, resumed.text
+    assert db.get_task("proposal")["status"] == "in_progress"
+    assert db.get_finding("finding")["acknowledged_by"] == "alice"
+
+
 def test_a_person_takes_a_proposal_to_done_in_chat(system):
     client, db, agent_os, queue = system
     project, task = records(client, approve=False)

@@ -775,7 +775,7 @@ def get_company_runs_router(os: Any) -> APIRouter:
                     executor_type=body.executor_type,
                     executor_id=body.executor_id,
                     expected_updated_at=value["updated_at"],
-                    **await _proposal_acknowledgement(request, value),
+                    acknowledge_finding_on_start=await _proposal_acknowledgement(request, value),
                 )
             except PermissionError as exc:
                 raise HTTPException(403, str(exc)) from exc

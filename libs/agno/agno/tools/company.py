@@ -216,8 +216,10 @@ async def _apermission(resource, action, run_context):
 
 def _finding_receipt(row):
     receipt = {key: row[key] for key in ("id", "goal_id", "created", "task_created")}
+    if row["created"] and row.get("task_id"):
+        receipt["task_id"] = row["task_id"]
     if row["task_created"]:
-        receipt.update(task_id=row["task_id"], project_id=row["project_id"])
+        receipt["project_id"] = row["project_id"]
     return receipt
 
 

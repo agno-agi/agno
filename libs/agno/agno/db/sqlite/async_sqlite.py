@@ -7769,12 +7769,15 @@ class AsyncSqliteDb(AsyncBaseDb):
         context_sent: Optional[List[Dict[str, Any]]] = None,
         automatic_dispatch: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
-        from agno.db.schemas.tasks import task_run_fields
+        from agno.db.schemas.tasks import FINDING_ON_START, task_run_fields
         from agno.db.sql.company import lock_child
+        from agno.db.sql.findings import acknowledge_linked_finding
 
         table = await self._get_table(table_type="tasks")
         if table is None:
             return None
+        finding_id = expected_transitions[-1].get(FINDING_ON_START) if expected_transitions else None
+        findings = await self._get_table(table_type="findings") if finding_id else None
         goals = await self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = await self._get_table(table_type="projects", create_table_if_not_found=True)
         async with self.async_session_factory() as sess, sess.begin():
@@ -7805,6 +7808,15 @@ class AsyncSqliteDb(AsyncBaseDb):
                 .returning(table)
             )
             row = (await sess.execute(stmt)).fetchone()
+            if row is not None and findings is not None:
+                await sess.run_sync(
+                    acknowledge_linked_finding,
+                    findings,
+                    existing,
+                    finding_id,
+                    existing["accepted_by"],
+                    existing["accepted_at"],
+                )
             return dict(row._mapping) if row else None
 
     async def complete_task_run(
@@ -7893,6 +7905,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
         acknowledge_finding_id: Optional[str] = None,
+        acknowledge_finding_on_start: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
@@ -7968,6 +7981,7 @@ class AsyncSqliteDb(AsyncBaseDb):
                 executor_id,
                 start_on_request=start_on_request,
                 automatic=auto_accept is not None,
+                acknowledge_finding_on_start=acknowledge_finding_on_start,
             )
             if auto_accept is not None:
                 fields["transitions"][-1]["auto_accept"] = auto_accept
