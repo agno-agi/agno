@@ -6,6 +6,7 @@ import pytest
 
 pytest.importorskip("slack_sdk", reason="slack_sdk not installed")
 
+from agno.os.interfaces.slack import Slack
 from agno.os.interfaces.slack.context import event_context_from_run, new_event_context
 from agno.os.interfaces.slack.handlers import (
     _NOT_LINKED_MESSAGE,
@@ -20,6 +21,8 @@ from agno.os.interfaces.slack.helpers import DEFAULT_SUGGESTED_PROMPTS, slack_ru
 from .conftest import (
     BOT_ID,
     BOT_USER_ID,
+    SIGNING_SECRET,
+    TOKEN,
     make_agent_mock,
     make_async_client_mock,
     make_ctx,
@@ -98,18 +101,253 @@ def test_app_mention_and_message_for_one_message_share_a_run_id():
 # -- handle_message --
 
 
+def _thread_ctx(**settings):
+    ctx = make_ctx(reply_to_thread_after_mention=True, **settings)
+    ctx.bot_id, ctx.bot_user_id = BOT_ID, BOT_USER_ID
+    return ctx
+
+
+def _thread_reply(ts: str = "100.9", **event):
+    return make_event_body(
+        **{"channel_type": "channel", "thread_ts": "100.0", "ts": ts, "event_id": f"Ev{ts}", **event}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel_type", ["channel", "group", "mpim"])
+async def test_untagged_followup_uses_same_thread_and_reply_senders_permissions(channel_type):
+    ctx = Slack(
+        agent=make_agent_mock(),
+        token=TOKEN,
+        signing_secret=SIGNING_SECRET,
+        users={"U123": "alice", "U456": "bob"},
+        reply_to_thread_after_mention=True,
+    ).ctx
+    ctx.bot_user_id = BOT_USER_ID
+    client = make_async_client_mock()
+    root = make_event_body(event_type="app_mention", channel_type=channel_type, text=f"<@{BOT_USER_ID}> what's open?")
+    root_ts = root["event"]["ts"]
+    reply = make_event_body(
+        channel_type=channel_type, text="Tell me more", thread_ts=root_ts, ts="1700000001.1", user="U456"
+    )
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(root, client, ctx)
+        await handle_message(reply, client, ctx)
+        reply["event"].update(user="U789", ts="1700000002.1")
+        await handle_message(reply, client, ctx)
+    first, second = [call.args[0] for call in run.await_args_list]
+    assert first.session_id == second.session_id
+    assert (first.user_id, second.user_id, second.text) == ("alice", "bob", "Tell me more")
+    client.chat_postEphemeral.assert_awaited_once()
+    # The mention opened the thread, so no reply asks Slack for it
+    client.conversations_replies.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [{"ts": "100.0", "user": "U1", "text": f"<@{BOT_USER_ID}> what's open?"}],
+        [{"ts": "100.0", "user": "U1", "text": "anyone?"}, {"ts": "100.1", "user": "U2", "text": f"<@{BOT_USER_ID}>"}],
+        [{"ts": "100.0", "user": BOT_USER_ID, "text": "Weekly summary is ready."}],
+        [{"ts": "100.0", "user": "U1", "text": "anyone?"}, {"ts": "100.1", "bot_id": BOT_ID, "text": "On it."}],
+    ],
+    ids=["opener-mention", "mid-thread-mention", "own-opener", "own-reply"],
+)
+async def test_untagged_reply_runs_in_a_thread_that_engages_the_bot(messages):
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    client.conversations_replies.return_value = {"messages": messages}
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply(), client, ctx)
+    run.assert_awaited_once()
+    client.conversations_replies.assert_awaited_once_with(channel="C123", ts="100.0", limit=200)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [],
+        [{"ts": "100.0", "user": "U1", "text": "<@U_OTHER>"}],
+        [{"ts": "100.0", "user": "U1", "text": "lunch?"}, {"ts": "100.1", "bot_id": "B_OTHER", "text": "Sure."}],
+        None,
+    ],
+)
+async def test_untagged_reply_is_skipped_in_a_thread_that_does_not_engage_the_bot(messages):
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    if messages is None:
+        client.conversations_replies.side_effect = slack_error("missing_scope")
+    else:
+        client.conversations_replies.return_value = {"messages": messages}
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply(), client, ctx)
+    run.assert_not_awaited()
+    client.conversations_replies.assert_awaited_once_with(channel="C123", ts="100.0", limit=200)
+    assert ctx.runs.find("C123", "100.0") == []
+
+
+@pytest.mark.asyncio
+async def test_thread_lookup_reads_on_until_a_page_engages_the_bot():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    client.conversations_replies.side_effect = [
+        {"messages": [{"ts": "100.0", "user": "U1", "text": "anyone?"}], "response_metadata": {"next_cursor": "c1"}},
+        {"messages": [{"ts": "100.5", "user": "U2", "text": f"<@{BOT_USER_ID}> help"}]},
+    ]
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply(), client, ctx)
+    run.assert_awaited_once()
+    assert [call.kwargs.get("cursor") for call in client.conversations_replies.await_args_list] == [None, "c1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engaged", [True, False])
+async def test_thread_lookup_is_asked_once_per_thread(engaged):
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    text = f"<@{BOT_USER_ID}> hi" if engaged else "lunch?"
+    client.conversations_replies.return_value = {"messages": [{"ts": "100.0", "user": "U1", "text": text}]}
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        for ts in ("100.1", "100.2", "100.3"):
+            await handle_message(_thread_reply(ts), client, ctx)
+    assert run.await_count == (3 if engaged else 0)
+    client.conversations_replies.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_thread_found_closed_is_asked_again_once_that_answer_ends():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    opener = {"ts": "100.0", "user": "U1", "text": "anyone?"}
+    client.conversations_replies.side_effect = [
+        {"messages": [opener]},
+        # The bot posted in the thread by a route no event reports, such as an agent's Slack tool
+        {"messages": [opener, {"ts": "100.2", "user": BOT_USER_ID, "text": "Posting the numbers here."}]},
+    ]
+    with (
+        patch("agno.os.interfaces.slack.handlers._THREAD_CLOSED_SECONDS", 0.0),
+        patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run,
+    ):
+        await handle_message(_thread_reply("100.1"), client, ctx)
+        await handle_message(_thread_reply("100.3"), client, ctx)
+        await handle_message(_thread_reply("100.4"), client, ctx)
+    assert [call.args[0].message_ts for call in run.await_args_list] == ["100.3", "100.4"]
+    assert client.conversations_replies.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_thread_lookup_is_asked_again():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    client.conversations_replies.side_effect = [
+        slack_error("ratelimited"),
+        {"messages": [{"ts": "100.0", "user": "U1", "text": f"<@{BOT_USER_ID}> hi"}]},
+    ]
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply("100.1"), client, ctx)
+        await handle_message(_thread_reply("100.2"), client, ctx)
+    run.assert_awaited_once()
+    assert client.conversations_replies.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_thread_lookup_warns_once_not_per_reply():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    client.conversations_replies.side_effect = slack_error("missing_scope")
+    with (
+        patch("agno.os.interfaces.slack.handlers.log_warning") as warning,
+        patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run,
+    ):
+        for ts in ("100.1", "100.2", "100.3"):
+            await handle_message(_thread_reply(ts), client, ctx)
+    run.assert_not_awaited()
+    assert warning.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_mention_opens_a_thread_an_earlier_lookup_found_closed():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    client.conversations_replies.return_value = {"messages": [{"ts": "100.0", "user": "U1", "text": "anyone?"}]}
+    mention = _thread_reply("100.2", event_type="app_mention", text=f"<@{BOT_USER_ID}> help")
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply("100.1"), client, ctx)
+        assert run.await_count == 0
+        await handle_message(mention, client, ctx)
+        await handle_message(_thread_reply("100.3", text="and Q4?"), client, ctx)
+    assert [call.args[0].message_ts for call in run.await_args_list] == ["100.2", "100.3"]
+    client.conversations_replies.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_mention_during_a_thread_lookup_keeps_the_thread_open():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    mention = _thread_reply("100.2", event_type="app_mention", text=f"<@{BOT_USER_ID}> help")
+
+    async def replies(**kwargs):
+        # Slack answered before the mention was posted
+        await handle_message(mention, client, ctx)
+        return {"messages": [{"ts": "100.0", "user": "U1", "text": "anyone?"}]}
+
+    client.conversations_replies.side_effect = replies
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply("100.1"), client, ctx)
+        await handle_message(_thread_reply("100.3", text="and Q4?"), client, ctx)
+    assert [call.args[0].message_ts for call in run.await_args_list] == ["100.2", "100.3"]
+    client.conversations_replies.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stop_during_thread_lookup_prevents_the_followup_run():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    body = make_event_body(channel_type="channel", thread_ts="100.0")
+
+    async def replies(**kwargs):
+        await handle_session_stopped(make_stop_body(thread_ts="100.0"), client, ctx)
+        return {"messages": [{"ts": "100.0", "user": "U1", "text": f"<@{BOT_USER_ID}> help"}]}
+
+    client.conversations_replies.side_effect = replies
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(body, client, ctx)
+        await handle_message(body, client, ctx)
+
+    run.assert_not_awaited()
+    client.conversations_replies.assert_awaited_once()
+    assert ctx.runs.find("C123", "100.0") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "settings,bot_user_id,event",
+    [
+        ({}, BOT_USER_ID, {}),
+        ({"reply_to_thread_after_mention": True}, None, {}),
+        ({"reply_to_thread_after_mention": True}, BOT_USER_ID, {"thread_ts": None}),
+        ({"reply_to_thread_after_mention": True}, BOT_USER_ID, {"ts": "100.0"}),
+        ({"reply_to_thread_after_mention": True}, BOT_USER_ID, {"text": f"<@{BOT_USER_ID}> help"}),
+        ({"reply_to_thread_after_mention": True}, BOT_USER_ID, {"bot_id": "B_OTHER"}),
+        ({"reply_to_thread_after_mention": True}, BOT_USER_ID, {"subtype": "bot_message"}),
+        ({"reply_to_thread_after_mention": True}, BOT_USER_ID, {"subtype": "message_changed"}),
+    ],
+)
+async def test_other_channel_messages_skip_thread_lookup(settings, bot_user_id, event):
+    ctx = make_ctx(respond_to_other_apps=True, **settings)
+    ctx.bot_user_id = bot_user_id
+    client = make_async_client_mock()
+    body = make_event_body(**{"channel_type": "channel", "thread_ts": "100.0", **event})
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(body, client, ctx)
+    run.assert_not_awaited()
+    client.conversations_replies.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_handle_message_registers_resolves_and_runs():
     ctx = make_ctx()
     client = make_async_client_mock()
     body = make_event_body(
-        text="hi &amp; bye <@U_SELF>", thread_ts="1699999999.000100", event_type="app_mention", channel_type="channel"
+        text="hi <@U_SELF> &amp; bye", thread_ts="1699999999.000100", event_type="app_mention", channel_type="channel"
     )
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
         await handle_message(body, client, ctx)
     event_context, run_client, run_ctx = run_event.call_args.args
     assert (run_client, run_ctx) == (client, ctx)
-    assert event_context.text == "hi & bye Test User"
+    assert event_context.text == "hi Test User & bye"
     assert event_context.session_id == "agent-1:C123:1699999999.000100"
     assert event_context.user_id == event_context.owner == "U123"
     assert event_context.channel_name == "general"
@@ -267,6 +505,82 @@ async def test_handle_message_refused_principal_gets_ephemeral():
         await handle_message(make_event_body(), client, ctx)
     assert not run_event.called
     assert client.chat_postEphemeral.call_args.kwargs["text"] == "Not run: User is disabled"
+
+
+# -- a reply under a proactive post --
+
+POST_TS = "1796492745.000100"
+PROACTIVE_THREAD = {
+    "original post": "Upgrade to Agno 3.3.2 is proposed.",
+    "item": 'Task "Upgrade to Agno 3.3.2" (ID task-1) under Goal "AgentOS maintenance"',
+    "state now": "still waiting, as in the original post",
+}
+
+
+def _proactive_ctx(thread):
+    ctx = make_ctx()
+    ctx.bot_id, ctx.bot_user_id = BOT_ID, BOT_USER_ID
+    ctx.company = SimpleNamespace(
+        proactive_thread=AsyncMock(return_value=thread), authorize=AsyncMock(return_value=None)
+    )
+    return ctx
+
+
+async def _reply(ctx, **event):
+    body = make_event_body(
+        text="<@U_SELF> start it", thread_ts=POST_TS, event_type="app_mention", channel_type="channel", **event
+    )
+    client = make_async_client_mock()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
+        await handle_message(body, client, ctx)
+    return run_event.call_args.args[0], client
+
+
+@pytest.mark.asyncio
+async def test_a_reply_under_a_proactive_post_is_given_its_proactive_thread_from_the_receipt():
+    from agno.os.interfaces.slack.executor import PROACTIVE_THREAD_DEPENDENCY, _slack_dependencies
+
+    ctx = _proactive_ctx(PROACTIVE_THREAD)
+    event_context, client = await _reply(ctx)
+    ctx.company.proactive_thread.assert_awaited_once_with("C123", POST_TS)
+    assert _slack_dependencies(event_context)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
+    # The thread keeps Slack's own conversation, and Slack's history is not read for it.
+    assert event_context.session_id == f"agent-1:C123:{POST_TS}"
+    assert not client.conversations_replies.called and not client.conversations_history.called
+    # Every reply is given the item as it is now, so the receipt is read each time.
+    await _reply(ctx, ts="1796492900.000200", event_id="Ev2")
+    assert ctx.company.proactive_thread.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_thread_with_no_proactive_post_yet_is_looked_up_again_at_the_next_reply():
+    from agno.os.interfaces.slack.executor import PROACTIVE_THREAD_DEPENDENCY, _slack_dependencies
+
+    ctx = _proactive_ctx(None)
+    # The post is in Slack, and its receipt does not say so yet. A check confirms it between the two replies.
+    ctx.company.proactive_thread = AsyncMock(side_effect=[None, PROACTIVE_THREAD])
+    first, _ = await _reply(ctx)
+    second, _ = await _reply(ctx, ts="1796492900.000200", event_id="Ev2")
+    assert first.proactive_thread is None and PROACTIVE_THREAD_DEPENDENCY not in _slack_dependencies(first)
+    # No answer of "none" is kept: the second reply is given the post without waiting for anything to expire.
+    assert _slack_dependencies(second)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
+    assert ctx.company.proactive_thread.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_top_level_message_an_interface_without_company_and_a_failed_read_get_no_proactive_thread():
+    ctx = _proactive_ctx(PROACTIVE_THREAD)
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
+        await handle_message(make_event_body(text="hello"), make_async_client_mock(), ctx)
+    assert run_event.call_args.args[0].proactive_thread is None
+    ctx.company.proactive_thread.assert_not_awaited()
+    # An interface that serves another agent has no Company to ask.
+    plain = make_ctx()
+    assert (await _reply(plain))[0].proactive_thread is None
+    # The receipt cannot be read: the reply still runs.
+    broken = _proactive_ctx(PROACTIVE_THREAD)
+    broken.company.proactive_thread = AsyncMock(side_effect=RuntimeError("database is down"))
+    assert (await _reply(broken))[0].proactive_thread is None
 
 
 @pytest.mark.asyncio

@@ -12,11 +12,12 @@ from slack_sdk.errors import SlackApiError
 
 from agno.agent import Agent
 from agno.db.json import JsonDb
+from agno.db.schemas import tasks as tasks_schema
 from agno.db.schemas.tasks import task_run_id
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS, CompanyConfig
 from agno.os.authz import Authorization
-from agno.os.interfaces.slack import company as company_module
+from agno.os.interfaces.slack import delivery as delivery_module
 from agno.os.interfaces.slack.company import _RESULT_EVENT, CompanyBridge, TaskDelivery
 from agno.os.interfaces.slack.helpers import LookupCache
 from agno.registry import Registry
@@ -61,7 +62,7 @@ class FakeSlack:
         }
 
     async def _users_info(self, user: str) -> Dict[str, Any]:
-        return {"user": {"profile": {"email": self.emails.get(user)}}}
+        return {"user": {"is_email_confirmed": True, "profile": {"email": self.emails.get(user)}}}
 
     def posted(self) -> List[Dict[str, Any]]:
         return [call.kwargs for call in self.chat_postMessage.await_args_list]
@@ -177,6 +178,7 @@ def _delivery(
     users: Optional[Dict[str, str]] = None,
     resolve_user_identity: bool = False,
     default_role: Optional[str] = None,
+    authorize_senders: bool = False,
 ):
     ctx = SimpleNamespace(
         company=CompanyBridge(agent_os),
@@ -184,6 +186,7 @@ def _delivery(
         entity_id=ENTITY_ID,
         users=users,
         default_role=default_role,
+        authorize_senders=authorize_senders,
         resolve_user_identity=resolve_user_identity,
         web=lambda: slack,
         lookup_cache=LookupCache(),
@@ -237,7 +240,7 @@ async def test_sweep_posts_result_once_to_thread(company):
     assert post["text"].startswith(f"'Investigate' (Task {task['id']}, attempt 1): finished, waiting for review")
     assert "Found it: the old IAM role." in post["text"]
     # The marker read starts at the attempt, so a long thread does not hide it.
-    attempt_start = db.get_task(task["id"])["transitions"][-1]["created_at"]
+    attempt_start = [t for t in db.get_task(task["id"])["transitions"] if t.get("attempt")][-1]["created_at"]
     assert slack.marker_reads()[0]["oldest"] == str(attempt_start)
     assert db.get_session(SESSION_ID, None, deserialize=False)["session_data"] == before
 
@@ -269,10 +272,10 @@ async def test_sweep_skips_task_not_started_here(tmp_path, turn):
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_sweep_retries_failed_post_once(company, monkeypatch):
-    monkeypatch.setattr(company_module, "_RETRY_MIN", 0.0)
+    monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
     # The sweeps run two minutes after the Task finished, so only a held mark covers it again.
     later = time.time() + 120
-    monkeypatch.setattr(company_module, "time", SimpleNamespace(time=lambda: later, monotonic=time.monotonic))
+    monkeypatch.setattr(delivery_module, "time", SimpleNamespace(time=lambda: later, monotonic=time.monotonic))
     db, agent_os, task = company
     slack = FakeSlack()
     slack.chat_postMessage.side_effect = [
@@ -308,7 +311,7 @@ async def test_marker_found_on_third_page(company):
 async def test_failed_history_read_is_retried_not_posted(company, monkeypatch):
     db, agent_os, task = company
     warnings: List[str] = []
-    monkeypatch.setattr(company_module, "log_warning", warnings.append)
+    monkeypatch.setattr(delivery_module, "log_warning", warnings.append)
     slack = FakeSlack()
     slack.conversations_replies.side_effect = SlackApiError("missing_scope", {"ok": False, "error": "missing_scope"})
     delivery = _delivery(agent_os, db, slack)
@@ -323,7 +326,7 @@ async def test_failed_history_read_is_retried_not_posted(company, monkeypatch):
 async def test_permanent_slack_error_is_not_retried(company, monkeypatch):
     db, agent_os, task = company
     warnings: List[str] = []
-    monkeypatch.setattr(company_module, "log_warning", warnings.append)
+    monkeypatch.setattr(delivery_module, "log_warning", warnings.append)
     slack = FakeSlack()
     slack.chat_postMessage.side_effect = slack_error("not_in_channel")
     delivery = _delivery(agent_os, db, slack)
@@ -337,11 +340,11 @@ async def test_permanent_slack_error_is_not_retried(company, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_post_failing_past_retry_limit_is_given_up(company, monkeypatch):
-    monkeypatch.setattr(company_module, "_RETRY_MIN", 0.0)
-    monkeypatch.setattr(company_module, "_RETRY_LIMIT", 2)
+    monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
+    monkeypatch.setattr(delivery_module, "_RETRY_LIMIT", 2)
     db, agent_os, task = company
     warnings: List[str] = []
-    monkeypatch.setattr(company_module, "log_warning", warnings.append)
+    monkeypatch.setattr(delivery_module, "log_warning", warnings.append)
     slack = FakeSlack()
     slack.chat_postMessage.side_effect = slack_error("internal_error")
     delivery = _delivery(agent_os, db, slack)
@@ -355,8 +358,8 @@ async def test_post_failing_past_retry_limit_is_given_up(company, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_rate_limited_post_is_not_given_up(company, monkeypatch):
-    monkeypatch.setattr(company_module, "_RETRY_MIN", 0.0)
-    monkeypatch.setattr(company_module, "_RETRY_LIMIT", 2)
+    monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
+    monkeypatch.setattr(delivery_module, "_RETRY_LIMIT", 2)
     db, agent_os, task = company
     slack = FakeSlack()
     slack.chat_postMessage.side_effect = slack_error("ratelimited")
@@ -408,15 +411,18 @@ async def test_sweep_posts_result_committed_late(tmp_path, monkeypatch):
     db = SqliteDb(db_file=db_file)
     _start_attempt(db, task, "slack-run", "U_ALICE")
     _save_turn(db, "slack-run", "U_ALICE")
-    # The sweeps run a few seconds ahead of the database clock.
-    ahead = time.time() + 5
-    monkeypatch.setattr(company_module, "time", SimpleNamespace(time=lambda: ahead, monotonic=time.monotonic))
+    # The sweeps run ahead of the database clock, by less than the mark overlap.
+    ahead = time.time() + delivery_module._MARK_OVERLAP // 2
+    monkeypatch.setattr(delivery_module, "time", SimpleNamespace(time=lambda: ahead, monotonic=time.monotonic))
     slack = FakeSlack()
     delivery = _delivery(_company_os(db), db, slack)
     await delivery.sweep()
-    # The result lands with an updated_at before the first sweep started, and is first seen on the second.
-    _complete_attempt(db, db.get_task(task["id"]))
-    assert db.get_task(task["id"])["updated_at"] < int(ahead)
+    # The result lands inside the first sweep's overlap, before that sweep started; only the second sees it.
+    committed = int(ahead) - delivery_module._MARK_OVERLAP // 2
+    with monkeypatch.context() as clock:
+        clock.setattr(tasks_schema, "time", SimpleNamespace(time=lambda: committed))
+        _complete_attempt(db, db.get_task(task["id"]))
+    assert db.get_task(task["id"])["updated_at"] == committed
     await delivery.sweep()
     assert len(slack.posted()) == 1
 
@@ -435,9 +441,9 @@ async def test_sweep_skips_tasks_before_mark(company):
 async def test_sweep_posts_result_shifted_onto_a_read_page(company, monkeypatch):
     db, agent_os, task = company
     # Newer Tasks fill the first page; the finished Task is older than the mark overlap, first on the second.
-    older = {**db.get_task(task["id"]), "updated_at": int(time.time()) - 2 * company_module._MARK_OVERLAP}
+    older = {**db.get_task(task["id"]), "updated_at": int(time.time()) - 2 * delivery_module._MARK_OVERLAP}
     # Retention deletes a first-page Task between the reads, so every later row moves up one.
-    limits = _paged_tasks(db, monkeypatch, company_module._PAGE_SIZE, older, delete_on_read=2)
+    limits = _paged_tasks(db, monkeypatch, delivery_module._PAGE_SIZE, older, delete_on_read=2)
     slack = FakeSlack()
     await _delivery(agent_os, db, slack).sweep()
     assert len(limits) == 2
@@ -448,7 +454,7 @@ async def test_sweep_posts_result_shifted_onto_a_read_page(company, monkeypatch)
 @pytest.mark.asyncio
 async def test_multi_page_sweep_doubles_each_read_from_the_top(company, monkeypatch):
     db, agent_os, _ = company
-    page_size = company_module._PAGE_SIZE
+    page_size = delivery_module._PAGE_SIZE
     limits = _paged_tasks(db, monkeypatch, 3 * page_size + page_size // 2)
     await _delivery(agent_os, db, FakeSlack()).sweep()
     # Each read starts from the top with twice the last limit.
@@ -460,8 +466,9 @@ async def test_multi_page_sweep_doubles_each_read_from_the_top(company, monkeypa
 # ---------------------------------------------------------------------------
 def _authorized_company(tmp_path, run_user: str, message_ts: str = THREAD, session_owner: Optional[str] = None):
     auth = Authorization(verification_keys=[SECRET], algorithm="HS256")
-    auth.define_role("asker", ["teams:run", "tasks:read"])
-    auth.define_role("runner", ["teams:run"])
+    # Super Agent is run through its own scope: a type-wide teams:run does not reach it
+    auth.define_role("asker", [f"teams:{ENTITY_ID}:run", "tasks:read"])
+    auth.define_role("runner", [f"teams:{ENTITY_ID}:run"])
     auth.assign("alice", "asker").assign("bob", "asker").assign("carol", "runner")
     auth.assign("slack-bot", "asker").assign("slack-runner", "runner")
     db_file = str(tmp_path / "company.db")
@@ -527,6 +534,57 @@ async def test_unmapped_user_gets_result_through_the_default_role(tmp_path, user
     assert bool(slack.posted()) is posted
 
 
+@pytest.mark.parametrize(
+    "role, disabled, users, default_role, posted",
+    [
+        ("asker", False, None, None, True),
+        # The run's user is asked again before a delayed post: disabled, or moved to a role that cannot read Tasks
+        ("asker", True, None, None, False),
+        ("runner", False, None, None, False),
+        # Their own role decides, not the Slack default role, which is for a sender who holds none
+        ("runner", False, None, "slack-bot", False),
+        (None, False, None, "slack-bot", True),
+        # A sender users= leaves out is their own user
+        ("asker", False, USERS, None, True),
+    ],
+    ids=["own-role", "disabled", "lesser-role", "own-role-not-the-default", "default-role", "not-in-users"],
+)
+@pytest.mark.asyncio
+async def test_a_senders_result_follows_their_own_user_as_it_is_now(
+    tmp_path, role, disabled, users, default_role, posted
+):
+    from agno.os.authz import UserDirectory
+
+    auth = Authorization(verification_keys=[SECRET], algorithm="HS256")
+    auth.define_role("asker", [f"teams:{ENTITY_ID}:run", "tasks:read"])
+    auth.define_role("runner", [f"teams:{ENTITY_ID}:run"])
+    auth.define_role("slack-bot", [f"teams:{ENTITY_ID}:run", "tasks:read"])
+    directory = UserDirectory()
+    db_file = str(tmp_path / "company.db")
+    task = _seed_task(db_file)
+    db = SqliteDb(db_file=db_file)
+    agent_os = AgentOS(
+        id="slack-company",
+        db=db,
+        registry=Registry(agents=[Agent(id="writer", db=db)]),
+        company=CompanyConfig(),
+        authorization=auth,
+        user_directory=directory,
+        telemetry=False,
+    )
+    agent_os._company_app = agent_os.get_app()
+    # Without resolve_user_identity the sender's user is their Slack member id
+    directory.upsert("U_DAVE")
+    if role:
+        auth.assign("U_DAVE", role)
+    directory.set_disabled("U_DAVE", disabled)
+    _finish_attempt(db, task, "run-1", "U_DAVE")
+    _save_turn(db, "run-1", "U_DAVE")
+    slack = FakeSlack(root_user="U_DAVE")
+    await _delivery(agent_os, db, slack, users=users, default_role=default_role, authorize_senders=True).sweep()
+    assert bool(slack.posted()) is posted
+
+
 @pytest.mark.asyncio
 async def test_shutdown_mid_sweep_keeps_access_check(tmp_path):
     db, agent_os = _authorized_company(tmp_path, "carol")
@@ -564,14 +622,19 @@ BOT_MESSAGE = "1708123456.000300"
 @pytest.mark.parametrize(
     "run_user, message_ts, lookup, found",
     [
-        ("alice@example.com", THREAD, "users_info", {"user": {"profile": {"email": "alice@example.com"}}}),
+        (
+            "alice@example.com",
+            THREAD,
+            "users_info",
+            {"user": {"is_email_confirmed": True, "profile": {"email": "alice@example.com"}}},
+        ),
         ("B_HOOK", BOT_MESSAGE, "bots_info", {"bot": {"name": "Deploy hook"}}),
     ],
     ids=["user", "bot"],
 )
 @pytest.mark.asyncio
 async def test_failed_identity_lookup_is_retried(tmp_path, monkeypatch, run_user, message_ts, lookup, found):
-    monkeypatch.setattr(company_module, "_RETRY_MIN", 0.0)
+    monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
     db_file = str(tmp_path / "company.db")
     task = _seed_task(db_file)
     db = SqliteDb(db_file=db_file)
@@ -611,7 +674,7 @@ async def test_authorization_off_trusts_caller_user_id(tmp_path):
 @pytest.mark.asyncio
 async def test_start_spawns_and_loop_survives_failing_sweep(company, monkeypatch):
     db, agent_os, task = company
-    monkeypatch.setattr(company_module, "_SWEEP_SECONDS", 0.01)
+    monkeypatch.setattr(delivery_module, "_SWEEP_SECONDS", 0.01)
     delivery = _delivery(agent_os, db, FakeSlack())
     sweeps: List[int] = []
 
@@ -632,9 +695,9 @@ async def test_start_spawns_and_loop_survives_failing_sweep(company, monkeypatch
 @pytest.mark.asyncio
 async def test_failing_sweep_logs_once_until_a_sweep_succeeds(company, monkeypatch):
     db, agent_os, task = company
-    monkeypatch.setattr(company_module, "_SWEEP_SECONDS", 0.01)
+    monkeypatch.setattr(delivery_module, "_SWEEP_SECONDS", 0.01)
     errors: List[str] = []
-    monkeypatch.setattr(company_module, "log_error", errors.append)
+    monkeypatch.setattr(delivery_module, "log_error", errors.append)
     delivery = _delivery(agent_os, db, FakeSlack())
     # Three failures, one success, then failures again.
     outcomes = [False, False, False, True, False, False]
@@ -657,9 +720,9 @@ async def test_failing_sweep_logs_once_until_a_sweep_succeeds(company, monkeypat
 @pytest.mark.asyncio
 async def test_loop_stops_when_db_has_no_task_support(company, tmp_path, monkeypatch):
     db, agent_os, _ = company
-    monkeypatch.setattr(company_module, "_SWEEP_SECONDS", 0.01)
+    monkeypatch.setattr(delivery_module, "_SWEEP_SECONDS", 0.01)
     warnings: List[str] = []
-    monkeypatch.setattr(company_module, "log_warning", warnings.append)
+    monkeypatch.setattr(delivery_module, "log_warning", warnings.append)
     agent_os._company_db = JsonDb(db_path=str(tmp_path / "json"))
     delivery = _delivery(agent_os, db, FakeSlack())
     await delivery.start()

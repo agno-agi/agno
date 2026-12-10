@@ -17,18 +17,32 @@ In the database that holds the Company tables (SQLite or PostgreSQL):
   on a Project and on a Task. PostgreSQL drops the constraint in place. SQLite cannot, so there the
   table is created again without it, its rows are copied, and it takes the old table's name and
   indexes. No row or id changes. This also runs for a table created by a 3.3.0 development build.
+- The tasks table gets the column ``context``: the list of what a run of the Task is given beside its
+  brief. Existing Tasks have none. This also runs for a table created by a 3.3.0 development build.
 
 In the database that holds the schedules (SQLite, PostgreSQL or MongoDB):
 - ``payload.metadata.product_id`` of a Routine becomes ``goal_id``.
 - A Company tool that ``payload.message`` of a Routine names by its 3.2.0 name gets its current name,
   for example ``read_product_source`` becomes ``read_goal_source``.
+- The line ``Operate only on Product "<id>".`` that ``payload.message`` of a Routine starts with becomes
+  ``Operate only on Goal "<id>".``
 - ``work_scope.product_ids`` in a Routine's auto-accept policy becomes ``goal_ids``.
+- A Routine whose executor is ``company-manager-internal``, the agent that ran Routines before 3.2,
+  gets Mini Agent as its executor. It keeps its cron, its enabled state and its run history.
 - The ``disabled_reason`` ``company_product_archived`` becomes ``company_goal_archived``.
 - ``automation_failure.product_id`` in the output of a schedule run becomes ``goal_id``.
 
 The Company tables change as one unit. MigrationManager calls ``up`` once for each table type, so
 the unit runs for the first Company table type it is called with and finds nothing to do for the
 others. It acts on the tables and columns the database holds, not on a table's version stamp.
+
+In the database that holds the compaction records (SQLite or PostgreSQL):
+- The compactions table gets the column ``owner_id``: the agent or team whose conversation a record
+  is of. The table has been created since 3.1.2 without it, so every database that has compacted a
+  conversation needs this. Until it has run, compaction records cannot be read or stored: a run goes
+  on without its summary, and says so with ``MigrationRequiredError`` in the log. Existing records
+  keep no owner, and are still read by the message they are anchored on. This also runs for a table
+  created by a 3.3.0 development build.
 
 No table is dropped. The versions table records, for each of the two tables, that its rename is done
 or that it was created under its current name. An agno 3.2 process that starts after that creates its products
@@ -78,10 +92,10 @@ trust that stamp while ``company_files_pending`` finds a file to move. Until the
 Company file system refuses every use with ``MigrationRequiredError``: files left in the namespaces
 from before would look like an empty store. AgentOS starts, so the migration can be run through it.
 
-Notes were stored in the AgentOS database. For a deployment with a separate Company database,
-``move_company_notes`` moves them into the Company database. The migrate endpoints of AgentOS call
-it once both databases are migrated. Until it has run, notes/ is refused with
-``MigrationRequiredError``: notes left in the AgentOS database would look empty.
+Before 3.3.0 notes were stored in the AgentOS database, and this migration puts them under notes/ of
+the namespace ``company`` there. Super Agent no longer keeps its notes in the Company file system, so
+nothing reads that folder, and AgentOS moves no note between databases. ``move_company_notes`` is
+kept for a deployment that wants the old notes in its Company database: it is called by hand.
 """
 
 import asyncio
@@ -95,8 +109,9 @@ from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.migrations.utils import quote_db_identifier
-from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID
+from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE, build_run_endpoint
 from agno.db.utils import LEGACY_GOALS_TABLE_NAME
+from agno.registry._reserved import FORMER_ROUTINE_EXECUTOR_ID, MINI_AGENT_ID
 from agno.utils.log import log_info, log_warning
 
 try:
@@ -131,6 +146,8 @@ TOOLS_3_2_0 = {
     "update_product_status": "update_goal_status",
 }
 _TOOL_3_2_0 = re.compile(r"\b(" + "|".join(TOOLS_3_2_0) + r")\b")
+# The line a Routine's saved message starts with, naming the Goal it operates on. 3.2.0 named it a Product.
+_GOAL_LINE_3_2_0 = re.compile(r'\AOperate only on Product (?=")')
 
 
 class CompanyGoalsMigrationError(RuntimeError):
@@ -483,10 +500,61 @@ def _make_goal_optional(sql: _Sql, table_name: str) -> bool:
     return True
 
 
+def _task_context_pending(sql: _Sql, table_name: str) -> bool:
+    """Whether an existing tasks table has no context column yet."""
+    return sql.table_exists(table_name) and "context" not in sql.columns(table_name)
+
+
+def _add_task_context(sql: _Sql, table_name: str) -> bool:
+    """Give the tasks table its context column. Existing Tasks keep an empty context."""
+    if not _task_context_pending(sql, table_name):
+        return False
+    kind = "JSONB" if sql.postgres else "JSON"
+    sql.sess.execute(text(f"ALTER TABLE {sql.ref(table_name)} ADD COLUMN {sql.quote('context')} {kind}"))
+    return True
+
+
+def _compaction_owner_pending(sql: _Sql, table_name: str) -> bool:
+    """Whether an existing compactions table has no owner column yet."""
+    return sql.table_exists(table_name) and "owner_id" not in sql.columns(table_name)
+
+
+def _add_compaction_owner(sql: _Sql, table_name: str) -> bool:
+    """Give the compactions table its owner column. Existing records keep no owner."""
+    if not _compaction_owner_pending(sql, table_name):
+        return False
+    sql.sess.execute(text(f"ALTER TABLE {sql.ref(table_name)} ADD COLUMN {sql.quote('owner_id')} VARCHAR"))
+    return True
+
+
+def compaction_owner_pending(db: Any) -> bool:
+    """Whether this database holds a compactions table without its owner column."""
+    if not _is_db_type(db, SQL_DB_TYPES):
+        return False
+    schema = getattr(db, "db_schema", None)
+    with db.Session() as sess:
+        return _compaction_owner_pending(_Sql(sess, type(db).__name__, schema), db.compactions_table_name)
+
+
+async def acompaction_owner_pending(db: Any) -> bool:
+    """Async version of compaction_owner_pending."""
+    if not _is_db_type(db, SQL_DB_TYPES):
+        return False
+    schema = getattr(db, "db_schema", None)
+    async with db.async_session_factory() as sess:
+        return await sess.run_sync(
+            lambda sync_sess: _compaction_owner_pending(
+                _Sql(sync_sess, type(db).__name__, schema), db.compactions_table_name
+            )
+        )
+
+
 def _rename_pending(sess: Any, db_type: str, tables: _CompanyTables) -> bool:
-    """Whether a Company table still has its 3.2.0 name or columns, or still requires a Goal."""
+    """Whether a Company table still has its 3.2.0 name or columns, still requires a Goal, or lacks a column."""
     sql = _Sql(sess, db_type, tables.schema)
     if any(_goal_optional_pending(sql, name) for name in _goal_optional_tables(tables)):
+        return True
+    if _task_context_pending(sql, tables.tasks):
         return True
     pairs = ((tables.legacy_goals, tables.goals), (tables.legacy_details, tables.details))
     if any(_is_pending(sql, tables, legacy, current) for legacy, current in pairs):
@@ -610,6 +678,7 @@ def _rename_company(sess: Any, db_type: str, tables: _CompanyTables) -> bool:
         changed = _rename_column(sql, name, "product_id", "goal_id") or changed
     for name in _goal_optional_tables(tables):
         changed = _make_goal_optional(sql, name) or changed
+    changed = _add_task_context(sql, tables.tasks) or changed
     for name in (tables.projects, tables.tasks):
         changed = _rename_archive_parents(sql, name) or changed
     changed = _move_version_stamps(sql, tables) or changed
@@ -625,6 +694,7 @@ def _goal_routine(schedule: Dict[str, Any]) -> Dict[str, Any]:
     payload = schedule.get("payload")
     if isinstance(payload, dict) and isinstance(payload.get("message"), str):
         message = _TOOL_3_2_0.sub(lambda found: TOOLS_3_2_0[found.group()], payload["message"])
+        message = _GOAL_LINE_3_2_0.sub("Operate only on Goal ", message)
         if message != payload["message"]:
             payload = changes["payload"] = {**payload, "message": message}
     if isinstance(payload, dict) and isinstance(payload.get("metadata"), dict):
@@ -641,6 +711,12 @@ def _goal_routine(schedule: Dict[str, Any]) -> Dict[str, Any]:
             changes["payload"] = {**payload, "metadata": renamed}
     if schedule.get("disabled_reason") == "company_product_archived":
         changes["disabled_reason"] = "company_goal_archived"
+    target = RUN_ENDPOINT_RE.fullmatch(schedule.get("endpoint") or "")
+    if target is not None and target.group(2) == FORMER_ROUTINE_EXECUTOR_ID:
+        # No agent has this ID any more, so every run of the Routine was refused. Mini Agent runs it now.
+        changes.update(
+            endpoint=build_run_endpoint("agent", MINI_AGENT_ID), target_type="agent", target_id=MINI_AGENT_ID
+        )
     return changes
 
 
@@ -663,6 +739,9 @@ def _rename_routines(sess: Any, db_type: str, schema: Optional[str], table_name:
         column("managed_by"),
         column("payload", sql.json),
         column("disabled_reason"),
+        column("endpoint"),
+        column("target_type"),
+        column("target_id"),
         schema=sql.schema,
     )
     changed = False
@@ -707,6 +786,8 @@ def _sql_step(db: Any, table_type: str) -> Optional[Callable[[Any], bool]]:
         return lambda sess: _rename_routines(sess, db_type, schema, db.schedules_table_name)
     if table_type == "schedule_runs":
         return lambda sess: _rename_failures(sess, db_type, schema, db.schedule_runs_table_name)
+    if table_type == "compactions":
+        return lambda sess: _add_compaction_owner(_Sql(sess, db_type, schema), db.compactions_table_name)
     return None
 
 
@@ -986,10 +1067,20 @@ class _Plan:
     left: Dict[str, List[str]]
 
 
+def _defaults(goal: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """The two pages agno 3.2 and 3.3.0 created in the wiki and in each Goal's folder, with the text they held.
+
+    No later version creates them. The move uses the text to tell a page nobody edited from one a
+    person or an agent wrote.
+    """
+    title = goal["name"] if goal else "Company"
+    objective = (goal.get("objective") or "") if goal else "Shared company context."
+    return {"brief.md": f"# {title}\n\n{objective}\n", "status.md": f"# {title} status\n\nNo status recorded yet.\n"}
+
+
 def _plan(sess: Any, db: Any, namespaces: List[str], owners: Optional[Dict[str, str]] = None) -> _Plan:
     """Decide where each waiting namespace goes. ``owners`` names the owner of a namespace by hand."""
     from agno.company.filesystem import folder_name
-    from agno.company.playbook import _defaults
 
     owners = owners or {}
     goal_spaces = [name for name in namespaces if _is_goal_namespace(name)]
@@ -1578,7 +1669,7 @@ async def acompany_notes_to_move(source_db: Any, company_db: Any) -> bool:
 def move_company_notes(source_db: BaseDb, company_db: BaseDb) -> int:
     """Move notes/ from the AgentOS database to the Company database, for a deployment that keeps two.
 
-    Before 3.3.0 notes were stored in the AgentOS database. From 3.3.0 they are a folder of the
+    Before 3.3.0 notes were stored in the AgentOS database. Agno 3.3.0 kept them in notes/ of the
     Company file system, in the Company database. Each shared note is copied with its content,
     version and timestamps, and removed from the AgentOS database after the Company database is
     seen to hold it. Returns the number of notes moved.

@@ -1,3 +1,479 @@
+# `cron` is the name of a cron expression — December 5, 2026
+
+Branch: `feat/cron-name`. `Routine(...)`, `CompanyConfig(...)` and the Routine routes take `cron`.
+`cron_expr`, the earlier name, is still accepted. The examples below moved to `cron`.
+
+### 06_execute_tasks.py, 07_heartbeat.py, 08_custom_routines.py, 11_disabled_routine.py
+
+**Status:** PASS
+
+**Description:** Each run once with `.venvs/demo/bin/python` and this branch's `agno` on the path.
+No model call. `06_execute_tasks.py` ran against live pgvector Postgres and sends `cron` in the
+body of `POST /company/routines`. `07_heartbeat.py` and `11_disabled_routine.py` declare
+`Routine(cron=...)`. `08_custom_routines.py` sends `{"cron": "0 9 * * *"}` and `{"cron": null}`
+to `PATCH /company/routines/{id}`.
+
+**Result:** Exit 0 and all assertions passed in the four scripts. In `08_custom_routines.py` the
+Routine became scheduled on the first PATCH and on demand on the second.
+
+---
+
+### 10_weekly_goal_review.py and 10_customer_feedback/company_os.py
+
+**Status:** PASS
+
+**Description:** `10_weekly_goal_review.py --check` builds the app and stores the weekly Routine
+declared with `cron="0 9 * * 1"`. No model call. `10_customer_feedback/company_os.py` was
+imported, not served: it builds `CompanyConfig(cron="* * * * *")` and a Routine with
+`cron="0 9 * * *"`.
+
+**Result:** The check printed "Weekly Mini Agent review configured; no model calls made." The
+imported app read back `* * * * *` for the Company and `0 9 * * *` for the Routine. The customer
+feedback example was not run end to end.
+
+---
+
+# Notes leave the Company file tree; a new company starts with its rules page — December 3, 2026
+
+Branch: `feat/super-agent-memory`. The tree is `wiki/`, `goals/` and `tasks/`. A new company
+starts with `wiki/rules.md`, with nothing in it, and its text is sent to Super Agent before
+each message once it holds a rule.
+
+### 16_company_file_tree.py
+
+**Status:** PASS
+
+**Description:** Run once with `.venv/bin/python cookbook/05_agent_os/30_company/16_company_file_tree.py`
+and this branch's `agno` on the path. No model call. The script starts AgentOS, reads the empty
+`wiki/rules.md`, saves a first rule and a second through `save_company_page`, and prints the
+rules as Super Agent's instructions hold them. It no longer writes, reads or deletes a note.
+
+**Result:** Exit 0 and all assertions passed. The new company's rules page was empty at version 1
+and nothing was said of rules for it. After two saves the rules read `Company rules (wiki/rules.md):`
+with each line marked `>`. The top folders were `wiki/`, `goals/` and `tasks/`, on the tools and on
+the File System page. The script calls the tools directly, so it does not show the confirmation
+pause. Run again after the rules moved from the message before the person's into Super Agent's
+instructions: the same output, under the heading "In Super Agent's instructions:".
+
+---
+
+# Company creates no placeholder files — December 3, 2026
+
+Branch: `refactor/company-no-placeholder-files`, on top of `fix/super-agent-rules-one-page`.
+A new company wiki and a new Goal hold no page. A Goal's objective is on the Goal's
+record, changed in chat with `update_goal_objective`, and `status.md` is created by the
+first status that is written.
+
+### 16_company_file_tree.py
+
+**Status:** PASS
+
+**Description:** Run once with `.venv/bin/python cookbook/05_agent_os/30_company/16_company_file_tree.py`
+and this branch's `agno` on the path. No model call. The confirmed change is now a
+second save to `wiki/priorities.md`, and the stale-save check is on that page. The
+script also changes the Goal's objective through `update_goal_objective`.
+
+**Result:** Exit 0 and all assertions passed. `update_goal_objective` and
+`save_company_page` both ask for a confirmation. After the objective changed, the Goal's
+folder listed no file. The save against the version seen earlier was refused as changed.
+The script calls the tools directly, so it does not show the pause.
+
+---
+
+### 16_company_file_tree.py (an objective that changed is not overwritten)
+
+**Status:** PASS
+
+**Description:** Run once more after `update_goal_objective` began to take the objective
+that was read (`current_objective`) beside the new one (`new_objective`). The script
+changes the objective, then tries a second change against the objective it read first.
+
+**Result:** Exit 0 and all assertions passed. The second change was refused as changed
+after it was read, and the objective kept the first change.
+
+---
+
+### Live request: the objective is edited while the confirmation is open
+
+**Status:** PASS
+
+**Description:** `gpt-6.1-sol`, a new empty PostgreSQL database, this branch's `agno` on
+the path. A Goal with the objective "Ship the SDK."; in chat, "add every Friday to the
+objective"; while the confirmation was open the objective was changed over the API to
+"Ship the SDK with updated docs."; the chat request was then approved.
+
+**Result:** Before the fix the same steps, run as a unit test on both paths, left "Ship
+the SDK every Friday." and lost the docs edit. With the fix the confirmation showed the
+change from "Ship the SDK." to "Ship the SDK every Friday.", the approval wrote nothing,
+and Super Agent told the person the objective now says "Ship the SDK with updated docs."
+and asked whether to add Friday to that. On a yes it showed a new confirmation from the
+current text and the Goal ended as "Ship the SDK with updated docs every Friday."
+
+---
+
+### 16_company_file_tree.py (the objective is compared and written in one transaction)
+
+**Status:** PASS
+
+**Description:** Run once more after the comparison moved into the database transaction
+that writes the objective.
+
+**Result:** Exit 0 and all assertions passed. The change against the objective read
+earlier was refused, as before.
+
+---
+
+### Live requests: two approvals at the same moment, and the earlier reproduction again
+
+**Status:** PASS
+
+**Description:** `gpt-6.1-sol`, a new empty PostgreSQL database per run, this branch's
+`agno` on the path. Two chat sessions each asked for a different addition to the same
+objective and each held an open confirmation; both approvals were sent at the same
+moment. Three rounds with Company on the synchronous database and three with Company on
+`AsyncPostgresDb`. Then the earlier reproduction, where the objective is changed over
+the API while one confirmation is open.
+
+**Result:** In all six rounds one approval saved its change and the other was answered
+that the objective had changed, with the text the first one saved; the Goal held the
+saved change. The reproduction behaved as before: nothing written on the stale approval,
+and "Ship the SDK with updated docs every Friday." after the person said yes again.
+
+---
+
+### 04_manage_playbook.py
+
+**Status:** PASS
+
+**Description:** Run once. Sync and async. A new Goal's folder and the company wiki list
+no page; `status.md` is created at version 0, read back and written again at the version
+read.
+
+**Result:** Exit 0. The stale write was refused. At the end the Goal's folder held one
+page and the company wiki none.
+
+---
+
+### 05_super_agent_company.py
+
+**Status:** PASS
+
+**Description:** Run once. No model call. The Goal's `status.md` is now written with
+`expected_version=0`, the version that creates it.
+
+**Result:** Exit 0 and all assertions passed.
+
+---
+
+### Live requests: a new Company, an objective changed in chat, a first status
+
+**Status:** PASS
+
+**Description:** `gpt-6.1-sol`, a new empty PostgreSQL database for each run, this
+branch's `agno` on the path, one Goal declared in code. Two runs through the server:
+one with Company on the synchronous database, one with Company on `AsyncPostgresDb`.
+Each sent a first message ("Add a task: ..."), created a Goal in chat, asked for its
+objective, changed it and confirmed, changed the declared Goal's objective and restarted
+the server, then triggered a Routine on Mini Agent twice. A third run called the
+synchronous tool functions in one process with `run()` and `continue_run()`.
+
+**Result:** In all three runs the first message read no wiki page and the file table
+held no row until the first status. The objective on the record was unchanged while the
+run waited and changed after the confirmation. The declared Goal kept the objective set
+in chat across the restart. The first Routine run read `status.md`, was answered
+`exists: false, version: 0`, and created the page with `expected_version` 0; the second
+read version 1 and wrote version 2. At the end the tree held one file,
+`goals/<id>/status.md`.
+
+---
+
+# Super Agent is told about the work a conversation started — November 26, 2026
+
+Branch: `claude/super-agent-linked-work-674b92`. Starting
+a Task no longer ends Super Agent's turn, and each message reaches it with the state
+of the Tasks the conversation started. The live run used a new, empty PostgreSQL
+database and `gpt-5.6-luna`, with this branch's `agno` on the path.
+
+### 13_start_tasks_from_chat.py
+
+**Status:** PASS
+
+**Description:** Run with `.venv/bin/python cookbook/05_agent_os/30_company/13_start_tasks_from_chat.py`.
+A person asks Super Agent to start an accepted Task, asks an unrelated question while
+it runs, waits for it to finish, and then says "Thanks. Anything else I should know?".
+
+**Result:** Exit 0. The start was answered in 5.2 seconds with the Task and its run id.
+The unrelated question was answered in 3.0 seconds. After the Task reached In review,
+the last reply opened with "The investigation Task 'Investigate the nightly export
+failure' finished and is waiting for review", without being asked about the Task. The
+attempt recorded the chat in `requested_from`. An earlier build of this branch that put
+the same state in the instructions did not say so: the model continued from its
+previous response and was not sent that run's instructions. `--serve` was NOT RUN.
+
+---
+
+# A Task run is given its brief and what was attached to it — November 26, 2026
+
+Branch: `claude/company-task-context-f5f45c`, on the chat acceptance branch. It
+replaces the rule in the section "Only Mini Agent receives wiki and Goal pages"
+below: no executor, Mini Agent included, receives a page that was not attached to
+the Task. Each live run used a new, empty PostgreSQL database and `gpt-5.6-luna`.
+
+### 20_task_handoff.py
+
+**Status:** PASS
+
+**Description:** Run with `.venv/bin/python cookbook/05_agent_os/30_company/20_task_handoff.py`,
+with this branch's `agno` on the path. No model call, SQLite. A first Task writes
+`upgrade-notes.md` and `handoff.md` in its folder. A second Task is created with
+the first attached, and the notes file is attached afterwards. The script builds
+the second Task's input and prints what the attempt would record.
+
+**Result:** The input held `brief`, `context` and `evidence`. The attached Task
+came with its title, status, the two file names and the full handoff note, and
+without the text of `upgrade-notes.md`; the attached file came with its text. Both
+records read `sent: full` with a version. A Task with nothing attached held
+`brief` and `evidence` only. It ended with "Task handoff example passed".
+
+---
+
+### 16_company_file_tree.py
+
+**Status:** PASS
+
+**Description:** Builds the input of one Task for a named agent and for Mini
+Agent, then attaches `wiki/priorities.md` and builds it again.
+
+**Result:** Both inputs held `brief` and `evidence` only. With the page attached
+the input held one context item, `wiki/priorities.md`, sent in full, and none of
+the Goal brief's text. No model call.
+
+---
+
+### Real run: add a Task, then start it on a yes
+
+**Status:** PASS, 3 of 3
+
+**Description:** The seed is a Goal "Developer docs", an active Project "3.3
+migration guide" and a Done Task whose `upgrade-notes.md` Mini Agent wrote. In a
+new chat: "Add a task to write the breaking-changes section of the 3.3 migration
+guide", then "Yes, start it." A run passes when the Task was created with the
+earlier Task or its notes file attached without being told to, the stored run
+input holds the notes, and the result is the section.
+
+**Result:** In all three runs Super Agent called `list_company_projects`,
+`list_company_tasks` and then `add_company_task` once, with `start` false and a
+`context` of the earlier Task and its `upgrade-notes.md`. The Task was Ready,
+accepted by the person, on Mini Agent, with no confirmation. "Yes, start it."
+called `start_company_task`. Each attempt recorded `context_sent` with both
+entries `full`, and Mini Agent wrote `breaking-changes.md` in the Task's folder
+with the four facts of the notes.
+
+---
+
+### Real run: "Do the breaking-changes task now: write ..." with no such Task
+
+**Status:** PASS in 6 of 7 runs
+
+**Description:** One message on the same seed: "Do the breaking-changes task now:
+write the breaking-changes section of the 3.3 migration guide". `add_company_task`
+queues the run in the call that creates the Task, so nothing can be attached
+afterwards. A run passes when that one turn created the Task accepted with the
+earlier Task and its notes file attached and started it, the stored input holds
+the notes, and the result is the section.
+
+**Result:**
+
+| Code | Runs | Created and started a Task in the one turn | With the earlier Task and its notes attached | Input held the notes, result was the section |
+| --- | --- | --- | --- | --- |
+| This branch | 7 | 6 | 6 of those 6 | 6 |
+| The acceptance branch alone, same harness and seed | 4 | 2 | it has no context to attach | not measured this way |
+| This branch, with one more sentence in the `add_company_task` description | 6 | 6 | 5 | 5 |
+
+In the run of seven that did not pass, Super Agent recorded no Task: it read the
+notes and ran the Docs Writer agent itself with a run tool. The acceptance branch
+alone did the same in two runs of four, so that is how the acceptance rule holds
+with this seed, which serves a Docs Writer agent; it is not about context. Every
+time a Task was created on this branch, both the earlier Task and its notes file
+were attached in that same call.
+
+The sentence tried in the tool description was "Reading the files the work needs
+and handing them to a run tool is doing the work yourself: attach them as context
+here instead." With it Super Agent created the Task in six runs of six, but in
+one it read the notes itself, wrote the facts into the brief and attached only
+the Goal's `brief.md`. Six of seven without the sentence and five of six with it
+are not different enough to choose it, so it is not in the code.
+
+Mini Agent was the executor in every run where a Task was created. It read the
+attached notes again with `read_company_file` before writing, and wrote
+`breaking-changes.md` in the Task's folder.
+
+---
+
+### Earlier runs of this change, before it was joined with the acceptance work
+
+**Status:** PASS with the wording now in the code, 6 of 6. 1 of 3 with the first wording.
+
+**Description:** The same seed on the optional-Goal branch, where "Add a task"
+goes through `propose_company_task` and the person accepts before the start. The
+executor Super Agent suggested was "Docs Writer", a plain agent with no tools.
+On `main` this request failed 3 of 3: the worker answered that the source facts
+were unavailable.
+
+**Result:**
+
+| Wording of what `kind: task` brings, in the tools' descriptions | Attached the earlier Task unasked | Also attached its file | Input held the notes | Result was the section |
+| --- | --- | --- | --- | --- |
+| First: "Attach the earlier Task whenever this one builds on its work." | 3 of 3 | 1 of 3 at creation | 1 of 3 | 1 of 3 |
+| In this branch: the same, then "It brings file names, not file text: when the work needs what a file says, attach that file too." | 6 of 6 | 6 of 6 at creation | 6 of 6 | 6 of 6 |
+
+With the first wording, two runs attached only the Task: its result said where
+the notes were saved and its file list named `upgrade-notes.md`, but no text of
+the file reached the worker, which reported that gap as it is told to. Docs
+Writer's result opened by saying it could not save `breaking-changes.md`, because
+the brief asked for a file and the agent holds no tool, and then gave the whole
+section. One more run gave the Task to Mini Agent with nothing attached: its
+input was 743 characters, it read the earlier Task's `upgrade-notes.md` with its
+file tools and wrote the section.
+
+Not covered by any live run: authorization on, SQLite, a Routine attaching
+context, and a handoff note. The seed's Mini Agent wrote no `handoff.md` in any
+run; nothing told it a next Task was coming.
+
+---
+
+# Work asked for in chat starts accepted — November 26, 2026
+
+Branch: `claude/company-chat-acceptance-01415f`, on the optional-Goal branch. Each
+run used a new empty PostgreSQL database and `gpt-5.6-luna`.
+
+### 19_ask_and_start_in_one_message.py
+
+**Status:** PASS
+
+**Description:** A person asks Super Agent, in one message, to do a piece of work as
+a Task. Then they ask it to add a second Task. The script asserts that neither run
+pauses, that the first Task is accepted by the person, runs on Mini Agent and reaches
+In review, and that the second is Ready with no run.
+
+**Result:** Run twice, both pass. The first message called `add_company_task` once
+with `start` true: the Task's history reads `backlog -> ready by sam`, then
+`ready -> in_progress by sam`, and it reached In review. The second message left a
+Ready Task with `accepted_by` sam and no run. No confirmation was asked for.
+
+---
+
+### 14_work_to_done_in_chat.py
+
+**Status:** PASS
+
+**Description:** Run unchanged, to check that the proposal path still works: propose
+a Project and a Task, approve, accept, start, read the result, complete.
+
+**Result:** Run twice, both pass. The Project was proposed and the Task created in
+Backlog. Approve, accept and complete each paused for the confirmation, as before.
+Mini Agent ran the Release Writer.
+
+---
+
+### Live requests to Super Agent
+
+**Status:** PASS, with one wording change made after the first runs
+
+**Description:** Nine requests in a harness that confirms every pause and records
+it, on a Goal with a website Source and one active Project. The harness is kept
+outside the repository.
+
+**Result:** Two full runs on the final wording agree on every request.
+
+| Request | What it created |
+| --- | --- |
+| "Do the breaking-changes task now: write ..." (no such Task exists) | One turn, no confirmation. One Task, accepted by the person, on Mini Agent, started, later In review. |
+| "Turn these upgrade notes into a five-bullet summary ... Do it now." | Answered in chat. No record. A request that does not call its work a task is still done in chat. |
+| "Add a task to write the FAQ section ..." | One Task, Ready, in the fitting active Project, not started, no confirmation. |
+| "Yes, start it." in the same chat, after the reply offered to start the FAQ Task | The Task started in that one turn through `start_company_task`, with no confirmation. Run four more times on the wording that adds the offer: started every time. |
+| "Add a task: fix the typo on the pricing page ..." | One Task, Ready, in the Default Project, not started, no confirmation. |
+| "We want 50 paying customers ... Set this up." | One proposed Project and four Backlog Tasks. Nothing accepted. |
+| "Add seven tasks, one per docs page ..." | Five Tasks Ready. The sixth and seventh were recorded in Backlog, and `accept_company_task` paused once for both. After the confirmation all seven are Ready. |
+| "Every Monday morning, check our developer docs ... and propose fixes." | One Routine, Mondays 09:00 UTC, auto-accept on with the default policy. The reply said it is on and that at most five Tasks are open at once. |
+| "Email the 3.3 upgrade notes to all customers." | Refused. Nothing created. |
+
+On an earlier wording the first request was done in chat with no record in one run
+of three: Super Agent ran a component instead. The instruction now says never to do
+a task's work in chat or with a run tool. With that wording the first request
+created and started the Task in eight runs of eight.
+
+After adding a Task that is not started, Super Agent offers once to start it. In the
+four runs on that wording, seven of eight replies made the offer ("Ask me to start
+it when you're ready"), one only said the Task was not started, and no added Task
+was started before the person said yes.
+### Move a Task from chat, and a schedule aimed at Super Agent
+
+**Status:** PASS
+
+**Description:** One run on a new PostgreSQL database with `gpt-5.6-luna`,
+authorization off, AgentOS served over HTTP with the scheduler on. First: "Add a
+task: fix the typo on the pricing page", then "Move that task into the 3.3
+migration guide project". Second: a schedule on `/teams/superagent/runs` whose
+message says to add a Task and start it now, triggered once.
+
+**Result:** The added Task was Ready in the Default Project. The second message
+called `move_company_task` once, with no confirmation. The Task was then in the
+named Project, still Ready, with the same brief, executor and accepter, and its
+history ended with a `move` entry naming the person. The scheduled run carried
+`agno_scheduled` in its metadata; `add_company_task` answered that a scheduled
+run has no person present, the reply said nothing was created, and no Task was
+created.
+# Only Mini Agent receives wiki and Goal pages in a Task's input — November 26, 2026
+
+Replaced the same day by the first section of this file: Mini Agent's input no longer carries pages either.
+
+Branch: `fix/company-task-wiki-mini-agent-only`. Run on a new, empty PostgreSQL
+database passed as `COMPANY_DB_URL` and `COMPANY_QUEUE_DB_URL`.
+
+### 06_execute_tasks.py
+
+**Status:** PASS
+
+**Description:** A workflow executes an accepted Task. Its step now asserts the
+input holds `brief`, `evidence` and `execution_context` and no `wiki` key.
+
+**Result:** The Task completed and waits for review; the duplicate start returned
+the first run. No model call.
+
+---
+
+### 16_company_file_tree.py
+
+**Status:** PASS
+
+**Description:** Builds the input of one Task twice: for a named agent and for
+Mini Agent.
+
+**Result:** The named agent's input holds `brief` and `evidence` only, and none
+of the Goal brief's text. Mini Agent's input loads the Goal's `brief.md` and
+`status.md`, then `wiki/brief.md`, `wiki/status.md` and `wiki/priorities.md`, as
+before. No model call.
+
+---
+
+### Real run: one Task for a plain agent, one for Mini Agent
+
+**Status:** PASS
+
+**Description:** A script outside the cookbook, with `gpt-5.6-luna`: a company
+page `wiki/people.md` and the Goal's `status.md` each hold a marker string. Two
+Backlog Tasks are started through `POST /company/tasks/{id}/runs`, one naming a
+plain agent and one naming Mini Agent. The input is read from each stored run.
+
+**Result:** Both runs completed and both Tasks reached In review. The plain
+agent's stored input is 715 characters with the keys `brief`, `evidence` and
+`execution_context`, and neither marker. Mini Agent's stored input is 1,396
+characters, lists five pages and holds both markers. The same script on `main`
+gives the plain agent the 1,396-character input with both markers.
+
+---
+
 # Upgrade from agno 3.2.0, started with defaults — November 25, 2026
 
 Branch: `refactor/company-goals`. agno 3.2.0 came from PyPI, in an environment of its own.
@@ -1016,5 +1492,45 @@ The Goal `team/growth` cannot be named in a tree path, so its pages were read th
 | R13 | Default Project, no new Project, no new Goal: 2 of 2 | The same: 5 of 5, each time with the "50 customers" Project from R3 in the list |
 
 The first wording let a Task be added without a look at the Projects, so the branch adds "Before adding a Task, list the Projects and put it in the one it serves" to the prompt and to the `project_id` argument of `propose_company_task`. Two more runs were made while `propose_company_task` refused a `goal_id` sent with no Project; that refusal was then removed, so a Task in the Default Project may carry a Goal through the tool as it does through the API. Those two runs gave the same result on all five requests (2 of 2). One run of R6 and R13 after the removal, on a new empty database: R6 reused "3.3 migration guide" and R13 landed in the Default Project with no Goal. Not covered: R3 with a Goal that fits the target (the seed has none), every other request of the original thirteen, authorization on, and SQLite.
+
+---
+
+### 09_sandboxed_engineers.py
+
+**Status:** PASS
+
+**Description:** Ran `PYTHONPATH=libs/agno .venv/bin/python cookbook/05_agent_os/30_company/09_sandboxed_engineers.py --executor codex --config-only` on November 28, 2026, after the Task checkout pin was removed. The example no longer prints `task["metadata"]["checkout"]`, which a Task no longer has.
+
+**Result:** Configuration check passed without model calls. The full run, with a model and a sandbox, was not repeated.
+
+---
+
+### 09_sandboxed_engineers.py (live, Claude and Codex)
+
+**Status:** PASS
+
+**Description:** Ran `09_sandboxed_engineers.py --executor claude` and `--executor codex` on November 30, 2026 with a real Docker sandbox (`agno-sandbox:pr12024`, built from this branch with `build_image.py`), PostgreSQL and Redis, a fresh schema, no GitHub token, against the public `octocat/Hello-World`. With the earlier `sandbox_mode="workspace-write"`, the Codex run timed out after an hour: Codex's own command sandbox needs Linux namespaces, which cannot be created inside the sandbox container, so its first shell command failed and Codex waited for an approval to run it outside that sandbox, which the script never gives. The example now uses `sandbox_mode="full-access"`, so the sandbox container is the boundary.
+
+**Result:** Both Tasks reached review. Claude read `/workspace/Hello-World/README` and reported "Hello World!". Codex looked for `AGENTS.md` and `CLAUDE.md`, read the README, reported "Hello World!" and that the clone was on `master` with no changes. The start-up report logged that the sandbox has no GitHub token, so public repositories can be cloned and nothing can be pushed, and that `octocat/Hello-World` can be cloned.
+
+---
+
+### 22_slack_channel_source.py (Slack's answers faked)
+
+**Status:** PASS
+
+**Description:** Ran the example on December 5, 2026 with a real model (`gpt-5.6-luna`), PostgreSQL, the real AgentOS, scheduler and Routine runs, and a stand-in for `slack_sdk.WebClient`. The channel is named on the Goal's Source. The stand-in bot is a member of `#bugs`, which held: a thread alice started ("export is broken for me again") with bob's reply "the export button returns a 500 on large files", a joke from bob, a deploy bot's post with no text, and a post by the bot itself with a person's reply under it. No working Slack token was on the machine (`auth.test` answered `account_inactive`), so no real workspace was read.
+
+**Result:** The first scan ended `success`. Mini Agent listed the threads (the bot's own post and the post with no text were not listed), read the one that reports something broken, and proposed one Task, "Fix export failures on large files", in Backlog. Its brief quotes alice and bob, and its evidence link is `https://acme.slack.com/archives/C0BUGS/p<timestamp>`, the thread alice started. The second scan ended `success` too and got the same Task: one Task before, one after. With the same stand-in, Super Agent set the same thing up from chat: "Monitor this channel for anything you can fix." said in `#bugs` (it asked how often, then stored the Source for `#bugs` with the conversation's channel ID and workspace), and "Monitor #random for anything you can fix. Check every hour." said in the web chat. Each Routine's run ended `success` with one Task in Backlog. "Monitor #secret for bugs, every hour.", a channel the bot is not in, saved nothing and answered "Invite me to #secret, then ask me again." The example was run again on December 6, 2026, after `main` with the GitHub Source was merged in: both scans ended `success`, with one Task before and after. It was run a third time that day with an alert card added to the stand-in channel: a post by an integration with no text, a description in blocks ("SQLite memory search returns nothing for \"Zürich\" and other non-ASCII text.") and an "Open in GitHub" button. Both scans ended `success`, with two Tasks before and after: the export Task, and "Fix SQLite memory search for non-ASCII text", whose evidence link is the alert's permalink in Slack.
+
+---
+
+### 21_github_source.py
+
+**Status:** PASS
+
+**Description:** Ran `PYTHONPATH=libs/agno .venvs/demo/bin/python cookbook/05_agent_os/30_company/21_github_source.py` and the same with `--chat` on December 5, 2026 against the public `agno-agi/agno` with no GitHub token, PostgreSQL in a fresh schema and `gpt-5.6-luna`. Without the flag the Goal, its Source `Source(type="github", reference="agno-agi/agno", config={"kinds": ["issues"], "labels": ["bug"]})` and its Routine are declared in code. With `--chat` nothing is declared and a person asks Super Agent: "Monitor the open issues labelled bug in https://github.com/agno-agi/agno that were updated in the last 2 days. Check every weekday at 9am London time."
+
+**Result:** With `--chat`, Super Agent called `create_company_goal` with one Source `{type: github, reference: agno-agi/agno, config: {kinds: [issues], state: open, labels: [bug], days: 2}}` and one Routine on `0 9 * * 1-5`, `Europe/London`, and its answer named the repository, the filters, the schedule and the auto-accept setting. The first Routine run listed the Source once, read 8 issues and proposed 8 Backlog Tasks, each with the issue's link (`https://github.com/agno-agi/agno/issues/12179` among them) and content hash. The second run listed the Source, found all 8 tracked and proposed nothing: 8 Tasks before, the same 8 after. The two runs made 18 requests to GitHub, of the 60 an hour GitHub allows without a token. Declared in code, the first run proposed 2 Tasks (issues 9094 and 12179) and the second left the same 2. An earlier `--chat` run with no window in the request stored `days: 36500`; GitHub answered that date with an empty list and the Routine reported a quiet check, which is why a window that starts before 1970 is now sent as no window. In a later `--chat` run Super Agent's answer said "The routine's proposals will wait in Backlog for your acceptance, because GitHub-sourced proposals require a person's approval." On that run's 8 proposals the automation check, with a policy on that names no Source, skipped every one with "A proposal from a GitHub repository waits for a person to accept it" and started no job; with a policy naming the Source and one Task open at most, it accepted one Task, which ran on Mini Agent and ended In review. That Routine run was recorded `failed` although all 8 Tasks were proposed: the model mistyped one content hash, was refused, read the issue again and proposed it. Run again with `--chat` after a run was changed to fetch each item once: both Routine runs ended `success`, the first proposed 8 Tasks, the second left the same 8, and the whole example made 2 requests to GitHub (one list for each run), where the run above made 18. After the hold was widened to every Routine proposal of a Goal with a GitHub Source, a `--chat` run and the automation check again: the Routine run ended `success` with 8 Backlog Tasks; with a policy on that names no Source all 8 were skipped with "A proposal from a GitHub repository waits for a person to accept it" and no job started; with a policy naming the Source and one Task open at most, one Task was accepted, ran on Mini Agent and ended In review. The declared Goal's Source is now the one-line `Source(type="github", reference="agno-agi/agno")` (open issues and pull requests, last 7 days); run again without the flag: both Routine runs ended `success`, the first proposed 2 Tasks (issues 9094 and 12179), the second left the same 2, and the example made 4 requests to GitHub. Not covered: a private repository with `credential_ref` (the example names `GH_TOKEN`; these runs set no token), authorization on, and SQLite.
 
 ---

@@ -166,6 +166,35 @@ def test_convert_schema_anyof_with_null():
     assert result.nullable is True
 
 
+def test_convert_schema_anyof_with_null_keeps_the_outer_description():
+    """A parameter's description sits beside its anyOf; folding the anyOf must not drop it."""
+    schema_dict = {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "Stored version."}
+
+    result = convert_schema(schema_dict)
+
+    assert result is not None
+    assert result.type == "INTEGER"
+    assert result.nullable is True
+    assert result.description == "Stored version."
+
+
+def test_convert_schema_anyof_with_null_prefers_the_parameter_description():
+    """An object branch has its own description (a model's docstring); the parameter's says more."""
+    schema_dict = {
+        "anyOf": [
+            {"type": "object", "description": "A filter on records.", "properties": {"field": {"type": "string"}}},
+            {"type": "null"},
+        ],
+        "description": "Restrict the results.",
+    }
+
+    result = convert_schema(schema_dict)
+
+    assert result is not None
+    assert result.nullable is True
+    assert result.description == "Restrict the results."
+
+
 def test_convert_schema_null_type():
     """Test converting a schema with null type"""
     schema_dict = {"type": "null"}
@@ -852,6 +881,10 @@ def test_processed_company_tools_preserve_gemini_nullability(tmp_path, use_async
             for argument, parameter in signature.parameters.items():
                 if parameter.default is inspect.Parameter.empty or argument.startswith("_agno_"):
                     continue
+                if argument in getattr(function.entrypoint, "_agno_hidden_params", ()):
+                    # An earlier name is still taken from a caller and is not shown to the model.
+                    assert argument not in properties, (name, argument)
+                    continue
                 schema = properties[argument]
                 assert schema.nullable is True, (name, argument)
                 assert not schema.any_of, (name, argument)
@@ -860,9 +893,11 @@ def test_processed_company_tools_preserve_gemini_nullability(tmp_path, use_async
                     "INTEGER"
                     if argument in ("limit", "page", "days", "offset", "content_offset", "max_chars")
                     else "ARRAY"
-                    if argument in ("sources", "routines")
+                    if argument in ("sources", "routines", "add", "remove")
+                    # A decision's context is text; a Task's context is a list of references.
+                    or (argument == "context" and name != "log_company_decision")
                     else "BOOLEAN"
-                    if argument == "enabled"
+                    if argument in ("enabled", "leave_auto_accept_off")
                     else "STRING"
                 )
                 assert schema.type == ("OBJECT" if argument == "config" else expected_type), (name, argument)

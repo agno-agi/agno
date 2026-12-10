@@ -9,11 +9,24 @@ status intact. Only the last archive event may authorize a cascading restore.
 import time
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func, literal, or_, select, union_all
+from sqlalchemy import and_, func, literal, or_, select, union_all
 
 from agno.db.schemas.company import validate_company_details
+from agno.db.schemas.goals import (
+    _UNSET_OBJECTIVE,
+    GoalUnavailable,
+    ObjectiveChanged,
+    same_text,
+)
 from agno.db.schemas.projects import is_default_project, refuse_default_project
-from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
+from agno.db.schemas.tasks import (
+    MOVABLE_TASK_STATUSES,
+    OPEN_TASK_STATUSES,
+    TASK_MOVE_REFUSAL,
+    CancelledProjectError,
+    OpenTaskLimitError,
+    task_context_after,
+)
 
 
 def active_parents(stmt: Any, table: Any, goals: Any, projects: Any = None) -> Any:
@@ -45,7 +58,7 @@ def lock_goal(sess: Any, goals: Any, goal_id: str) -> None:
     stmt = goals.update().where(goals.c.id == goal_id, goals.c.deleted_at.is_(None))
     row = sess.execute(stmt.values(updated_at=goals.c.updated_at).returning(goals.c.id)).first()
     if row is None:
-        raise ValueError("Goal is missing or archived")
+        raise GoalUnavailable("Goal is missing or archived")
 
 
 def lock_parent(sess: Any, goals: Any, projects: Any, goal_id: Optional[str], project_id: Optional[str] = None) -> None:
@@ -130,31 +143,149 @@ def require_project(
         raise ValueError("Cannot add open work to a completed or cancelled Project")
 
 
-def require_move(sess: Any, goals: Any, projects: Any, task_goal_id: Optional[str], project_id: str) -> Dict[str, Any]:
-    """Check a Backlog Task's move into a Project, and return the fields the move also changes.
+def require_move(
+    sess: Any,
+    goals: Any,
+    projects: Any,
+    task: Any,
+    project_id: str,
+    moved_by: Optional[str] = None,
+    goal_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Check a Task's move into a Project, and return the fields the move also changes.
 
-    A Task with no Goal that moves into a Project with a Goal takes that Goal. The Goal is locked
-    first, as for every write under it. A Task that has a Goal keeps it, so its Project must have
-    the same one or be the Default Project.
+    task is the stored row's goal_id, status, project_id and transitions. A Task with no Goal that
+    moves into a Project with a Goal takes that Goal, and one that moves into or stays in the
+    Default Project takes goal_id when it is given. The Goal is locked first, as for every write
+    under it. A Task that has a Goal keeps it, so its Project must have the same one or be the
+    Default Project. A Backlog draft may sit in a proposed Project; an accepted Task moves only
+    into an active one, and not while a policy's acceptance holds it Ready, because the policy
+    accepted it for the Project it was in. A move that changes the Project, or files the Task under
+    a Goal where it is, is added to the Task's history with who made it, and with the Goal when the
+    Task took one in the Default Project.
     """
-    adopted: Dict[str, Any] = {}
+    task_goal_id, status = task["goal_id"], task["status"]
+    changed: Dict[str, Any] = {}
+    if status not in MOVABLE_TASK_STATUSES:
+        # The update that follows matches no row in this stage, as for any other frozen field.
+        return changed
     if task_goal_id is None and not is_default_project(project_id):
         goal_id = sess.execute(select(projects.c.goal_id).where(projects.c.id == project_id)).scalar()
         if goal_id is not None:
             lock_goal(sess, goals, goal_id)
-            adopted = {"goal_id": goal_id}
-    require_project(sess, projects, project_id, adopted.get("goal_id", task_goal_id), "backlog")
-    return adopted
+            changed = {"goal_id": goal_id}
+    elif task_goal_id is None and goal_id is not None:
+        lock_goal(sess, goals, goal_id)
+        changed = {"goal_id": goal_id}
+    require_project(sess, projects, project_id, changed.get("goal_id", task_goal_id), "backlog")
+    filed = project_id == task["project_id"] and "goal_id" in changed
+    if project_id == task["project_id"] and not filed:
+        return changed
+    # A Project names its own Goal. The Default Project holds Tasks of any Goal, so the Goal a Task
+    # takes there is written on the entry, whether or not the Task also changed Project.
+    took_goal = "goal_id" in changed and (filed or is_default_project(project_id))
+    history = task["transitions"] or []
+    if status != "backlog":
+        target = sess.execute(select(projects.c.status).where(projects.c.id == project_id)).scalar()
+        if target != "active":
+            raise ValueError(TASK_MOVE_REFUSAL["inactive"])
+        acceptances = [entry for entry in history if entry.get("target") == "ready" and not entry.get("action")]
+        if status == "ready" and acceptances and acceptances[-1].get("auto_accept"):
+            raise ValueError(TASK_MOVE_REFUSAL["policy"])
+    changed["transitions"] = [
+        *history,
+        {
+            "action": "move",
+            "reason": "Filed under a Goal" if filed else "Moved to another Project",
+            "project": {"from": task["project_id"], "to": project_id},
+            **({"goal": {"from": None, "to": changed["goal_id"]}} if took_goal else {}),
+            "created_at": int(time.time()),
+            "user_id": moved_by,
+        },
+    ]
+    return changed
 
 
-def existing_task_proposal(sess: Any, tasks: Any, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def needs_input_filter(tasks: Any, wanted: bool) -> Any:
+    """Select the same pending questions as task_needs_input before counting or paging."""
+    from sqlalchemy import cast
+    from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
+
+    from agno.db.schemas.tasks import NEEDS_INPUT_KEY
+
+    # An answer closes the question until another attempt starts. Ordinary board moves
+    # leave both the result and the answer in place.
+    if isinstance(tasks.c.transitions.type, JSONB):
+        attempts_and_answers = cast("$[*] ? (exists(@.attempt) || exists(@.answers))", JSONPATH)
+        events = func.jsonb_path_query_array(tasks.c.transitions, attempts_and_answers, type_=JSONB)
+        last_answer = events[-1]["answers"]["attempt"].as_integer()
+    else:
+        steps = func.json_each(tasks.c.transitions).table_valued("key", "value")
+        answer = func.json_extract(steps.c.value, "$.answers.attempt")
+        last_answer = (
+            select(answer)
+            .where(or_(answer.is_not(None), func.json_extract(steps.c.value, "$.attempt").is_not(None)))
+            .order_by(steps.c.key.desc())
+            .limit(1)
+            .correlate(tasks)
+            .scalar_subquery()
+        )
+    question = tasks.c.result[NEEDS_INPUT_KEY].as_string()
+    pending = and_(tasks.c.status == "in_review", question.is_not(None), last_answer.is_(None))
+    return pending if wanted else ~pending
+
+
+def existing_task_proposal(
+    sess: Any, tasks: Any, data: Dict[str, Any], proposal_source: Optional[Dict[str, Any]] = None
+) -> Optional[Dict[str, Any]]:
     """A completed proposal remains idempotent even after its Project is completed."""
     if data.get("dedupe_key") is None:
         return None
     row = sess.execute(
-        select(tasks).where(tasks.c.goal_id == data["goal_id"], tasks.c.dedupe_key == data["dedupe_key"])
+        select(tasks)
+        .where(tasks.c.goal_id == data["goal_id"], tasks.c.dedupe_key == data["dedupe_key"])
+        .with_for_update()
     ).first()
-    return dict(row._mapping) if row is not None else None
+    if row is None:
+        return None
+    task = dict(row._mapping)
+    if proposal_source is None or task["status"] != "backlog" or task.get("deleted_at") is not None:
+        return task
+
+    # A new reader revision changes the observation hash even when every cited document is unchanged.
+    # Keep the proposal's evidence intact and record which current hashes verify those same documents.
+    observation = data.get("metadata") or {}
+    current_hashes = observation.get("document_hashes") or {}
+    # Direct-link reads retain their content hashes, but only a matching new observation can renew evidence.
+    if not current_hashes or observation.get("outside_source_filters"):
+        return task
+    metadata = task.get("metadata") or {}
+    original_hashes = metadata.get("document_hashes") or {}
+    original = task.get("evidence") or []
+    observed = {(item["source_id"], item["link"]): item for item in data.get("evidence") or []}
+    if not original or len(original) != len(observed):
+        return task
+    verified = {}
+    for item in original:
+        if not isinstance(item, dict):
+            return task
+        current = observed.get((item.get("source_id"), item.get("link")))
+        original_hash = item.get("content_hash")
+        if not current or not isinstance(original_hash, str):
+            return task
+        # Before the first edit, the observation hash was already the hash of the document alone.
+        if current_hashes.get(current["content_hash"]) != original_hashes.get(original_hash, original_hash):
+            return task
+        if current["content_hash"] != original_hash:
+            verified[original_hash] = current["content_hash"]
+    if not verified or verified == metadata.get("revalidated_hashes"):
+        return task
+    updated = (
+        tasks.update()
+        .where(tasks.c.id == task["id"])
+        .values(metadata={**metadata, "revalidated_hashes": verified}, updated_at=int(time.time()))
+    )
+    return dict(sess.execute(updated.returning(tasks)).mappings().one())
 
 
 def lock_child(
@@ -203,6 +334,31 @@ def lock_child(
             status,
             reject_cancelled=reject_cancelled,
         )
+
+
+def change_task_context(
+    sess: Any,
+    goals: Any,
+    projects: Any,
+    tasks: Any,
+    task_id: str,
+    add: Optional[List[Dict[str, Any]]],
+    remove: Optional[List[str]],
+    expected_status: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """Change a Task's context list under the lock its other writes take, so two changes never lose one."""
+    lock_child(sess, goals, projects, tasks, task_id)
+    # The row lock covers a Task that has neither a Goal nor a Project to lock on.
+    found = select(tasks).where(tasks.c.id == task_id, tasks.c.deleted_at.is_(None)).with_for_update()
+    row = sess.execute(found).first()
+    if row is None or (expected_status is not None and row._mapping["status"] != expected_status):
+        return None
+    context = task_context_after(dict(row._mapping), add, remove)
+    if context == (row._mapping["context"] or []):
+        # Nothing changed, so the Task keeps its updated_at and a decision made on that version still applies.
+        return dict(row._mapping)
+    stmt = tasks.update().where(tasks.c.id == task_id).values(context=context, updated_at=int(time.time()))
+    return dict(sess.execute(stmt.returning(tasks)).one()._mapping)
 
 
 def open_project_tasks(tasks: Any, project_id: str) -> Any:
@@ -285,15 +441,25 @@ def _refuse_open_tasks(sess: Any, tasks: Any, condition: Any) -> None:
         raise ValueError({"message": "Cannot archive with active Tasks", "tasks": [dict(row) for row in rows]})
 
 
-def archive_goal(sess: Any, goals: Any, projects: Any, tasks: Any, goal_id: str, user_id: Optional[str]) -> bool:
+def archive_goal(
+    sess: Any, goals: Any, projects: Any, tasks: Any, goal_id: str, user_id: Optional[str], schedule_db: Any
+) -> bool:
+    from agno.db.sql.goal_routines import archive_goal_schedules
+
     stmt = goals.update().where(goals.c.id == goal_id, goals.c.deleted_at.is_(None))
     if user_id is not None:
         stmt = stmt.where(goals.c.user_id == user_id)
     now = int(time.time())
     # Lock and change the parent first; a refusal rolls back the whole transaction.
-    if sess.execute(stmt.values(deleted_at=now, updated_at=now).returning(goals.c.id)).first() is None:
+    row = sess.execute(stmt.values(deleted_at=now, updated_at=now).returning(goals.c.metadata)).first()
+    if row is None:
         return False
     _refuse_open_tasks(sess, tasks, tasks.c.goal_id == goal_id)
+    if schedule_db is not None:
+        archive_goal_schedules(sess.connection(), schedule_db, goal_id)
+    metadata = dict(row[0] or {})
+    if "routine_ids" in metadata:
+        sess.execute(goals.update().where(goals.c.id == goal_id).values(metadata={**metadata, "routine_ids": []}))
     parent = {"type": "goal", "id": goal_id}
     _archive_children(sess, projects, projects.c.goal_id == goal_id, parent, now)
     _archive_children(sess, tasks, tasks.c.goal_id == goal_id, parent, now)
@@ -372,12 +538,14 @@ def restore_project(
     return dict(restored._mapping)
 
 
-def goal_counts(sess: Any, goals: Any, projects: Any, tasks: Any, goal_ids: List[str]) -> Dict[str, Dict[str, Any]]:
-    """One grouped SQL statement for both kinds of child on a Goal page."""
+def goal_counts(
+    sess: Any, goals: Any, projects: Any, tasks: Any, sources: Optional[Any], goal_ids: List[str]
+) -> Dict[str, Dict[str, Any]]:
+    """One grouped SQL statement for every kind of child on a Goal page."""
     from agno.db.schemas.tasks import TASK_TRANSITIONS
 
     counts: Dict[str, Dict[str, Any]] = {
-        pid: {"projects": 0, "tasks": dict.fromkeys(TASK_TRANSITIONS, 0)} for pid in goal_ids
+        pid: {"projects": 0, "sources": 0, "tasks": dict.fromkeys(TASK_TRANSITIONS, 0)} for pid in goal_ids
     }
     if not goal_ids:
         return counts
@@ -400,9 +568,22 @@ def goal_counts(sess: Any, goals: Any, projects: Any, tasks: Any, goal_ids: List
         goals,
         projects,
     )
-    for row in sess.execute(union_all(project_query, task_query)).mappings():
-        if row["kind"] == "projects":
-            counts[row["parent_id"]]["projects"] = row["total"]
+    queries = [project_query, task_query]
+    if sources is not None:
+        queries.append(
+            active_parents(
+                select(
+                    sources.c.goal_id.label("parent_id"), literal("sources").label("kind"), func.count().label("total")
+                )
+                .where(sources.c.goal_id.in_(goal_ids), sources.c.deleted_at.is_(None))
+                .group_by(sources.c.goal_id),
+                sources,
+                goals,
+            )
+        )
+    for row in sess.execute(union_all(*queries)).mappings():
+        if row["kind"] in ("projects", "sources"):
+            counts[row["parent_id"]][row["kind"]] = row["total"]
         else:
             counts[row["parent_id"]]["tasks"][row["kind"]] = row["total"]
     return counts
@@ -436,15 +617,43 @@ def create_company_source(
     """Serialize Source additions with Goal archives and identical discoveries."""
     lock_goal(sess, goals, source_data["goal_id"])
     if reuse:
-        rows = sess.execute(
-            select(table).where(
-                table.c.goal_id == source_data["goal_id"], table.c.reference == source_data["reference"]
-            )
-        ).all()
+        existing = _matching_source(sess, table, source_data)
+        if existing is not None:
+            return existing
+    return dict(sess.execute(table.insert().values(**source_data).returning(table)).one()._mapping)
+
+
+def _matching_source(sess, table, source_data, exclude=None):
+    peers = select(table).where(table.c.goal_id == source_data["goal_id"])
+    if exclude is not None:
+        peers = peers.where(table.c.id != exclude)
+    identity = None
+    if source_data["type"] == "slack":
+        from agno.company.slack_source import same_slack_source, slack_channel_identity
+
+        identity = slack_channel_identity(source_data.get("config"))
+    if identity is not None:
+        # A Slack channel is its workspace and channel ID: a name can change, and can pass to another channel.
+        rows = sess.execute(peers.where(table.c.type == "slack")).all()
+        for row in rows:
+            existing = dict(row._mapping)
+            if slack_channel_identity(existing.get("config")) == identity:
+                return same_slack_source(existing, source_data["reference"], source_data.get("config") or {})
+    else:
+        same_reference = table.c.reference == source_data["reference"]
+        if source_data["type"] == "github":
+            # GitHub reads a repository's name in any case.
+            same_reference = func.lower(table.c.reference) == source_data["reference"].lower()
+        rows = sess.execute(peers.where(same_reference)).all()
         for row in rows:
             existing = dict(row._mapping)
             config = {key: value for key, value in (existing.get("config") or {}).items() if key != "metadata"}
             requested = {key: value for key, value in (source_data.get("config") or {}).items() if key != "metadata"}
+            if existing["type"] == source_data["type"] == "github":
+                from agno.company.github_source import filters
+
+                # The same filters written two ways, such as {} and {"days": 7}, are one Source.
+                config, requested = filters(config), filters(requested)
             if (
                 existing.get("deleted_at") is not None
                 or existing["type"] != source_data["type"]
@@ -458,7 +667,54 @@ def create_company_source(
                 )
         if rows:
             return dict(rows[0]._mapping)
-    return dict(sess.execute(table.insert().values(**source_data).returning(table)).one()._mapping)
+    return None
+
+
+def edit_company_source(sess, goals, table, original, reference, config, binding):
+    from agno.db.schemas.sources import SourceChanged
+
+    lock_goal(sess, goals, original["goal_id"])
+    stmt = select(table).where(table.c.id == original["id"], table.c.deleted_at.is_(None)).with_for_update()
+    row = sess.execute(stmt).mappings().first()
+    if row is None:
+        raise LookupError("Source not found")
+    if reference == row["reference"] and config == row["config"]:
+        return dict(row)
+    if any(row[key] != original[key] for key in ("type", "reference", "config", "credential_ref")):
+        raise SourceChanged("The Source changed. Reload it before editing.")
+    # Old deployments may already have two readers for a channel. Binding their original
+    # channel IDs on first read preserves their evidence and lets them continue to deduplicate Tasks.
+    if row["type"] == "slack" and not binding:
+        candidate = {**row, "reference": reference, "config": config}
+        try:
+            duplicate = _matching_source(sess, table, candidate, exclude=row["id"])
+        except ValueError as exc:
+            raise SourceChanged(str(exc)) from exc
+        if duplicate is not None:
+            raise SourceChanged(f"Source {duplicate['id']} already uses this reference")
+    changed = (
+        table.update()
+        .where(table.c.id == row["id"])
+        .values(reference=reference, config=config, updated_at=int(time.time()))
+    )
+    return dict(sess.execute(changed.returning(table)).mappings().one())
+
+
+def require_proposal_source(sess, table, goal_id, source):
+    """The Goal lock serializes the insertion with edits after the reader returned."""
+    from agno.db.schemas.sources import source_revision
+
+    row = (
+        sess.execute(
+            select(table).where(table.c.id == source["id"], table.c.goal_id == goal_id, table.c.deleted_at.is_(None))
+        )
+        .mappings()
+        .first()
+        if table is not None
+        else None
+    )
+    if row is None or source_revision(dict(row)) != source_revision(source) or row["reference"] != source["reference"]:
+        raise ValueError("Proposal evidence changed; read the Source again before proposing work")
 
 
 def link_goal_routine(sess: Any, goals: Any, goal_id: str, schedule_id: str) -> Dict[str, Any]:
@@ -481,12 +737,30 @@ def link_goal_routine(sess: Any, goals: Any, goal_id: str, schedule_id: str) -> 
 
 
 def update_goal_row(
-    sess: Any, goals: Any, goal_id: str, user_id: Optional[str], fields: Dict[str, Any]
+    sess: Any,
+    goals: Any,
+    goal_id: str,
+    user_id: Optional[str],
+    fields: Dict[str, Any],
+    expected_objective: Optional[str] = _UNSET_OBJECTIVE,
 ) -> Optional[Dict[str, Any]]:
-    """Update an active Goal; replacing metadata keeps the Routine ids linked to it."""
+    """Update an active Goal; replacing metadata keeps the Routine ids linked to it.
+
+    With expected_objective the Goal is written only while it still holds that text, spacing aside.
+    Two such updates of one Goal run one after the other, so the second compares with what the
+    first wrote. Raises ObjectiveChanged when the Goal holds another text.
+    """
     stmt = goals.update().where(goals.c.id == goal_id, goals.c.deleted_at.is_(None))
     if user_id is not None:
         stmt = stmt.where(goals.c.user_id == user_id)
+    if expected_objective is not _UNSET_OBJECTIVE:
+        # A no-op UPDATE takes the write lock, as lock_goal does, and returns the objective as it is
+        # under that lock. The lock is held until the transaction ends.
+        row = sess.execute(stmt.values(updated_at=goals.c.updated_at).returning(goals.c.objective)).first()
+        if row is None:
+            return None
+        if not same_text(expected_objective, row[0]):
+            raise ObjectiveChanged(row[0])
     if "metadata" in fields and "routine_ids" not in fields["metadata"]:
         # A no-op UPDATE takes the write lock link_goal_routine uses before reading the links.
         row = sess.execute(stmt.values(updated_at=goals.c.updated_at).returning(goals.c.metadata)).first()
@@ -552,3 +826,70 @@ def update_company_details(
             .returning(table)
         ).first()
     return dict(row._mapping) if row is not None else None
+
+
+def attention_candidates(
+    sess: Any, projects: Any, tasks: Any, goals: Any, read_projects: bool, goal_id: Optional[str]
+) -> List[Dict[str, Any]]:
+    """Read only records that can hold a decision, excluding archived parents and blocked Project work."""
+
+    def visible(stmt, table):
+        stmt = stmt.where(table.c.deleted_at.is_(None))
+        if goal_id is not None:
+            stmt = stmt.where(table.c.goal_id == goal_id)
+        return active_parents(stmt, table, goals) if goals is not None else stmt.where(table.c.goal_id.is_(None))
+
+    rows: List[Dict[str, Any]] = []
+    if read_projects and projects is not None:
+        stmt = select(
+            projects.c.id,
+            projects.c.name,
+            projects.c.user_id,
+            projects.c.outcome,
+            projects.c.status,
+            projects.c.goal_id,
+            projects.c.created_at,
+            projects.c.transitions,
+        ).where(projects.c.status == "proposed")
+        rows.extend(dict(row) for row in sess.execute(visible(stmt, projects)).mappings())
+    if tasks is not None:
+        stmt = select(
+            *(
+                tasks.c[name]
+                for name in (
+                    "id",
+                    "title",
+                    "brief",
+                    "user_id",
+                    "origin",
+                    "routine_id",
+                    "goal_id",
+                    "project_id",
+                    "status",
+                    "transitions",
+                    "result",
+                    "created_at",
+                    "executor_type",
+                    "executor_id",
+                    "job_id",
+                )
+            )
+        )
+        stmt = stmt.where(
+            or_(
+                tasks.c.status.in_(("in_review", "backlog")),
+                and_(tasks.c.status == "in_progress", tasks.c.result["status"].as_string() == "ERROR"),
+            )
+        )
+        if projects is None:
+            stmt = stmt.where(tasks.c.project_id.is_(None))
+        else:
+            stmt = stmt.outerjoin(projects, tasks.c.project_id == projects.c.id).where(
+                or_(
+                    tasks.c.project_id.is_(None),
+                    and_(projects.c.id.is_not(None), projects.c.deleted_at.is_(None), projects.c.status != "cancelled"),
+                )
+            )
+            stmt = stmt.add_columns(projects.c.status.label("project_status"))
+        rows.extend(dict(row) for row in sess.execute(visible(stmt, tasks)).mappings())
+    return rows

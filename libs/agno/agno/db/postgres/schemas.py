@@ -412,6 +412,8 @@ TASKS_TABLE_SCHEMA = {
     "session_id": {"type": String, "nullable": True, "index": True},
     "job_id": {"type": String, "nullable": True, "index": True},
     "evidence": {"type": JSONB, "nullable": True},
+    # What a run of this Task is given beside its brief: a list of references, each with who added it and when.
+    "context": {"type": JSONB, "nullable": True},
     "result": {"type": JSONB, "nullable": True},
     "origin": {"type": String, "nullable": True},
     "routine_id": {"type": String, "nullable": True},
@@ -723,6 +725,9 @@ COMPACTIONS_TABLE_SCHEMA = {
     # The run that produced this fold. A record is an immutable fact about one
     # run, so resuming that run resolves the fold it actually saw.
     "run_id": {"type": String, "nullable": True},
+    # The agent or team whose conversation was folded. A Team and its members run in
+    # one session, so each reads the session's records that carry its own id.
+    "owner_id": {"type": String, "nullable": True},
     "user_id": {"type": String, "nullable": True},
     # Anchors are message ids, never indexes: history is rebuilt from stored runs
     # each run, so a position means something different every time.
@@ -791,6 +796,10 @@ def get_table_schema_definition(
         "learnings": LEARNINGS_TABLE_SCHEMA,
         "schedules": SCHEDULE_TABLE_SCHEMA,
         "company": COMPANY_TABLE_SCHEMA,
+        "goal_declarations": {
+            "goal_id": {"type": String, "primary_key": True},
+            "baseline": {"type": JSONB, "nullable": False},
+        },
         "goals": GOALS_TABLE_SCHEMA,
         "sources": SOURCES_TABLE_SCHEMA,
         "projects": PROJECTS_TABLE_SCHEMA,

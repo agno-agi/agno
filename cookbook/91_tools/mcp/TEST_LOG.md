@@ -4,6 +4,8 @@
 
 **Status:** PASS (offline discovery and configuration)
 
+On December 10, 2026 all six focused tests passed after merging the updated cookbook index. The default command listed the four discovery tools.
+
 Rechecked on November 26, 2026 after incorporating the current main branch. All six focused tests passed with Python 3.12. The default command listed exactly four public tool names. Ruff checks and formatting passed for both example files.
 
 **Description:** Agno 3.0.9 connects over stdio to the published parlayapi-mcp

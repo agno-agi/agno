@@ -38,6 +38,7 @@ from agno.db.schemas.authz import (
     AUTHZ_USERS,
 )
 from agno.db.schemas.evals import EvalFilterType, EvalRunRecord, EvalType
+from agno.db.schemas.goals import _UNSET_OBJECTIVE
 from agno.db.schemas.knowledge import KnowledgeRow
 from agno.db.schemas.mcp_oauth import (
     MCP_OAUTH_CLIENTS,
@@ -871,6 +872,13 @@ class SqliteDb(BaseDb):
             return self._get_or_create_table(
                 table_name=self.company_table_name,
                 table_type="company",
+                create_table_if_not_found=create_table_if_not_found,
+            )
+
+        elif table_type == "goal_declarations":
+            return self._get_or_create_table(
+                table_name=self.goal_declarations_table_name,
+                table_type=table_type,
                 create_table_if_not_found=create_table_if_not_found,
             )
 
@@ -3125,8 +3133,8 @@ class SqliteDb(BaseDb):
                 session_ids.add(record["session_id"])
         return session_ids
 
-    def _get_metrics_table(self, table_type: str, table_name: str) -> Optional[Table]:
-        """Get a metrics table, creating it on first use."""
+    def _get_table_on_first_use(self, table_type: str, table_name: str) -> Optional[Table]:
+        """Create a table on first use, or resolve it if another process created it concurrently."""
         try:
             return self._get_table(table_type=table_type, create_table_if_not_found=True)
         except Exception as exc:
@@ -3699,9 +3707,9 @@ class SqliteDb(BaseDb):
         Raises:
             Exception: If an error occurs during metrics calculation.
         """
-        table = self._get_metrics_table("component_metrics", self.component_metrics_table_name)
-        aggregate_metrics_table = self._get_metrics_table("aggregate_metrics", self.aggregate_metrics_table_name)
-        refreshes_table = self._get_metrics_table("metrics_refreshes", self.metrics_refreshes_table_name)
+        table = self._get_table_on_first_use("component_metrics", self.component_metrics_table_name)
+        aggregate_metrics_table = self._get_table_on_first_use("aggregate_metrics", self.aggregate_metrics_table_name)
+        refreshes_table = self._get_table_on_first_use("metrics_refreshes", self.metrics_refreshes_table_name)
         sessions_table = self._get_table(table_type="sessions")
         if table is None or aggregate_metrics_table is None or refreshes_table is None or sessions_table is None:
             log_debug("No session data found. Won't calculate metrics.")
@@ -8213,7 +8221,13 @@ class SqliteDb(BaseDb):
             raise
 
     def update_schedule(
-        self, schedule_id: str, user_id: Optional[str] = None, *, preserve_updated_at: bool = False, **kwargs: Any
+        self,
+        schedule_id: str,
+        user_id: Optional[str] = None,
+        *,
+        preserve_updated_at: bool = False,
+        expected_routine: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.scheduler import validate_schedule_update
 
@@ -8232,7 +8246,12 @@ class SqliteDb(BaseDb):
                 stmt = table.update().where(table.c.id == schedule_id)
                 if user_id is not None:
                     stmt = stmt.where(table.c.user_id == user_id)
-                sess.execute(stmt.values(**kwargs))
+                if expected_routine is not None:
+                    for key, value in expected_routine.items():
+                        stmt = stmt.where(table.c[key] == value)
+                result = sess.execute(stmt.values(**kwargs))
+                if expected_routine is not None and result.rowcount == 0:
+                    return None
             return self.get_schedule(schedule_id, user_id=user_id)
         except Exception as e:
             # Let a unique-violation (rename onto a name taken in the same owner bucket)
@@ -8454,6 +8473,8 @@ class SqliteDb(BaseDb):
             # an on-demand schedule using the executor's older schedule snapshot.
             updates["next_run_at"] = case(
                 (table.c.cron_expr == "", None),
+                # The claim took a due row. A later deadline was set after the claim, e.g. by a cadence edit.
+                (table.c.next_run_at > table.c.locked_at, table.c.next_run_at),
                 else_=next_run_at if next_run_at is not None else table.c.next_run_at,
             )
             statement = table.update().where(table.c.id == schedule_id)
@@ -8482,12 +8503,19 @@ class SqliteDb(BaseDb):
             result = sess.execute(statement)
             return len(result.scalars().all())
 
-    def create_schedule_run(self, run_data: Dict[str, Any]) -> Dict[str, Any]:
+    def create_schedule_run(
+        self, run_data: Dict[str, Any], *, expected_endpoint: Optional[str] = None
+    ) -> Dict[str, Any]:
         try:
             table = self._get_table(table_type="schedule_runs", create_table_if_not_found=True)
             if table is None:
                 raise RuntimeError("Failed to get or create schedule_runs table")
+            schedules = self._get_table(table_type="schedules") if expected_endpoint is not None else None
             with self.Session() as sess, sess.begin():
+                if expected_endpoint is not None:
+                    from agno.db.sql.declarations import reserve_routine_target
+
+                    reserve_routine_target(sess, schedules, run_data["schedule_id"], expected_endpoint)
                 sess.execute(table.insert().values(**run_data))
             return run_data
         except Exception as e:
@@ -9022,6 +9050,15 @@ class SqliteDb(BaseDb):
             log_debug(f"Error listing service accounts: {e}")
             return [], 0
 
+    def _finish_scheduler_account_setup(self, account_id: str) -> None:
+        from agno.db.sql.service_accounts import finish_scheduler_setup
+
+        table = self._get_table(table_type="service_accounts")
+        if table is None:
+            raise RuntimeError("Service account table is unavailable")
+        with self.Session() as sess, sess.begin():
+            sess.execute(finish_scheduler_setup(table, account_id))
+
     def update_service_account(
         self, service_account_id: str, return_record: bool = True, **kwargs: Any
     ) -> Optional[Dict[str, Any]]:
@@ -9379,6 +9416,19 @@ class SqliteDb(BaseDb):
             rows = sess.execute(stmt).fetchall()
             return [dict(row._mapping) for row in rows], total
 
+    def edit_source(
+        self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
+    ) -> Dict[str, Any]:
+        """Edit a Source only while its original configuration still holds."""
+        from agno.db.sql.company import edit_company_source
+
+        goals = self._get_table(table_type="goals")
+        table = self._get_table(table_type="sources")
+        if table is None or goals is None:
+            raise LookupError("Source not found")
+        with self.Session() as sess, sess.begin():
+            return edit_company_source(sess, goals, table, original, reference, config, binding)
+
     def update_source(self, source_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.sources import validate_source_fields
 
@@ -9457,6 +9507,39 @@ class SqliteDb(BaseDb):
 
     # --- Goals ---
 
+    def sync_goal_declaration(
+        self,
+        seed: Dict[str, Any],
+        declared_fields: set[str],
+        sources: Optional[Dict[str, Any]] = None,
+        *,
+        routine_names: Optional[List[str]] = None,
+    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        from agno.db.sql.declarations import sync_goal_declaration
+
+        goals = self._get_table_on_first_use("goals", self.goals_table_name)
+        declarations = self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+        table = self._get_table_on_first_use("sources", self.sources_table_name) if sources else None
+        with self.Session() as sess, sess.begin():
+            return sync_goal_declaration(
+                sess, goals, declarations, seed, declared_fields, table, sources, routine_names
+            )
+
+    def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        from agno.db.sql.declarations import sync_routine_declarations
+
+        table = self._get_table_on_first_use("schedules", self.schedules_table_name) if routines else None
+        runs = self._get_table_on_first_use("schedule_runs", self.schedule_runs_table_name) if routines else None
+        declarations = (
+            self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+            if routines
+            else self._get_table(table_type="goal_declarations")
+        )
+        if declarations is None:
+            return []
+        with self.Session() as sess, sess.begin():
+            return sync_routine_declarations(sess, table, runs, declarations, goal_id, routines)
+
     def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         from agno.db.schemas.goals import goal_metadata
 
@@ -9516,7 +9599,13 @@ class SqliteDb(BaseDb):
             rows = sess.execute(stmt).fetchall()
             return [dict(row._mapping) for row in rows], total
 
-    def update_goal(self, goal_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
+    def update_goal(
+        self,
+        goal_id: str,
+        user_id: Optional[str] = None,
+        expected_objective: Optional[str] = _UNSET_OBJECTIVE,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.goals import goal_metadata, validate_goal_fields
         from agno.db.sql.company import update_goal_row
 
@@ -9527,7 +9616,7 @@ class SqliteDb(BaseDb):
         if table is None:
             return None
         with self.Session() as sess, sess.begin():
-            return update_goal_row(sess, table, goal_id, user_id, fields)
+            return update_goal_row(sess, table, goal_id, user_id, fields, expected_objective)
 
     def get_goal_counts(self, goal_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         from agno.db.sql.company import goal_counts
@@ -9537,11 +9626,14 @@ class SqliteDb(BaseDb):
         goals = self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True)
+        # Counting never creates the table: with none there are no Sources.
+        sources = self._table_if_created("sources")
         with self.Session() as sess:
-            return goal_counts(sess, goals, projects, tasks, goal_ids)
+            return goal_counts(sess, goals, projects, tasks, sources, goal_ids)
 
-    def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
+    def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
         from agno.db.sql.company import archive_goal
+        from agno.db.sql.goal_routines import archive_external_goal_schedules, shares_goal_transaction
 
         table = self._get_table(table_type="goals")
         if table is None:
@@ -9549,8 +9641,15 @@ class SqliteDb(BaseDb):
         goals = table
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True)
+        scheduler = self if schedule_db is None else schedule_db
+        local = shares_goal_transaction(self, scheduler)
         with self.Session() as sess, sess.begin():
-            return archive_goal(sess, goals, projects, tasks, goal_id, user_id)
+            archived = archive_goal(sess, goals, projects, tasks, goal_id, user_id, scheduler if local else None)
+            if archived and not local:
+                from agno.agents.base import run_coroutine_sync
+
+                run_coroutine_sync(archive_external_goal_schedules(scheduler, goal_id))
+            return archived
 
     def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         from agno.db.sql.company import restore_goal
@@ -9598,6 +9697,18 @@ class SqliteDb(BaseDb):
         with self.Session() as sess:
             result = sess.execute(stmt).fetchone()
             return dict(result._mapping) if result else None
+
+    def get_attention_candidates(
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Read pending Company records and their parent status without initializing Company tables."""
+        from agno.db.sql.company import attention_candidates
+
+        project_table = self._get_table(table_type="projects")
+        task_table = self._get_table(table_type="tasks") if tasks else None
+        goals = self._get_table(table_type="goals")
+        with self.Session() as sess:
+            return attention_candidates(sess, project_table, task_table, goals, projects, goal_id)
 
     def get_projects(
         self,
@@ -9798,18 +9909,23 @@ class SqliteDb(BaseDb):
 
     # --- Tasks ---
 
-    def create_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
-        from agno.db.sql.company import existing_task_proposal, lock_parent, require_project
+    def create_task(
+        self, task_data: Dict[str, Any], *, proposal_source: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        from agno.db.sql.company import existing_task_proposal, lock_parent, require_project, require_proposal_source
 
         table = self._get_table(table_type="tasks", create_table_if_not_found=True)
         if table is None:
             raise RuntimeError("Failed to get or create tasks table")
         goals = self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
+        sources = self._get_table(table_type="sources") if proposal_source is not None else None
         with self.Session() as sess, sess.begin():
             lock_parent(sess, goals, projects, task_data["goal_id"], task_data.get("project_id"))
             require_project(sess, projects, task_data.get("project_id"), task_data["goal_id"])
-            proposal = existing_task_proposal(sess, table, task_data)
+            if proposal_source is not None:
+                require_proposal_source(sess, sources, task_data["goal_id"], proposal_source)
+            proposal = existing_task_proposal(sess, table, task_data, proposal_source)
             if proposal is not None:
                 return proposal
             require_project(
@@ -9869,9 +9985,11 @@ class SqliteDb(BaseDb):
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
-        from agno.db.sql.company import active_parents
+        from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
+        from agno.db.sql.company import active_parents, needs_input_filter
 
         sort_by, sort_order = company_sort(sort_by, sort_order)
         if limit < 1 or page < 1:
@@ -9885,14 +10003,16 @@ class SqliteDb(BaseDb):
         if failed is not None:
             result_status = table.c.result["status"].as_string()
             stmt = stmt.where(
-                and_(table.c.status == "in_progress", result_status.in_(["ERROR", "CANCELLED"]))
+                and_(table.c.status.in_(FAILED_RUN_TASK_STATUSES), result_status.in_(["ERROR", "CANCELLED"]))
                 if failed
                 else or_(
-                    table.c.status != "in_progress",
+                    table.c.status.not_in(FAILED_RUN_TASK_STATUSES),
                     result_status.is_(None),
                     result_status.not_in(["ERROR", "CANCELLED"]),
                 )
             )
+        if needs_input is not None:
+            stmt = stmt.where(needs_input_filter(table, needs_input))
         if session_id is not None:
             stmt = stmt.where(table.c.session_id == session_id)
         if goal_id is not None:
@@ -9919,18 +10039,27 @@ class SqliteDb(BaseDb):
             return [dict(row._mapping) for row in rows], total
 
     def update_task(
-        self, task_id: str, user_id: Optional[str] = None, expected_status: Optional[str] = None, **fields: Any
+        self,
+        task_id: str,
+        user_id: Optional[str] = None,
+        expected_status: Optional[str] = None,
+        moved_by: Optional[str] = None,
+        goal_id: Optional[str] = None,
+        **fields: Any,
     ) -> Optional[Dict[str, Any]]:
-        from agno.db.schemas.tasks import validate_task_fields
+        from agno.db.schemas.tasks import MOVABLE_TASK_STATUSES, validate_task_fields
         from agno.db.sql.company import lock_child, require_move
 
-        validate_task_fields(fields)
+        validate_task_fields(fields, goal_id=goal_id)
         table = self._get_table(table_type="tasks")
         if table is None:
             return None
         stmt = table.update().where(table.c.id == task_id, table.c.deleted_at.is_(None))
-        if set(fields) - {"title", "brief"}:
+        # A change of Project is allowed in more stages than the rest of a Task's scope.
+        if set(fields) - {"title", "brief", "project_id"}:
             stmt = stmt.where(table.c.status == "backlog")
+        elif "project_id" in fields:
+            stmt = stmt.where(table.c.status.in_(MOVABLE_TASK_STATUSES))
         if expected_status is not None:
             stmt = stmt.where(table.c.status == expected_status)
         if user_id is not None:
@@ -9939,9 +10068,17 @@ class SqliteDb(BaseDb):
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
         with self.Session() as sess, sess.begin():
             lock_child(sess, goals, projects, table, task_id, moving_to=fields.get("project_id"))
-            current = sess.execute(select(table.c.goal_id).where(table.c.id == task_id)).first()
+            current = (
+                sess.execute(
+                    select(table.c.goal_id, table.c.status, table.c.project_id, table.c.transitions).where(
+                        table.c.id == task_id
+                    )
+                )
+                .mappings()
+                .first()
+            )
             if current is not None and fields.get("project_id") is not None:
-                fields.update(require_move(sess, goals, projects, current[0], fields["project_id"]))
+                fields.update(require_move(sess, goals, projects, current, fields["project_id"], moved_by, goal_id))
             result = sess.execute(stmt.values(**fields, updated_at=int(time.time())).returning(table)).fetchone()
             return dict(result._mapping) if result else None
 
@@ -9986,6 +10123,23 @@ class SqliteDb(BaseDb):
             result = sess.execute(stmt.values(**task_restore_fields(dict(existing))).returning(table)).fetchone()
             return dict(result._mapping) if result else None
 
+    def change_task_context(
+        self,
+        task_id: str,
+        add: Optional[List[Dict[str, Any]]] = None,
+        remove: Optional[List[str]] = None,
+        expected_status: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.company import change_task_context
+
+        table = self._get_table(table_type="tasks")
+        if table is None:
+            return None
+        goals = self._get_table(table_type="goals", create_table_if_not_found=True)
+        projects = self._get_table(table_type="projects", create_table_if_not_found=True)
+        with self.Session() as sess, sess.begin():
+            return change_task_context(sess, goals, projects, table, task_id, add, remove, expected_status)
+
     def start_task_run(
         self,
         task_id: str,
@@ -9995,6 +10149,8 @@ class SqliteDb(BaseDb):
         run_db_id: Optional[str] = None,
         session_user_id: Optional[str] = None,
         requested_from: Optional[Dict[str, Any]] = None,
+        context_sent: Optional[List[Dict[str, Any]]] = None,
+        automatic_dispatch: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.tasks import task_run_fields
         from agno.db.sql.company import lock_child
@@ -10015,7 +10171,9 @@ class SqliteDb(BaseDb):
             existing = dict(row._mapping)
             if existing["transitions"] != expected_transitions:
                 return None
-            fields = task_run_fields(existing, attempt, user_id, run_db_id, session_user_id, requested_from)
+            fields = task_run_fields(
+                existing, attempt, user_id, run_db_id, session_user_id, requested_from, context_sent, automatic_dispatch
+            )
             stmt = (
                 table.update()
                 .where(
@@ -10036,11 +10194,10 @@ class SqliteDb(BaseDb):
         job_id: str,
         result: Dict[str, Any],
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
-        checkout: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         from sqlalchemy import JSON, or_
 
-        from agno.db.schemas.tasks import task_transition_fields
+        from agno.db.schemas.tasks import task_run_end_fields
 
         table = self._get_table(table_type="tasks")
         if table is None:
@@ -10062,13 +10219,7 @@ class SqliteDb(BaseDb):
             existing = dict(row._mapping)
             if expected_transitions is not None and existing["transitions"] != expected_transitions:
                 return None
-            fields: Dict[str, Any] = (
-                task_transition_fields(existing, "in_review", "Execution completed; human review required")
-                if result.get("status") == "COMPLETED"
-                else {"updated_at": int(time.time())}
-            )
-            if checkout is not None:
-                fields["metadata"] = {**(existing.get("metadata") or {}), "checkout": checkout}
+            fields: Dict[str, Any] = task_run_end_fields(existing, result)
             stmt = (
                 table.update()
                 .where(
@@ -10120,6 +10271,8 @@ class SqliteDb(BaseDb):
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
@@ -10166,7 +10319,11 @@ class SqliteDb(BaseDb):
                 return None
             if expected_job_id is not None and existing["job_id"] != expected_job_id:
                 return None
-            fields = task_transition_fields(existing, target, reason, accepted_by, executor_type, executor_id)
+            if expected_transitions is not None and existing["transitions"] != expected_transitions:
+                return None
+            fields = task_transition_fields(
+                existing, target, reason, accepted_by, executor_type, executor_id, start_on_request=start_on_request
+            )
             if auto_accept is not None:
                 fields["transitions"][-1]["auto_accept"] = auto_accept
             else:
