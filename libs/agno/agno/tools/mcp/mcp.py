@@ -485,7 +485,6 @@ class MCPTools(Toolkit):
         self.show_result_tools = show_result_tools or []
         self.refresh_connection = refresh_connection
         self.tool_name_prefix = tool_name_prefix
-        # Unset, the mode is the one the requested features need
         explicit_mode = protocol_mode
         if protocol_mode is None:
             protocol_mode = "auto" if (enable_tasks or pause_on_elicitation) else "legacy"

@@ -3327,8 +3327,9 @@ def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) ->
     Returns the run's requirements and the requirements whose tools the client may still supply.
     Such a call can ask several questions in turn, so it keeps its stored tool, its open question
     and its answered questions, whatever the client sends back. The client supplies only answers:
-    a value lands in a field of the current question with the same name and question text, so an
+    an answer counts only when it names the current round (its requirement id or pause id), so an
     earlier round's answer, replayed by id or rebuilt from old tools, cannot answer a new question.
+    Within the round a value lands in the field of the same name.
     """
     stored = run_response.requirements or []
     # Answered mid-call questions stay on the run on every continue, a later ordinary pause's too
@@ -3382,14 +3383,15 @@ def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) ->
             tool.confirmation_note = answer.tool_execution.confirmation_note
             tool.answered = True
         elif answer is not None:
+            # The round is already pinned by requirement id or pause id: within it, a field is its name
             given = {
-                (field.name, field.description): field.value
+                field.name: field.value
                 for field in answer.tool_execution.user_input_schema or []
                 if field.value is not None
             }
             for field in tool.user_input_schema or []:
-                if (field.name, field.description) in given:
-                    field.value = given[(field.name, field.description)]
+                if field.name in given:
+                    field.value = given[field.name]
             if all(field.is_filled for field in tool.user_input_schema or []):
                 tool.answered = True
         open_questions.append(own)

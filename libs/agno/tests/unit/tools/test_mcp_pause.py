@@ -1063,3 +1063,30 @@ def test_agentos_passes_ordinary_tool_results_and_metadata_through(tmp_path, str
         stored = client.get(f"/agents/plain-agent/runs/{run_id}?session_id=s1").json()
         assert stored["status"] == "COMPLETED"
         assert "'resume_state': 'user data'" in stored["tools"][0]["result"]
+
+
+@pytest.mark.parametrize("description", [None, "How many nights?", "Wie viele Nächte?"])
+async def test_an_answer_lands_by_field_name_whatever_description_the_client_sends(server_command, tmp_path, description):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _worker(server_command, db)
+    try:
+        await _start(agent, stream=False)
+        run = await agent.aget_last_run_output(session_id="s1")
+        await _continue(agent, run.run_id, _from_client(run, {"city": "Paris"}), stream=False)
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        # An invalid answer: the question comes back with the error in its description
+        await _continue(agent, run.run_id, _from_client(run, {"nights": 2.9}), stream=False)
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert "not a valid integer" in run.active_requirements[0].user_input_schema[0].description
+
+        # A client that strips, localizes or drops the description still answers the round
+        [answer] = _from_client(run, {"nights": 3})
+        for field in answer.tool_execution.user_input_schema:
+            field.description = description
+        answer.user_input_schema = answer.tool_execution.user_input_schema
+        await _continue(agent, run.run_id, [answer], stream=False)
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.completed
+        assert run.content == "done: trip to Rome from Paris for 3 nights"
+    finally:
+        await tools.close()
