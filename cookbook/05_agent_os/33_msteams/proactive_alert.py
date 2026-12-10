@@ -54,7 +54,8 @@ teams = MSTeams(agent=assistant)
 
 
 async def _send_demo_alert() -> None:
-    target_user_id = os.getenv("ALERT_USER_ID")  # aadObjectId or channel-scoped from.id
+    # The run's user_id: "<tenant-id>:<object-id>" by default (see README.md)
+    target_user_id = os.getenv("ALERT_USER_ID")
     if not target_user_id:
         print(
             "[demo] ALERT_USER_ID not set — skipping proactive demo. "

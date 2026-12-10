@@ -285,7 +285,7 @@ halves and record both observations.
 
 ### 33_msteams
 
-- Verify all six examples expose their status and POST message routes;
+- Verify all seven examples expose their status and POST message routes;
   `multiple_bots.py` uses `/basic` and `/research` with separate app credentials.
 - Run the five `test_msteams_*.py` unit files offline, including real-signature JWT
   tests, Teams channel and tenant checks, conversation-scoped deduplication and
@@ -300,8 +300,17 @@ halves and record both observations.
   confirm skipped files preserve text. Verify mention-only and other-user mentions,
   reasoning output, agent/team/workflow responses, two instances and paused-run notices.
 - Confirm `supportsFiles: true`, required tenant id, 1 GB cap, and the lack of
-  HITL approval, outbound media and streaming are documented. Do not claim live
+  HITL approval and streaming are documented. Do not claim live
   delivery or cookbook execution without the real credentials and observed results.
+- Use `authorize_senders.py` to test sender authorization live: a `users=`-mapped
+  owner runs as that principal (one roster lookup for two messages); an unmapped
+  member runs with `default_role`; a guest is refused until enabled; in a channel an
+  unmentioned message is ignored, a mention runs and a mention-only message gets the
+  greeting; with `reply_to_thread_after_mention=True` and `ChannelMessage.Read.Group`
+  a thread follow-up runs; a refused sender's targeted reason is visible only to them
+  (note where Teams places it in a thread); `send_alert(..., create_chat=True)` opens
+  a chat for a user with no personal chat; a generated image arrives with the reply;
+  logs carry no principal, UPN, ids or message text.
 - Run the pattern check and record observed live results in `33_msteams/TEST_LOG.md`.
 
 ```bash
