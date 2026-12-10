@@ -954,3 +954,66 @@ class TestRedisSessionEntry:
         else:
             assert db.requeue_job("a")
         assert db.get_job("a")["payload"]["session_seq"] == 1
+
+
+# -- Editing a waiting ticket ---------------------------------------------------
+# edit_job replaces payload["input"] only, and only while no worker has claimed
+# the ticket. It runs on session_store so the sync Postgres adapter is pinned too.
+
+
+class TestEditParity:
+    @pytest.mark.asyncio
+    async def test_edit_replaces_only_the_input_of_an_unclaimed_ticket(self, session_store):
+        import json
+
+        await session_store.enqueue_job(make_job("r1", payload={"input": "hello", "kwargs": {"k": 1}}))
+        edited = await session_store.edit_job("r1", "edited")
+        assert edited["payload"] == {"input": "edited", "kwargs": {"k": 1}}
+        assert edited["status"] == "queued" and edited["attempt"] == 0
+        assert isinstance(edited["updated_at"], int), f"updated_at must be an int, got {type(edited['updated_at'])!r}"
+        json.dumps(edited)
+        claimed = await session_store.claim_job("w1")
+        assert claimed["id"] == "r1" and claimed["payload"]["input"] == "edited"
+
+    @pytest.mark.asyncio
+    async def test_edit_refuses_a_missing_claimed_or_cancelled_ticket(self, session_store):
+        assert await session_store.edit_job("missing", "edited") is None
+
+        await session_store.enqueue_job(make_job("claimed"))
+        await session_store.claim_job("w1")
+        assert await session_store.edit_job("claimed", "edited") is None
+        assert (await session_store.get_job("claimed"))["payload"]["input"] == "hello"
+
+        await session_store.enqueue_job(make_job("cancelled"))
+        assert await session_store.cancel_job("cancelled")
+        assert await session_store.edit_job("cancelled", "edited") is None
+
+    @pytest.mark.asyncio
+    async def test_edit_refuses_a_continuation_leg(self, session_store):
+        await session_store.enqueue_job(make_job("r1"))
+        paused = await session_store.claim_job("w1")
+        assert await session_store.complete_job("r1", "w1", paused["attempt"], "paused")
+        assert (await session_store.continue_job("r1", {"input": "more"}))["outcome"] == "queued"
+        assert await session_store.edit_job("r1", "edited") is None
+        assert (await session_store.get_job("r1"))["payload"]["input"] == "hello"
+
+    @pytest.mark.asyncio
+    async def test_edit_refuses_a_ticket_waiting_for_a_retry(self, session_store):
+        await session_store.enqueue_job(make_job("r1", max_attempts=2))
+        claimed = await session_store.claim_job("w1")
+        assert await session_store.retry_or_fail_job("r1", "w1", claimed["attempt"], "boom", 0) == "queued"
+        assert await session_store.edit_job("r1", "edited") is None, "an attempt already ran the original input"
+
+    @pytest.mark.asyncio
+    async def test_edited_turn_keeps_its_place_in_its_session(self, session_store):
+        for job_id in ("a", "b", "c"):
+            await session_store.enqueue_job(make_turn(job_id, created_at=1))
+        before = (await session_store.get_job("b"))["payload"]["session_seq"]
+        edited = await session_store.edit_job("b", "b edited")
+        assert edited["payload"]["session_seq"] == before
+        order = []
+        for worker in ("w1", "w2", "w3"):
+            claimed = await session_store.claim_job(worker)
+            order.append((claimed["id"], claimed["payload"]["input"]))
+            assert await session_store.complete_job(claimed["id"], worker, claimed["attempt"], "completed")
+        assert order == [("a", "a"), ("b", "b edited"), ("c", "c")]
