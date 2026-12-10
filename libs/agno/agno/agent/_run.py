@@ -98,6 +98,7 @@ from agno.utils.agent import (
     scrub_media_from_run_output,
     scrub_tool_results_from_run_output,
     store_media_util,
+    tool_call_limit_left,
     validate_input,
     validate_media_object_id,
     wait_for_open_threads,
@@ -129,7 +130,6 @@ from agno.utils.log import (
     log_info,
     log_warning,
 )
-from agno.utils.message import tool_call_limit_left
 from agno.utils.response import get_paused_content
 
 # Cancel raises immediately on every event. Only terminal events bypass so the

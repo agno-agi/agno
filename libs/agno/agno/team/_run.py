@@ -109,6 +109,7 @@ from agno.utils.agent import (
     continue_field_conflict,
     resumes_stopped_run,
     store_media_util,
+    tool_call_limit_left,
     validate_input,
     validate_media_object_id,
     wait_for_open_threads,
@@ -138,7 +139,6 @@ from agno.utils.log import (
     log_info,
     log_warning,
 )
-from agno.utils.message import tool_call_limit_left
 
 # Cancel raises immediately on every event. Only terminal events bypass so the
 # member's own cancel handler can yield them to the stream. RunError is excluded —

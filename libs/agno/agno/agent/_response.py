@@ -38,6 +38,7 @@ from agno.run.requirement import RunRequirement
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.session import AgentSession
 from agno.tools.function import Function
+from agno.utils.agent import tool_call_limit_left
 from agno.utils.events import (
     create_compression_completed_event,
     create_compression_started_event,
@@ -59,7 +60,6 @@ from agno.utils.events import (
 )
 from agno.utils.log import log_debug, log_warning
 from agno.utils.merge_dict import merge_dictionaries
-from agno.utils.message import tool_call_limit_left
 from agno.utils.reasoning import (
     add_reasoning_metrics_to_metadata,
     add_reasoning_step_to_metadata,
