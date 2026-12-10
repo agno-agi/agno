@@ -21,6 +21,7 @@ hands each event to the interface. The demo environment installs both.
 | File | What it teaches |
 |---|---|
 | `basic.py` | One persistent Agent; DMs versus channel mention filtering |
+| `thread_followups.py` | Untagged replies in a thread answered once the bot is mentioned in it |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
 | `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
@@ -94,7 +95,7 @@ Add these only when you need them:
 
 | Event | Purpose |
 |---|---|
-| `message.channels`, `message.groups`, `message.mpim` | Answer channel and group-DM messages without a mention (`reply_to_mentions_only=False`, or `peer_agents.py`) |
+| `message.channels`, `message.groups`, `message.mpim` | Answer channel and group-DM messages without a mention (`reply_to_mentions_only=False`, `reply_to_thread_after_mention=True`, or `peer_agents.py`) |
 | `assistant_thread_started` | Suggested prompts on new threads of an assistant view app |
 
 The events URL is `https://YOUR-PUBLIC-HOST/slack/events`. Slack sends a signed
@@ -186,6 +187,13 @@ With `reply_to_mentions_only=True`, the interface answers `app_mention` events
 in channels and ignores other channel messages. Direct messages are always
 answered. With the flag off, ordinary channel messages are answered and the
 duplicate `app_mention` is ignored.
+
+With `reply_to_thread_after_mention=True` as well, a thread in which the bot was
+mentioned or has posted is answered without a mention. The interface reads the
+thread with `conversations.replies` and remembers the answer for ten minutes; a
+thread found without the bot is read again after a minute. Each reply runs as the
+person who sent it. The Slack messages posted before the bot joined a thread are
+not read into its runs.
 
 Each Slack thread becomes one AgentOS session:
 

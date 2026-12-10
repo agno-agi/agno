@@ -1,7 +1,8 @@
 import json
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, Generic, List, Literal, Optional, TypeVar, Union
+from typing import Any, Dict, Generic, List, Literal, Optional, Tuple, TypeVar, Union
 
 from pydantic import (
     BaseModel,
@@ -1351,6 +1352,40 @@ class PaginatedResponse(BaseModel, Generic[T]):
 
     data: List[T] = Field(..., description="List of items for the current page")
     meta: PaginationInfo = Field(..., description="Pagination metadata")
+
+
+ListSource = Literal["code", "studio", "all"]
+
+
+@dataclass
+class StoredComponentRef:
+    """A stored component a list route may show, before it is rebuilt from its config."""
+
+    id: str
+    row: Dict[str, Any]
+
+
+def paginate_list(
+    items: List[T], page: Optional[int], limit: Optional[int]
+) -> Tuple[List[T], Optional[PaginationInfo]]:
+    """Opt-in pagination for list routes that historically returned a bare array.
+
+    With neither ``page`` nor ``limit`` set, every item comes back with no meta, so
+    existing clients keep the old response. Otherwise returns one page (1-indexed,
+    20 per page by default) and the metadata for a ``PaginatedResponse``.
+    """
+    if page is None and limit is None:
+        return items, None
+    page = page or 1
+    limit = limit or 20
+    total_count = len(items)
+    start = (page - 1) * limit
+    return items[start : start + limit], PaginationInfo(
+        page=page,
+        limit=limit,
+        total_count=total_count,
+        total_pages=(total_count + limit - 1) // limit,
+    )
 
 
 class RunsPageInfo(BaseModel):
