@@ -900,6 +900,9 @@ def test_processed_company_tools_preserve_gemini_nullability(tmp_path, use_async
                     if argument in ("enabled", "leave_auto_accept_off")
                     else "STRING"
                 )
-                assert schema.type == ("OBJECT" if argument == "config" else expected_type), (name, argument)
+                assert schema.type == ("OBJECT" if argument in ("config", "proposed_task") else expected_type), (
+                    name,
+                    argument,
+                )
     finally:
         db.close()
