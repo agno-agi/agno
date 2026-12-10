@@ -41,8 +41,6 @@ trip_agent = Agent(
     tools=[
         MCPTools(
             command=f"{sys.executable} {SERVER}",
-            # Questions arrive as InputRequiredResult only on the 2026-07-28 protocol
-            protocol_mode="auto",
             pause_on_elicitation=True,
         )
     ],

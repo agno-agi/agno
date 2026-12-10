@@ -34,8 +34,6 @@ SERVER = Path(__file__).parent / "pause_server.py"
 async def run_agent(message: str) -> None:
     async with MCPTools(
         command=f"{sys.executable} {SERVER}",
-        # Questions arrive as InputRequiredResult only on the 2026-07-28 protocol
-        protocol_mode="auto",
         pause_on_elicitation=True,
     ) as trip_tools:
         agent = Agent(
