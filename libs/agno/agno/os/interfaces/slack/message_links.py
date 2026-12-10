@@ -34,12 +34,11 @@ async def with_linked_messages(text: str, channel: str, client: Any, attachments
                 and item.get("is_msg_unfurl")
                 and item.get("channel_id") == channel
                 and item.get("ts") == ts
-                and item.get("text")
             ),
             None,
         )
-        content = preview.get("text") if preview else None
-        if not isinstance(content, str):
+        content = slack_message_text(preview) if preview else ""
+        if not content:
             content = await _read_message(client, channel, ts, thread_ts)
         quotes[ts] = content[:6000] if content else "[Message unavailable]"
         if len(quotes) == 3:
@@ -56,6 +55,9 @@ async def _read_message(client: Any, channel: str, ts: str, thread_ts: str) -> s
             page = await client.conversations_replies(ts=thread_ts, limit=2, **bounds)
         else:
             page = await client.conversations_history(limit=1, **bounds)
+            if not page.get("messages"):
+                # A bare permalink can name a reply, which channel history omits.
+                page = await client.conversations_replies(ts=ts, limit=1, **bounds)
         message = next((item for item in page.get("messages") or [] if item.get("ts") == ts), None)
         if message and not message.get("hidden") and message.get("subtype") != "tombstone":
             return slack_message_text(message)

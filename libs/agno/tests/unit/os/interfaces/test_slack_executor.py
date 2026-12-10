@@ -376,16 +376,35 @@ class TestRunKwargs:
             assert reader.await_args.kwargs["ts"] == "1700000000.000001"
 
     @pytest.mark.asyncio
-    async def test_forwarded_preview_supplies_text_without_a_history_read(self):
+    async def test_bare_reply_permalink_is_resolved_by_its_own_timestamp(self):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        ts = "1700000000.000005"
+        client.conversations_history.return_value = {"messages": []}
+        client.conversations_replies.return_value = {"messages": [{"ts": ts, "text": "Reply from the thread"}]}
+        event = make_message_event_context(
+            ctx, text="Reword https://example.slack.com/archives/C123/p1700000000000005", channel="C123"
+        )
+        await run_event(event, client, ctx)
+        assert "Reply from the thread" in entity.calls[0][0][0]
+        assert client.conversations_replies.await_args.kwargs["ts"] == ts
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "preview_body", [{"text": "Build passed"}, {"blocks": [{"type": "markdown", "text": "Build passed"}]}]
+    )
+    async def test_forwarded_preview_supplies_text_without_a_history_read(self, preview_body):
         entity = make_streaming_entity([content("ok")])
         ctx = make_ctx(agent=entity, streaming=True)
         client = make_client()
         link = "https://example.slack.com/archives/C123/p1700000000000005"
-        preview = {"is_msg_unfurl": True, "channel_id": "C123", "ts": "1700000000.000005", "text": "Build passed"}
+        preview = {"is_msg_unfurl": True, "channel_id": "C123", "ts": "1700000000.000005", **preview_body}
         event = make_message_event_context(ctx, text=f"Reword <{link}|{link}>", channel="C123", attachments=[preview])
         await run_event(event, client, ctx)
         assert entity.calls[0][0][0].count("Build passed") == 1
         client.conversations_history.assert_not_awaited()
+        client.conversations_replies.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_other_channel_link_is_not_read(self):

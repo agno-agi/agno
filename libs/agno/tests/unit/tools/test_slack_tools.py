@@ -298,6 +298,13 @@ def test_get_thread(slack_tools):
     assert data["messages"][0]["user"] == "User One"
 
 
+def test_get_thread_reads_a_message_with_only_blocks(slack_tools):
+    slack_tools.client.conversations_replies.return_value = {
+        "messages": [{"ts": "1", "blocks": [{"type": "markdown", "text": "Build passed"}]}]
+    }
+    assert json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]["text"] == "Build passed"
+
+
 def test_get_thread_resolves_channel_name(slack_tools):
     slack_tools.client.conversations_list.return_value = {
         "channels": [{"id": "C1", "name": "agents"}],

@@ -291,8 +291,13 @@ class SlackTools(Toolkit):
     ) -> Dict[str, Any]:
         user_id = msg.get("user", "")
         user_label = msg.get("username") or user_names.get(user_id, user_id) or "unknown"
+        text = msg.get("text", "")
+        if not text and msg.get("blocks"):
+            from agno.company.slack_source import slack_message_text
+
+            text = slack_message_text(msg)
         entry: Dict[str, Any] = {
-            "text": msg.get("text", ""),
+            "text": text,
             "user": user_label,
             "ts": msg.get("ts", ""),
         }
