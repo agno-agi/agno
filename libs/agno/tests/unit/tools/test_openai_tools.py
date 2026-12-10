@@ -1,6 +1,7 @@
 """Unit tests for OpenAITools (agno.tools.openai)."""
 
 import base64
+import importlib
 import io
 import json
 import threading
@@ -420,8 +421,17 @@ class FakeRealtimeSocket:
 @pytest.fixture
 def realtime_socket(monkeypatch):
     """Route OpenAI().realtime.connect() to a scripted socket and keep what was sent over it."""
-    openai_lib = pytest.importorskip("openai.lib._websocket")
-    if not hasattr(openai_lib, "_connect_sync"):
+    # The SDK opens the socket at one private name. Newer releases route both sync and async
+    # connections through openai.lib._websocket._connect_sync; 1.106.0 (the floor of the openai
+    # extra) has no such module and imports websockets.sync.client.connect inside
+    # Realtime.connect. Patch whichever this installed SDK uses, so the floor is tested too.
+    try:
+        socket_module = importlib.import_module("openai.lib._websocket")
+        connect_name = "_connect_sync"
+    except ImportError:
+        socket_module = pytest.importorskip("websockets.sync.client")
+        connect_name = "connect"
+    if not hasattr(socket_module, connect_name):
         pytest.skip("this openai version opens Realtime sockets another way")
 
     def install(frames=None, never_answer=False):
@@ -432,7 +442,7 @@ def realtime_socket(monkeypatch):
             calls.append({"url": url, "headers": kwargs.get("additional_headers", {})})
             return socket
 
-        monkeypatch.setattr(openai_lib, "_connect_sync", connect)
+        monkeypatch.setattr(socket_module, connect_name, connect)
         socket.calls = calls
         return socket
 
