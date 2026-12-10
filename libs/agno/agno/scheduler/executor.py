@@ -411,6 +411,9 @@ class ScheduleExecutor:
             )
             snapshot["company_routine_unscoped"] = unscoped
             snapshot["company_routine_id"] = schedule.id
+            active = _active_schedule_run.get()
+            if active is not None:
+                snapshot["company_schedule_run_id"] = active[1]
             snapshot["company_goal_id"] = (payload.get("metadata") or {}).get("goal_id")
             snapshot["company_routine"] = True
             has_authority = True

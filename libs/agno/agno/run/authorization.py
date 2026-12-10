@@ -155,6 +155,24 @@ def authorization_for(run_context: Any = None) -> Optional[RunAuthorization]:
     return authority if authority.enforce_tools else None
 
 
+def _allowed(authority: Optional[RunAuthorization], resource: str, action: str) -> bool:
+    try:
+        if authority is not None:
+            authority.require(resource, action)
+        return True
+    except PermissionError:
+        return False
+
+
+async def _aallowed(authority: Optional[RunAuthorization], resource: str, action: str) -> bool:
+    try:
+        if authority is not None:
+            await authority.arequire(resource, action)
+        return True
+    except PermissionError:
+        return False
+
+
 def require_permission(resource: str, action: str, resource_id: Optional[str] = None, run_context: Any = None) -> None:
     authority = authorization_for(run_context)
     if authority is not None:

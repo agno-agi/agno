@@ -908,6 +908,10 @@ def attention_candidates(
         if findings is not None:
             stmt = stmt.outerjoin(
                 findings, and_(findings.c.task_id == tasks.c.id, findings.c.goal_id == tasks.c.goal_id)
-            ).add_columns(findings.c.id.label("finding_id"), findings.c.why_it_matters.label("finding_reason"))
+            ).add_columns(
+                findings.c.id.label("finding_id"),
+                findings.c.why_it_matters.label("finding_reason"),
+                findings.c.evidence.label("finding_evidence"),
+            )
         rows.extend(dict(row) for row in sess.execute(visible(stmt, tasks)).mappings())
     return rows

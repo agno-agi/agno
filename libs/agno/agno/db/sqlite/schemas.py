@@ -365,6 +365,7 @@ FINDINGS_TABLE_SCHEMA = {
     "goal_id": {"type": String, "nullable": False, "index": True},
     "routine_id": {"type": String, "nullable": False},
     "run_id": {"type": String, "nullable": False, "index": True},
+    "schedule_run_id": {"type": String, "nullable": True, "index": True},
     "finding_key": {"type": String, "nullable": False},
     "title": {"type": Text, "nullable": False},
     "found": {"type": Text, "nullable": False},

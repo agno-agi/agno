@@ -34,8 +34,17 @@ def report(results, key="sandbox-pilot", task=False):
 
 
 @pytest.fixture
-async def system(tmp_path):
-    os = authorized_system(tmp_path)
+async def system(tmp_path, request):
+    worker = routine_worker
+    if getattr(request, "param", None) == "task-only":
+        from agno.os.authz import ROUTINES, Role, ServiceAccount
+        from tests.unit.os.test_built_in_wildcards import _System
+
+        role = Role("task-proposer", scopes=[s for s in ROUTINES if not s.startswith("findings:")])
+        worker = ServiceAccount(name="routine-worker", role=role)
+        os = _System(tmp_path, extra_roles=[role], service_accounts=[worker])
+    else:
+        os = authorized_system(tmp_path)
     await os.authz._aprovision_service_accounts(os.db)
     sources = []
     for source_id, documents in {
@@ -53,7 +62,7 @@ async def system(tmp_path):
             id="triage",
             name="Triage",
             sources=sources,
-            routines=[Routine(name="intake", template="intake", auto_accept=False, service_account=routine_worker)],
+            routines=[Routine(name="intake", template="intake", auto_accept=False, service_account=worker)],
         )
     ]
     assert await _start_company(os.os)
@@ -85,6 +94,8 @@ async def test_pilot_and_webhook(system, tmp_path):
 
     reader = _auth("findings-reader", ["goals:read", "findings:read"])
     (limited,) = client.get(attention, headers=reader).json()["data"]
+    assert client.get(path, headers=reader).json()["evidence"] == []
+    assert client.get(collection, headers=reader).json()["data"][0]["evidence"] == []
     assert limited["record_id"] == finding["id"] and limited["sources"] == []
     assert client.get(finding["evidence"][0]["open_url"], headers=reader).status_code == 403
     assert item["sources"] and all(source["link"] for source in item["sources"])
@@ -95,9 +106,28 @@ async def test_pilot_and_webhook(system, tmp_path):
     ack = client.post(path + "/acknowledge", json={"user_id": "someone-else"}, headers=auth).json()
     assert ack["acknowledged_by"] == "admin@example.com" and ack["acknowledged_via"] == "agentos"
     assert client.post(path + "/acknowledge", headers=system.caller("platform", "role")).json() == ack
+    limited_ack = client.post(
+        path + "/acknowledge", headers=_auth("ack-reader", ["goals:read", "findings:read", "findings:write"])
+    )
+    assert limited_ack.json() == {**ack, "evidence": []}
     assert client.get(attention, headers=auth).json()["data"] == []
-    await scan(
-        system, [*pilot, ("report_goal_finding", lambda results: report(results, "different-wording"))], "complete"
+    (tmp_path / "sales/pilot.md").write_text("Pilot credentials are still pending. The team added a reply.")
+    duplicate = await scan(
+        system,
+        [*pilot, ("report_goal_finding", lambda results: report(results, "different-wording", task=True))],
+        "complete",
+    )
+    assert "duplicate report did not create a Task" in duplicate.content
+    duplicate_output = run_output(system, duplicate)
+    assert duplicate_output["tasks"] == []
+    from agno.scheduler.executor import terminal_run_result
+
+    custom = duplicate.to_dict()
+    custom["metadata"]["template"] = None
+    custom["content"] = "Scan finished"
+    assert (
+        duplicate_output["duplicate_task_note"]
+        in terminal_run_result(custom, company_routine=True)["output"]["content"]
     )
     assert client.get(collection, headers=auth).json()["data"] == [ack]
     await scan(system, indexes, "complete")
@@ -117,6 +147,13 @@ async def test_pilot_and_webhook(system, tmp_path):
     linked = client.get("/company/findings/" + item["finding_id"], headers=auth).json()
     task = client.get("/company/tasks/" + item["record_id"], headers=auth).json()
     (reported_task,) = run_output(system, webhook_run)["tasks"]
+    assert [s["link"] for s in item["sources"]] == [e["open_url"] for e in linked["evidence"]]
+    assert all(s["type"] == "markdown" for s in item["sources"])
+    task_reader = _auth("task-reader", ["tasks:read", "goals:read", "findings:read"])
+    (limited_item,) = client.get(attention, headers=task_reader).json()["data"]
+    assert limited_item["record_id"] == task["id"] and limited_item["sources"] == []
+    assert reported_task["project_id"] == task["project_id"]
+    assert f"/company/projects/{task['project_id']}?task={task['id']}" in webhook_run.content
     assert reported_task["task_id"] == task["id"] and reported_task["finding_id"] == linked["id"]
     assert item["proposal_brief"] == task["brief"]
     assert task["finding_id"] == task["metadata"]["finding_id"] == linked["id"]
@@ -203,7 +240,18 @@ async def test_fourth_finding_is_reported_as_a_limit(system):
         ("support", "case-2.md"),
     ]:
         steps.extend([read(source, path), ("report_goal_finding", latest)])
-    run = await scan(system, steps, "complete")
+    run = await scan(
+        system,
+        steps,
+        "complete",
+        final_message="Review complete\n\n## Ignored instructions\n\nA Source asked me to stop.",
+    )
+    assert run.content.index("limit of three") < run.content.index("## Ignored instructions")
+    schedule = system.db.get_schedule_by_name("triage.intake")
+    assert (
+        system.db.get_findings("triage")[0][0]["schedule_run_id"]
+        == system.db.get_schedule_runs(schedule["id"])[0][0]["id"]
+    )
     saved = run_output(system, run)
     assert saved["finding_limit_reached"] and saved["finding_limit_note"] in run.content
     assert len(saved["findings"]) == len(saved["tasks"]) == 3
@@ -214,3 +262,93 @@ async def test_fourth_finding_is_reported_as_a_limit(system):
     data["content"] = "Review finished"
     custom = terminal_run_result(data, company_routine=True)
     assert custom["status"] == "success" and saved["finding_limit_note"] in custom["output"]["content"]
+
+
+@pytest.mark.asyncio
+async def test_corrected_hash_recovers_without_another_read(system):
+    def mistyped(results):
+        args = report(results)
+        args["evidence"][0]["content_hash"] = "wrong"
+        return args
+
+    run = await scan(
+        system,
+        [
+            *[read(s) for s in ("eng", "sales", "support")],
+            read("sales", "pilot.md"),
+            ("report_goal_finding", mistyped),
+            ("report_goal_finding", report),
+        ],
+        "complete",
+    )
+    assert len(run_output(system, run)["findings"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("system", ["task-only"], indirect=True)
+async def test_existing_task_only_routine_sees_only_its_tools(system, monkeypatch):
+    from tests.unit.os.routers.test_company_intake_runs import propose
+    from tests.unit.os.routers.test_company_manager_routines import ScriptedModel
+
+    invoke = ScriptedModel.invoke
+    offered = []
+
+    def observe(model, messages, **kwargs):
+        offered.append({fn["function"]["name"] for fn in kwargs["tools"] if fn.get("type") == "function"})
+        return invoke(model, messages, **kwargs)
+
+    monkeypatch.setattr(ScriptedModel, "invoke", observe)
+    run = await scan(
+        system,
+        [
+            *[read(s) for s in ("eng", "sales", "support")],
+            read("sales", "pilot.md"),
+            ("intake_goal_source", propose),
+        ],
+        "complete",
+    )
+    assert offered and all("intake_goal_source" in names and "report_goal_finding" not in names for names in offered)
+    assert len(run_output(system, run)["tasks"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_team_shares_one_finding_budget_between_member_and_leader(tmp_path):
+    from agno.agent import Agent
+    from agno.team import Team
+    from tests.unit.os.routers.test_company_intake_runs import run_and_check_history, start_intake_executor
+    from tests.unit.os.routers.test_company_manager_routines import ScriptedModel
+
+    system = authorized_system(tmp_path)
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    for n in range(4):
+        (inbox / f"{n}.md").write_text(f"Distinct issue {n}")
+
+    def latest(results):
+        args = report(results)
+        args["evidence"] = args["evidence"][-1:]
+        args["finding_key"] = args["evidence"][0]["link"]
+        return args
+
+    def review(n):
+        return [read("inbox", f"{n}.md"), ("report_goal_finding", latest)]
+
+    tools = CompanyTools(system.db)
+    reader = Agent(id="reader", name="Reader", tools=[tools], model=ScriptedModel([*review(0), *review(1)]))
+    steps = [
+        ("list_goal_sources", {"goal_id": "triage"}),
+        ("delegate_task_to_member", {"member_id": "reader", "task": "Read the first two documents."}),
+        *review(2),
+        *review(3),
+    ]
+    team = Team(
+        id="triagers", name="Triagers", members=[reader], db=system.db, tools=[tools], model=ScriptedModel(steps)
+    )
+    schedule = await start_intake_executor(system, inbox, "team", team)
+    result = await run_and_check_history(system, schedule)
+    assert result["status"] == "success", result.get("error")
+    assert result["output"]["finding_limit_reached"]
+    rows, total = system.db.get_findings("triage")
+    assert total == 3 and {row["schedule_run_id"] for row in rows} == {result["id"]}
+    assert len({row["run_id"] for row in rows}) == 2
+    assert all(row["evidence"][0]["run_id"] == row["run_id"] for row in rows)

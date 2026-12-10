@@ -148,6 +148,14 @@ def _fetched(run_id: str, reference: str, credential_ref: Optional[str]) -> Dict
     return {}
 
 
+def _invalidate_documents(source, run_id, paths):
+    from agno.company.sources import _reader_run
+
+    fetched = _fetched(_reader_run(source, run_id), source["reference"], source.get("credential_ref"))
+    for path in paths:
+        fetched.pop(path, None)
+
+
 def _kept(item: Dict[str, Any]) -> Dict[str, Any]:
     """The part of a GitHub item a document is made from."""
     return {

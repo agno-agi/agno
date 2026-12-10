@@ -6,6 +6,8 @@ from urllib.parse import quote
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 FINDING_EVIDENCE_CHANGED = "Finding evidence changed; read the Source again before reporting"
+FINDING_HASH_NOT_OBSERVED = "Use the content_hash returned by the document read in this run"
+FINDING_DUPLICATE_TASK_NOTE = "The duplicate report did not create a Task."
 FINDING_LIMIT_NOTE = "This run reached its limit of three Findings. Additional Findings were not saved."
 
 

@@ -128,6 +128,21 @@ def test_index_lists_recent_open_items_and_follows_the_next_page_as_given(github
     assert str(second.url) == NEXT
 
 
+def test_finding_verification_refreshes_the_next_document_read(github):
+    repo = source()
+    old = browse_source(repo, "run", path="issues/1")
+    github.items[1] = item(1, body="New reproduction details")
+    (fresh,) = read_source(repo, "run", links=[old["link"]], fresh=True)
+    assert fresh["content_hash"] != old["content_hash"]
+    from agno.company.findings import verify_documents
+
+    with pytest.raises(ValueError, match="Finding evidence changed"):
+        verify_documents(repo, "run", {old["link"]: old}, [fresh])
+    reread = browse_source(repo, "run", path="issues/1")
+    assert reread["content_hash"] == fresh["content_hash"]
+    assert "New reproduction details" in reread["content"]
+
+
 def test_index_window_filters_and_title_pattern(github):
     config = {"kinds": ["issues"], "state": "closed", "labels": ["bug", "ui"], "days": 30}
     page = browse_source(source(config=config), "run")

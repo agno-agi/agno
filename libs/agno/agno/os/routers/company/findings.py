@@ -15,6 +15,7 @@ from agno.os.authz.run_context import request_authorization
 from agno.os.middleware.jwt import is_reserved_principal
 from agno.os.middleware.user_scope import resolve_run_user_id
 from agno.os.schema import PaginatedResponse, PaginationInfo
+from agno.run.authorization import _aallowed
 
 
 class Acknowledgement(BaseModel):
@@ -50,6 +51,8 @@ def get_findings_router(agent_os: Any) -> APIRouter:
         if await read("get_goal", goal_id) is None:
             raise HTTPException(404, "Goal not found")
         rows, total = await read("get_findings", goal_id, limit, page)
+        if not await _aallowed(request_authorization(request), "sources", "read"):
+            rows = [{**row, "evidence": []} for row in rows]
         return PaginatedResponse(
             data=rows,
             meta=PaginationInfo(page=page, limit=limit, total_count=total, total_pages=(total + limit - 1) // limit),
@@ -60,7 +63,10 @@ def get_findings_router(agent_os: Any) -> APIRouter:
         finding = await read("get_finding", finding_id)
         if finding is None:
             raise HTTPException(404, "Finding not found")
+        authority = request_authorization(request)
         await check_goal(request, finding["goal_id"])
+        if not await _aallowed(authority, "sources", "read"):
+            return {**finding, "evidence": []}
         return finding
 
     @router.get("/findings/{finding_id}/evidence/{index}", response_class=PlainTextResponse)
@@ -105,6 +111,8 @@ def get_findings_router(agent_os: Any) -> APIRouter:
         finding = await read("acknowledge_finding", finding_id, user_id)
         if finding is None:
             raise HTTPException(404, "Finding not found")
+        if not await _aallowed(authority, "sources", "read"):
+            return {**finding, "evidence": []}
         return finding
 
     return router

@@ -1342,7 +1342,7 @@ class CompanyManager:
         return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
     def report_finding(self, report, run_context, authority, user_id=None):
-        from agno.company.findings import observed_evidence, records, verify_documents
+        from agno.company.findings import _report_receipt, observed_evidence, records, verify_documents
         from agno.company.routines import _RoutineAuthorization
 
         if not isinstance(authority, _RoutineAuthorization) or not authority.goal_id or not authority.routine_id:
@@ -1355,7 +1355,7 @@ class CompanyManager:
             if source is None or source["goal_id"] != authority.goal_id:
                 raise ValueError("Finding evidence must belong to the Routine's Goal")
             docs = self.read_source(source_id, run_context.run_id, links=list(expected), fresh=True)
-            verify_documents(expected, docs)
+            verify_documents(source, run_context.run_id, expected, docs)
             sources.append(source)
             evidence.extend(expected.values())
         project = self._task_project(None, None) if report.proposed_task else None
@@ -1368,7 +1368,9 @@ class CompanyManager:
             project["id"] if project else None,
             user_id,
         )
-        return self.db.create_finding(finding, sources, task)
+        finding["schedule_run_id"] = authority.schedule_run_id
+        saved = self.db.create_finding(finding, sources, task)
+        return _report_receipt(finding, saved, task)
 
     def list_findings(self, goal_id: str, limit: int = 20, page: int = 1):
         return self.db.get_findings(goal_id, limit, page)
@@ -2624,7 +2626,7 @@ class AsyncCompanyManager:
         return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
     async def report_finding(self, report, run_context, authority, user_id=None):
-        from agno.company.findings import observed_evidence, records, verify_documents
+        from agno.company.findings import _report_receipt, observed_evidence, records, verify_documents
         from agno.company.routines import _RoutineAuthorization
 
         if not isinstance(authority, _RoutineAuthorization) or not authority.goal_id or not authority.routine_id:
@@ -2637,7 +2639,7 @@ class AsyncCompanyManager:
             if source is None or source["goal_id"] != authority.goal_id:
                 raise ValueError("Finding evidence must belong to the Routine's Goal")
             docs = await self.read_source(source_id, run_context.run_id, links=list(expected), fresh=True)
-            verify_documents(expected, docs)
+            verify_documents(source, run_context.run_id, expected, docs)
             sources.append(source)
             evidence.extend(expected.values())
         project = await self._task_project(None, None) if report.proposed_task else None
@@ -2650,7 +2652,9 @@ class AsyncCompanyManager:
             project["id"] if project else None,
             user_id,
         )
-        return await self.db.create_finding(finding, sources, task)
+        finding["schedule_run_id"] = authority.schedule_run_id
+        saved = await self.db.create_finding(finding, sources, task)
+        return _report_receipt(finding, saved, task)
 
     async def list_findings(self, goal_id: str, limit: int = 20, page: int = 1):
         return await self.db.get_findings(goal_id, limit, page)

@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.company.intake import _current_reads
-from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FindingReport
+from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FINDING_HASH_NOT_OBSERVED, FindingReport
 
 
 def observed_evidence(context, report: FindingReport):
@@ -17,19 +17,38 @@ def observed_evidence(context, report: FindingReport):
         and doc.get("run_id") == context.run_id
         and doc.get("content")
     }
+    observed_links = {(source_id, link) for source_id, link, _ in observed}
     groups: Dict[str, Dict[str, dict]] = {}
     for item in report.evidence:
         path = observed.get((item.source_id, item.link, item.content_hash))
         if path is None:
+            if (item.source_id, item.link) in observed_links:
+                raise ValueError(FINDING_HASH_NOT_OBSERVED)
             raise ValueError("Every Finding link and hash must come from a document read in this run")
         groups.setdefault(item.source_id, {})[item.link] = {**item.model_dump(), "run_id": context.run_id, "path": path}
     return groups
 
 
-def verify_documents(expected, documents):
+def verify_documents(source, run_id, expected, documents):
     actual = {doc["link"]: doc["content_hash"] for doc in documents}
     if actual != {link: item["content_hash"] for link, item in expected.items()}:
+        if source["type"] == "github":
+            from agno.company.github_source import _invalidate_documents
+
+            changed = [item["path"] for link, item in expected.items() if actual.get(link) != item["content_hash"]]
+            _invalidate_documents(source, run_id, changed)
         raise ValueError(FINDING_EVIDENCE_CHANGED)
+
+
+def _report_receipt(finding, saved, task):
+    created = saved["id"] == finding["id"]
+    task_created = created and task is not None
+    return {
+        **saved,
+        "created": created,
+        "task_created": task_created,
+        "project_id": task["project_id"] if task_created else None,
+    }
 
 
 def records(

@@ -154,18 +154,30 @@ def _tool_results(output, seen_runs, workflow_run_id=None):
         yield from _tool_results(output.get("step_executor_runs"), seen_runs, run_id)
 
 
-def finding_limit_reached(output):
-    return any(
-        tool.get("tool_name") == "report_goal_finding"
-        and not tool.get("tool_call_error")
-        and _object(tool.get("result")).get("status") == "finding_limit_reached"
-        for _, tool in _tool_results(output, set())
-    )
+def _finding_notices(output):
+    from agno.db.schemas.findings import FINDING_DUPLICATE_TASK_NOTE, FINDING_LIMIT_NOTE
+
+    notes = {}
+    for _, tool in _tool_results(output, set()):
+        if tool.get("tool_name") != "report_goal_finding" or tool.get("tool_call_error"):
+            continue
+        result = _object(tool.get("result"))
+        if result.get("status") == "finding_limit_reached":
+            notes["finding_limit_note"] = FINDING_LIMIT_NOTE
+        elif result.get("created") is False and (tool.get("tool_args") or {}).get("proposed_task"):
+            notes["duplicate_task_note"] = FINDING_DUPLICATE_TASK_NOTE
+    return notes
 
 
 def _tool_completion_time(entry):
     _, tool = entry
     return (tool.get("metrics") or {}).get("end_time") or tool.get("created_at") or 0
+
+
+def _task_link(task_id, project_id):
+    task = quote(task_id, safe="")
+    path = f"/company/projects/{quote(project_id, safe='')}?task={task}" if project_id else f"/company/tasks/{task}"
+    return f"[{task_id}]({path})"
 
 
 def _ignored_instructions(message):
@@ -246,17 +258,21 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             continue
         if name == "report_goal_finding":
             if result.get("id") and result.get("goal_id") == metadata.get("goal_id"):
-                created = result.get("run_id") in evidence_run_ids
-                findings[result["id"]] = {
-                    "finding_id": result["id"],
-                    "title": result["title"],
-                    "created": created,
-                    "task_id": result.get("task_id"),
-                }
+                # Older run records only carry the saved Finding.
+                created = result.get("created", result.get("run_id") in evidence_run_ids)
+                if created or result["id"] not in findings:
+                    findings[result["id"]] = {
+                        "finding_id": result["id"],
+                        "title": result.get("title") or (args.get("title") if created else None) or result["id"],
+                        "created": created,
+                        "task_id": result.get("task_id"),
+                    }
                 task_id = result.get("task_id")
                 proposal = args.get("proposed_task")
-                if created and task_id and isinstance(proposal, dict):
-                    source_ids = list(dict.fromkeys(item["source_id"] for item in result["evidence"]))
+                if result.get("task_created", created) and task_id and isinstance(proposal, dict):
+                    evidence = result.get("evidence") or args.get("evidence") or []
+                    source_ids = list(dict.fromkeys(item["source_id"] for item in evidence))
+                    project_id = result.get("project_id")
                     tasks.setdefault(
                         task_id,
                         {
@@ -264,10 +280,11 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                             "title": proposal["title"],
                             "finding_id": result["id"],
                             "source_ids": source_ids,
+                            "project_id": project_id,
                             "created": True,
                         },
                     )
-                    task_links[task_id] = f"[{task_id}](/company/tasks/{quote(task_id, safe='')})"
+                    task_links[task_id] = _task_link(task_id, project_id)
             continue
         requested_id = args.get("source_id")
         if not isinstance(requested_id, str):
@@ -315,12 +332,7 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             )
             counts[(source_id, created)] += 1
             project_id = result.get("project_id")
-            link = (
-                f"/company/projects/{quote(project_id, safe='')}?task={quote(task_id, safe='')}"
-                if project_id
-                else f"/company/tasks/{quote(task_id, safe='')}"
-            )
-            task_links[task_id] = f"[{task_id}]({link})"
+            task_links[task_id] = _task_link(task_id, project_id)
             tasks.setdefault(
                 task_id,
                 {

@@ -7,9 +7,9 @@ from typing import Any, Dict, List, Optional
 
 from agno.company.declarations import Routine
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
-from agno.company.intake import _object, finding_limit_reached, intake_report, legacy_read_skip
+from agno.company.intake import _finding_notices, _object, intake_report, legacy_read_skip
 from agno.company.scheduler import CompanyScheduleExecutor
-from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FINDING_LIMIT_NOTE
+from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FINDING_HASH_NOT_OBSERVED
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
 from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
 from agno.guardrails.base import BaseGuardrail
@@ -110,8 +110,9 @@ def _finding_hashes(args):
 
 
 def _recovered_finding(tool, later_tools):
-    """A fresh document read and a saved report must settle the same matter and citations."""
-    if tool.get("result") != FINDING_EVIDENCE_CHANGED:
+    """Recover a verified retry of the same matter and citations, rereading any evidence that changed."""
+    refusal = tool.get("result")
+    if refusal not in (FINDING_EVIDENCE_CHANGED, FINDING_HASH_NOT_OBSERVED):
         return False
     original = tool.get("tool_args") or {}
     hashes = _finding_hashes(original)
@@ -133,6 +134,9 @@ def _recovered_finding(tool, later_tools):
             updated = _finding_hashes(args)
             if updated.keys() != hashes.keys():
                 continue
+            if refusal == FINDING_HASH_NOT_OBSERVED:
+                # The saved retry verified every hash against this run's reads.
+                return True
             reread = {key for key, digest in updated.items() if (*key, digest) in reads}
             if reread and all(key in reread or digest == hashes[key] for key, digest in updated.items()):
                 return True
@@ -242,15 +246,21 @@ def _routine_result(output, *, child_run=False):
                 report["content"] = error + "\n\n" + report["content"]
         if report["outcome"] == "failed":
             error = report["content"]
-    if isinstance(output, dict) and finding_limit_reached(output):
+    notes = _finding_notices(output) if isinstance(output, dict) else {}
+    if notes:
         if report is None:
             report = {"content": output.get("content")}
-        report["finding_limit_reached"] = True
-        report["finding_limit_note"] = FINDING_LIMIT_NOTE
+        report.update(notes)
+        if "finding_limit_note" in notes:
+            report["finding_limit_reached"] = True
         content = report["content"]
         if content is None or isinstance(content, str):
-            if FINDING_LIMIT_NOTE not in (content or ""):
-                report["content"] = ((content or "") + "\n\n" + FINDING_LIMIT_NOTE).strip()
+            body, heading, disclosure = (content or "").partition("## Ignored instructions")
+            additions = [note for note in notes.values() if note not in body]
+            if additions:
+                report["content"] = "\n\n".join(part for part in [body.rstrip(), *additions] if part)
+                if heading:
+                    report["content"] += "\n\n" + heading + disclosure
     return error, report
 
 
@@ -514,6 +524,7 @@ class _RoutineAuthorization(_ExecutorAuthorization):
     def __init__(self, original: Any, routine_id: Optional[str] = None, goal_id: Optional[str] = None):
         super().__init__(original)
         self.routine_id = routine_id
+        self.schedule_run_id: Optional[str] = None
         self.service_account_name: Optional[str] = None
         self.goal_id = goal_id
 
@@ -524,6 +535,7 @@ class _RoutineAuthorization(_ExecutorAuthorization):
             **({"routine_service_account": self.service_account_name} if self.service_account_name else {}),
             "company_routine_unscoped": self.original is None,
             "company_routine_id": self.routine_id,
+            "company_schedule_run_id": self.schedule_run_id,
             "company_goal_id": self.goal_id,
         }
 

@@ -16,6 +16,7 @@ from agno.os.authz.run_context import request_authorization
 from agno.os.middleware.jwt import is_reserved_principal
 from agno.os.routers.run_permissions import _require_endpoint_permission
 from agno.os.schema import PaginatedResponse, PaginationInfo
+from agno.run.authorization import _aallowed
 
 
 class AttentionAction(BaseModel):
@@ -85,15 +86,6 @@ class AttentionCounts(BaseModel):
     by_kind: Dict[DecisionKind, int]
 
 
-async def _allowed(authority, resource, action):
-    try:
-        if authority is not None:
-            await authority.arequire(resource, action)
-        return True
-    except PermissionError:
-        return False
-
-
 def _outcome_recipient(row: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
     transitions: List[Dict[str, Any]] = row.get("transitions") or []
     history = reversed(transitions)
@@ -146,9 +138,9 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         kind: Optional[DecisionKind] = None,
     ):
         authority = request_authorization(request)
-        tasks = await _allowed(authority, "tasks", "read")
-        projects = await _allowed(authority, "projects", "read")
-        findings = await _allowed(authority, "findings", "read") and await _allowed(authority, "goals", "read")
+        tasks = await _aallowed(authority, "tasks", "read")
+        projects = await _aallowed(authority, "projects", "read")
+        findings = await _aallowed(authority, "findings", "read") and await _aallowed(authority, "goals", "read")
         if not (tasks or projects or findings):
             raise HTTPException(403, "Attention requires access to Tasks, Projects or Findings")
         # A deployment security key authenticates a request but carries no personal identity.
@@ -215,14 +207,14 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         found.sort(key=lambda entry: (entry[3], entry[0] == "project_proposed", entry[1]["id"]))
         data = []
         authority = request_authorization(request)
-        can_write = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "tasks", "write")
+        can_write = not isinstance(authority, _ExecutorAuthorization) and await _aallowed(authority, "tasks", "write")
         can_acknowledge = (
             not isinstance(authority, _ExecutorAuthorization)
-            and await _allowed(authority, "findings", "write")
+            and await _aallowed(authority, "findings", "write")
             and not getattr(request.state, "is_internal_service", False)
             and not is_reserved_principal(getattr(request.state, "user_id", None))
         )
-        can_read_sources = await _allowed(authority, "sources", "read")
+        can_read_sources = await _aallowed(authority, "sources", "read")
         # Each Source is read once for the page, however many Tasks were proposed from it.
         known: Dict[str, Dict[str, Any]] = {}
 
@@ -232,6 +224,13 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                 return []
             task = await _call(agent_os._company_db, "get_task", row["id"]) or {}
             found_sources = []
+            local_citations = {
+                (item["source_id"], item["link"], item["content_hash"]): citation_url(
+                    row["finding_id"], index, item["link"]
+                )
+                for index, item in enumerate(row.get("finding_evidence") or [])
+                if item["link"].startswith("file://")
+            }
             for record in task.get("evidence") or []:
                 try:
                     source = AttentionSource.model_validate(record)
@@ -242,19 +241,27 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                     known[source.source_id] = (
                         await _call(agent_os._company_db, "get_source", source.source_id, include_deleted=True) or {}
                     )
+                if (
+                    local_citations
+                    and isinstance(record.get("link"), str)
+                    and isinstance(record.get("content_hash"), str)
+                ):
+                    source.link = local_citations.get(
+                        (source.source_id, record["link"], record["content_hash"]), source.link
+                    )
                 saved = known[source.source_id]
                 source.type, source.reference = saved.get("type"), saved.get("reference")
                 found_sources.append(source)
             return found_sources
 
-        def finding_sources(row):
+        def finding_sources(finding_id, evidence):
             if not can_read_sources:
                 return []
             links = []
-            for index, item in enumerate(row["evidence"]):
+            for index, item in enumerate(evidence):
                 source = AttentionSource.model_validate(item)
                 if item["link"].startswith("file://"):
-                    source.link = citation_url(row["id"], index, item["link"])
+                    source.link = citation_url(finding_id, index, item["link"])
                 links.append(source)
             return links
 
@@ -274,9 +281,13 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                 row.get("outcome") if project else row.get("brief") if kind == "proposed" else result.get("content")
             )
             if kind == "finding":
+                citations = finding_sources(row["id"], row["evidence"])
                 reason = row["why_it_matters"]
             elif kind == "proposed" and row.get("finding_id"):
+                citations = await sources(row)
                 reason = row["finding_reason"]
+            else:
+                citations = [] if project else await sources(row)
             if not isinstance(reason, str):
                 reason = next(
                     (entry["reason"] for entry in reversed(row.get("transitions") or []) if entry.get("reason")), None
@@ -294,7 +305,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                     question=result.get("needs_input") if kind == "needs_input" else None,
                     reason=reason,
                     created_by=creator,
-                    sources=finding_sources(row) if kind == "finding" else [] if project else await sources(row),
+                    sources=citations,
                     waiting_on_user_id=recipient,
                     waiting_since=since,
                     actions=actions,

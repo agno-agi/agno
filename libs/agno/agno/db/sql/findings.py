@@ -26,7 +26,13 @@ def create_finding(sess, goals, findings, sources, tasks, projects, finding, sou
         if links.issubset(item["link"] for item in evidence):
             return dict(sess.execute(on_goal.where(findings.c.id == previous_id)).mappings().one())
 
-    count = sess.scalar(select(func.count()).select_from(findings).where(findings.c.run_id == finding["run_id"]))
+    schedule_run_id = finding.get("schedule_run_id")
+    same_run = (
+        findings.c.schedule_run_id == schedule_run_id
+        if schedule_run_id is not None
+        else findings.c.run_id == finding["run_id"]
+    )
+    count = sess.scalar(select(func.count()).select_from(findings).where(same_run))
     if count >= 3:
         raise FindingLimitReached("A Routine may report at most three Findings per run")
     if task is not None:

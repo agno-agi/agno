@@ -32,7 +32,7 @@ from agno.db.schemas.findings import (
 )
 from agno.db.schemas.goals import ObjectiveChanged
 from agno.db.schemas.projects import refuse_default_project
-from agno.run.authorization import current_authorization, requires_permission
+from agno.run.authorization import _aallowed, _allowed, current_authorization, requires_permission
 from agno.tools import Toolkit
 
 
@@ -176,6 +176,13 @@ async def _apermission(resource, action, run_context):
     authority = _authority(run_context)
     if authority is not None:
         await authority.arequire(resource, action)
+
+
+def _finding_receipt(row):
+    receipt = {key: row[key] for key in ("id", "goal_id", "created", "task_created")}
+    if row["task_created"]:
+        receipt.update(task_id=row["task_id"], project_id=row["project_id"])
+    return receipt
 
 
 def _require_plain_proposal(run_context):
@@ -451,6 +458,22 @@ class CompanyTools(Toolkit):
         "update_product_status": "update_goal_status",
     }
     renamed_arguments = {"product_id": "goal_id", "purpose": "objective"}
+
+    def _routine_functions(self, functions):
+        authority = current_authorization()
+        if (
+            "report_goal_finding" in functions
+            and isinstance(authority, _RoutineAuthorization)
+            and not _allowed(authority, "findings", "write")
+        ):
+            return {name: function for name, function in functions.items() if name != "report_goal_finding"}
+        return functions
+
+    def get_functions(self):
+        return self._routine_functions(super().get_functions())
+
+    def get_async_functions(self):
+        return self._routine_functions(super().get_async_functions())
 
     def __init__(
         self,
@@ -2050,7 +2073,8 @@ class CompanyTools(Toolkit):
         """Report a connection worth sharing on this Routine's Goal. Reuse the same key for the same matter.
 
         Cite the source_id, link and content_hash from each document read this run. Include one proposed Task
-        with title and brief when the evidence points to work a person can approve.
+        with title and brief when the evidence points to work a person can approve. The result reports whether
+        this call created the Finding (created) and the Task (task_created).
 
         Args:
             proposed_task: A suggested Task with title and brief. Use null to report only the Finding.
@@ -2076,6 +2100,8 @@ class CompanyTools(Toolkit):
             finding = self._sync().report_finding(report, _agno_run_context, authority, _identity(_agno_run_context))
         except FindingLimitReached:
             return _public_json({"status": "finding_limit_reached", "note": FINDING_LIMIT_NOTE})
+        if not _allowed(authority, "findings", "read"):
+            return _public_json(_finding_receipt(finding))
         return _public_json(finding)
 
     @requires_permission()
@@ -2096,6 +2122,8 @@ class CompanyTools(Toolkit):
         if not 1 <= limit <= 1000 or page < 1:
             raise ValueError("Use a positive page and a limit between 1 and 1000")
         rows, total = self._sync().list_findings(goal_id, limit, page)
+        if not _allowed(_authority(_agno_run_context), "sources", "read"):
+            rows = [{**row, "evidence": []} for row in rows]
         return _page(([Finding.model_validate(row).model_dump() for row in rows], total), limit, page)
 
     @requires_permission()
@@ -2107,6 +2135,8 @@ class CompanyTools(Toolkit):
         if finding is None:
             raise LookupError("Finding not found")
         _require_routine_goal(finding["goal_id"], _authority(_agno_run_context))
+        if not _allowed(_authority(_agno_run_context), "sources", "read"):
+            finding = {**finding, "evidence": []}
         return _public_json(Finding.model_validate(finding).model_dump())
 
     @requires_permission()
@@ -2395,7 +2425,8 @@ class CompanyTools(Toolkit):
         """Report a connection worth sharing on this Routine's Goal. Reuse the same key for the same matter.
 
         Cite the source_id, link and content_hash from each document read this run. Include one proposed Task
-        with title and brief when the evidence points to work a person can approve.
+        with title and brief when the evidence points to work a person can approve. The result reports whether
+        this call created the Finding (created) and the Task (task_created).
 
         Args:
             proposed_task: A suggested Task with title and brief. Use null to report only the Finding.
@@ -2423,6 +2454,8 @@ class CompanyTools(Toolkit):
             )
         except FindingLimitReached:
             return _public_json({"status": "finding_limit_reached", "note": FINDING_LIMIT_NOTE})
+        if not await _aallowed(authority, "findings", "read"):
+            return _public_json(_finding_receipt(finding))
         return _public_json(finding)
 
     @requires_permission()
@@ -2443,6 +2476,8 @@ class CompanyTools(Toolkit):
         if not 1 <= limit <= 1000 or page < 1:
             raise ValueError("Use a positive page and a limit between 1 and 1000")
         rows, total = await self._async().list_findings(goal_id, limit, page)
+        if not await _aallowed(_authority(_agno_run_context), "sources", "read"):
+            rows = [{**row, "evidence": []} for row in rows]
         return _page(([Finding.model_validate(row).model_dump() for row in rows], total), limit, page)
 
     @requires_permission()
@@ -2454,6 +2489,8 @@ class CompanyTools(Toolkit):
         if finding is None:
             raise LookupError("Finding not found")
         _require_routine_goal(finding["goal_id"], _authority(_agno_run_context))
+        if not await _aallowed(_authority(_agno_run_context), "sources", "read"):
+            finding = {**finding, "evidence": []}
         return _public_json(Finding.model_validate(finding).model_dump())
 
     @requires_permission()
