@@ -14,6 +14,8 @@ from typing import (
     Dict,
     List,
     Optional,
+    Set,
+    Tuple,
     Union,
     cast,
 )
@@ -925,6 +927,101 @@ def _registry_copy(component: Any, label: str, strict: bool, expected_type: type
     return copied
 
 
+def _link_position(link: Dict[str, Any]) -> Optional[int]:
+    """Return the 0-based member slot index for a member link, or None if unpositioned."""
+    pos = link.get("position")
+    if isinstance(pos, int) and not isinstance(pos, bool) and pos >= 0:
+        return pos
+    if pos is None:
+        link_key = link.get("link_key")
+        if isinstance(link_key, str) and link_key.startswith("member_"):
+            suffix = link_key[len("member_") :]
+            if suffix.isascii() and suffix.isdigit():
+                return int(suffix)
+    return None
+
+
+def _link_matches_member_type(link: Dict[str, Any], member_type: str) -> bool:
+    """Match links carrying meta.type == member_type, or legacy links without meta.type."""
+    meta = link.get("meta")
+    if isinstance(meta, dict) and meta.get("type") is not None:
+        return meta.get("type") == member_type
+    return True
+
+
+def _resolve_member_pin(
+    links: Optional[List[Dict[str, Any]]],
+    *,
+    position: int,
+    member_type: str,
+    child_id: str,
+    component_label: str,
+    strict: bool,
+    warn: bool = True,
+) -> Optional[int]:
+    """Resolve the pinned child version for a member slot by (position, type, id).
+
+    Exact slot matches (``position`` or ``link_key == "member_{position}"``) win.
+    Without an exact slot match, an unambiguous id+type pin still applies for
+    backward compatibility with legacy unpositioned links. Conflicting pins
+    refuse under ``strict=True`` and degrade with a warning under ``strict=False``.
+    """
+    child_links = [
+        link
+        for link in (links or [])
+        if isinstance(link, dict)
+        and link.get("link_kind") == "member"
+        and link.get("child_component_id") == child_id
+        and _link_matches_member_type(link, member_type)
+    ]
+    if not child_links:
+        return None
+
+    exact = [link for link in child_links if _link_position(link) == position]
+    if exact:
+        exact_versions = {link.get("child_version") for link in exact}
+        if len(exact_versions) == 1:
+            return exact[0].get("child_version")
+        conflicting = exact_versions
+    else:
+        versions = {link.get("child_version") for link in child_links}
+        if len(versions) == 1:
+            return child_links[0].get("child_version")
+        conflicting = versions
+
+    non_none = sorted(
+        (v for v in conflicting if v is not None),
+        key=lambda v: (0, v) if isinstance(v, int) else (1, str(v)),
+    )
+    formatted_versions = ", ".join([str(v) for v in non_none] + (["unpinned"] if None in conflicting else []))
+    message = (
+        f"{component_label} member {member_type} '{child_id}' at position {position} matches no unique "
+        f"link for its position, and the team carries conflicting pins ({formatted_versions}). "
+        "Re-save the team so every member's pin is keyed to its position."
+    )
+    if strict:
+        raise ComponentPinError(message)
+    if warn:
+        log_warning(message)
+    return None
+
+
+def _config_member_identity(entry: Any) -> Optional[Tuple[str, str]]:
+    """Extract (member_type, component_id) from a serialized Team.members entry."""
+    if not isinstance(entry, dict):
+        return None
+    member_type = entry.get("type")
+    if member_type == "agent":
+        child_id = entry.get("agent_id")
+    elif member_type == "team":
+        child_id = entry.get("team_id")
+    else:
+        return None
+    if isinstance(child_id, str) and child_id:
+        return (member_type, child_id)
+    return None
+
+
 def from_dict(
     cls,
     data: Dict[str, Any],
@@ -973,26 +1070,20 @@ def from_dict(
     # reference to another user's private component is not rehydrated here.
     owner_user_id = get_component_owner_scope()
 
-    # Member versions pinned by this team version's links (written by save()).
-    pinned_versions: Dict[str, Optional[int]] = {}
-    for link in links or []:
-        if link.get("link_kind") == "member" and link.get("child_component_id"):
-            child_id = link["child_component_id"]
-            child_version = link.get("child_version")
-            if child_id in pinned_versions and pinned_versions[child_id] != child_version:
-                log_warning(
-                    f"{component_label} carries member links for '{child_id}' pinned at different "
-                    f"versions ({pinned_versions[child_id]} and {child_version}); using {child_version}."
-                )
-            pinned_versions[child_id] = child_version
-
     if "members" in config and config["members"]:
         members = []
-        for member_data in config["members"]:
+        for position, member_data in enumerate(config["members"]):
             member_type = member_data.get("type")
             if member_type == "agent":
                 agent_id = member_data["agent_id"]
-                pinned = pinned_versions.get(agent_id)
+                pinned = _resolve_member_pin(
+                    links,
+                    position=position,
+                    member_type="agent",
+                    child_id=agent_id,
+                    component_label=component_label,
+                    strict=strict,
+                )
                 try:
                     agent = (
                         get_agent_by_id(
@@ -1069,7 +1160,14 @@ def from_dict(
             elif member_type == "team":
                 # Handle nested teams as members
                 team_id = member_data["team_id"]
-                pinned = pinned_versions.get(team_id)
+                pinned = _resolve_member_pin(
+                    links,
+                    position=position,
+                    member_type="team",
+                    child_id=team_id,
+                    component_label=component_label,
+                    strict=strict,
+                )
                 try:
                     nested_team = (
                         get_team_by_id(
@@ -1547,8 +1645,12 @@ def _hydrate_from_graph(
     # Hydrate members directly from the already-loaded graph children. This
     # reuses the preloaded nested graphs and avoids extra DB round-trips for
     # members that are persisted DB components.
-    graph_members: Dict[str, Union[Agent, "Team"]] = {}
-    for child in graph.get("children", []):
+    # Track children by (position, type, id) so duplicate member IDs at
+    # different pinned versions do not overwrite each other.
+    hydrated_children: List[Tuple[int, Optional[int], str, str, Union[Agent, "Team"]]] = []
+    graph_members_by_slot: Dict[Tuple[int, str, str], List[Tuple[int, Union[Agent, "Team"]]]] = {}
+    graph_members_unpositioned: Dict[Tuple[str, str], List[Tuple[int, Union[Agent, "Team"]]]] = {}
+    for child_idx, child in enumerate(graph.get("children", [])):
         child_graph = child.get("graph")
         if child_graph is None:
             continue
@@ -1557,9 +1659,18 @@ def _hydrate_from_graph(
         if child_config is None:
             continue
 
-        link_meta = child["link"].get("meta", {})
+        raw_link = child.get("link")
+        child_link = raw_link if isinstance(raw_link, dict) else {}
+        link_kind = child_link.get("link_kind")
+        if link_kind is not None and link_kind != "member":
+            continue
+        raw_meta = child_link.get("meta")
+        link_meta = raw_meta if isinstance(raw_meta, dict) else {}
         member_type = link_meta.get("type")
+        slot = _link_position(child_link)
 
+        hydrated_obj: Optional[Union[Agent, "Team"]] = None
+        hydrated_id: Optional[str] = None
         if member_type == "agent":
             from agno.agents._storage import is_external_agent_config
 
@@ -1573,12 +1684,21 @@ def _hydrate_from_graph(
                 if strict:
                     require_db_fallback_matches(child_config, db, "agent", agent.id)
                 agent.db = db
-            graph_members[agent.id] = agent
+            hydrated_obj = agent
+            hydrated_id = agent.id
         elif member_type == "team":
             # Recursively hydrate nested teams from the already-loaded child graph
             nested_team = _hydrate_from_graph(cls, child_graph, db=db, registry=registry, strict=strict)
             if nested_team is not None and nested_team.id is not None:
-                graph_members[nested_team.id] = nested_team
+                hydrated_obj = nested_team
+                hydrated_id = nested_team.id
+
+        if hydrated_obj is not None and hydrated_id is not None and isinstance(member_type, str):
+            hydrated_children.append((child_idx, slot, member_type, hydrated_id, hydrated_obj))
+            if slot is not None:
+                graph_members_by_slot.setdefault((slot, member_type, hydrated_id), []).append((child_idx, hydrated_obj))
+            else:
+                graph_members_unpositioned.setdefault((member_type, hydrated_id), []).append((child_idx, hydrated_obj))
 
     # Merge the graph-hydrated members with the members already resolved by
     # from_dict. from_dict resolves members that are NOT DB components (e.g.
@@ -1587,21 +1707,48 @@ def _hydrate_from_graph(
     # (its nested graph is already loaded). Order follows the config members,
     # with any graph-only children appended afterwards.
     resolved_members = team.members if isinstance(team.members, list) else []
-    if graph_members:
+    if hydrated_children:
+        raw_members = config.get("members")
+        config_members = raw_members if isinstance(raw_members, list) else []
         merged: List[Union[Agent, "Team"]] = []
-        seen = set()
+        used_child_indices: Set[int] = set()
+        cfg_cursor = 0
+
         for member in resolved_members:
-            member_id = getattr(member, "id", None)
-            if member_id is not None and member_id in graph_members:
-                merged.append(graph_members[member_id])
-                seen.add(member_id)
-            else:
-                merged.append(member)
-                if member_id is not None:
-                    seen.add(member_id)
-        for graph_member_id, graph_member in graph_members.items():
-            if graph_member_id not in seen:
-                merged.append(graph_member)
+            m_type = "team" if isinstance(member, _team_type()) else "agent"
+            m_id = getattr(member, "id", None)
+            matched_pos: Optional[int] = None
+            if isinstance(m_id, str):
+                for idx in range(cfg_cursor, len(config_members)):
+                    if _config_member_identity(config_members[idx]) == (m_type, m_id):
+                        matched_pos = idx
+                        cfg_cursor = idx + 1
+                        break
+
+            replacement: Optional[Union[Agent, "Team"]] = None
+            if isinstance(m_id, str):
+                if matched_pos is not None:
+                    slot_bucket = graph_members_by_slot.get((matched_pos, m_type, m_id), [])
+                    while slot_bucket:
+                        c_idx, obj = slot_bucket.pop(0)
+                        if c_idx not in used_child_indices:
+                            used_child_indices.add(c_idx)
+                            replacement = obj
+                            break
+                if replacement is None:
+                    unpos_bucket = graph_members_unpositioned.get((m_type, m_id), [])
+                    while unpos_bucket:
+                        c_idx, obj = unpos_bucket.pop(0)
+                        if c_idx not in used_child_indices:
+                            used_child_indices.add(c_idx)
+                            replacement = obj
+                            break
+
+            merged.append(replacement if replacement is not None else member)
+
+        for c_idx, _, _, _, obj in hydrated_children:
+            if c_idx not in used_child_indices:
+                merged.append(obj)
         team.members = merged
 
     return team
