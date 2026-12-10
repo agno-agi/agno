@@ -37,30 +37,32 @@ def _preview_text(preview: dict) -> str:
 async def with_linked_messages(text: str, channel: str, client: Any, attachments: Optional[list] = None) -> str:
     """Read up to three distinct messages linked or forwarded from the event's channel."""
     links: dict[str, re.Match[str]] = {}
+    mentioned: set[tuple[str, str]] = set()
     for match in _PERMALINK.finditer(text):
-        if match["channel"] == channel:
-            links.setdefault(_timestamp(match), match)
-            if len(links) == 3:
-                break
+        linked_ts = _timestamp(match)
+        mentioned.add((match["channel"], linked_ts))
+        if match["channel"] == channel and len(links) < 3:
+            links.setdefault(linked_ts, match)
 
     previews = {}
     for item in attachments or []:
-        if not isinstance(item, dict) or not item.get("is_msg_unfurl") or item.get("channel_id") != channel:
+        if not isinstance(item, dict) or not item.get("is_msg_unfurl"):
             continue
-        ts = item.get("ts")
-        if not isinstance(ts, str):
+        source_channel, ts = item.get("channel_id"), item.get("ts")
+        if not isinstance(source_channel, str) or not isinstance(ts, str):
             continue
-        if ts not in links:
-            # A forward can carry its permalink only in the attachment.
+        if (source_channel, ts) not in mentioned:
+            # Forwarded messages can carry their only permalink in the attachment.
             url = item.get("from_url")
-            if len(links) == 3 or not isinstance(url, str):
+            forward = _PERMALINK.fullmatch(url) if isinstance(url, str) else None
+            if not forward or forward["channel"] != source_channel or _timestamp(forward) != ts:
                 continue
-            forward = _PERMALINK.fullmatch(url)
-            if not forward or forward["channel"] != channel or _timestamp(forward) != ts:
-                continue
-            links[ts] = forward
-            text = f"{text}\n{url}" if text else url
-        previews[ts] = item
+            mentioned.add((source_channel, ts))
+            text = f"{text}\n{forward[0]}" if text else forward[0]
+            if source_channel == channel and len(links) < 3:
+                links[ts] = forward
+        if source_channel == channel and ts in links:
+            previews[ts] = item
 
     quotes: dict[str, str] = {}
     for ts, link in links.items():

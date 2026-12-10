@@ -321,6 +321,30 @@ def test_get_thread_includes_block_details_alongside_notification_text(slack_too
     assert json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]["text"] == "Build report\nThe build passed."
 
 
+def test_get_thread_keeps_link_previews_and_file_names_out_of_message_text(slack_tools):
+    link = "https://example.com/report"
+    text = f"See <{link}>"
+    attachments = [{"title": "Report preview", "title_link": link}]
+    section = {
+        "type": "rich_text_section",
+        "elements": [{"type": "text", "text": "See "}, {"type": "link", "url": link}],
+    }
+    slack_tools.client.conversations_replies.return_value = {
+        "messages": [
+            {
+                "ts": "1",
+                "text": text,
+                "blocks": [{"type": "rich_text", "elements": [section]}],
+                "attachments": attachments,
+                "files": [{"name": "report.pdf"}],
+            }
+        ]
+    }
+    message = json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]
+    assert message["text"] == text
+    assert message["attachments"] == attachments
+
+
 def test_get_thread_resolves_channel_name(slack_tools):
     slack_tools.client.conversations_list.return_value = {
         "channels": [{"id": "C1", "name": "agents"}],

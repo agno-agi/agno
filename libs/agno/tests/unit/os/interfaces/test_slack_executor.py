@@ -443,22 +443,24 @@ class TestRunKwargs:
         client.conversations_replies.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_other_channel_link_is_not_read(self):
+    @pytest.mark.parametrize("link_in_comment", [False, True])
+    async def test_other_channel_forward_keeps_only_the_permalink(self, link_in_comment):
         entity = make_streaming_entity([content("ok")])
         ctx = make_ctx(agent=entity, streaming=True)
         client = make_client()
-        question = "Reword https://example.slack.com/archives/C999/p1700000000000005"
+        link = "https://example.slack.com/archives/C999/p1700000000000005"
+        question = f"Reword {link}" if link_in_comment else "Reword this"
         preview = {
             "is_msg_unfurl": True,
             "channel_id": "C999",
             "ts": "1700000000.000005",
-            "from_url": "https://example.slack.com/archives/C999/p1700000000000005",
+            "from_url": link,
             "text": "Other channel",
         }
         await run_event(
             make_message_event_context(ctx, text=question, channel="C123", attachments=[preview]), client, ctx
         )
-        assert entity.calls[0][0][0] == question
+        assert entity.calls[0][0][0] == (question if link_in_comment else f"{question}\n{link}")
         client.conversations_history.assert_not_awaited()
         client.conversations_replies.assert_not_awaited()
 

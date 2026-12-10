@@ -317,7 +317,7 @@ def _link(label: Any, url: Any) -> str:
 
 
 # What a rich text element stands for, written as Slack writes it in a message's text.
-_RICH_MARKS = {"user": "<@{user_id}>", "channel": "<#{channel_id}>", "emoji": ":{name}:", "broadcast": "<!{range}>"}
+_RICH_MARKS = {"user": "<@{user_id}>", "channel": "<#{channel_id}>", "broadcast": "<!{range}>"}
 
 
 def _rich_text(elements: Any, links: bool = True) -> str:
@@ -335,11 +335,19 @@ def _rich_text(elements: Any, links: bool = True) -> str:
         elif kind == "link":
             label, url = element.get("text") or "", element.get("url") or ""
             parts.append((_link(label, url) if links else label) or url)
+        elif kind == "emoji":
+            name = element.get("name") or ""
+            if element.get("skin_tone") and "::skin-tone-" not in name:
+                name = f"{name}::skin-tone-{element['skin_tone']}"
+            parts.append(f":{name}:")
+        elif kind == "date":
+            timestamp = element.get("timestamp", "")
+            url = f"^{element['url']}" if element.get("url") else ""
+            fallback = element.get("fallback") or str(timestamp)
+            parts.append(f"<!date^{timestamp}^{element.get('format', '')}{url}|{fallback}>")
         elif kind in _RICH_MARKS:
             parts.append(
-                _RICH_MARKS[kind].format_map(
-                    {key: element.get(key, "") for key in ("user_id", "channel_id", "name", "range")}
-                )
+                _RICH_MARKS[kind].format_map({key: element.get(key, "") for key in ("user_id", "channel_id", "range")})
             )
         else:
             parts.append(element.get("text") or "")
@@ -348,6 +356,8 @@ def _rich_text(elements: Any, links: bool = True) -> str:
 
 def _key(text: str) -> str:
     """A text reduced to its letters and digits, so the same words written two ways compare equal."""
+    # A date block may omit the display fallback that Slack adds to the typed text.
+    text = re.sub(r"(<!date\^[^<>|]+)\|[^<>]*>", r"\1>", text)
     text = re.sub(r"<#(\w+)\|[^<>]*>", r"\1", text)
     text = re.sub(r"<[^<>|]+\|([^<>]*)>", r"\1", text)
     return "".join(character for character in text.lower() if character.isalnum())

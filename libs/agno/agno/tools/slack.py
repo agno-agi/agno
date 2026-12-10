@@ -295,7 +295,7 @@ class SlackTools(Toolkit):
         if msg.get("blocks"):
             from agno.company.slack_source import slack_message_text
 
-            text = slack_message_text(msg)
+            text = slack_message_text({"text": text, "blocks": msg["blocks"]})
         entry: Dict[str, Any] = {
             "text": text,
             "user": user_label,

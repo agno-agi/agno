@@ -439,6 +439,37 @@ def test_what_a_message_shows_is_read_once(slack):
     )
 
 
+@pytest.mark.parametrize(
+    ("element", "markup"),
+    [
+        ({"type": "emoji", "name": "wave", "skin_tone": 3}, ":wave::skin-tone-3:"),
+        ({"type": "emoji", "name": "wave::skin-tone-3", "skin_tone": 3}, ":wave::skin-tone-3:"),
+        (
+            {"type": "date", "timestamp": 1700000000, "format": "{date_short}", "fallback": "Nov 14"},
+            "<!date^1700000000^{date_short}|Nov 14>",
+        ),
+        (
+            {"type": "date", "timestamp": 1700000000, "format": "{date_short}", "url": "https://example.com/event"},
+            "<!date^1700000000^{date_short}^https://example.com/event|Nov 14>",
+        ),
+    ],
+)
+def test_typed_emoji_and_dates_are_read_once(element, markup):
+    section = {
+        "type": "rich_text_section",
+        "elements": [
+            {"type": "text", "text": "Before "},
+            element,
+            {"type": "text", "text": " after"},
+        ],
+    }
+    typed = f"Before {markup} after"
+    assert (
+        slack_source.slack_message_text({"text": typed, "blocks": [{"type": "rich_text", "elements": [section]}]})
+        == typed
+    )
+
+
 def test_a_post_that_shows_nothing_is_not_listed_so_a_scan_does_not_fail_on_it(slack):
     # An integration posts an image and a divider with an empty text.
     silent = {"type": "message", "subtype": "bot_message", "bot_id": "B0DEPLOY", "text": ""}
