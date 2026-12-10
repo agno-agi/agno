@@ -273,10 +273,14 @@ def _form_only_transport_options() -> Any:
     must not claim URL elicitation. The SDK declares both modes whenever a client has an elicitation
     callback, so this session narrows what it declares.
     """
-    from fastmcp.client.transports.base import TransportOptions, VersionAwareClientSession
+    from fastmcp.client.transports.base import TransportOptions
+    from mcp import ClientSession
     from mcp_types import ElicitationCapability, FormElicitationCapability
 
-    class _FormOnlyElicitationSession(VersionAwareClientSession):
+    # Extend the session class this fastmcp uses by default (older releases use the SDK's own)
+    base_session: Any = getattr(TransportOptions(), "session_class", None) or ClientSession
+
+    class _FormOnlyElicitationSession(base_session):  # type: ignore[misc, valid-type]
         def _build_capabilities(self, version: str) -> Any:
             capabilities = super()._build_capabilities(version)
             if capabilities.elicitation is None:
