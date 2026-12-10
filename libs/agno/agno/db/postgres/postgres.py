@@ -9456,6 +9456,38 @@ class PostgresDb(BaseDb):
             log_warning(f"Job queue store: get_job failed for job {job_id}: {e}")
             return None
 
+    def steer_job(self, job_id: str, steered_into: Dict[str, Any]) -> bool:
+        """Record on a ticket that still waits for its first claim that its input was sent to a run as a steer.
+
+        The worker reads the record when it claims the ticket, and runs it only when the steer
+        was not delivered. False once the ticket was claimed: a run that started is not steered away."""
+        from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
+
+        try:
+            table = self._get_table(table_type="jobs")
+            if table is None:
+                return False
+            with self.Session() as sess, sess.begin():
+                sess.connection(execution_options={"isolation_level": "READ COMMITTED"})
+                # The row lock holds a claim off until the record is written, or finds the ticket claimed.
+                row = (
+                    sess.execute(
+                        select(table)
+                        .where(table.c.id == job_id, table.c.status == "queued", table.c.attempt == 0)
+                        .with_for_update()
+                    )
+                    .mappings()
+                    .first()
+                )
+                if row is None:
+                    return False
+                payload = {**(row["payload"] or {}), STEERED_INTO_PAYLOAD_KEY: dict(steered_into)}
+                sess.execute(update(table).where(table.c.id == job_id).values(payload=payload, updated_at=_db_epoch()))
+                return True
+        except Exception as e:
+            log_error(f"Job queue store: could not record the steer of job {job_id}: {e}")
+            return False
+
     def session_blocker(self, job_id: str) -> Optional[str]:
         """The id of the ticket a queued serialized job waits behind, or None."""
         from agno.job_queue.session import is_serialized, live_session_jobs_query, session_blocker

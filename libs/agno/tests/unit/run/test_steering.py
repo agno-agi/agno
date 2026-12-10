@@ -1,7 +1,7 @@
 """The steering managers, and the rule for when a run takes a steer in."""
 
 from types import SimpleNamespace
-from typing import Any, List
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -434,3 +434,90 @@ def test_the_module_asks_the_installed_manager_whether_a_run_is_executing():
     finally:
         cleanup_run("r-module")
     assert is_run_executing("r-module") is False
+
+
+# -- A steer under a chosen id, and whether a stopped run holds it -----------------
+
+
+@pytest.mark.asyncio
+async def test_a_steer_can_carry_the_id_it_is_stored_under(manager):
+    first = steer_run("r1", "after this step", steer_id="queued-run")
+    assert (first.id, first.interrupt) == ("queued-run", False)
+
+    # Sent again under the same id, it replaces the one that still waits.
+    again = await asteer_run("r1", "after this step", interrupt=True, steer_id="queued-run")
+
+    assert [(s.id, s.interrupt) for s in manager.get_pending_steers("r1")] == [(again.id, True)]
+    assert steer_run("r1", "another").id != "queued-run"
+
+
+def _stored(status: str, *roles_and_ids: tuple) -> Dict[str, Any]:
+    return {"run_id": "r1", "status": status, "messages": [{"role": role, "id": id} for role, id in roles_and_ids]}
+
+
+@pytest.mark.parametrize(
+    "run, held",
+    [
+        # A run that is not executed again holds what it stores.
+        (_stored("COMPLETED", ("user", "in"), ("user", "steer-1"), ("assistant", "out")), True),
+        (_stored("CANCELLED", ("user", "in"), ("user", "steer-1")), True),
+        (_stored("REGENERATED", ("user", "in"), ("user", "steer-1")), True),
+        (_stored("COMPLETED", ("user", "in"), ("assistant", "out")), False),
+        # A failed run is continued from its last tool result; before one, it starts over without the steer.
+        (_stored("ERROR", ("user", "in"), ("tool", "t1"), ("user", "steer-1")), True),
+        (_stored("ERROR", ("user", "in"), ("user", "steer-1")), False),
+        (_stored("ERROR", ("user", "in"), ("tool", "t1")), False),
+        (None, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_stopped_run_holds_a_steer_it_stores(run: Optional[Dict[str, Any]], held: bool):
+    from agno.run.steer import aholds_steer, holds_steer
+
+    class _Db:
+        def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+            return run
+
+        def get_session(self, session_id: str, deserialize: bool = True) -> None:
+            return None
+
+    class _AsyncDb:
+        async def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+            return run
+
+        async def get_session(self, session_id: str, deserialize: bool = True) -> None:
+            return None
+
+    assert holds_steer(_Db(), "r1", "s1", "steer-1") is held
+    assert await aholds_steer(_Db(), "r1", "s1", "steer-1") is held
+    assert await aholds_steer(_AsyncDb(), "r1", "s1", "steer-1") is held
+
+
+@pytest.mark.asyncio
+async def test_a_run_kept_inside_its_session_row_is_read_from_there():
+    from agno.run.steer import aholds_steer, holds_steer
+
+    class _Db:
+        def get_run(self, run_id: str) -> None:
+            raise NotImplementedError
+
+        def get_session(self, session_id: str, deserialize: bool = True) -> Dict[str, Any]:
+            return {"runs": [_stored("COMPLETED", ("user", "steer-1"))]}
+
+    assert holds_steer(_Db(), "r1", "s1", "steer-1") is True
+    assert await aholds_steer(_Db(), "r1", "s1", "steer-1") is True
+    assert holds_steer(_Db(), "another-run", "s1", "steer-1") is False
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_cannot_be_read_is_not_taken_for_one_without_the_steer():
+    from agno.run.steer import aholds_steer, holds_steer
+
+    class _Db:
+        def get_run(self, run_id: str) -> None:
+            raise RuntimeError("database unavailable")
+
+    with pytest.raises(RuntimeError):
+        holds_steer(_Db(), "r1", "s1", "steer-1")
+    with pytest.raises(RuntimeError):
+        await aholds_steer(_Db(), "r1", "s1", "steer-1")

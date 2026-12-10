@@ -1565,7 +1565,16 @@ class QueueWorker:
             prior = await self.store.get_job(run_id)
         if prior is None or prior.get("job_type", "run") != "run" or prior.get("status") not in ("queued", "paused"):
             return False
+        from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
         from agno.run.base import CancellationStage
+
+        steered_into = (prior.get("payload") or {}).get(STEERED_INTO_PAYLOAD_KEY)
+        if isinstance(steered_into, dict) and steered_into.get("run_id"):
+            # Its input was sent to a running run as a steer. A message that is cancelled must not
+            # be taken in there either; one the run already took in stays part of that run.
+            from agno.run.steer import aack_steers
+
+            await aack_steers(steered_into["run_id"], [run_id])
 
         # The stage is the status the RUN held, which the ticket's own status
         # only approximates: a continued ticket sits queued again with its
@@ -2487,6 +2496,65 @@ class QueueWorker:
             f"skipped execution and settled the ticket {ticket_status}"
         )
 
+    async def _ahonor_delivered_steer(self, component: Any, job: Dict[str, Any]) -> bool:
+        """A claimed run whose input was sent to another run as a steer executes only when that
+        run did not take the message in. True when this claim must not execute the run.
+
+        The run it was sent to has stopped executing: this ticket waited behind it in its session,
+        so what that run stores is all it took in. The steer is withdrawn before the stored run is
+        read, so a later continue of that run cannot take in a message this ticket ran.
+
+        Delivered: the run row is cancelled as one that never started and the ticket is settled
+        with it. Not delivered: the run executes as any other. When the stored run cannot be read
+        the ticket is handed back and claimed again shortly, without counting as an attempt.
+        """
+        from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
+
+        steered_into = (job.get("payload") or {}).get(STEERED_INTO_PAYLOAD_KEY)
+        target = steered_into.get("run_id") if isinstance(steered_into, dict) else None
+        db = getattr(component, "db", None)
+        if not target or db is None:
+            return False
+        from agno.run.base import CancellationStage, RunStatus
+        from agno.run.steer import aack_steers, aholds_steer
+
+        job_id = job["id"]
+        await aack_steers(target, [job_id])
+        try:
+            delivered = await aholds_steer(db, target, job["session_id"], job_id)
+        except Exception as e:
+            log_warning(
+                f"Job queue: could not tell whether run {target} took in the steer of job {job_id} ({e}); "
+                "handing the ticket back to decide on its next claim"
+            )
+            if not await self._arelease_ticket(component, job):
+                log_error(
+                    f"Job queue: could not hand back job {job_id}; leaving the claim to go stale "
+                    "so a later attempt decides whether it executes"
+                )
+            return True
+        if not delivered:
+            return False
+        reason = f"Delivered to run {target} as a steer"
+        if not await self._persist_run_error(
+            job, reason, status="cancelled", cancellation_stage=CancellationStage.pending, component=component
+        ):
+            log_error(
+                f"Job queue: could not persist the cancelled run row for job {job_id}, whose input run {target} "
+                "took in as a steer; leaving the claim to go stale so a later attempt settles it"
+            )
+            return True
+        await self._asettle_ticket(job_id, job["attempt"], "cancelled", reason)
+        with contextlib.suppress(Exception):
+            from agno.os.event_streams import get_event_stream
+
+            event_stream = get_event_stream()
+            # A queued run that does not stream was never registered; a tail attached later must see CANCELLED.
+            await event_stream.register_run(job_id, RunStatus.pending)
+            await asyncio.shield(event_stream.complete_run(job_id, RunStatus.cancelled))
+        log_info(f"Job queue: job {job_id} did not execute; run {target} took its input in as a steer")
+        return True
+
     async def _afail_unbuildable(self, job: Dict[str, Any], target: UnbuildableComponent) -> None:
         """Terminalize (or retry) a run whose component cannot be built, with
         the same row-first rule as an execution failure: the run row, reached
@@ -2824,6 +2892,13 @@ class QueueWorker:
                     f"Job queue: attempt stamp failed for job {job_id} (worker={self.worker_id}, "
                     f"attempt={attempt}): {e}"
                 )
+        if (
+            job_type == "run"
+            and component_for_stamp is not None
+            and not payload.get("continue")
+            and await self._ahonor_delivered_steer(component_for_stamp, job)
+        ):
+            return
         cont = payload.get("continue") or {}
         leg_attempt = cont.get("leg_attempt")
         if (

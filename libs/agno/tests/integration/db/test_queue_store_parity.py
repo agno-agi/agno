@@ -1013,3 +1013,95 @@ class TestRedisSessionEntry:
         else:
             assert db.requeue_job("a")
         assert db.get_job("a")["payload"]["session_seq"] == 1
+
+
+STEER_STORE_PARAMS = STORE_PARAMS + [
+    pytest.param(
+        "pg_sync",
+        id="pg_sync",
+        marks=pytest.mark.skipif(not _PG_AVAILABLE, reason="Postgres not available on localhost:5532"),
+    )
+]
+STEERED_INTO = {"run_id": "r0", "interrupt": False}
+
+
+@pytest_asyncio.fixture(params=STEER_STORE_PARAMS)
+async def steer_store(request):
+    async with _open_store(request.param) as opened:
+        yield opened
+
+
+def _in_session(job_id: str) -> dict:
+    return make_job(job_id, payload={"input": f"input of {job_id}", "serialize_session": True})
+
+
+class TestSteerJobParity:
+    """steer_job records, on a ticket nobody claimed yet, the run its input was sent to as a steer."""
+
+    @pytest.mark.asyncio
+    async def test_a_waiting_ticket_records_the_run_it_was_steered_into(self, steer_store):
+        await steer_store.enqueue_job(make_job("r1"))
+
+        assert await steer_store.steer_job("r1", STEERED_INTO) is True
+
+        job = await steer_store.get_job("r1")
+        assert (job["status"], job["attempt"]) == ("queued", 0)
+        assert job["payload"]["steered_into"] == STEERED_INTO
+        assert job["payload"]["input"] == "hello"
+        # The worker reads the record from the ticket it claims.
+        claimed = await steer_store.claim_job("w1")
+        assert claimed["id"] == "r1"
+        assert claimed["payload"]["steered_into"] == STEERED_INTO
+
+    @pytest.mark.asyncio
+    async def test_recording_again_replaces_the_record(self, steer_store):
+        await steer_store.enqueue_job(make_job("r1"))
+        await steer_store.steer_job("r1", STEERED_INTO)
+
+        assert await steer_store.steer_job("r1", {"run_id": "r0", "interrupt": True}) is True
+
+        assert (await steer_store.get_job("r1"))["payload"]["steered_into"] == {"run_id": "r0", "interrupt": True}
+
+    @pytest.mark.asyncio
+    async def test_a_claimed_ticket_is_not_recorded(self, steer_store):
+        await steer_store.enqueue_job(make_job("r1"))
+        await steer_store.claim_job("w1")
+
+        assert await steer_store.steer_job("r1", STEERED_INTO) is False
+
+        assert "steered_into" not in (await steer_store.get_job("r1"))["payload"]
+
+    @pytest.mark.asyncio
+    async def test_a_ticket_that_ran_before_is_not_recorded(self, steer_store):
+        # A retry waits in the queue again, but its run has started once.
+        await steer_store.enqueue_job(make_job("r1", max_attempts=2))
+        claimed = await steer_store.claim_job("w1")
+        await steer_store.retry_or_fail_job("r1", "w1", claimed["attempt"], "boom", retry_delay_seconds=0)
+        assert (await steer_store.get_job("r1"))["status"] == "queued"
+
+        assert await steer_store.steer_job("r1", STEERED_INTO) is False
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_or_unknown_ticket_is_not_recorded(self, steer_store):
+        await steer_store.enqueue_job(make_job("r1"))
+        await steer_store.cancel_job("r1")
+
+        assert await steer_store.steer_job("r1", STEERED_INTO) is False
+        assert await steer_store.steer_job("unknown", STEERED_INTO) is False
+
+    @pytest.mark.asyncio
+    async def test_the_record_does_not_change_the_order_of_the_session(self, steer_store):
+        for job_id in ("r0", "r1", "r2"):
+            await steer_store.enqueue_job(_in_session(job_id))
+        assert (await steer_store.claim_job("w1"))["id"] == "r0"
+
+        assert await steer_store.steer_job("r2", STEERED_INTO) is True
+
+        # Both still wait behind the run that holds the session, and the first of them still runs first.
+        assert await steer_store.session_blocker("r2") == "r0"
+        assert await steer_store.claim_job("w1") is None
+        await steer_store.complete_job("r0", "w1", 1, "completed")
+        assert (await steer_store.claim_job("w1"))["id"] == "r1"
+        await steer_store.complete_job("r1", "w1", 1, "completed")
+        claimed = await steer_store.claim_job("w1")
+        assert (claimed["id"], claimed["payload"]["steered_into"]) == ("r2", STEERED_INTO)

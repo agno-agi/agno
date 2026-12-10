@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
 from agno.os.middleware.user_scope import (
     SESSION_ID_REQUIRED,
     ComponentType,
@@ -80,6 +81,89 @@ def _held_by_another_process(request: Request, ticket: Optional[Dict[str, Any]])
     return ticket.get("locked_by") != getattr(queue_worker, "worker_id", None)
 
 
+# The ticket's name for the component type of each steer route.
+_TICKET_COMPONENT_TYPE = {"agents": "agent", "teams": "team"}
+
+
+def _queued_run_not_found(queued_run_id: str) -> HTTPException:
+    return HTTPException(status_code=404, detail=f"Queued run {queued_run_id} not found")
+
+
+def _queued_run_started(queued_run_id: str) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail=f"Run {queued_run_id} is no longer waiting in the queue. It runs, or ran, as its own run.",
+    )
+
+
+async def _aqueued_input(
+    request: Request,
+    component: Any,
+    *,
+    component_type: ComponentType,
+    component_id: str,
+    run_id: str,
+    queued_run_id: str,
+    scoped_user_id: Optional[str],
+) -> str:
+    """The text of a queued run that may be sent to ``run_id`` as a steer. Raises the HTTP error otherwise.
+
+    The queued run must be the caller's, wait behind ``run_id`` in its session and never have
+    been claimed. Waiting behind it is what makes the hand-over safe: the worker claims the
+    queued run only once ``run_id`` has stopped, and then knows whether the steer was delivered.
+    """
+    from agno.os.job_queue import QueueWorker
+
+    queue_worker = getattr(request.app.state, "queue_worker", None)
+    store = getattr(queue_worker, "store", None)
+    blocker_of = getattr(store, "session_blocker", None)
+    if store is None or blocker_of is None or getattr(store, "steer_job", None) is None:
+        raise HTTPException(status_code=409, detail="This AgentOS has no queue that orders the runs of a session")
+    queued = await _aread_ticket(request, queued_run_id)
+    if queued is None:
+        raise _queued_run_not_found(queued_run_id)
+    # The same answer for a ticket of another component or another user as for no ticket at all.
+    if queued.get("component_type") != _TICKET_COMPONENT_TYPE[component_type]:
+        raise _queued_run_not_found(queued_run_id)
+    if queued.get("component_id") not in (component_id, getattr(component, "id", None) or component_id):
+        raise _queued_run_not_found(queued_run_id)
+    if scoped_user_id is not None and queued.get("user_id") != scoped_user_id:
+        raise _queued_run_not_found(queued_run_id)
+
+    payload = queued.get("payload") or {}
+    if queued.get("job_type", "run") != "run" or queued.get("status") != "queued" or queued.get("attempt"):
+        raise _queued_run_started(queued_run_id)
+    if payload.get("continue"):
+        raise _queued_run_started(queued_run_id)
+    earlier = payload.get(STEERED_INTO_PAYLOAD_KEY)
+    if isinstance(earlier, dict) and earlier.get("run_id") != run_id:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {queued_run_id} was already sent to run {earlier.get('run_id')} as a steer",
+        )
+    try:
+        blocker = await blocker_of(queued_run_id)
+    except Exception as e:
+        log_error(f"Could not tell which run queued run {queued_run_id} waits behind: {e}")
+        raise HTTPException(status_code=503, detail="Steering is unavailable")
+    if blocker != run_id:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {queued_run_id} does not wait behind run {run_id}, so it cannot be sent to it as a steer",
+        )
+
+    # A steer carries text. A queued run that carries more keeps it by running as its own run.
+    input = payload.get("input")
+    if not isinstance(input, str) or not input.strip():
+        raise HTTPException(status_code=422, detail="Only a queued run with a text input can be sent as a steer")
+    if payload.get("kwargs") or payload.get("company_task_id") or QueueWorker._requested_from(queued) is not None:
+        raise HTTPException(
+            status_code=422,
+            detail="This queued run carries settings a steer cannot carry. It runs as its own run.",
+        )
+    return input
+
+
 async def asteer_component_run(
     request: Request,
     component: Any,
@@ -89,16 +173,23 @@ async def asteer_component_run(
     component_id: str,
     run_id: str,
     session_id: Optional[str],
-    input: str,
+    input: Optional[str] = None,
     interrupt: bool = False,
     is_factory: bool = False,
+    queued_run_id: Optional[str] = None,
 ) -> JSONResponse:
     """Check the caller may act on the run, then hold the steer for it.
 
     The checks are the cancel route's: a steer, like a cancellation, is keyed on the
     run_id alone, so the run must be tied to the caller and the path component first.
     ``component`` is the resolved agent or team, or its factory with ``is_factory``.
+
+    With ``queued_run_id`` the steer is the input of a run that waits in the queue behind this
+    one, and its id is that run's id. The queued run stays in the queue: the worker that claims
+    it skips it when the steer was delivered and runs it when it was not.
     """
+    if (input is None) == (queued_run_id is None):
+        raise HTTPException(status_code=422, detail="Send either input or queued_run_id")
     scoped_user_id = get_scoped_user_id(request)
     if scoped_user_id is not None:
         # Non-admin JWT callers must supply a session_id and the run must live in a session they own.
@@ -138,8 +229,30 @@ async def asteer_component_run(
             ),
         )
 
+    if queued_run_id is not None:
+        input = await _aqueued_input(
+            request,
+            component,
+            component_type=component_type,
+            component_id=component_id,
+            run_id=run_id,
+            queued_run_id=queued_run_id,
+            scoped_user_id=scoped_user_id,
+        )
+        # The record goes on the ticket before the steer is held: a claim that finds the record
+        # and no delivered steer runs the ticket, so neither order of failure loses the message.
+        try:
+            recorded = await request.app.state.queue_worker.store.steer_job(
+                queued_run_id, {"run_id": run_id, "interrupt": bool(interrupt)}
+            )
+        except Exception as e:
+            log_error(f"Could not record the steer of queued run {queued_run_id}: {e}")
+            raise HTTPException(status_code=503, detail="Steering is unavailable")
+        if not recorded:
+            raise _queued_run_started(queued_run_id)
+
     try:
-        steer = await asteer_run(run_id, input, interrupt=interrupt)
+        steer = await asteer_run(run_id, input or "", interrupt=interrupt, steer_id=queued_run_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

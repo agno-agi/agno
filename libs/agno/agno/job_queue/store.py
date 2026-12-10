@@ -3,7 +3,7 @@
 Implements the same contract as the Postgres queue methods (enqueue_job,
 claim_job, heartbeat_jobs, complete_job, retry_or_fail_job, release_job,
 cancel_job, continue_job, sweep_exhausted_jobs, acquire_sweep,
-settle_swept_job, get_job, count_queued_jobs) against process memory.
+settle_swept_job, get_job, steer_job, count_queued_jobs) against process memory.
 
 This is the contract-test fixture and the single-process dev fallback - it is
 NOT durable (a restart loses the queue) and is never a substitute for the
@@ -19,6 +19,7 @@ import asyncio
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
 from agno.job_queue.session import is_serialized, next_session_seq, session_blocked, session_blocker, with_session_seq
 
 
@@ -275,6 +276,19 @@ class InMemoryQueueStore:
         async with self._lock:
             job = self._jobs.get(job_id)
             return dict(job) if job is not None else None
+
+    async def steer_job(self, job_id: str, steered_into: Dict[str, Any]) -> bool:
+        """Record on a ticket that still waits for its first claim that its input was sent to a run as a steer.
+
+        The worker reads the record when it claims the ticket, and runs it only when the steer
+        was not delivered. False once the ticket was claimed: a run that started is not steered away."""
+        async with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job["status"] != "queued" or job["attempt"] != 0:
+                return False
+            job["payload"] = {**(job.get("payload") or {}), STEERED_INTO_PAYLOAD_KEY: dict(steered_into)}
+            job["updated_at"] = int(time.time())
+            return True
 
     async def session_blocker(self, job_id: str) -> Optional[str]:
         """The id of the ticket a queued serialized job waits behind, or None."""

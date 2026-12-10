@@ -1358,13 +1358,22 @@ def get_agent_router(
             "With `interrupt=true` the run does not wait for the tool batch: it stops the model call or "
             "the tool calls it is in, gives each stopped call a result that says so, and takes the message in. "
             "A tool declared with `interruptible=False` is never stopped.\n\n"
+            "With `queued_run_id` the message is the input of a run that waits in the queue behind this one. "
+            "That run is not removed: when this run took the message in, the queued run is cancelled without "
+            "executing once its turn comes, and when it did not, the queued run executes as usual.\n\n"
             "**Note:** A run that makes no further tool call never takes the message in; "
             "a message that is not taken in within an hour is dropped."
         ),
         responses={
             202: {"description": "Steer accepted. Returns the run_id and the steer_id."},
             404: {"description": "Agent or run not found", "model": NotFoundResponse},
-            409: {"description": "The run is not executing"},
+            409: {
+                "description": (
+                    "The run is not executing, or the queued run no longer waits behind it. "
+                    "A queued run stays in the queue and runs as its own run."
+                )
+            },
+            422: {"description": "The queued run carries more than a text input, which a steer cannot carry"},
             501: {"description": "This agent does not support steering"},
         },
         dependencies=[Depends(require_resource_access("agents", "run", "agent_id"))],
@@ -1373,7 +1382,17 @@ def get_agent_router(
         request: Request,
         agent_id: str,
         run_id: str,
-        input: str = Form(..., description="The message to send to the run."),
+        input: Optional[str] = Form(
+            default=None, description="The message to send to the run. Send this or `queued_run_id`."
+        ),
+        queued_run_id: Optional[str] = Form(
+            default=None,
+            description=(
+                "A run that waits in the queue behind this one in the same session. Its input is sent as "
+                "the message and the `steer_id` is its run id. It stays in the queue: it is skipped when "
+                "the run took the message in, and runs as its own run when it did not."
+            ),
+        ),
         interrupt: bool = Form(
             default=False,
             description=(
@@ -1398,6 +1417,7 @@ def get_agent_router(
                 run_id=run_id,
                 session_id=session_id,
                 input=input,
+                queued_run_id=queued_run_id,
                 interrupt=interrupt,
                 is_factory=True,
             )
@@ -1432,6 +1452,7 @@ def get_agent_router(
             run_id=run_id,
             session_id=session_id,
             input=input,
+            queued_run_id=queued_run_id,
             interrupt=interrupt,
         )
 

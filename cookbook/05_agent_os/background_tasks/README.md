@@ -3,6 +3,7 @@
 - `durable_queue.py`: submit, poll, stream and recover durable background runs.
 - `durable_continue.py`: resume a paused run through its durable queue ticket.
 - `resume_from_checkpoint.py`: a crashed run picks up from its last checkpoint on the next attempt.
+- `steer_queued_run.py`: send a queued message to the run that is executing, after its current step or at once.
 - `redis_event_stream.py`: share queued-run events across replicas.
 
 Run `durable_queue.py` with PostgreSQL available and `OPENAI_API_KEY` set. Set

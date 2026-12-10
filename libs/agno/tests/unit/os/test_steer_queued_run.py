@@ -1,0 +1,448 @@
+"""Sending a run that waits in the queue to the running run of its session, as a steer.
+
+A real Agent or Team sits behind a real AgentOS app and a real queue worker. Runs are accepted
+onto the queue the way the run route accepts them, claimed, and executed by the worker.
+"""
+
+import asyncio
+from typing import Any, Dict, List, Optional
+
+import httpx
+import pytest
+
+from agno.agent.agent import Agent
+from agno.db.in_memory import InMemoryDb
+from agno.job_queue.config import QueueConfig
+from agno.job_queue.store import InMemoryQueueStore
+from agno.os import AgentOS
+from agno.os import steering as os_steering
+from agno.os.job_queue import QueueWorker, aaccept_queued_run
+from agno.run import RunStatus
+from agno.run import steer as steer_module
+from agno.run.base import CancellationStage
+from agno.run.steering_management import InMemoryRunSteeringManager
+from agno.team.team import Team
+from agno.tools import tool
+from tests.unit.os.test_queue_resume_from_checkpoint import _TranscriptModel
+
+SESSION_ID = "s1"
+RUNNING = "run-a"
+QUEUED = "run-b"
+MESSAGE = "also check the logs"
+
+
+@pytest.fixture(autouse=True)
+def manager(monkeypatch) -> InMemoryRunSteeringManager:
+    fresh = InMemoryRunSteeringManager()
+    monkeypatch.setattr(steer_module, "_steering_manager", fresh)
+    return fresh
+
+
+class _Queue:
+    """One component behind an AgentOS app, with the queue store and the worker of that app."""
+
+    def __init__(self, component_type: str = "agent", plan: Optional[List[List[tuple]]] = None):
+        self.component_type = component_type
+        self.tool_calls: List[str] = []
+        # Awaited once, inside the first call of the tool.
+        self.during: Any = None
+        self.model = _TranscriptModel([[("work", {})]] if plan is None else plan)
+
+        @tool
+        async def work() -> str:
+            """The tool batch a run is in."""
+            self.tool_calls.append("work")
+            hook, self.during = self.during, None
+            if hook is not None:
+                await hook()
+            return "work done"
+
+        if component_type == "team":
+            member = Agent(id="member", name="Member", model=_TranscriptModel([]), telemetry=False)
+            self.component: Any = Team(
+                id="component-1", model=self.model, members=[member], tools=[work], db=InMemoryDb(), telemetry=False
+            )
+            agent_os = AgentOS(teams=[self.component], telemetry=False)
+        else:
+            self.component = Agent(id="component-1", model=self.model, tools=[work], db=InMemoryDb(), telemetry=False)
+            agent_os = AgentOS(agents=[self.component], telemetry=False)
+        self.store = InMemoryQueueStore()
+        self.worker = QueueWorker(
+            store=self.store,
+            resolve_component=lambda ctype, cid: self.component if cid == "component-1" else None,
+            config=QueueConfig(durable=True, poll_interval=0.02, timeout_seconds=None, retry_delay_seconds=0),
+            worker_id="w",
+        )
+        app = agent_os.get_app()
+        app.state.queue_worker = self.worker
+        self.app = app
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+    async def accept(
+        self,
+        run_id: str,
+        input: Any = "go",
+        session_id: str = SESSION_ID,
+        user_id: Optional[str] = None,
+        component_type: Optional[str] = None,
+        **payload: Any,
+    ) -> None:
+        result = await aaccept_queued_run(
+            self.worker,
+            self.component,
+            component_type or self.component_type,
+            "component-1",
+            run_id=run_id,
+            session_id=session_id,
+            user_id=user_id,
+            payload={"input": input, "kwargs": {}, **payload},
+        )
+        assert result["accepted"]
+
+    async def claim(self) -> Optional[Dict[str, Any]]:
+        return await self.store.claim_job("w")
+
+    async def run_next(self) -> Optional[str]:
+        """Claim the next ticket and let the worker handle it. Returns its run id."""
+        claimed = await self.claim()
+        if claimed is None:
+            return None
+        await self.worker._execute_claimed(claimed)
+        return claimed["id"]
+
+    async def steer(self, run_id: str = RUNNING, session_id: Optional[str] = None, **data: Any) -> httpx.Response:
+        route = "teams" if self.component_type == "team" else "agents"
+        params = {"session_id": session_id} if session_id else {}
+        return await self.client.post(f"/{route}/component-1/runs/{run_id}/steer", data=data, params=params)
+
+    async def ticket(self, run_id: str) -> Dict[str, Any]:
+        ticket = await self.store.get_job(run_id)
+        assert ticket is not None
+        return ticket
+
+    async def run(self, run_id: str) -> Any:
+        return await self.component.aget_run_output(run_id, SESSION_ID)
+
+    def steer_from_the_tool(self, **data: Any) -> List[httpx.Response]:
+        """Send the steer while the running run is inside its tool batch. Returns where the response lands."""
+        responses: List[httpx.Response] = []
+
+        async def _send() -> None:
+            responses.append(await self.steer(**data))
+
+        self.during = _send
+        return responses
+
+
+def _steer_messages(run: Any, steer_id: str = QUEUED) -> List[Any]:
+    return [m for m in run.messages or [] if m.id == steer_id]
+
+
+# -- Delivered: the queued run does not execute ----------------------------------
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_a_queued_run_the_running_run_took_in_does_not_execute(component_type: str, manager):
+    queue = _Queue(component_type)
+    await queue.accept(RUNNING)
+    await queue.accept(QUEUED, MESSAGE)
+    responses = queue.steer_from_the_tool(queued_run_id=QUEUED)
+
+    assert await queue.run_next() == RUNNING
+
+    # The steer is the queued run's input, under the queued run's id.
+    assert [r.status_code for r in responses] == [202]
+    assert responses[0].json() == {"run_id": RUNNING, "steer_id": QUEUED}
+    running = await queue.run(RUNNING)
+    assert running.status == RunStatus.completed
+    assert [(m.role, m.content) for m in _steer_messages(running)] == [("user", MESSAGE)]
+    # The queued run waited behind it, with the record of where its input went.
+    waiting = await queue.ticket(QUEUED)
+    assert (waiting["status"], waiting["attempt"]) == ("queued", 0)
+    assert waiting["payload"]["steered_into"] == {"run_id": RUNNING, "interrupt": False}
+
+    model_calls = queue.model.calls
+    assert await queue.run_next() == QUEUED
+
+    # Its turn came: it is settled without a model call or a tool call.
+    assert queue.model.calls == model_calls
+    assert queue.tool_calls == ["work"]
+    assert (await queue.ticket(QUEUED))["status"] == "cancelled"
+    skipped = await queue.run(QUEUED)
+    assert skipped.status == RunStatus.cancelled
+    assert skipped.cancellation_stage == CancellationStage.pending
+    assert skipped.content == f"Delivered to run {RUNNING} as a steer"
+    assert manager.get_pending_steers(RUNNING) == []
+    assert await queue.run_next() is None
+
+
+@pytest.mark.asyncio
+async def test_an_interrupting_steer_of_a_queued_run_stops_the_running_run(manager):
+    queue = _Queue()
+    await queue.accept(RUNNING)
+    await queue.accept(QUEUED, MESSAGE)
+    in_the_tool = asyncio.Event()
+
+    async def _never_finishes() -> None:
+        in_the_tool.set()
+        await asyncio.Event().wait()
+
+    queue.during = _never_finishes
+    running = asyncio.create_task(queue.run_next())
+    await asyncio.wait_for(in_the_tool.wait(), timeout=5)
+
+    response = await queue.steer(queued_run_id=QUEUED, interrupt="true")
+    await asyncio.wait_for(running, timeout=5)
+
+    assert response.status_code == 202
+    run = await queue.run(RUNNING)
+    assert run.status == RunStatus.completed
+    assert len(_steer_messages(run)) == 1
+    assert "interrupted" in next(m.content for m in run.messages if m.role == "tool")
+    assert await queue.run_next() == QUEUED
+    assert (await queue.run(QUEUED)).status == RunStatus.cancelled
+
+
+@pytest.mark.asyncio
+async def test_the_runs_queued_before_a_steered_one_still_execute_in_order(manager):
+    queue = _Queue()
+    await queue.accept(RUNNING)
+    await queue.accept("run-b1", "first in line")
+    await queue.accept(QUEUED, MESSAGE)
+    responses = queue.steer_from_the_tool(queued_run_id=QUEUED)
+
+    assert await queue.run_next() == RUNNING
+    assert [r.status_code for r in responses] == [202]
+    assert await queue.run_next() == "run-b1"
+    assert await queue.run_next() == QUEUED
+
+    assert (await queue.run("run-b1")).status == RunStatus.completed
+    assert (await queue.run(QUEUED)).status == RunStatus.cancelled
+    assert queue.tool_calls == ["work", "work"]
+
+
+# -- Not delivered: the queued run executes as its own run -----------------------
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_a_queued_run_the_running_run_did_not_take_in_executes(component_type: str, manager):
+    # The running run makes no tool call, so it has no step to take the steer in at.
+    queue = _Queue(component_type, plan=[])
+    await queue.accept(RUNNING)
+    await queue.accept(QUEUED, MESSAGE)
+    claimed = await queue.claim()
+    assert claimed is not None
+
+    assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
+    await queue.worker._execute_claimed(claimed)
+
+    assert _steer_messages(await queue.run(RUNNING)) == []
+    assert [s.id for s in manager.get_pending_steers(RUNNING)] == [QUEUED]
+
+    assert await queue.run_next() == QUEUED
+
+    assert (await queue.ticket(QUEUED))["status"] == "completed"
+    run = await queue.run(QUEUED)
+    assert run.status == RunStatus.completed
+    assert [m.content for m in run.messages if m.role == "user"] == [MESSAGE]
+    # The steer is withdrawn: a later continue of the first run cannot take in what ran here.
+    assert manager.get_pending_steers(RUNNING) == []
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_is_handed_back_while_the_run_it_was_sent_to_cannot_be_read(manager, monkeypatch):
+    queue = _Queue()
+    await queue.accept(RUNNING)
+    await queue.accept(QUEUED, MESSAGE)
+    queue.steer_from_the_tool(queued_run_id=QUEUED)
+    await queue.run_next()
+    known = steer_module.aholds_steer
+
+    async def _unreadable(*args: Any, **kwargs: Any) -> bool:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(steer_module, "aholds_steer", _unreadable)
+    assert await queue.run_next() == QUEUED
+
+    # Neither executed nor settled: the claim did not count, and the run still reads as waiting.
+    waiting = await queue.ticket(QUEUED)
+    assert (waiting["status"], waiting["attempt"]) == ("queued", 0)
+    assert (await queue.run(QUEUED)).status == RunStatus.pending
+    assert queue.tool_calls == ["work"]
+
+    monkeypatch.setattr(steer_module, "aholds_steer", known)
+    queue.store._jobs[QUEUED]["available_at"] = 0
+    assert await queue.run_next() == QUEUED
+    assert (await queue.ticket(QUEUED))["status"] == "cancelled"
+    assert queue.tool_calls == ["work"]
+
+
+# -- What the endpoint accepts ---------------------------------------------------
+
+
+async def _held(queue: _Queue, **queued: Any) -> None:
+    """The first run is claimed and waits to execute; a second run is queued behind it."""
+    await queue.accept(RUNNING)
+    await queue.accept(QUEUED, **{"input": MESSAGE, **queued})
+    assert (await queue.claim())["id"] == RUNNING  # type: ignore[index]
+
+
+@pytest.mark.asyncio
+async def test_the_same_queued_run_can_be_sent_again_to_interrupt(manager):
+    queue = _Queue()
+    await _held(queue)
+
+    assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
+    assert (await queue.steer(queued_run_id=QUEUED, interrupt="true")).status_code == 202
+
+    assert [(s.id, s.content, s.interrupt) for s in manager.get_pending_steers(RUNNING)] == [(QUEUED, MESSAGE, True)]
+    assert (await queue.ticket(QUEUED))["payload"]["steered_into"] == {"run_id": RUNNING, "interrupt": True}
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_queued_run_withdraws_its_steer(manager):
+    queue = _Queue(plan=[])
+    await _held(queue)
+    assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
+    assert [s.id for s in manager.get_pending_steers(RUNNING)] == [QUEUED]
+
+    response = await queue.client.post(f"/agents/component-1/runs/{QUEUED}/cancel")
+
+    # The message is gone from the queue and from the run it was sent to.
+    assert response.status_code == 200
+    assert manager.get_pending_steers(RUNNING) == []
+    assert (await queue.ticket(QUEUED))["status"] == "cancelled"
+    assert (await queue.run(QUEUED)).status == RunStatus.cancelled
+    assert await queue.run_next() is None
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{}, {"input": "hello", "queued_run_id": QUEUED}],
+    ids=["neither", "both"],
+)
+@pytest.mark.asyncio
+async def test_a_steer_is_an_input_or_a_queued_run(manager, data: Dict[str, str]):
+    queue = _Queue()
+    await _held(queue)
+
+    assert (await queue.steer(**data)).status_code == 422
+    assert manager.get_pending_steers(RUNNING) == []
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_that_started_is_not_sent(manager):
+    queue = _Queue()
+    await queue.accept(RUNNING)
+    await queue.accept(QUEUED, MESSAGE, session_id="another-session")
+    assert await queue.claim() is not None
+    assert await queue.claim() is not None
+
+    response = await queue.steer(queued_run_id=QUEUED)
+
+    assert response.status_code == 409
+    assert "no longer waiting" in response.json()["detail"]
+    assert manager.get_pending_steers(RUNNING) == []
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_of_another_session_is_not_sent(manager):
+    queue = _Queue()
+    await queue.accept(RUNNING)
+    # A run of the other session holds it, so this one waits there, not behind the run that is steered.
+    await queue.accept("other-running", session_id="another-session")
+    await queue.accept(QUEUED, MESSAGE, session_id="another-session")
+    assert await queue.claim() is not None
+    assert await queue.claim() is not None
+
+    response = await queue.steer(queued_run_id=QUEUED)
+
+    assert response.status_code == 409
+    assert "does not wait behind" in response.json()["detail"]
+    assert "steered_into" not in (await queue.ticket(QUEUED))["payload"]
+    assert manager.get_pending_steers(RUNNING) == []
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_sent_to_one_run_is_not_sent_to_another(manager):
+    queue = _Queue()
+    await _held(queue)
+    await queue.store.steer_job(QUEUED, {"run_id": "an-earlier-run", "interrupt": False})
+
+    response = await queue.steer(queued_run_id=QUEUED)
+
+    assert response.status_code == 409
+    assert "an-earlier-run" in response.json()["detail"]
+    assert manager.get_pending_steers(RUNNING) == []
+
+
+@pytest.mark.parametrize(
+    "queued",
+    [
+        {"input": ["a", "list"]},
+        {"input": "   "},
+        {"kwargs": {"session_state": {"plan": "pro"}}},
+        {"company_task_id": "task-1"},
+        {"company_requested_from": {"interface": "slack"}},
+    ],
+    ids=["not text", "blank", "run settings", "company task", "requested from a conversation"],
+)
+@pytest.mark.asyncio
+async def test_a_queued_run_that_carries_more_than_text_is_not_sent(manager, queued: Dict[str, Any]):
+    queue = _Queue()
+    await _held(queue, **queued)
+
+    response = await queue.steer(queued_run_id=QUEUED)
+
+    assert response.status_code == 422
+    assert "steered_into" not in (await queue.ticket(QUEUED))["payload"]
+    assert manager.get_pending_steers(RUNNING) == []
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_queued_run_is_not_found(manager):
+    queue = _Queue()
+    await _held(queue)
+
+    assert (await queue.steer(queued_run_id="unknown")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_of_another_component_is_not_found(manager):
+    queue = _Queue()
+    await queue.accept(RUNNING)
+    await queue.store.enqueue_job(
+        {**(await queue.ticket(RUNNING)), "id": QUEUED, "component_id": "another-agent", "idempotency_key": None}
+    )
+    assert (await queue.claim())["id"] == RUNNING  # type: ignore[index]
+
+    assert (await queue.steer(queued_run_id=QUEUED)).status_code == 404
+    assert manager.get_pending_steers(RUNNING) == []
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_caller_must_own_the_queued_run(manager, monkeypatch):
+    queue = _Queue()
+    await queue.accept(RUNNING, user_id="owner")
+    await queue.accept(QUEUED, MESSAGE, user_id="someone-else")
+    assert (await queue.claim())["id"] == RUNNING  # type: ignore[index]
+    monkeypatch.setattr(os_steering, "get_scoped_user_id", lambda request: "owner")
+
+    response = await queue.steer(session_id=SESSION_ID, queued_run_id=QUEUED)
+
+    assert response.status_code == 404
+    assert "steered_into" not in (await queue.ticket(QUEUED))["payload"]
+    assert manager.get_pending_steers(RUNNING) == []
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_needs_a_queue(manager):
+    queue = _Queue()
+    queue.app.state.queue_worker = None
+
+    response = await queue.steer(queued_run_id=QUEUED)
+
+    assert response.status_code == 409
+    assert "no queue" in response.json()["detail"]
