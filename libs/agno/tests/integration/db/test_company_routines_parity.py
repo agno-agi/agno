@@ -158,18 +158,65 @@ async def test_disabled_on_demand_routine_recovers_through_resume_without_runnin
 
 
 @pytest.mark.asyncio
-async def test_disabled_on_demand_routine_stays_disabled_when_its_goal_is_archived(system):
+async def test_disabled_on_demand_routine_stays_disabled_through_goal_delete_and_restore(system):
     client, db, _, _, _ = system
     routine = await create_routine(client)
     path = "/company/routines/" + routine["id"]
     await _call(db, "update_schedule", routine["id"], enabled=False)
+    before = await _call(db, "get_schedule", routine["id"])
     goal_id = routine["payload"]["metadata"]["goal_id"]
     assert (await client.delete("/company/goals/" + goal_id)).status_code == 204
-    disabled = await _call(db, "get_schedule", routine["id"])
-    assert disabled["enabled"] is False
+    archived = await _call(db, "get_schedule", routine["id"])
+    assert archived["enabled"] is False and archived["payload"]["metadata"]["deleted_at"] is not None
     refused = await client.post(path + "/resume")
     assert refused.status_code == 404, refused.text
-    assert await _call(db, "get_schedule", routine["id"]) == disabled
+    assert (await client.post(f"/company/goals/{goal_id}/restore")).status_code == 200
+    # The Routine returns as it was: disabled, and not edited.
+    assert await _call(db, "get_schedule", routine["id"]) == before
+    assert (await client.post(path + "/resume")).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_flight", ["claim", "run"])
+async def test_goal_delete_waits_for_routine_work_then_keeps_history(system, in_flight):
+    from agno.db.schemas.scheduler import ScheduleRun
+
+    client, db, _, _, _ = system
+    routine = await create_routine(client, cron_expr="0 * * * *")
+    goal_path = "/company/goals/" + routine["payload"]["metadata"]["goal_id"]
+    schedule_id = routine["id"]
+    if in_flight == "claim":
+        claimed = await claim_routine(db, schedule_id)
+    else:
+        await _call(
+            db,
+            "create_schedule_run",
+            ScheduleRun(id="live", schedule_id=schedule_id, triggered_at=int(time.time())).to_dict(),
+        )
+    refused = await client.delete(goal_path)
+    assert refused.status_code == 409 and schedule_id in refused.json()["detail"]
+    assert (await client.get(goal_path)).json()["metadata"]["routine_ids"] == [schedule_id]
+    assert await _call(db, "get_schedule", schedule_id)
+    if in_flight == "claim":
+        await _call(
+            db, "release_schedule", schedule_id, next_run_at=None, worker_id="worker", locked_at=claimed["locked_at"]
+        )
+    else:
+        await _call(db, "update_schedule_run", "live", status="success", completed_at=int(time.time()))
+    edited = (await _call(db, "get_schedule", schedule_id))["updated_at"]
+    assert (await client.delete(goal_path)).status_code == 204
+    archived = await _call(db, "get_schedule", schedule_id)
+    assert archived["enabled"] is False and archived["payload"]["metadata"]["deleted_at"] is not None
+    assert archived["updated_at"] == edited
+    assert (await _call(db, "get_schedule_runs", schedule_id))[1] == (0 if in_flight == "claim" else 1)
+    assert (await client.get("/company/routines/" + schedule_id)).status_code == 404
+    restored = (await client.post(goal_path + "/restore")).json()
+    assert restored["metadata"]["routine_ids"] == [schedule_id] and restored["counts"]["routines"] == 1
+    # A scheduled Routine comes back paused, with the reason, for a person to resume.
+    paused = (await client.get("/company/routines/" + schedule_id)).json()
+    assert paused["enabled"] is False and paused["disabled_reason"] == "company_goal_archived"
+    assert paused["deleted_at"] is None and paused["updated_at"] == edited
+    assert (await client.post(f"/company/routines/{schedule_id}/resume")).json()["enabled"] is True
 
 
 @pytest.mark.asyncio
@@ -520,7 +567,6 @@ async def test_user_edit_during_run_survives_release(system, clock):
     [
         ("endpoint_drift", "endpoint_drift:/agents/other/runs!=agent:writer"),
         ("invalid_cron", None),
-        ("archived_goal", "company_goal_archived"),
     ],
 )
 async def test_automatic_disable_leaves_routine_updated_at(system, clock, cause, reason):
@@ -533,15 +579,6 @@ async def test_automatic_disable_leaves_routine_updated_at(system, clock, cause,
     claimed = await claim_routine(db, routine["id"])
     edited = await stored_updated_at(db, routine["id"])
     clock[0] += 1000
-    if cause == "archived_goal":
-        # The Goal is deleted while the scheduler holds the Routine. The delete pauses it at once,
-        # and the run that was already claimed is refused by the scheduler's own check.
-        goal_id = claimed["payload"]["metadata"]["goal_id"]
-        assert (await client.delete("/company/goals/" + goal_id)).status_code == 204
-        paused = await _call(db, "get_schedule", routine["id"])
-        assert paused["enabled"] is False and paused["disabled_reason"] == reason
-        assert paused["updated_at"] == edited
-        clock[0] += 1000
     await (await company_executor(system)).execute(claimed, db)
     saved = await _call(db, "get_schedule", routine["id"])
     assert saved["enabled"] is False and saved["disabled_reason"] == reason
@@ -727,3 +764,444 @@ async def test_stale_routine_editor_cannot_replace_newer_work(system):
     assert await _call(db, "update_schedule", row["id"], expected_routine=condition, payload=fresh)
     assert await _call(db, "update_schedule", row["id"], expected_routine=condition, payload=row["payload"]) is None
     assert (await _call(db, "get_schedule", row["id"]))["payload"] == fresh
+
+
+@pytest.mark.asyncio
+async def test_deployment_adopts_releases_and_readopts_children_independently(system, monkeypatch):
+    from agno.company import Goal, Routine, Source
+
+    client, db, worker, os, _ = system
+    warnings = []
+    monkeypatch.setattr("agno.utils.log.log_warning", warnings.append)
+    routine = Routine(
+        name="hourly", executor_type="agent", executor_id="writer", instructions="Scan bugs", cron="0 * * * *"
+    )
+    source = Source(id="issues", type="github", reference="org/sdk", config={"days": 3})
+    goal = Goal(id="triage", name="Triage", sources=[source], routines=[routine])
+
+    async def deploy(declaration):
+        return await arehydrate_goal(db, declaration, registry=os.registry, agent_os=os, trusted=True)
+
+    seeded = await deploy(goal)
+    (routine_id,) = seeded["metadata"]["routine_ids"]
+    path = "/company/routines/" + routine_id
+    worker.authorization_app.state.scheduler_executor = await routine_executor(system)
+    assert (await client.post(path + "/trigger")).status_code == 200
+    paused = (await client.post(path + "/pause")).json()
+    assert paused["last_run"]["status"] == "success"
+    changed_source = source.model_copy(update={"reference": "org/next", "config": {"days": 5}})
+    changed_routine = routine.model_copy(update={"instructions": "Review regressions", "cron": "30 * * * *"})
+    changed = goal.model_copy(update={"sources": [changed_source], "routines": [changed_routine]})
+    await deploy(changed)
+    assert (await _call(db, "get_source", "issues"))["reference"] == "org/sdk"
+    assert (await _call(db, "get_schedule", routine_id))["cron_expr"] == "0 * * * *"
+    # Adopt the installed, seed-only declaration. A customized reader stays customized.
+    assert (await client.patch("/company/sources/issues", json={"config": {"days": 2}})).status_code == 200
+    managed = goal.model_copy(update={"sync_on_deploy": True})
+    await deploy(managed)
+    changed.sync_on_deploy = True
+    await deploy(changed)
+    schedule = await _call(db, "get_schedule", routine_id)
+    assert (schedule["cron_expr"], schedule["enabled"], schedule["next_run_at"]) == ("30 * * * *", False, None)
+    assert schedule["payload"]["message"].endswith("Review regressions")
+    assert (await client.get(path)).json()["last_run"] == paused["last_run"]
+    stored_source = await _call(db, "get_source", "issues")
+    assert stored_source["config"]["days"] == 2 and stored_source["reference"] == "org/next"
+    assert any("triage" in w and "issues" in w and "config" in w for w in warnings)
+    # Removing both declarations keeps the rows, linkage, run history and reader revisions.
+    empty = managed.model_copy(update={"sources": [], "routines": []})
+    assert (await deploy(empty))["metadata"]["routine_ids"] == [routine_id]
+    assert await _call(db, "get_schedule", routine_id) == schedule
+    assert await _call(db, "get_source", "issues") == stored_source
+    # A removed declaration has relinquished its baseline. A later return with different code
+    # adopts both rows again, even when the saved field still equals its old declaration.
+    await deploy(managed)
+    assert await _call(db, "get_schedule", routine_id) == schedule
+    assert await _call(db, "get_source", "issues") == stored_source
+
+
+@pytest.mark.asyncio
+async def test_deploy_retries_an_executor_change_after_the_run_finishes(system):
+    from agno.company import Goal, Routine
+    from agno.db.schemas.scheduler import ScheduleRun
+
+    _, db, _, os, _ = system
+    routine = Routine(name="triage", executor_type="agent", executor_id="writer", instructions="Review issues.")
+    goal = Goal(id="triage", name="Triage", routines=[routine], sync_on_deploy=True)
+
+    async def deploy(declaration):
+        return await arehydrate_goal(db, declaration, registry=os.registry, agent_os=os, trusted=True)
+
+    (sid,) = (await deploy(goal))["metadata"]["routine_ids"]
+    run = ScheduleRun(id="running", schedule_id=sid, triggered_at=int(time.time()))
+    await _call(db, "create_schedule_run", run.to_dict())
+    changed = routine.model_copy(update={"executor_type": "team", "executor_id": "editors", "cron": "0 * * * *"})
+    goal = goal.model_copy(update={"routines": [changed]})
+    await deploy(goal)
+    saved = await _call(db, "get_schedule", sid)
+    assert saved["target_id"] == "writer" and saved["cron_expr"] == changed.cron
+    await _call(db, "update_schedule_run", run.id, status="success")
+    await deploy(goal)
+    saved = await _call(db, "get_schedule", sid)
+    assert (saved["endpoint"], saved["target_type"], saved["target_id"]) == ("/teams/editors/runs", "team", "editors")
+    assert (await _call(db, "get_schedule_run", run.id))["status"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_claimed_routine_keeps_its_executor_and_releases_to_the_new_cadence(system):
+    from agno.company import Goal, Routine
+    from agno.scheduler.cron import next_run_for
+
+    _, db, _, os, _ = system
+    old = Routine(name="scan", executor_type="agent", executor_id="writer", instructions="Review.", cron="0 0 1 1 *")
+    goal = Goal(id="triage", name="Triage", routines=[old], sync_on_deploy=True)
+    row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+    (sid,) = row["metadata"]["routine_ids"]
+    await _call(db, "update_schedule", sid, next_run_at=1)
+    claimed = await _call(db, "claim_due_schedule", "worker")
+    assert claimed["id"] == sid
+    # No history row exists yet. Dispatch and cancellation must still agree on the target.
+    new = old.model_copy(update={"executor_type": "team", "executor_id": "editors", "cron": "* * * * *"})
+    changed = goal.model_copy(update={"routines": [new]})
+    await arehydrate_goal(db, changed, registry=os.registry, trusted=True)
+    current = await _call(db, "get_schedule", sid)
+    assert current["endpoint"] == claimed["endpoint"]
+    assert current["cron_expr"] == new.cron
+    due = current["next_run_at"]
+    assert claimed["locked_at"] < due <= int(time.time()) + 60
+    released = await _call(
+        db,
+        "release_schedule",
+        sid,
+        next_run_at=next_run_for(claimed["cron_expr"], claimed["timezone"]),
+        worker_id=claimed["locked_by"],
+        locked_at=claimed["locked_at"],
+    )
+    assert released
+    await arehydrate_goal(db, changed, registry=os.registry, trusted=True)
+    current = await _call(db, "get_schedule", sid)
+    assert current["endpoint"] == "/teams/editors/runs" and current["next_run_at"] == due
+    assert current["locked_by"] is None
+
+
+@pytest.mark.asyncio
+async def test_archived_children_apply_pending_declaration_after_restore(system):
+    from agno.company import Goal, Routine, Source
+
+    client, db, _, os, _ = system
+    routine = Routine(name="scan", executor_type="agent", executor_id="writer", instructions="Review.")
+    source = Source(id="feed", type="github", reference="org/old")
+    goal = Goal(id="triage", name="Triage", routines=[routine], sources=[source], sync_on_deploy=True)
+
+    async def deploy():
+        return await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+
+    (sid,) = (await deploy())["metadata"]["routine_ids"]
+    path = "/company/routines/" + sid
+    assert (await client.post(path + "/archive")).status_code == 200
+    assert (await client.delete("/company/sources/feed")).status_code == 204
+    goal.routines = [routine.model_copy(update={"instructions": "Review regressions."})]
+    goal.sources = [source.model_copy(update={"reference": "org/new"})]
+    await deploy()
+    assert (await client.get(path)).status_code == 404
+    assert (await client.post(path + "/restore")).status_code == 200
+    assert (await client.post("/company/sources/feed/restore")).status_code == 200
+    await deploy()
+    assert (await _call(db, "get_schedule", sid))["payload"]["message"].endswith("Review regressions.")
+    assert (await _call(db, "get_source", "feed"))["reference"] == "org/new"
+
+
+@pytest.mark.asyncio
+async def test_manual_trigger_racing_deploy_reserves_selected_target(system, monkeypatch):
+    from agno.company import Goal, Routine
+
+    client, db, worker, os, _ = system
+    routine = Routine(name="scan", executor_type="agent", executor_id="writer", instructions="Review.")
+    goal = Goal(id="triage", name="Triage", routines=[routine], sync_on_deploy=True)
+    (sid,) = (await arehydrate_goal(db, goal, registry=os.registry, trusted=True))["metadata"]["routine_ids"]
+    path = "/company/routines/" + sid + "/trigger"
+    goal.routines = [routine.model_copy(update={"executor_type": "team", "executor_id": "editors"})]
+    executor = CompanyScheduleExecutor(
+        company_db=db, schedule_db=db, base_url="http://test", internal_service_token="test"
+    )
+    worker.authorization_app.state.scheduler_executor = executor
+    original = executor.execute
+    dispatch = AsyncMock(return_value={"status": "success"})
+    monkeypatch.setattr(executor, "_call_endpoint", dispatch)
+
+    async def deploy_before_history(*args, **kwargs):
+        await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(executor, "execute", deploy_before_history)
+    stale = await client.post(path)
+    assert stale.status_code == 409, stale.text
+    dispatch.assert_not_awaited()
+
+    # In the reverse ordering, a running-history row is visible before bootstrap can move the target.
+    async def deploy_during_dispatch(selected):
+        goal.routines = [routine]
+        await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        saved = await _call(db, "get_schedule", sid)
+        assert saved["endpoint"] == selected.endpoint == "/teams/editors/runs"
+        return {"status": "success"}
+
+    dispatch.side_effect = deploy_during_dispatch
+    fresh = await client.post(path)
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json()["status"] == "success"
+    dispatch.assert_awaited_once()
+    await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+    assert (await _call(db, "get_schedule", sid))["endpoint"] == "/agents/writer/runs"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded_baseline", [False, True], ids=["first-opt-in", "baseline-row-deleted"])
+async def test_render_issue_triage_adopts_daily_cadence_once(system, recorded_baseline):
+    from datetime import datetime, timezone
+
+    from agno.company import Goal, Routine
+    from agno.company.bootstrap import _start_company
+
+    client, db, worker, os, _ = system
+    hourly = Routine(
+        name="agno-issue-intake",
+        executor_type="agent",
+        executor_id="writer",
+        instructions="Review all issues.",
+        cron="0 * * * *",
+    )
+    goal = Goal(id="agno-issue-triage", name="Issue triage", objective="Review all issues.", routines=[hourly])
+    os.company.goals = [goal]
+    await _start_company(os)
+    (sid,) = (await _call(db, "get_goal", goal.id))["metadata"]["routine_ids"]
+    path = "/company/routines/" + sid
+    worker.authorization_app.state.scheduler_executor = await routine_executor(system)
+    assert (await client.post(path + "/trigger")).status_code == 200
+    history = await _call(db, "get_schedule_runs", sid)
+    assert history[1] == 1
+    extra = await client.post(
+        "/company/routines",
+        json={
+            "goal_id": goal.id,
+            "name": "customer-triage",
+            "instructions": "Read escalations.",
+            "executor_type": "agent",
+            "executor_id": "writer",
+        },
+    )
+    assert extra.status_code == 201, extra.text
+    extra_id = extra.json()["id"]
+    extra_source = await client.post(
+        "/company/sources",
+        json={
+            "goal_id": goal.id,
+            "type": "github",
+            "reference": "org/customer-escalations",
+        },
+    )
+    assert extra_source.status_code == 201, extra_source.text
+    source_id = extra_source.json()["id"]
+
+    daily = hourly.model_copy(
+        update={"cron": "0 8 * * *", "timezone": "UTC", "instructions": "Propose at most two Tasks."}
+    )
+    goal = goal.model_copy(
+        update={
+            "objective": "Propose at most two Tasks per UTC day.",
+            "routines": [daily],
+            "sync_on_deploy": True,
+        }
+    )
+    os.company.goals = [goal]
+    if recorded_baseline:
+        # A baseline that already records the daily declaration reads the hourly row as an operator's choice.
+        from agno.company.routines import _routine_message
+
+        declarations = await _call(db, "_get_table_on_first_use", "goal_declarations", db.goal_declarations_table_name)
+        insert = declarations.insert().values(
+            goal_id=goal.id,
+            baseline={
+                "name": goal.name,
+                "objective": goal.objective,
+                "routines": {
+                    sid: {
+                        "template": None,
+                        "executor": "/agents/writer/runs",
+                        "cron": daily.cron,
+                        "timezone": daily.timezone,
+                        "instructions": _routine_message(goal.id, daily.instructions),
+                    }
+                },
+            },
+        )
+        if isinstance(db, AsyncBaseDb):
+            async with db.async_session_factory.begin() as session:
+                await session.execute(insert)
+        else:
+            with db.Session() as session, session.begin():
+                session.execute(insert)
+        await _start_company(os)
+        assert (await _call(db, "get_schedule", sid))["cron_expr"] == hourly.cron
+        assert (await _call(db, "get_goal", goal.id))["objective"] == "Review all issues."
+        other = Goal(id="other", name="Other", objective="Other declaration", sync_on_deploy=True)
+        await arehydrate_goal(db, other, trusted=True)
+        await _call(db, "update_goal", other.id, objective="Operator edit")
+        os.company.goals = [other, goal]
+        # Without its baseline row, the next start is this Goal's first opt-in. Other Goals keep theirs.
+        delete = declarations.delete().where(declarations.c.goal_id == goal.id)
+        if isinstance(db, AsyncBaseDb):
+            async with db.async_session_factory.begin() as session:
+                await session.execute(delete)
+        else:
+            with db.Session() as session, session.begin():
+                session.execute(delete)
+    await _start_company(os)
+    if recorded_baseline:
+        assert (await _call(db, "get_goal", "other"))["objective"] == "Operator edit"
+
+    saved = await _call(db, "get_goal", goal.id)
+    assert saved["objective"] == goal.objective
+    assert sorted(saved["metadata"]["routine_ids"]) == sorted([sid, extra_id])
+    assert (await _call(db, "get_source", source_id))["reference"] == "org/customer-escalations"
+    schedule = await _call(db, "get_schedule", sid)
+    assert schedule["cron_expr"] == daily.cron and schedule["timezone"] == "UTC"
+    assert datetime.fromtimestamp(schedule["next_run_at"], timezone.utc).strftime("%H:%M") == "08:00"
+    assert schedule["payload"]["message"].endswith(daily.instructions)
+    assert await _call(db, "get_schedule_runs", sid) == history
+    await _start_company(os)
+    assert await _call(db, "get_schedule", sid) == schedule
+
+    assert (
+        await client.patch("/company/goals/" + goal.id, json={"objective": "Only billing issues."})
+    ).status_code == 200
+    assert (await client.patch(path, json={"cron": "0 9 * * *", "instructions": "Review billing."})).status_code == 200
+    edited = await _call(db, "get_schedule", sid)
+    await _start_company(os)
+    assert (await _call(db, "get_goal", goal.id))["objective"] == "Only billing issues."
+    assert await _call(db, "get_schedule", sid) == edited
+
+
+@pytest.mark.asyncio
+async def test_deploy_syncs_skills_with_their_instructions(system):
+    from agno.company import Goal, Routine
+
+    client, db, _, os, _ = system
+    routine = Routine(
+        name="scan", template="intake", instructions="Review.", executor_type="agent", executor_id="writer"
+    )
+    goal = Goal(id="triage", name="Triage", routines=[routine], sync_on_deploy=True)
+
+    async def deploy(**changes):
+        goal.routines = [routine.model_copy(update=changes)]
+        row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        (sid,) = row["metadata"]["routine_ids"]
+        return await _call(db, "get_schedule", sid)
+
+    original = await deploy()
+    assert "skills" not in original["payload"]["metadata"]
+    selected = await deploy(template=None, skills=["scan-sources"])
+    assert selected["id"] == original["id"]
+    assert selected["payload"]["metadata"]["skills"] == ["scan-sources"]
+    assert selected["payload"]["metadata"]["template"] is None
+    assert "list_goal_sources" in selected["payload"]["message"]
+    assert (await deploy())["payload"] == original["payload"]
+
+    selected = await deploy(template=None, skills=["propose-task"])
+    edited = await client.patch("/company/routines/" + selected["id"], json={"instructions": "Check releases."})
+    assert edited.status_code == 200, edited.text
+    redeployed = await deploy(template=None, skills=["scan-sources"])
+    assert redeployed["payload"]["message"] == edited.json()["payload"]["message"]
+    assert redeployed["payload"]["metadata"]["skills"] == ["propose-task"]
+
+
+@pytest.mark.asyncio
+async def test_conflicted_template_migration_keeps_intake_and_human_edit(system):
+    from agno.company import Goal, Routine
+
+    client, db, _, os, _ = system
+    routine = Routine(name="daily", template="intake", executor_type="agent", executor_id="writer")
+    goal = Goal(id="triage", name="Triage", routines=[routine], sync_on_deploy=True)
+    row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+    (sid,) = row["metadata"]["routine_ids"]
+    edited = await client.patch("/company/routines/" + sid, json={"instructions": "Track release blockers."})
+    assert edited.status_code == 200, edited.text
+
+    goal.routines = [
+        routine.model_copy(update={"template": None, "skills": ["scan-sources", "propose-task"], "cron": "0 9 * * *"})
+    ]
+    for _ in range(2):
+        await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        saved = await _call(db, "get_schedule", sid)
+        assert saved["payload"]["metadata"]["template"] == "intake"
+        assert "skills" not in saved["payload"]["metadata"]
+        assert saved["payload"]["message"] == edited.json()["payload"]["message"]
+        assert saved["cron_expr"] == "0 9 * * *"
+
+
+@pytest.mark.asyncio
+async def test_instructions_only_adoption_preserves_installed_skills_and_template(system):
+    from agno.company import Goal, Routine
+    from agno.company.routines import load_routine_skills
+
+    client, db, _, os, _ = system
+    goal = Goal(id="triage", name="Triage")
+
+    async def deploy(instructions, **selection):
+        goal.routines = [
+            Routine(name="daily", executor_type="agent", executor_id="writer", instructions=instructions, **selection)
+        ]
+        row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        (sid,) = row["metadata"]["routine_ids"]
+        return await _call(db, "get_schedule", sid)
+
+    await deploy("Original.", template="summary", skills=["scan-sources"])
+    goal.sync_on_deploy = True
+    skill = load_routine_skills().get_skill("scan-sources").instructions
+    for instructions in ("Adopt.", "Update.", "Update."):
+        saved = await deploy(instructions)
+        metadata = saved["payload"]["metadata"]
+        assert (metadata["template"], metadata["skills"], metadata["instructions"]) == (
+            "summary",
+            ["scan-sources"],
+            instructions,
+        )
+        assert saved["payload"]["message"] == f'Operate only on Goal "triage".\n\n{skill}\n\n{instructions}'
+
+    edited = await client.patch("/company/routines/" + saved["id"], json={"instructions": "Human edit."})
+    assert edited.status_code == 200
+    assert (await deploy("New declaration."))["payload"]["message"] == edited.json()["payload"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_adopted_legacy_template_can_migrate_to_skills(system):
+    from agno.company import Goal, Routine
+    from agno.company.routines import load_routine_skills
+
+    _, db, _, os, _ = system
+    goal = Goal(id="triage", name="Triage")
+
+    async def deploy(**definition):
+        goal.routines = [Routine(name="daily", executor_type="agent", executor_id="writer", **definition)]
+        row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        (sid,) = row["metadata"]["routine_ids"]
+        return await _call(db, "get_schedule", sid)
+
+    original = await deploy(template="intake")
+    goal.sync_on_deploy = True
+    instructions = "Track releases."
+    adopted = await deploy(instructions=instructions)
+    assert adopted["id"] == original["id"]
+    assert adopted["payload"]["metadata"] == original["payload"]["metadata"]
+    preamble = 'Operate only on Goal "triage".'
+    assert adopted["payload"]["message"] == f"{preamble}\n\n{instructions}"
+
+    skill = load_routine_skills().get_skill("propose-task").instructions
+    for _ in range(2):
+        migrated = await deploy(instructions=instructions, skills=["propose-task"])
+        assert migrated["id"] == original["id"]
+        metadata = migrated["payload"]["metadata"]
+        assert metadata["template"] is None
+        assert metadata["skills"] == ["propose-task"]
+        assert metadata["instructions"] == instructions
+        assert migrated["payload"]["message"] == f"{preamble}\n\n{skill}\n\n{instructions}"

@@ -173,6 +173,18 @@ async def manager_lifespan(app: FastAPI, agent_os: "AgentOS"):
 
 
 @asynccontextmanager
+async def _mcp_sign_in_lifespan(app: FastAPI, agent_os: "AgentOS"):
+    """Read the effective REST credentials after the app's middleware has been installed."""
+    from agno.os.mcp_auth_agno import AgentOSAuth
+
+    if isinstance(agent_os.mcp_auth, AgentOSAuth):
+        agent_os.mcp_auth._bind_to_app(app, agent_os.mcp_auth_exempt_paths())
+        if agent_os.mcp_auth._unavailable:
+            log_error(f"MCP sign-in unavailable: {agent_os.mcp_auth._unavailable}")
+    yield
+
+
+@asynccontextmanager
 async def http_client_lifespan(_):
     """Manage httpx client lifecycle for proper connection pool cleanup."""
     from agno.utils.http import aclose_default_clients
@@ -512,8 +524,9 @@ class AgentOS:
                 different values is an error.
             mcp_auth: An ``AuthProvider`` object that owns authentication for the MCP
                 endpoint (OAuth for connector clients like claude.ai and ChatGPT). Use
-                ``AgentOSBuiltinAuth.from_env()`` (from ``agno.os``) for the built-in
-                authorization server — it binds to this AgentOS's Postgres db — or an
+                ``AgentOSAuth.from_env()`` (from ``agno.os``) for people to sign in with
+                their Agno account, ``AgentOSBuiltinAuth.from_env()`` for a connect secret
+                and a typed email -- both bind to this AgentOS's Postgres db -- or an
                 external provider such as WorkOS ``AuthKitProvider`` for bring-your-own.
                 When set, fastmcp serves the provider's discovery/OAuth routes and the 401
                 challenge on the MCP surface, agno bridges the verified identity into the
@@ -2210,6 +2223,10 @@ class AgentOS:
             if self.mcp and self._mcp_app:
                 lifespans.append(self._mcp_app.lifespan)
 
+            # MCP sign-in follows the JWT auth the app starts with
+            if self.mcp and self.mcp_auth is not None:
+                lifespans.append(partial(_mcp_sign_in_lifespan, agent_os=self))
+
             # The async database lifespan
             lifespans.append(partial(db_lifespan, agent_os=self))
 
@@ -2273,6 +2290,10 @@ class AgentOS:
 
                     self._mcp_app = get_mcp_server(self)
                 lifespans.append(self._mcp_app.lifespan)
+
+            # MCP sign-in follows the JWT auth the app starts with
+            if self.mcp and self.mcp_auth is not None:
+                lifespans.append(partial(_mcp_sign_in_lifespan, agent_os=self))  # type: ignore
 
             # Async database initialization lifespan
             lifespans.append(partial(db_lifespan, agent_os=self))  # type: ignore
@@ -2447,6 +2468,7 @@ class AgentOS:
                 return JSONResponse(
                     status_code=exc.status_code,
                     content=_error_body(str(exc.detail), exc),
+                    headers=getattr(exc, "headers", None),
                 )
 
             @fastapi_app.exception_handler(MigrationRequiredError)
@@ -2719,8 +2741,12 @@ class AgentOS:
         exempt_paths = self.mcp_auth_exempt_paths()
         if not exempt_paths:
             return
+        from agno.os.mcp_auth_agno import AgentOSAuth
         from agno.os.middleware.jwt import AuthMiddleware, jwt_kwargs_have_key_source
 
+        if isinstance(self.mcp_auth, AgentOSAuth):
+            # The sign-in provider checks the installed middleware when the app starts.
+            return
         exempt = set(exempt_paths)
         for mw in getattr(app, "user_middleware", None) or []:
             cls = getattr(mw, "cls", None)

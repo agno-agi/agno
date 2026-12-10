@@ -875,6 +875,13 @@ class SqliteDb(BaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
 
+        elif table_type == "goal_declarations":
+            return self._get_or_create_table(
+                table_name=self.goal_declarations_table_name,
+                table_type=table_type,
+                create_table_if_not_found=create_table_if_not_found,
+            )
+
         elif table_type == "goals":
             return self._get_or_create_table(
                 table_name=self.goals_table_name,
@@ -3126,8 +3133,8 @@ class SqliteDb(BaseDb):
                 session_ids.add(record["session_id"])
         return session_ids
 
-    def _get_metrics_table(self, table_type: str, table_name: str) -> Optional[Table]:
-        """Get a metrics table, creating it on first use."""
+    def _get_table_on_first_use(self, table_type: str, table_name: str) -> Optional[Table]:
+        """Create a table on first use, or resolve it if another process created it concurrently."""
         try:
             return self._get_table(table_type=table_type, create_table_if_not_found=True)
         except Exception as exc:
@@ -3700,9 +3707,9 @@ class SqliteDb(BaseDb):
         Raises:
             Exception: If an error occurs during metrics calculation.
         """
-        table = self._get_metrics_table("component_metrics", self.component_metrics_table_name)
-        aggregate_metrics_table = self._get_metrics_table("aggregate_metrics", self.aggregate_metrics_table_name)
-        refreshes_table = self._get_metrics_table("metrics_refreshes", self.metrics_refreshes_table_name)
+        table = self._get_table_on_first_use("component_metrics", self.component_metrics_table_name)
+        aggregate_metrics_table = self._get_table_on_first_use("aggregate_metrics", self.aggregate_metrics_table_name)
+        refreshes_table = self._get_table_on_first_use("metrics_refreshes", self.metrics_refreshes_table_name)
         sessions_table = self._get_table(table_type="sessions")
         if table is None or aggregate_metrics_table is None or refreshes_table is None or sessions_table is None:
             log_debug("No session data found. Won't calculate metrics.")
@@ -8466,6 +8473,8 @@ class SqliteDb(BaseDb):
             # an on-demand schedule using the executor's older schedule snapshot.
             updates["next_run_at"] = case(
                 (table.c.cron_expr == "", None),
+                # The claim took a due row. A later deadline was set after the claim, e.g. by a cadence edit.
+                (table.c.next_run_at > table.c.locked_at, table.c.next_run_at),
                 else_=next_run_at if next_run_at is not None else table.c.next_run_at,
             )
             statement = table.update().where(table.c.id == schedule_id)
@@ -8494,12 +8503,19 @@ class SqliteDb(BaseDb):
             result = sess.execute(statement)
             return len(result.scalars().all())
 
-    def create_schedule_run(self, run_data: Dict[str, Any]) -> Dict[str, Any]:
+    def create_schedule_run(
+        self, run_data: Dict[str, Any], *, expected_endpoint: Optional[str] = None
+    ) -> Dict[str, Any]:
         try:
             table = self._get_table(table_type="schedule_runs", create_table_if_not_found=True)
             if table is None:
                 raise RuntimeError("Failed to get or create schedule_runs table")
+            schedules = self._get_table(table_type="schedules") if expected_endpoint is not None else None
             with self.Session() as sess, sess.begin():
+                if expected_endpoint is not None:
+                    from agno.db.sql.declarations import reserve_routine_target
+
+                    reserve_routine_target(sess, schedules, run_data["schedule_id"], expected_endpoint)
                 sess.execute(table.insert().values(**run_data))
             return run_data
         except Exception as e:
@@ -9491,6 +9507,39 @@ class SqliteDb(BaseDb):
 
     # --- Goals ---
 
+    def sync_goal_declaration(
+        self,
+        seed: Dict[str, Any],
+        declared_fields: set[str],
+        sources: Optional[Dict[str, Any]] = None,
+        *,
+        routine_names: Optional[List[str]] = None,
+    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        from agno.db.sql.declarations import sync_goal_declaration
+
+        goals = self._get_table_on_first_use("goals", self.goals_table_name)
+        declarations = self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+        table = self._get_table_on_first_use("sources", self.sources_table_name) if sources else None
+        with self.Session() as sess, sess.begin():
+            return sync_goal_declaration(
+                sess, goals, declarations, seed, declared_fields, table, sources, routine_names
+            )
+
+    def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        from agno.db.sql.declarations import sync_routine_declarations
+
+        table = self._get_table_on_first_use("schedules", self.schedules_table_name) if routines else None
+        runs = self._get_table_on_first_use("schedule_runs", self.schedule_runs_table_name) if routines else None
+        declarations = (
+            self._get_table_on_first_use("goal_declarations", self.goal_declarations_table_name)
+            if routines
+            else self._get_table(table_type="goal_declarations")
+        )
+        if declarations is None:
+            return []
+        with self.Session() as sess, sess.begin():
+            return sync_routine_declarations(sess, table, runs, declarations, goal_id, routines)
+
     def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         from agno.db.schemas.goals import goal_metadata
 
@@ -9577,11 +9626,14 @@ class SqliteDb(BaseDb):
         goals = self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True)
+        # Counting never creates the table: with none there are no Sources.
+        sources = self._table_if_created("sources")
         with self.Session() as sess:
-            return goal_counts(sess, goals, projects, tasks, goal_ids)
+            return goal_counts(sess, goals, projects, tasks, sources, goal_ids)
 
-    def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
+    def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
         from agno.db.sql.company import archive_goal
+        from agno.db.sql.goal_routines import archive_external_goal_schedules, shares_goal_transaction
 
         table = self._get_table(table_type="goals")
         if table is None:
@@ -9589,8 +9641,15 @@ class SqliteDb(BaseDb):
         goals = table
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True)
+        scheduler = self if schedule_db is None else schedule_db
+        local = shares_goal_transaction(self, scheduler)
         with self.Session() as sess, sess.begin():
-            return archive_goal(sess, goals, projects, tasks, goal_id, user_id)
+            archived = archive_goal(sess, goals, projects, tasks, goal_id, user_id, scheduler if local else None)
+            if archived and not local:
+                from agno.agents.base import run_coroutine_sync
+
+                run_coroutine_sync(archive_external_goal_schedules(scheduler, goal_id))
+            return archived
 
     def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         from agno.db.sql.company import restore_goal

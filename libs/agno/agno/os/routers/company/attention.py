@@ -4,12 +4,13 @@ from collections import Counter
 from typing import Any, Dict, List, Literal, Optional, Tuple, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError, field_validator
 
 from agno.company.attention import DecisionKind, decision_kind
 from agno.company.execution import _call, _executor, _ExecutorAuthorization
+from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
 from agno.db.schemas.tasks import task_run_id, task_waiting_since
-from agno.os.auth import get_authentication_dependency
+from agno.os.auth import INTERNAL_SCHEDULER_USER_ID, get_authentication_dependency
 from agno.os.authz.run_context import request_authorization
 from agno.os.middleware.jwt import is_reserved_principal
 from agno.os.routers.run_permissions import _require_endpoint_permission
@@ -22,6 +23,44 @@ class AttentionAction(BaseModel):
     attempt: Optional[int] = None
 
 
+CreatorType = Literal["user", "routine", "schedule", "service_account", "unknown"]
+
+
+class AttentionCreator(BaseModel):
+    type: CreatorType
+    id: Optional[str] = None
+
+
+def _created_by(row: Dict[str, Any]) -> AttentionCreator:
+    if row.get("origin") == "routine" or row.get("routine_id"):
+        return AttentionCreator(type="routine", id=row.get("routine_id"))
+    history = row.get("transitions") or []
+    if history and (creator := history[0].get("created_by")):
+        return AttentionCreator(**creator)
+    user = row.get("user_id")
+    if user == INTERNAL_SCHEDULER_USER_ID:
+        return AttentionCreator(type="schedule")
+    if isinstance(user, str) and user.startswith(SERVICE_ACCOUNT_PRINCIPAL_PREFIX):
+        return AttentionCreator(type="service_account", id=user)
+    if user and not is_reserved_principal(user):
+        return AttentionCreator(type="user", id=user)
+    return AttentionCreator(type="unknown")
+
+
+class AttentionSource(BaseModel):
+    """One Source record a Routine proposed the Task from."""
+
+    source_id: str
+    type: Optional[str] = None
+    reference: Optional[str] = None
+    link: Optional[str] = None
+
+    @field_validator("link", mode="before")
+    @classmethod
+    def _web_link(cls, link: Any) -> Optional[str]:
+        return link if isinstance(link, str) and link.startswith(("http://", "https://")) else None
+
+
 class AttentionItem(BaseModel):
     kind: DecisionKind
     record_type: Literal["project", "task"]
@@ -31,6 +70,9 @@ class AttentionItem(BaseModel):
     goal_id: Optional[str]
     question: Optional[str]
     reason: Optional[str]
+    created_by: AttentionCreator
+    sources: List[AttentionSource] = []
+    waiting_on_user_id: Optional[str]
     waiting_since: int
     actions: List[AttentionAction]
 
@@ -68,7 +110,7 @@ def _outcome_recipient(row: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[st
         acceptance = next((entry for entry in history if entry.get("target") == "ready"), {})
         if acceptance.get("auto_accept") and acceptance.get("user_id") == starter and not attempt.get("requested_from"):
             return attempt, None
-    return attempt, starter
+    return attempt, starter or None
 
 
 async def _can_answer(request: Request, registry: Any, row: Dict[str, Any], attempt: Dict[str, Any]) -> bool:
@@ -92,7 +134,11 @@ def get_attention_router(agent_os: Any) -> APIRouter:
 
     async def decisions(
         request: Request,
-        view: Literal["me", "team"] = "team",
+        view: Literal["all", "me", "shared", "team"] = Query(
+            "team", description="All readable decisions, your own decisions, shared decisions, or the legacy Team view."
+        ),
+        creator_type: Optional[CreatorType] = None,
+        creator_id: Optional[str] = None,
         goal_id: Optional[str] = None,
         kind: Optional[DecisionKind] = None,
     ):
@@ -135,9 +181,17 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                 attempt, recipient = _outcome_recipient(row)
             else:
                 attempt, recipient = {}, None
-            if (view == "me" and recipient != user) or (view == "team" and recipient and user):
+            if view == "me" and recipient != user:
                 continue
-            found.append((decision, row, attempt, task_waiting_since(row)))
+            # Legacy Team also includes personal outcomes on deployments without a signed-in identity.
+            if recipient and (view == "shared" or (view == "team" and user)):
+                continue
+            creator = _created_by(row)
+            if (creator_type is not None and creator.type != creator_type) or (
+                creator_id is not None and creator.id != creator_id
+            ):
+                continue
+            found.append((decision, row, attempt, task_waiting_since(row), creator, recipient))
         return found
 
     @router.get("/attention/counts", response_model=AttentionCounts)
@@ -153,7 +207,32 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         data = []
         authority = request_authorization(request)
         can_write = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "tasks", "write")
-        for kind, row, attempt, since in found[(page - 1) * limit : page * limit]:
+        can_read_sources = await _allowed(authority, "sources", "read")
+        # Each Source is read once for the page, however many Tasks were proposed from it.
+        known: Dict[str, Dict[str, Any]] = {}
+
+        async def sources(row: Dict[str, Any]) -> List[AttentionSource]:
+            # Only a Routine saves evidence the OS wrote. A person can write evidence on their own Task by hand.
+            if not can_read_sources or row.get("origin") != "routine":
+                return []
+            task = await _call(agent_os._company_db, "get_task", row["id"]) or {}
+            found_sources = []
+            for record in task.get("evidence") or []:
+                try:
+                    source = AttentionSource.model_validate(record)
+                except ValidationError:
+                    continue
+                if source.source_id not in known:
+                    # An archived Source keeps its name on the work it proposed.
+                    known[source.source_id] = (
+                        await _call(agent_os._company_db, "get_source", source.source_id, include_deleted=True) or {}
+                    )
+                saved = known[source.source_id]
+                source.type, source.reference = saved.get("type"), saved.get("reference")
+                found_sources.append(source)
+            return found_sources
+
+        for kind, row, attempt, since, creator, recipient in found[(page - 1) * limit : page * limit]:
             project = kind == "project_proposed"
             result = row.get("result") or {}
             actions = [AttentionAction(name="open", label="Open Project" if project else "Open Task")]
@@ -178,6 +257,9 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                     goal_id=row.get("goal_id"),
                     question=result.get("needs_input") if kind == "needs_input" else None,
                     reason=reason,
+                    created_by=creator,
+                    sources=[] if project else await sources(row),
+                    waiting_on_user_id=recipient,
                     waiting_since=since,
                     actions=actions,
                 )

@@ -11,6 +11,7 @@ from urllib.parse import quote
 from agno.db.schemas.scheduler import (
     RESERVED_RUN_METADATA_KEYS,
     RUN_ENDPOINT_RE,
+    SCHEDULE_ID_HEADER,
     SCHEDULE_OWNER_HEADER,
     SCHEDULED_RUN_METADATA_KEY,
     Schedule,
@@ -134,6 +135,10 @@ class ScheduleExecutor:
         if self._client is not None and not self._client.is_closed:
             await self._client.aclose()
             self._client = None
+
+    def _manual_run_options(self, schedule: Schedule, db: Any) -> Dict[str, Any]:
+        """Additional conditions for inserting a manually triggered run."""
+        return {}
 
     # ------------------------------------------------------------------
     async def execute(
@@ -261,10 +266,11 @@ class ScheduleExecutor:
                     "created_at": now,
                 }
 
+                run_kwargs = {} if release_schedule else self._manual_run_options(sched, db)
                 if asyncio.iscoroutinefunction(getattr(db, "create_schedule_run", None)):
-                    await db.create_schedule_run(run_dict)
+                    await db.create_schedule_run(run_dict, **run_kwargs)
                 else:
-                    db.create_schedule_run(run_dict)
+                    db.create_schedule_run(run_dict, **run_kwargs)
 
                 try:
                     token = _active_schedule_run.set((db, run_record_id))
@@ -420,6 +426,8 @@ class ScheduleExecutor:
         headers: Dict[str, str] = {
             "Authorization": f"Bearer {self.internal_service_token}",
         }
+        if schedule.managed_by != "company":
+            headers[SCHEDULE_ID_HEADER] = quote(schedule.id, safe="")
         if has_authority:
             # Loaded from the schedule, where it was stored when a person saved it. It is None when the
             # schedule was saved with authorization off, and is forwarded as it is.

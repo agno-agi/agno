@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from agno.db.schemas.sources import source_revision, validate_source_fields
+from agno.db.schemas.sources import same_github_repository, source_revision, validate_source_fields
 from agno.knowledge.document import Document
 from agno.utils.string import hash_string_sha256
 
@@ -408,7 +408,7 @@ def edited_reader(source: Dict[str, Any], changes: Dict[str, Any], slack: Any):
     validate_source_fields(
         dict(type=source["type"], reference=reference, config=config, credential_ref=source.get("credential_ref"))
     )
-    destination_changed = source["type"] == "github" and reference.lower() != source["reference"].lower()
+    destination_changed = source["type"] == "github" and not same_github_repository(reference, source["reference"])
     if source["type"] == "slack":
         if "config" in changes and any(k in config for k in ("team_id", "channel_id")):
             raise ValueError("Slack channel and workspace IDs are bound by AgentOS")

@@ -21,10 +21,10 @@ class Proactive:
     OSManager(proactive=True) is this with every default. On a schedule AgentOS reads what waits on
     a person under every active Goal: a proposed Task or Project, a Task in review, a failed Task,
     a Task whose run asked a question. The items not considered yet go together to one model run
-    with no tools, which raises at most one, and only when something is blocked and it matters
-    now. AgentOS posts it with the one reply that acts on it, and asks about a decision once.
-    Nothing new means no model run and no post. A person who replies in the thread and mentions
-    the bot talks to Super Agent about that item.
+    with no tools. It raises at most one decision that would move work forward and explains what
+    a reply would change. Each decision is raised once. Nothing new means no model run and no post.
+    Reply in the thread and tag the bot to act on the item. When Slack thread follow-ups are
+    enabled, its opening post also lets people reply without tagging it.
 
     The channel is the audience. Everyone in it reads the titles and the gist of the decisions
     posted there, whether or not they can see those Tasks in AgentOS. A sender's permissions are

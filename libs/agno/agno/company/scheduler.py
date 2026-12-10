@@ -1,5 +1,6 @@
 """Company lifecycle checks around the existing scheduler transport."""
 
+from inspect import signature
 from typing import Any, Dict
 
 from agno.company.execution import _call
@@ -14,7 +15,14 @@ class CompanyScheduleExecutor(ScheduleExecutor):
         self.company_db = company_db
         self.schedule_db = schedule_db
 
+    def _manual_run_options(self, schedule: Schedule, db: Any) -> Dict[str, Any]:
+        # A manual Routine has no timer claim. Check its selected endpoint atomically with the history insert.
+        if schedule.managed_by == "company" and "expected_endpoint" in signature(db.create_schedule_run).parameters:
+            return {"expected_endpoint": schedule.endpoint}
+        return {}
+
     async def _call_endpoint(self, schedule: Schedule) -> Dict[str, Any]:
+        from agno.company.manager import GOAL_ARCHIVED_REASON
         from agno.company.routines import _require_active_routine_goal
 
         if schedule.managed_by == "company":
@@ -37,7 +45,7 @@ class CompanyScheduleExecutor(ScheduleExecutor):
                     "update_schedule",
                     schedule.id,
                     enabled=False,
-                    disabled_reason="company_goal_archived",
+                    disabled_reason=GOAL_ARCHIVED_REASON,
                     **_preserve_updated_at(self.schedule_db, "update_schedule", schedule),
                 )
                 raise

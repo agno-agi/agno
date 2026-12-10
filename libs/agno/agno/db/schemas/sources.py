@@ -5,6 +5,10 @@ from typing import Any, Dict
 from urllib.parse import urlsplit
 
 
+def same_github_repository(left: str, right: str) -> bool:
+    return left.lower() == right.lower()
+
+
 def validate_source_fields(fields: Dict[str, Any]) -> None:
     unknown = set(fields) - {"goal_id", "type", "reference", "credential_ref", "config"}
     if unknown:

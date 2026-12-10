@@ -730,7 +730,7 @@ def test_a_check_raises_one_decision_and_says_the_one_reply_that_acts_on_it(syst
     assert f'1. Task "{UPGRADE}" under Goal "AgentOS maintenance": it is proposed and waits' in run["sent"]
     assert '   Its brief: "Open a pull request."' in run["sent"]
     assert "   One reply can: start it, which accepts the proposed Task and starts the work." in run["sent"]
-    assert "What is blocked?" in run["system"] and "you have no tools" in run["system"]
+    assert "Would a decision today unblock work" in run["system"] and "you have no tools" in run["system"]
     assert system.db.get_task(task["id"])["status"] == "backlog"
 
 
@@ -739,6 +739,49 @@ def test_the_settings_own_instructions_are_part_of_what_a_check_is_asked(system)
     system.propose()
     system.check(item=None)
     assert "From the people who run this AgentOS: Leave out Tasks in review." in system.model.runs[0]["sent"]
+
+
+def test_review_post_asks_for_the_decision_and_keeps_it_with_the_review(system):
+    task = system.in_review(
+        "Handle negative retry counts",
+        content="The patch rejects negative values. Normalizing to zero is an alternative.",
+    )
+    question = "Should negative retry counts be rejected or normalized to zero?"
+    system.check(item=1, message=question)
+    (receipt,) = system.receipts()
+    assert receipt["text"] == f"{question}\n\nReply in this thread with <@{BOT}> and your decision."
+    assert system.slack.posts[0]["markdown_text"] == receipt["text"]
+    assert "name them in the question" in system.model.runs[0]["system"]
+    context = system.thread(receipt["ts"])
+    assert context["requested action"].startswith("Review the result")
+    assert "ask which option they mean" in context["to act"]
+    assert "in their own words as the review reason" in context["to act"]
+
+    # A new attempt needs its own review, even if its question is identical.
+    system.finish(task["id"], 2, content=question)
+    assert "no longer applies" in system.thread(receipt["ts"])["to act"]
+
+
+def test_reply_under_an_old_review_post_can_choose_either_option(system):
+    system.in_review("Handle retries", content="Reject negative counts or normalize to zero?")
+    system.check(item=1, message="Reject negative counts or normalize to zero?")
+
+    async def restore_old_receipt():
+        store = proactive._ProactiveReceipts(system.db)
+        receipts, version = await store.aload()
+        receipt = receipts[0]
+        receipt["action"] = {"name": "complete", "label": "Complete it", "effect": "marks the reviewed Task as done"}
+        receipt["text"] = (
+            f"Reject negative counts or normalize to zero?\n\nReply in this thread: <@{BOT}> **complete it**"
+        )
+        await store.asave(receipts, version)
+        return receipt
+
+    old = asyncio.run(restore_old_receipt())
+    context = system.thread(old["ts"])
+    assert context["original post"] == old["text"]
+    assert context["requested action"].startswith("Review the result")
+    assert "send it back when they request a change" in context["to act"]
 
 
 def test_ten_ordinary_reviews_and_one_blocking_question_make_one_post_and_then_silence(system):

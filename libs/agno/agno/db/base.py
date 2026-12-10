@@ -1,5 +1,6 @@
 import asyncio
 import threading
+import time
 from abc import ABC, abstractmethod
 from datetime import date, datetime
 from enum import Enum
@@ -397,6 +398,9 @@ class BaseDb(ABC):
         self.schedules_table_name = schedules_table or "agno_schedules"
         self.goals_table_name = goals_table or "agno_company_goals"
         self.company_table_name = self.goals_table_name + "_details"
+        self.goal_declarations_table_name = bound_index_name(
+            type(self).__name__, self.goals_table_name, "_declarations"
+        )
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -430,6 +434,23 @@ class BaseDb(ABC):
         # metadata can expose a half-built Table to other threads. Reentrant
         # because resolving a table may resolve its FK parents.
         self._resolve_lock = threading.RLock()
+
+    def _table_if_created(self, table_type: str, recheck_after: float = 60.0) -> Optional[Any]:
+        """A table that may not exist yet, checked at most once per ``recheck_after`` seconds while missing.
+
+        A table this process creates is cached, so it shows at once; one another process creates shows
+        within ``recheck_after``.
+        """
+        cached = self._table_cache.get(table_type, getattr(self, table_type + "_table_name"))
+        if cached is not None:
+            return cached
+        missing = self.__dict__.setdefault("_missing_table_rechecks", {})
+        if time.monotonic() < missing.get(table_type, 0.0):
+            return None
+        table = self._get_table(table_type=table_type)  # type: ignore[attr-defined]
+        if table is None:
+            missing[table_type] = time.monotonic() + recheck_after
+        return table
 
     def _get_or_create_table(
         self, table_name: str, table_type: str, create_table_if_not_found: Optional[bool] = False
@@ -2052,6 +2073,23 @@ class BaseDb(ABC):
         """Compare-and-swap name/description; None means the record changed or is absent."""
         raise NotImplementedError("Company details not supported by the configured database")
 
+    def sync_goal_declaration(
+        self,
+        seed: Dict[str, Any],
+        declared_fields: set[str],
+        sources: Optional[Dict[str, Any]] = None,
+        *,
+        routine_names: Optional[List[str]] = None,
+    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        """Seed or reconcile a trusted Goal declaration atomically. Return the Goal, conflicting fields and Routine names eligible for initial adoption."""
+        raise NotImplementedError("Goal deployment sync not supported by the configured database")
+
+    def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        """Reconcile the work and cadence of matched Routines in their schedule database."""
+        if not routines:
+            return []  # This adapter has no Routine baselines to release.
+        raise NotImplementedError("Routine deployment sync not supported by the configured database")
+
     def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a Goal; goal_data carries its owner and timestamps."""
         raise NotImplementedError("Company goals not supported by the configured database")
@@ -2094,8 +2132,8 @@ class BaseDb(ABC):
         """Count visible children for a page in one grouped query, including zero statuses."""
         raise NotImplementedError("Company goal counts not supported by the configured database")
 
-    def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and its children atomically; raise ValueError with active Task ids and titles."""
+    def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
+        """Archive the Goal, Projects and Tasks, and its Routines in the configured schedule database."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
     def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -3007,6 +3045,9 @@ class AsyncBaseDb(ABC):
         self.schedules_table_name = schedules_table or "agno_schedules"
         self.goals_table_name = goals_table or "agno_company_goals"
         self.company_table_name = self.goals_table_name + "_details"
+        self.goal_declarations_table_name = bound_index_name(
+            type(self).__name__, self.goals_table_name, "_declarations"
+        )
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -3105,6 +3146,19 @@ class AsyncBaseDb(ABC):
             auth_tokens_table=data.get("auth_tokens_table"),
             service_accounts_table=data.get("service_accounts_table"),
         )
+
+    async def _table_if_created(self, table_type: str, recheck_after: float = 60.0) -> Optional[Any]:
+        """Async twin of ``BaseDb._table_if_created``; same contract."""
+        cached = self._table_cache.get(table_type, getattr(self, table_type + "_table_name"))
+        if cached is not None:
+            return cached
+        missing = self.__dict__.setdefault("_missing_table_rechecks", {})
+        if time.monotonic() < missing.get(table_type, 0.0):
+            return None
+        table = await self._get_table(table_type=table_type)  # type: ignore[attr-defined]
+        if table is None:
+            missing[table_type] = time.monotonic() + recheck_after
+        return table
 
     async def _get_or_create_table(
         self, table_name: str, table_type: str, create_table_if_not_found: Optional[bool] = False
@@ -4291,6 +4345,23 @@ class AsyncBaseDb(ABC):
         """Compare-and-swap name/description; None means the record changed or is absent."""
         raise NotImplementedError("Company details not supported by the configured database")
 
+    async def sync_goal_declaration(
+        self,
+        seed: Dict[str, Any],
+        declared_fields: set[str],
+        sources: Optional[Dict[str, Any]] = None,
+        *,
+        routine_names: Optional[List[str]] = None,
+    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        """Seed or reconcile a trusted Goal declaration atomically. Return the Goal, conflicting fields and Routine names eligible for initial adoption."""
+        raise NotImplementedError("Goal deployment sync not supported by the configured database")
+
+    async def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        """Reconcile the work and cadence of matched Routines in their schedule database."""
+        if not routines:
+            return []  # This adapter has no Routine baselines to release.
+        raise NotImplementedError("Routine deployment sync not supported by the configured database")
+
     async def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a Goal; goal_data carries its owner and timestamps."""
         raise NotImplementedError("Company goals not supported by the configured database")
@@ -4333,8 +4404,8 @@ class AsyncBaseDb(ABC):
         """Count visible children for a page in one grouped query, including zero statuses."""
         raise NotImplementedError("Company goal counts not supported by the configured database")
 
-    async def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and its children atomically; raise ValueError with active Task ids and titles."""
+    async def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
+        """Archive the Goal, Projects and Tasks, and its Routines in the configured schedule database."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
     async def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:

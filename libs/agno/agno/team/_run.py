@@ -107,7 +107,10 @@ from agno.utils.agent import (
     await_for_thread_tasks_stream,
     build_offloaded_storage_copy,
     collect_background_metrics,
+    continue_field_conflict,
+    resumes_stopped_run,
     store_media_util,
+    tool_call_limit_left,
     validate_input,
     validate_media_object_id,
     wait_for_open_threads,
@@ -127,6 +130,7 @@ from agno.utils.events import (
 )
 from agno.utils.hooks import (
     continue_post_hooks,
+    continue_pre_hooks,
     normalize_post_hooks,
     normalize_pre_hooks,
 )
@@ -5080,6 +5084,7 @@ def _sync_team_run_response_with_model_response(
     if model_response.tool_executions is not None:
         run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
     run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+    store_media_util(run_response, model_response)
 
 
 def _mark_team_checkpoint_message(run_response: TeamRunOutput) -> None:
@@ -7024,7 +7029,7 @@ async def _ahandle_model_response_for_continue(
         response_format=response_format,
         tools=tools,
         tool_choice=team.tool_choice,
-        tool_call_limit=team.tool_call_limit,
+        tool_call_limit=tool_call_limit_left(team.tool_call_limit, run_messages.messages, run_response),
         run_response=run_response,
         send_media_to_model=team.send_media_to_model,
         compression_manager=team.compression_manager if team.compress_tool_results else None,
@@ -7328,10 +7333,9 @@ def _normalize_regenerate_params_team(
     so history-builders skip it and the new run replaces it. Pass False to keep
     both runs visible. Only meaningful with ``regenerate=True``.
     """
-    if additional_instructions is not None and input is not None:
-        raise ValueError("Provide either `additional_instructions` or `input`, not both.")
-    if replace_original is not None and not regenerate:
-        raise ValueError("`replace_original` only makes sense with `regenerate=True`.")
+    conflict = continue_field_conflict(regenerate, replace_original, additional_instructions, input)
+    if conflict is not None:
+        raise ValueError(conflict)
 
     if not regenerate:
         return fork, continue_index, input
@@ -7581,6 +7585,8 @@ def continue_run_dispatch(
     knowledge_filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     dependencies: Optional[Dict[str, Any]] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    add_history_to_context: Optional[bool] = None,
+    output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None,
     debug_mode: Optional[bool] = None,
     yield_run_output: bool = False,
     extra_kwargs: Optional[Dict[str, Any]] = None,
@@ -7670,6 +7676,8 @@ def continue_run_dispatch(
         knowledge_filters=knowledge_filters,
         metadata=metadata,
         session_metadata=session_metadata,
+        add_history_to_context=add_history_to_context,
+        output_schema=output_schema,
     )
 
     # Initialize run context
@@ -7681,7 +7689,10 @@ def continue_run_dispatch(
         dependencies=opts.dependencies,
         knowledge_filters=opts.knowledge_filters,
         metadata=opts.metadata,
+        output_schema=opts.output_schema,
     )
+    if output_schema is not None or run_context.output_schema is None:
+        run_context.output_schema = opts.output_schema
     apply_extra_kwargs(run_context, kwargs)
     if user_id is not None and run_context.user_id is None:
         run_context.user_id = user_id
@@ -7743,6 +7754,7 @@ def continue_run_dispatch(
 
     # Apply modifiers BEFORE the requirements machinery. If we forked, the
     # rest of the dispatch operates on the new run with cloned members.
+    rerun_pre_hooks = resumes_stopped_run(run_response.status, fork)
     _did_snapshot_dispatch = fork or _will_truncate_team_run(run_response, continue_index)
     run_response = _apply_continue_modifiers_team(run_response, fork, continue_index)
     if regenerate and original_run_id_for_lineage:
@@ -7788,7 +7800,7 @@ def continue_run_dispatch(
             team,
             input=input_messages,
             session=team_session,
-            add_history_to_context=team.add_history_to_context,
+            add_history_to_context=opts.add_history_to_context,
             run_context=run_context,
             run_response=run_response,
         )
@@ -7809,6 +7821,7 @@ def continue_run_dispatch(
                 yield_run_output=opts.yield_run_output,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
             )
         else:
             return _continue_run(
@@ -7822,6 +7835,7 @@ def continue_run_dispatch(
                 response_format=response_format,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
             )
     # --- End snapshot dispatch ----------------------------------------------
 
@@ -8030,7 +8044,7 @@ def continue_run_dispatch(
             team,
             input=input_messages,
             session=team_session,
-            add_history_to_context=team.add_history_to_context,
+            add_history_to_context=opts.add_history_to_context,
             run_context=run_context,
             run_response=run_response,
         )
@@ -8062,6 +8076,7 @@ def continue_run_dispatch(
                 yield_run_output=opts.yield_run_output,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
             )
         else:
             return _continue_run(
@@ -8075,6 +8090,7 @@ def continue_run_dispatch(
                 response_format=response_format,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
             )
 
     # Member-only case: continue the same run with member results
@@ -8103,7 +8119,7 @@ def continue_run_dispatch(
             team,
             input=input_messages,
             session=team_session,
-            add_history_to_context=team.add_history_to_context,
+            add_history_to_context=opts.add_history_to_context,
             run_context=run_context,
             run_response=run_response,
         )
@@ -8127,6 +8143,7 @@ def continue_run_dispatch(
                 yield_run_output=opts.yield_run_output,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
             )
         else:
             return _continue_run(
@@ -8140,6 +8157,7 @@ def continue_run_dispatch(
                 response_format=response_format,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
             )
 
     # Fallback: nothing to do
@@ -8264,7 +8282,7 @@ def _continue_run_dispatch_stream_with_member_events(
             team,
             input=input_messages,
             session=team_session,
-            add_history_to_context=team.add_history_to_context,
+            add_history_to_context=opts.add_history_to_context,
             run_context=run_context,
             run_response=run_response,
         )
@@ -8318,7 +8336,7 @@ def _continue_run_dispatch_stream_with_member_events(
             team,
             input=input_messages,
             session=team_session,
-            add_history_to_context=team.add_history_to_context,
+            add_history_to_context=opts.add_history_to_context,
             run_context=run_context,
             run_response=run_response,
         )
@@ -8362,6 +8380,7 @@ def _continue_run(
     response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
+    rerun_pre_hooks: bool = False,
     **kwargs: Any,
 ) -> TeamRunOutput:
     """Continue a paused team run (sync, non-streaming).
@@ -8374,7 +8393,7 @@ def _continue_run(
     5. Create session summary
     6. Cleanup and store
     """
-    from agno.team._hooks import _execute_post_hooks
+    from agno.team._hooks import _execute_post_hooks, _execute_pre_hooks
     from agno.team._init import _disconnect_connectable_tools
     from agno.team._response import (
         _convert_response_to_structured_format,
@@ -8405,6 +8424,21 @@ def _continue_run(
         num_attempts = team.retries + 1
         for attempt in range(num_attempts):
             try:
+                if rerun_pre_hooks and team.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = _execute_pre_hooks(
+                        team,
+                        hooks=continue_pre_hooks(team.pre_hooks),
+                        run_response=run_response,
+                        run_input=run_response.input,
+                        run_context=run_context,
+                        session=session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    deque(pre_hook_iterator, maxlen=0)
+
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
                 # Generate model response
@@ -8418,7 +8452,7 @@ def _continue_run(
                     response_format=response_format,
                     tools=tools,
                     tool_choice=team.tool_choice,
-                    tool_call_limit=team.tool_call_limit,
+                    tool_call_limit=tool_call_limit_left(team.tool_call_limit, run_messages.messages, run_response),
                     run_response=run_response,
                     send_media_to_model=team.send_media_to_model,
                     compression_manager=team.compression_manager if team.compress_tool_results else None,
@@ -8483,6 +8517,10 @@ def _continue_run(
                         )
                     except Exception as e:
                         log_warning(f"Error in session summary creation: {str(e)}")
+
+                from agno.team._response import generate_team_followups
+
+                generate_team_followups(team, run_response=run_response)
 
                 # Complete
                 run_response.status = RunStatus.completed
@@ -8568,10 +8606,11 @@ def _continue_run_stream(
     yield_run_output: bool = False,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
+    rerun_pre_hooks: bool = False,
     **kwargs: Any,
 ) -> Iterator[Union[TeamRunOutputEvent, RunOutputEvent, TeamRunOutput]]:
     """Continue a paused team run (sync, streaming)."""
-    from agno.team._hooks import _execute_post_hooks
+    from agno.team._hooks import _execute_post_hooks, _execute_pre_hooks
     from agno.team._init import _disconnect_connectable_tools
     from agno.team._response import (
         _handle_model_response_stream,
@@ -8600,6 +8639,22 @@ def _continue_run_stream(
                         store_events=team.store_events,
                     )
 
+                if rerun_pre_hooks and team.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = _execute_pre_hooks(
+                        team,
+                        hooks=continue_pre_hooks(team.pre_hooks),
+                        run_response=run_response,
+                        run_input=run_response.input,
+                        run_context=run_context,
+                        session=session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        stream_events=stream_events,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    yield from pre_hook_iterator
+
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
                 # Handle the updated tools (execute confirmed tools, etc.) with streaming
@@ -8625,6 +8680,7 @@ def _continue_run_stream(
                         stream_events=stream_events,
                         session_state=run_context.session_state,
                         run_context=run_context,
+                        continued=True,
                     ):
                         if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                             raise_if_cancelled(run_response.run_id)  # type: ignore
@@ -8642,6 +8698,7 @@ def _continue_run_stream(
                         stream_events=stream_events,
                         session_state=run_context.session_state,
                         run_context=run_context,
+                        continued=True,
                     ):
                         if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                             raise_if_cancelled(run_response.run_id)  # type: ignore
@@ -8744,6 +8801,10 @@ def _continue_run_stream(
                     events_to_skip=team.events_to_skip,
                     store_events=team.store_events,
                 )
+
+                from agno.team._response import generate_team_followups_stream
+
+                yield from generate_team_followups_stream(team, run_response=run_response, stream_events=stream_events)
 
                 run_response.status = RunStatus.completed
                 _cleanup_and_store(team, run_response=run_response, session=session)
@@ -9345,6 +9406,8 @@ def acontinue_run_dispatch(  # type: ignore
     knowledge_filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     dependencies: Optional[Dict[str, Any]] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    add_history_to_context: Optional[bool] = None,
+    output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None,
     debug_mode: Optional[bool] = None,
     yield_run_output: bool = False,
     background: bool = False,
@@ -9416,6 +9479,8 @@ def acontinue_run_dispatch(  # type: ignore
         knowledge_filters=knowledge_filters,
         metadata=metadata,
         session_metadata=session_metadata,
+        add_history_to_context=add_history_to_context,
+        output_schema=output_schema,
     )
 
     # Initialize run context
@@ -9427,7 +9492,10 @@ def acontinue_run_dispatch(  # type: ignore
         dependencies=opts.dependencies,
         knowledge_filters=opts.knowledge_filters,
         metadata=opts.metadata,
+        output_schema=opts.output_schema,
     )
+    if output_schema is not None or run_context.output_schema is None:
+        run_context.output_schema = opts.output_schema
     apply_extra_kwargs(run_context, kwargs)
     if user_id is not None and run_context.user_id is None:
         run_context.user_id = user_id
@@ -9468,6 +9536,7 @@ def acontinue_run_dispatch(  # type: ignore
                 user_id=user_id,
                 session_id=session_id_resolved,
                 response_format=response_format,
+                add_history_to_context=opts.add_history_to_context,
                 stream_events=opts.stream_events,
                 yield_run_output=opts.yield_run_output,
                 debug_mode=debug_mode,
@@ -9492,6 +9561,7 @@ def acontinue_run_dispatch(  # type: ignore
             user_id=user_id,
             session_id=session_id_resolved,
             response_format=response_format,
+            add_history_to_context=opts.add_history_to_context,
             stream_events=opts.stream_events,
             yield_run_output=opts.yield_run_output,
             debug_mode=debug_mode,
@@ -9502,6 +9572,7 @@ def acontinue_run_dispatch(  # type: ignore
             team,
             run_response=run_response,
             run_context=run_context,
+            add_history_to_context=opts.add_history_to_context,
             requirements=requirements,
             input=input,
             continue_from=continue_from,
@@ -9522,6 +9593,7 @@ async def _acontinue_run(
     team: "Team",
     session_id: str,
     run_context: RunContext,
+    add_history_to_context: Optional[bool] = None,
     run_response: Optional[TeamRunOutput] = None,
     requirements: Optional[List[Any]] = None,
     # --- Snapshot dispatch sugar (mirrors sync continue_run_dispatch) ---
@@ -9539,7 +9611,7 @@ async def _acontinue_run(
     **kwargs: Any,
 ) -> TeamRunOutput:
     """Continue a paused team run (async, non-streaming)."""
-    from agno.team._hooks import _aexecute_post_hooks
+    from agno.team._hooks import _aexecute_post_hooks, _aexecute_pre_hooks
     from agno.team._init import _disconnect_connectable_tools, _disconnect_mcp_tools
     from agno.team._telemetry import alog_team_telemetry
     from agno.team._tools import _aget_learning_tools, _check_and_refresh_mcp_tools, _determine_tools_for_model
@@ -9558,6 +9630,9 @@ async def _acontinue_run(
     # with nothing to route. Without the banked results every dispatch branch is
     # skipped and the run would complete without the leader ever being called.
     routed_member_results: List[str] = []
+
+    # Decided once: an earlier attempt of this continue leaves the run reading as stopped.
+    rerun_pre_hooks: Optional[bool] = None
 
     try:
         num_attempts = team.retries + 1
@@ -9624,6 +9699,8 @@ async def _acontinue_run(
                 if not fork and run_response.status == RunStatus.completed:
                     fork = True
 
+                if rerun_pre_hooks is None:
+                    rerun_pre_hooks = resumes_stopped_run(run_response.status, fork)
                 _did_snapshot_dispatch = fork or _will_truncate_team_run(run_response, continue_index)
                 run_response = _apply_continue_modifiers_team(run_response, fork, continue_index)
                 if regenerate and original_run_id_for_lineage:
@@ -9706,6 +9783,22 @@ async def _acontinue_run(
                     events_to_skip=team.events_to_skip,
                     store_events=team.store_events,
                 )
+
+                if rerun_pre_hooks and team.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = _aexecute_pre_hooks(
+                        team,
+                        hooks=continue_pre_hooks(team.pre_hooks, async_mode=True),
+                        run_response=run_response,
+                        run_context=run_context,
+                        run_input=run_response.input,
+                        session=team_session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    async for _ in pre_hook_iterator:
+                        pass
 
                 run_response.requirements = _reclaim_own_requirements(
                     team, run_response.requirements, run_response.run_id
@@ -9818,7 +9911,11 @@ async def _acontinue_run(
                         team,
                         input=input_messages,
                         session=team_session,
-                        add_history_to_context=team.add_history_to_context,
+                        add_history_to_context=(
+                            add_history_to_context
+                            if add_history_to_context is not None
+                            else team.add_history_to_context
+                        ),
                         run_context=run_context,
                         run_response=run_response,
                     )
@@ -9871,7 +9968,11 @@ async def _acontinue_run(
                         team,
                         input=input_messages,
                         session=team_session,
-                        add_history_to_context=team.add_history_to_context,
+                        add_history_to_context=(
+                            add_history_to_context
+                            if add_history_to_context is not None
+                            else team.add_history_to_context
+                        ),
                         run_context=run_context,
                         run_response=run_response,
                     )
@@ -9918,6 +10019,10 @@ async def _acontinue_run(
                         )
                     except Exception as e:
                         log_warning(f"Error in session summary creation: {str(e)}")
+
+                from agno.team._response import agenerate_team_followups
+
+                await agenerate_team_followups(team, run_response=run_response)
 
                 run_response.status = RunStatus.completed
                 await _acleanup_and_store(team, run_response=run_response, session=team_session)
@@ -10010,6 +10115,7 @@ async def _acontinue_run_stream(
     team: "Team",
     session_id: str,
     run_context: RunContext,
+    add_history_to_context: Optional[bool] = None,
     run_response: Optional[TeamRunOutput] = None,
     requirements: Optional[List[Any]] = None,
     # --- Snapshot dispatch sugar (mirrors sync continue_run_dispatch) ---
@@ -10029,7 +10135,7 @@ async def _acontinue_run_stream(
     **kwargs: Any,
 ) -> AsyncIterator[Union[TeamRunOutputEvent, RunOutputEvent, TeamRunOutput]]:
     """Continue a paused team run (async, streaming)."""
-    from agno.team._hooks import _aexecute_post_hooks
+    from agno.team._hooks import _aexecute_post_hooks, _aexecute_pre_hooks
     from agno.team._init import _disconnect_connectable_tools, _disconnect_mcp_tools
     from agno.team._response import (
         _ahandle_model_response_stream,
@@ -10049,6 +10155,9 @@ async def _acontinue_run_stream(
     # run that skipped it.
     requirements_applied = False
     routed_member_results: List[str] = []
+
+    # Decided once: an earlier attempt of this continue leaves the run reading as stopped.
+    rerun_pre_hooks: Optional[bool] = None
 
     try:
         num_attempts = team.retries + 1
@@ -10115,6 +10224,8 @@ async def _acontinue_run_stream(
                 if not fork and run_response.status == RunStatus.completed:
                     fork = True
 
+                if rerun_pre_hooks is None:
+                    rerun_pre_hooks = resumes_stopped_run(run_response.status, fork)
                 _did_snapshot_dispatch = fork or _will_truncate_team_run(run_response, continue_index)
                 run_response = _apply_continue_modifiers_team(run_response, fork, continue_index)
                 if regenerate and original_run_id_for_lineage:
@@ -10187,6 +10298,23 @@ async def _acontinue_run_stream(
                     _did_snapshot_dispatch = True
 
                 await aregister_run(run_response.run_id)  # type: ignore
+
+                if rerun_pre_hooks and team.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = _aexecute_pre_hooks(
+                        team,
+                        hooks=continue_pre_hooks(team.pre_hooks, async_mode=True),
+                        run_response=run_response,
+                        run_context=run_context,
+                        run_input=run_response.input,
+                        session=team_session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        stream_events=stream_events,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    async for pre_hook_event in pre_hook_iterator:
+                        yield pre_hook_event
 
                 run_response.requirements = _reclaim_own_requirements(
                     team, run_response.requirements, run_response.run_id
@@ -10314,7 +10442,11 @@ async def _acontinue_run_stream(
                         team,
                         input=input_messages,
                         session=team_session,
-                        add_history_to_context=team.add_history_to_context,
+                        add_history_to_context=(
+                            add_history_to_context
+                            if add_history_to_context is not None
+                            else team.add_history_to_context
+                        ),
                         run_context=run_context,
                         run_response=run_response,
                     )
@@ -10358,6 +10490,7 @@ async def _acontinue_run_stream(
                             stream_events=stream_events,
                             session_state=run_context.session_state,
                             run_context=run_context,
+                            continued=True,
                         ):
                             if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                                 await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -10375,6 +10508,7 @@ async def _acontinue_run_stream(
                             stream_events=stream_events,
                             session_state=run_context.session_state,
                             run_context=run_context,
+                            continued=True,
                         ):
                             if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                                 await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -10447,7 +10581,11 @@ async def _acontinue_run_stream(
                         team,
                         input=input_messages,
                         session=team_session,
-                        add_history_to_context=team.add_history_to_context,
+                        add_history_to_context=(
+                            add_history_to_context
+                            if add_history_to_context is not None
+                            else team.add_history_to_context
+                        ),
                         run_context=run_context,
                         run_response=run_response,
                     )
@@ -10478,6 +10616,7 @@ async def _acontinue_run_stream(
                             stream_events=stream_events,
                             session_state=run_context.session_state,
                             run_context=run_context,
+                            continued=True,
                         ):
                             if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                                 await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -10495,6 +10634,7 @@ async def _acontinue_run_stream(
                             stream_events=stream_events,
                             session_state=run_context.session_state,
                             run_context=run_context,
+                            continued=True,
                         ):
                             if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                                 await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -10597,6 +10737,13 @@ async def _acontinue_run_stream(
                     events_to_skip=team.events_to_skip,
                     store_events=team.store_events,
                 )
+
+                from agno.team._response import agenerate_team_followups_stream
+
+                async for event in agenerate_team_followups_stream(
+                    team, run_response=run_response, stream_events=stream_events
+                ):
+                    yield event
 
                 run_response.status = RunStatus.completed
                 await _acleanup_and_store(team, run_response=run_response, session=team_session)
