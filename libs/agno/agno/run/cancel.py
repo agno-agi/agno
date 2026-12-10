@@ -116,6 +116,11 @@ async def aget_active_runs() -> Dict[str, bool]:
     return await _cancellation_manager.aget_active_runs()
 
 
+async def ais_run_executing(run_id: str) -> bool:
+    """Whether a run is registered as executing and nobody asked to cancel it."""
+    return await _cancellation_manager.ais_executing(run_id)
+
+
 def register_member_run(team_run_id: str, member_run_id: str) -> None:
     """Record that a member run belongs to a team run for cancel-cascade."""
     _cancellation_manager.register_member_run(team_run_id, member_run_id)

@@ -1,7 +1,7 @@
 """The steering managers, and the rule for when a run takes a steer in."""
 
 from types import SimpleNamespace
-from typing import List
+from typing import Any, List
 
 import pytest
 
@@ -370,3 +370,43 @@ def test_queue_coordination_keeps_an_explicit_steering_manager(monkeypatch, mana
     )
 
     assert steer_module.get_steering_manager() is manager
+
+
+# -- Whether a run is executing -----------------------------------------------
+
+
+def _cancellation_managers() -> List[Any]:
+    from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
+
+    managers: List[Any] = [InMemoryRunCancellationManager()]
+    try:
+        import fakeredis
+
+        from agno.run.cancellation_management.redis_cancellation_manager import RedisRunCancellationManager
+    except ImportError:
+        return managers
+    server = fakeredis.FakeServer()
+    managers.append(
+        RedisRunCancellationManager(
+            redis_client=fakeredis.FakeRedis(server=server),
+            async_redis_client=fakeredis.FakeAsyncRedis(server=server),
+        )
+    )
+    return managers
+
+
+@pytest.mark.parametrize("cancellation", _cancellation_managers(), ids=lambda m: type(m).__name__)
+@pytest.mark.asyncio
+async def test_a_run_is_executing_from_its_registration_to_its_cleanup(cancellation: Any):
+    assert await cancellation.ais_executing("r1") is False
+
+    await cancellation.aregister_run("r1")
+    assert await cancellation.ais_executing("r1") is True
+    assert await cancellation.ais_executing("r2") is False
+
+    await cancellation.acancel_run("r1")
+    assert await cancellation.ais_executing("r1") is False
+
+    await cancellation.aregister_run("r3")
+    await cancellation.acleanup_run("r3")
+    assert await cancellation.ais_executing("r3") is False

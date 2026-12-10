@@ -232,6 +232,15 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
             return value == b"1"
         return value == "1"
 
+    async def ais_executing(self, run_id: str) -> bool:
+        """Whether the run is registered and nobody asked to cancel it. One GET; False on a Redis fault."""
+        try:
+            value = await self._ensure_async_client().get(self._get_key(run_id))
+        except Exception as e:
+            log_warning(f"Could not tell whether run {run_id} is executing (Redis fault): {e}")
+            return False
+        return value in (b"0", "0")
+
     def cleanup_run(self, run_id: str) -> None:
         """Remove a run from tracking (called when run completes).
 

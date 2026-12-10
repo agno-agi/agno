@@ -15,6 +15,7 @@ from agno.os.middleware.user_scope import (
     verify_run_in_session_via_db,
 )
 from agno.run.base import RunStatus
+from agno.run.cancel import ais_run_executing
 from agno.run.steer import asteer_run, get_steering_manager
 from agno.utils.log import log_error
 
@@ -26,6 +27,23 @@ _NOT_EXECUTING = (
     RunStatus.error.value,
     RunStatus.regenerated.value,
 )
+
+# A run continued in the foreground keeps the row it stopped with until it stores again.
+_CONTINUED_FROM = (RunStatus.paused.value, RunStatus.error.value)
+
+
+async def _ais_being_continued(run_id: str, status: Optional[str]) -> bool:
+    """Whether a run whose row reads PAUSED or ERROR is executing again, in a process this one can ask.
+
+    A foreground continue has no queue ticket and does not store the run before it executes. The
+    run registers itself for cancellation for as long as it executes, which is what is asked here.
+    """
+    if status not in _CONTINUED_FROM:
+        return False
+    try:
+        return await ais_run_executing(run_id)
+    except Exception:
+        return False
 
 
 async def _aread_run_status(db: Any, run_id: str) -> Optional[str]:
@@ -104,7 +122,7 @@ async def asteer_component_run(
     # The queue still has work to do on a run whose ticket waits for a worker (a retry, a continue) or
     # is held by one. The row of such a run can read ERROR or PAUSED.
     queue_has_work = ticket is not None and ticket.get("status") in ("queued", "running")
-    if status in _NOT_EXECUTING and not queue_has_work:
+    if status in _NOT_EXECUTING and not queue_has_work and not await _ais_being_continued(run_id, status):
         raise HTTPException(
             status_code=409,
             detail=f"Run is {status}. Only a run that is executing can be steered; send the input as a new run.",

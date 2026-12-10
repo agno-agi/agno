@@ -124,6 +124,51 @@ def test_a_paused_run_cannot_be_steered(app: _App, manager):
     assert _pending(manager) == []
 
 
+def test_a_paused_run_that_is_being_continued_can_be_steered(app: _App, manager):
+    # A foreground continue does not store the run before it executes: its row still reads PAUSED.
+    app.model._plan = [[("send_email", {})], [("first", {})]]
+    paused = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+    assert paused.status == RunStatus.paused
+    for requirement in paused.active_requirements:
+        requirement.confirm()
+
+    done = app.agent.continue_run(run_id=RUN_ID, session_id=SESSION_ID, requirements=paused.requirements)
+
+    assert [r.status_code for r in app.responses] == [202]
+    steer_id = app.responses[0].json()["steer_id"]
+    assert done.status == RunStatus.completed
+    assert [m.id for m in done.messages].count(steer_id) == 1
+    assert _pending(manager) == []
+
+
+@pytest.mark.parametrize(
+    "stored, executing, expected",
+    [
+        ("PAUSED", True, 202),
+        ("ERROR", True, 202),  # continued after a failure
+        ("PAUSED", False, 409),
+        ("ERROR", False, 409),
+        ("COMPLETED", True, 409),  # a finished run is finished, whatever is still registered
+        ("CANCELLED", True, 409),
+    ],
+)
+def test_only_a_run_that_can_be_continued_is_taken_as_executing_again(
+    app: _App, manager, monkeypatch, stored: str, executing: bool, expected: int
+):
+    from agno.run.cancel import cleanup_run, register_run
+
+    async def _status(db: Any, run_id: str) -> str:
+        return stored
+
+    monkeypatch.setattr(os_steering, "_aread_run_status", _status)
+    if executing:
+        register_run(RUN_ID)
+    try:
+        assert app.steer("agents/agent-1", RUN_ID).status_code == expected
+    finally:
+        cleanup_run(RUN_ID)
+
+
 @pytest.mark.parametrize("ticket_status, expected", [("queued", 202), ("running", 202), ("paused", 409), (None, 409)])
 def test_a_run_the_queue_still_has_work_on_can_be_steered(
     app: _App, manager, ticket_status: Optional[str], expected: int
