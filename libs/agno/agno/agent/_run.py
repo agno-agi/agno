@@ -3289,25 +3289,118 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
     A call that already ran, was rejected or was answered keeps the run's own copy. A
     requirement can carry an out-of-date copy of that call (confirmed, no result), for
     example after an earlier pause was resolved from the approvals table; swapping it in
-    would execute or answer the call a second time.
+    would execute or answer the call a second time. A call paused mid-call keeps its stored
+    tool too, and takes only the client's answers (see ``_merge_mid_call_answers``).
     """
-    run_response.requirements = requirements
+    # A call paused mid-call keeps its stored tool even when no other tool comes with the continue
+    kept_mid_call = any(
+        tool.result is None and tool.is_paused and tool.pause_source for tool in run_response.tools or []
+    )
+    run_requirements, requirements = _merge_mid_call_answers(run_response, requirements)
+    run_response.requirements = run_requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
     if updated_tools and run_response.tools:
         # Checked per tool, not per tool_call_id: ids can repeat across turns (some
         # providers send none and a fallback like call_{i} is used), and a new call
         # sharing an executed call's id must still take its requirement.
         updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
-        # The toolkit is the run's record of which toolkit owns the call, not a client decision
+        # The toolkit and a pause's resume record and marker are the run's own, not a client decision
         for tool in run_response.tools:
             if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
                 updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
+                updated_tools_map[tool.tool_call_id].resume_state = tool.resume_state
+                updated_tools_map[tool.tool_call_id].pause_source = tool.pause_source
         run_response.tools = [
             updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None and tool.is_paused else tool
             for tool in run_response.tools
         ]
-    else:
+    elif not kept_mid_call:
+        for tool in updated_tools:
+            tool.resume_state = None
+            tool.pause_source = None
         run_response.tools = updated_tools
+
+
+def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) -> Tuple[List[Any], List[Any]]:
+    """Merge a continue's requirements for tool calls the stored run marks as paused mid-call.
+
+    Returns the run's requirements and the requirements whose tools the client may still supply.
+    Such a call can ask several questions in turn, so it keeps its stored tool, its open question
+    and its answered questions, whatever the client sends back. The client supplies only answers:
+    an answer counts only when it names the current round (its requirement id or pause id), so an
+    earlier round's answer, replayed by id or rebuilt from old tools, cannot answer a new question.
+    Within the round a value lands in the field of the same name.
+    """
+    stored = run_response.requirements or []
+    # Answered mid-call questions stay on the run on every continue, a later ordinary pause's too
+    answered = [
+        req for req in stored if req.tool_execution is not None and req.tool_execution.pause_source and req.is_resolved()
+    ]
+    answered_ids = {req.id for req in answered}
+    live = {
+        tool.tool_call_id: tool
+        for tool in run_response.tools or []
+        if tool.result is None and tool.is_paused and tool.pause_source
+    }
+    if not live:
+        others = [req for req in requirements if req.id not in answered_ids]
+        return answered + others, others
+    open_questions = []
+    for call_id, tool in live.items():
+        own = next(
+            (
+                req
+                for req in stored
+                if req.tool_execution is not None
+                and req.tool_execution.tool_call_id == call_id
+                and not req.is_resolved()
+            ),
+            None,
+        )
+        if own is None:
+            own = RunRequirement(tool_execution=tool)
+        own.tool_execution = tool
+        own.user_input_schema = tool.user_input_schema
+        sent = [
+            req
+            for req in requirements
+            if req.tool_execution is not None
+            and req.tool_execution.tool_call_id == call_id
+            and req.id not in answered_ids
+        ]
+        # Only an answer to this round: its requirement id (an SDK client) or its pause id (a rebuilt payload)
+        answer = next(
+            (
+                req
+                for req in reversed(sent)
+                if req.id == own.id or (tool.pause_id is not None and req.tool_execution.pause_id == tool.pause_id)
+            ),
+            None,
+        )
+        if answer is not None and answer.tool_execution.confirmed is False:
+            # Declined: nothing is answered, and the tool tells its server
+            tool.confirmed = False
+            tool.confirmation_note = answer.tool_execution.confirmation_note
+            tool.answered = True
+        elif answer is not None:
+            # The round is already pinned by requirement id or pause id: within it, a field is its name
+            given = {
+                field.name: field.value
+                for field in answer.tool_execution.user_input_schema or []
+                if field.value is not None
+            }
+            for field in tool.user_input_schema or []:
+                if field.name in given:
+                    field.value = given[field.name]
+            if all(field.is_filled for field in tool.user_input_schema or []):
+                tool.answered = True
+        open_questions.append(own)
+    others = [
+        req
+        for req in requirements
+        if req.id not in answered_ids and getattr(req.tool_execution, "tool_call_id", None) not in live
+    ]
+    return answered + open_questions + others, others
 
 
 def continue_run_dispatch(
@@ -4994,6 +5087,17 @@ async def _acontinue_run(
                     agent, run_response, agent_session, run_messages, messages_before, run_context
                 )
 
+                # A resumed tool asked again: pause before the model sees the run
+                if any(tool_call.is_paused for tool_call in run_response.tools or []):
+                    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                    return await ahandle_agent_run_paused(
+                        agent,
+                        run_response=run_response,
+                        session=agent_session,
+                        run_context=run_context,
+                        user_id=user_id,
+                    )
+
                 # 8. Get model response
                 model_response: ModelResponse = await acall_model_with_fallback(
                     agent.model,
@@ -5536,6 +5640,20 @@ async def _acontinue_run_stream(
                 await acheckpoint_resolved_tools(
                     agent, run_response, agent_session, run_messages, messages_before, run_context
                 )
+
+                # A resumed tool asked again: pause before the model sees the run
+                if any(tool_call.is_paused for tool_call in run_response.tools or []):
+                    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                    async for item in ahandle_agent_run_paused_stream(
+                        agent,
+                        run_response=run_response,
+                        session=agent_session,
+                        run_context=run_context,
+                        user_id=user_id,
+                        yield_run_output=yield_run_output or False,
+                    ):
+                        yield item
+                    return
 
                 # 8. Process model response
                 if agent.output_model is None:

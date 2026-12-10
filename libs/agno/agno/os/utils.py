@@ -344,6 +344,13 @@ async def is_form_field_omitted(request: Request, name: str) -> bool:
     return name not in await request.form()
 
 
+def public_payload(data: Any) -> Any:
+    """A serialized run or run event as AgentOS sends it to clients (see ``public_run_payload``)."""
+    from agno.run.utils import public_run_payload
+
+    return public_run_payload(data)
+
+
 def format_sse_event(event: Union[RunOutputEvent, TeamRunOutputEvent, WorkflowRunOutputEvent]) -> str:
     """Parse JSON data into SSE-compliant format.
 
@@ -366,7 +373,11 @@ def format_sse_event(event: Union[RunOutputEvent, TeamRunOutputEvent, WorkflowRu
         event_type = event.event or "message"
 
         # Serialize to valid JSON with double quotes and no newlines
-        clean_json = event.to_json(separators=(",", ":"), indent=None)
+        from agno.utils.serialize import json_serializer
+
+        clean_json = json.dumps(
+            public_payload(event.to_dict()), separators=(",", ":"), default=json_serializer, ensure_ascii=False
+        )
 
         return f"event: {event_type}\ndata: {clean_json}\n\n"
     except json.JSONDecodeError:
@@ -396,7 +407,7 @@ def format_sse_event_with_index(
 
     try:
         event_type = event.event or "message"
-        event_dict = event.to_dict()
+        event_dict = public_payload(event.to_dict())
 
         if event_index is not None:
             event_dict["event_index"] = event_index
@@ -672,7 +683,7 @@ def stored_event_replay_dicts(
     dicts: List[Dict[str, Any]] = []
     last_index = -1
     for position, event in enumerate(getattr(run_output, "events", None) or []):
-        event_dict = event.to_dict()
+        event_dict = public_payload(event.to_dict())
         stored_index = event_dict.get("event_index")
         if stored_index is not None and int(stored_index) <= floor:
             continue
