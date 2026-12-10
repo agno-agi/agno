@@ -13,7 +13,7 @@ reader = SandboxEnv("review", lambda: github_env("GITHUB_READ_TOKEN"))
 await claude.arun("Review this PR", session_id=review_session_id, sandbox_env=reader)
 ```
 
-Register the workflow in Python on each worker. Saved step definitions carry only a requirement for the provider. Loading them from JSON fails closed. Direct background submissions cannot carry a provider. Use a current sandbox image for full variable removal. Older images see an empty value for removed keys.
+Register the workflow in Python on each worker. Saved step definitions carry only a requirement for the provider. Loading them from JSON fails closed. Direct background submissions cannot carry a provider. Upgrade the AgentOS workers and rebuild the sandbox image before enabling scoped runs. Agno checks image support before starting a turn. With scoped credentials, progress and approvals can stream. The completed answer is emitted in one piece so a credential split across text deltas stays private. A credential in an approval request or structured result stops the turn.
 
 ## Warm reuse between turns
 

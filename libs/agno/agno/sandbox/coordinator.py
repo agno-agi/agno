@@ -21,6 +21,7 @@ from agno.models.message import Message
 from agno.run.agent import (
     RunCancelledEvent,
     RunCompletedEvent,
+    RunContentEvent,
     RunErrorEvent,
     RunInput,
     RunOutput,
@@ -30,7 +31,7 @@ from agno.run.base import RunStatus
 from agno.sandbox.base import Sandbox, SandboxError, SandboxHandle, _retention, _sync
 from agno.sandbox.checkpoint import CheckpointContentError, CheckpointObjectNotFound, CheckpointRef
 from agno.sandbox.client import RuntimeExecution, SandboxRuntimeClient
-from agno.sandbox.environment import _redact, _SessionEnv
+from agno.sandbox.environment import _has_secret, _redact, _safe_event, _safe_result, _SensitiveOutput, _SessionEnv
 from agno.sandbox.media import decode_media, encode_media
 from agno.sandbox.postgres import (
     SandboxLease,
@@ -469,6 +470,10 @@ class SandboxCoordinator:
         media = encode_media(images=images, files=files)
         if media:
             request["media"] = media
+        scoped = env if isinstance(env, _SessionEnv) else None
+        secrets = scoped.secrets if scoped is not None else ()
+        if secrets and _has_secret((request, agent_name, session_metadata), secrets):
+            raise ValueError("Sandbox submission contains an environment credential")
         # Validate what the client will actually send, not this fingerprint form: the start request
         # carries a 32-character execution id and the committed conversation id, which is unknown
         # before the claim, so the largest id allowed stands in for it. Fixture opt-in belongs to the
@@ -496,8 +501,6 @@ class SandboxCoordinator:
         )
         prepared = run.to_dict()
         prepared["queue_attempt"] = queue_attempt
-        scoped = env if isinstance(env, _SessionEnv) else None
-        secrets = scoped.secrets if scoped is not None else ()
         claim_task = asyncio.create_task(
             self.store.aclaim(
                 agent_id=agent_id,
@@ -670,6 +673,12 @@ class SandboxCoordinator:
                         return
                     execution = RuntimeExecution(handle, state.record["execution_id"], run_id)
                     try:
+                        if scoped is not None:
+                            capabilities = await self.client._rpc(
+                                handle, "capabilities", {"execution_id": execution.execution_id}
+                            )
+                            if "scoped_env_v1" not in capabilities.get("capabilities", []):
+                                raise ValueError("Rebuild the sandbox image to use SandboxEnv")
                         login = self.logins.get(agent_id)
                         if login is not None:
                             await login.ainstall(self.provider, handle)
@@ -719,7 +728,9 @@ class SandboxCoordinator:
                         # keeps the lease alive. A resumed caller may receive provisional events
                         # again; queue/event transport supplies its own attempt fencing.
                         await self.store.aget(lease)
-                        for event in _redact(page.events, secrets):
+                        for event in page.events:
+                            if _safe_event(event, secrets) is None:
+                                continue
                             if event.get("event") == "RunPaused" and event.get("external_agent_request"):
                                 await self.store._anative_hitl_event(lease, event)
                                 request = event["external_agent_request"]
@@ -728,8 +739,8 @@ class SandboxCoordinator:
                                 await self.store._anative_hitl_event(lease, event)
                                 pending_requests.pop(event["external_agent_request_id"], None)
                             yield run_output_event_from_dict(event)
-                        outcome = _redact(page.result, secrets)
-                        if outcome is not None:
+                        if page.result is not None:
+                            outcome = _safe_result(page.result, secrets)
                             if outcome["type"] != "execution_finished":
                                 committed = await self._stop(
                                     lease,
@@ -779,6 +790,14 @@ class SandboxCoordinator:
                     )
                 else:
                     committed = await self._finalize(lease, secrets=secrets)
+            if secrets and committed["status"] == "COMPLETED" and committed.get("content") is not None:
+                yield RunContentEvent(
+                    run_id=run_id, agent_id=agent_id, session_id=session_id, content=committed["content"]
+                )
+            yield self._terminal(committed)
+            yield RunOutput.from_dict(committed)
+        except _SensitiveOutput as sensitive:
+            committed = await self._stop(lease, status="ERROR", reason=str(sensitive))
             yield self._terminal(committed)
             yield RunOutput.from_dict(committed)
         except Exception as error:
@@ -797,7 +816,7 @@ class SandboxCoordinator:
                         cancelled = await self.store.acancelled_elsewhere(session_id, run_id)
                 if cancelled:
                     raise RunCancelledException("Run cancelled elsewhere") from error
-            if secrets and _redact(str(error), secrets) != str(error):
+            if secrets and _has_secret(str(error), secrets):
                 raise SandboxError("Sandbox operation failed with sensitive output") from None
             raise
         except asyncio.CancelledError:

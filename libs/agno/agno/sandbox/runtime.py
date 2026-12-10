@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
 
 from agno.sandbox.base import SandboxError
+from agno.sandbox.environment import _has_secret, _redact, _safe_event, _safe_result, _SensitiveOutput
 from agno.sandbox.protocol import NATIVE_SESSION_KEYS
 from agno.sandbox.protocol import validate_request as _validate
 
@@ -33,6 +34,8 @@ _MAX_REQUEST = 1024 * 1024
 _MAX_FRAME = 256 * 1024
 _MAX_RESULT = 1024 * 1024
 _MAX_JOURNAL = 16 * 1024 * 1024
+# Set only inside a dedicated worker process, before it executes its single turn.
+_worker_secrets: tuple[str, ...] = ()
 _TERMINAL_EVENTS = {"RunCompleted", "RunError", "RunCancelled"}
 
 
@@ -275,6 +278,8 @@ def _fit(event: Dict[str, Any]) -> bytes:
 
 
 def _append(directory: Path, event: Dict[str, Any]) -> None:
+    if _safe_event(event, _worker_secrets) is None:
+        return
     payload = _fit(event)
     if len(payload) > _MAX_FRAME:
         raise SandboxError("Runtime event exceeds its frame limit")
@@ -343,6 +348,21 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
     # database. It has no network credentials and is checkpointed after SDK drain.
     db = SqliteDb(db_file=str(native / "history.db"))
     config = dict(request.get("config", {}))
+    if _worker_secrets:
+        from sqlalchemy import event
+
+        from agno.run.agent import RunEvent
+
+        # The harness writes SQLite before returning its final answer to the worker.
+        # Check the bound values, including SQLite's JSON encoding, before that write.
+        needles = (*_worker_secrets, *(json.dumps(value)[1:-1] for value in _worker_secrets))
+
+        @event.listens_for(db.db_engine, "before_cursor_execute")
+        def protect_history(connection, cursor, statement, parameters, context, executemany):
+            if _has_secret(parameters, needles):
+                raise _SensitiveOutput("Sandbox history contains a credential; stopped before saving it")
+
+        config["events_to_skip"] = [RunEvent.run_content, RunEvent.reasoning_content_delta]
     config.pop("_native_hitl", None)
     nested_hitl = config.pop("_nested_native_hitl", False)
     config.pop("repository", None)
@@ -585,6 +605,9 @@ async def _execute_harness(directory: Path, request: Dict[str, Any], waits: Opti
 
 
 def _worker(directory: Path) -> None:
+    global _worker_secrets
+    names = json.loads(os.environ.pop("AGNO_SANDBOX_SECRET_KEYS", "[]"))
+    _worker_secrets = tuple(os.environ[name] for name in names)
     request = json.loads((directory / "request.json").read_bytes())
     root = directory.parent.parent
     # Read before the turn, so a kill is only reported for the turn it happened in.
@@ -634,14 +657,16 @@ def _worker(directory: Path) -> None:
                 note = _memory_note(memory_events)
                 if note:
                     result["memory_note"] = note
-            payload = _encode(result)
+            payload = _encode(_safe_result(result, _worker_secrets))
             if len(payload) > _MAX_RESULT:
                 raise SandboxError("Runtime execution result exceeds its limit")
             _atomic(directory / "result.json", payload)
     except Exception as error:
         result = {
             "type": "execution_error",
-            "error": _with_memory_note((str(error) or type(error).__name__)[:2000], memory_events),
+            "error": _with_memory_note(
+                (_redact(str(error), _worker_secrets) or type(error).__name__)[:2000], memory_events
+            ),
         }
         from agno.sandbox.repository import RepositoryPreparationError
 
@@ -654,10 +679,13 @@ def _worker(directory: Path) -> None:
 
 
 def _capabilities(request: Dict[str, Any]) -> Dict[str, Any]:
+    capabilities = ["native_hitl_v1"]
+    if "AGNO_SANDBOX_SECRET_KEYS" in os.environ:
+        capabilities.append("scoped_env_v1")
     return {
         "version": _VERSION,
         "execution_id": request.get("execution_id"),
-        "capabilities": ["native_hitl_v1"],
+        "capabilities": capabilities,
     }
 
 

@@ -5,6 +5,8 @@ import json
 import re
 from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Sequence
 
+from agno.sandbox.base import SandboxError
+
 # The application can supply integration credentials, never change the harness,
 # its sign-in, the runtime, or the commands used to prepare repositories.
 _RESERVED_PREFIXES = (
@@ -68,13 +70,17 @@ class SandboxEnv:
     (including rotation) requires a new session. Providers take no run or model input.
     """
 
-    __slots__ = ("session", "_provider")
+    __slots__ = ("_session", "_provider")
 
     def __init__(self, session: str, provider: Callable[[], Mapping[str, Optional[str]]]):
         if not isinstance(session, str) or not re.fullmatch(r"[\w.-]{1,64}", session) or not callable(provider):
             raise ValueError("SandboxEnv requires a stable session name and a Python provider")
-        self.session = session
+        self._session = session
         self._provider = provider
+
+    @property
+    def session(self) -> str:
+        return self._session
 
     def _resolve(self, inherited: Mapping[str, str]) -> "_SessionEnv":
         values = dict(inherited)
@@ -107,6 +113,7 @@ class _SessionEnv(Mapping[str, str]):
     def __init__(self, session: str, values: Dict[str, str], overrides: Mapping[str, Optional[str]]):
         self._values = values
         self.unset = sorted(key for key, value in overrides.items() if value is None)
+        self.secret_keys = sorted(key for key, value in overrides.items() if value)
         self.secrets = tuple(sorted({v for v in overrides.values() if v}, key=len, reverse=True))
         self.digest = hashlib.sha256(json.dumps([session, values, overrides], sort_keys=True).encode()).hexdigest()
 
@@ -123,15 +130,53 @@ class _SessionEnv(Mapping[str, str]):
         return "<sandbox environment>"
 
 
-def _redact(value: Any, secrets: Sequence[str]) -> Any:
-    """Scrub literal echoes before runtime output becomes an event or stored result."""
-    if not secrets:
-        return value
+class _SensitiveOutput(SandboxError):
+    """Protocol data containing a credential cannot be safely published or used for approval."""
+
+
+def _has_secret(value: Any, secrets: Sequence[str]) -> bool:
     if isinstance(value, str):
-        for secret in secrets:
-            value = value.replace(secret, "[redacted]")
-    elif isinstance(value, dict):
-        return {_redact(k, secrets): _redact(v, secrets) for k, v in value.items()}
-    elif isinstance(value, list):
-        return [_redact(v, secrets) for v in value]
-    return value
+        return any(secret in value for secret in secrets)
+    if isinstance(value, dict):
+        return any(_has_secret(k, secrets) or _has_secret(v, secrets) for k, v in value.items())
+    if isinstance(value, (tuple, list)):
+        return any(_has_secret(v, secrets) for v in value)
+    return False
+
+
+def _redact(text: str, secrets: Sequence[str]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, "[redacted]")
+    return text
+
+
+def _safe_event(event: Dict[str, Any], secrets: Sequence[str]) -> Optional[Dict[str, Any]]:
+    if not secrets:
+        return event
+    # Text and reasoning deltas can split a credential at any byte. The host
+    # publishes the assembled answer once it has been checked and committed.
+    if event.get("event") in ("RunContent", "ReasoningContentDelta"):
+        return None
+    if _has_secret(event, secrets):
+        # In particular, never change the command a user is being asked to approve.
+        raise _SensitiveOutput("Sandbox event contains a credential; stopped before publishing it")
+    return event
+
+
+def _safe_result(result: Dict[str, Any], secrets: Sequence[str]) -> Dict[str, Any]:
+    if not secrets:
+        return result
+    result = dict(result)
+    if isinstance(result.get("error"), str):
+        result["error"] = _redact(result["error"], secrets)
+    if isinstance(result.get("run"), dict):
+        run = result["run"] = dict(result["run"])
+        if isinstance(run.get("content"), str):
+            run["content"] = _redact(run["content"], secrets)
+        if run.get("events"):
+            run["events"] = [event for event in run["events"] if _safe_event(event, secrets) is not None]
+    if _has_secret(result, secrets):
+        # Rewriting IDs, structured data or native history can corrupt a lease,
+        # alter tool arguments or make a checkpoint resume a different conversation.
+        raise _SensitiveOutput("Sandbox result contains a credential; stopped before saving it")
+    return result

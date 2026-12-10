@@ -813,4 +813,4 @@ def test_provider_errors_and_runtime_echoes_are_redacted(coordinator, sandbox):
     agent.run("review", sandbox_env=env)
     resolved = coordinator.calls[0][1]["env"]
     assert "sensitive-token" not in repr(resolved)
-    assert _redact([{"content": "output sensitive-token"}], resolved.secrets) == [{"content": "output [redacted]"}]
+    assert _redact("output sensitive-token", resolved.secrets) == "output [redacted]"

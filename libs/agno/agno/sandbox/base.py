@@ -29,6 +29,8 @@ def _identity(
     from agno.sandbox.environment import _SessionEnv
 
     values = dict(env or {})
+    if isinstance(env, _SessionEnv):
+        values["AGNO_SANDBOX_SECRET_KEYS"] = json.dumps(env.secret_keys)
     if isinstance(env, _SessionEnv) and env.unset:
         # Mask image / platform defaults even on older images. Current runtimes
         # also remove the names before launching the worker.

@@ -447,6 +447,6 @@ Re-run on 20 October 2026 with the store chosen by `AGNO_SANDBOX_CHECKPOINT_BUCK
 
 **Description:** Ran the CLI help and all three rounds with ClaudeAgent, CodexAgent and a fake coordinator using test credentials.
 
-**Result:** Nine calls used three stable sandbox sessions. Each implementation prompt included both reports. The test used local fixtures for model execution and GitHub access.
+**Result:** Nine calls used three stable sandbox sessions. Each implementation prompt included both reports. Rechecked all three rounds during security review. The test used local fixtures for model execution and GitHub access.
 
 ---

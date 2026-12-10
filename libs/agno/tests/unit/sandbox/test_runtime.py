@@ -1379,3 +1379,37 @@ def test_the_report_after_a_turn_is_outside_the_turns_time_limit(dispatch, tmp_p
     result = runtime._poll(root, "e", 0)["result"]
     assert calls and result["type"] == "execution_finished"
     assert result["repositories"] == [{"path": str(tmp_path / "workspace" / "app"), "commit": "a" * 40}]
+
+
+def test_scoped_harness_rejects_credential_before_sqlite_write(tmp_path, monkeypatch):
+    from agno.run.agent import RunEvent, RunOutput
+    from agno.session import AgentSession
+
+    secret = 'example-"private"-credential'
+    monkeypatch.setattr(runtime, "_worker_secrets", (secret,))
+    agent = runtime._agent({"sdk": "claude", "agent_id": "reviewer"}, tmp_path)
+    try:
+        assert RunEvent.reasoning_content_delta in agent.events_to_skip
+        agent.db.upsert_session(AgentSession(session_id="review", agent_id="reviewer"))
+        run = RunOutput(run_id="sensitive", session_id="review", content=secret)
+        with pytest.raises(SandboxError, match="history contains a credential"):
+            agent.db.upsert_run(run, session_id="review")
+        assert agent.db.get_run("sensitive") is None
+        run.content = "reviewed"
+        agent.db.upsert_run(run, session_id="review")
+        assert agent.db.get_run("sensitive").content == "reviewed"
+    finally:
+        runtime._release(agent)
+
+
+def test_scoped_runtime_journal_omits_text_fragments_and_refuses_sensitive_approvals(tmp_path, monkeypatch):
+    from agno.sandbox.environment import _SensitiveOutput
+
+    monkeypatch.setattr(runtime, "_worker_secrets", ("integration-secret",))
+    for part in ("integration-", "secret"):
+        runtime._append(tmp_path, {"event": "RunContent", "content": part})
+    with pytest.raises(_SensitiveOutput, match="before publishing"):
+        runtime._append(tmp_path, {"event": "RunPaused", "external_agent_request": {"tool_args": "integration-secret"}})
+    assert not (tmp_path / "events.jsonl").exists()
+    runtime._append(tmp_path, {"event": "RunStarted"})
+    assert "RunStarted" in (tmp_path / "events.jsonl").read_text()

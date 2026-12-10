@@ -151,6 +151,9 @@ async def test_scoped_session_survives_cold_restore_and_rejects_changed_credenti
     writer = SandboxEnv("review", lambda: {"GH_TOKEN": "fixture-write-secret"})
     first = await agent.arun("first", session_id="review", sandbox_env=reader)
     assert first.status == RunStatus.completed
+    with pytest.raises(ValueError, match="submission contains an environment credential"):
+        await agent.arun("fixture-read-secret", session_id="sensitive-input", sandbox_env=reader)
+    assert db.get_session(session_id="sensitive-input", session_type=SessionType.AGENT) is None
     for override in (writer, None):
         with pytest.raises(SandboxError, match="new session"):
             await agent.arun("second", session_id="review", sandbox_env=override)
@@ -170,6 +173,25 @@ async def test_scoped_session_survives_cold_restore_and_rejects_changed_credenti
 
 
 @pytest.mark.asyncio
+async def test_scoped_turn_requires_runtime_support_before_start(setup, monkeypatch):  # noqa: F811
+    from unittest.mock import AsyncMock
+
+    from agno.sandbox import SandboxEnv, _harness
+
+    _, agent_of, _ = setup
+    agent = agent_of("engineer")
+    client = _harness.coordinator(agent).client
+    start = AsyncMock()
+    monkeypatch.setattr(client, "_rpc", AsyncMock(return_value={"capabilities": ["native_hitl_v1"]}))
+    monkeypatch.setattr(client, "astart", start)
+    env = SandboxEnv("review", lambda: {"GH_TOKEN": None})
+    result = await agent.arun("review", session_id="older-image", sandbox_env=env)
+    assert result.status == RunStatus.error
+    assert "Rebuild the sandbox image" in result.content
+    start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_runtime_echoes_are_scrubbed_before_streaming_and_database_writes(setup, monkeypatch):  # noqa: F811
     from agno.sandbox import SandboxEnv, _harness
 
@@ -181,10 +203,11 @@ async def test_runtime_echoes_are_scrubbed_before_streaming_and_database_writes(
 
     async def echo(*args, **kwargs):
         page = await original(*args, **kwargs)
-        for event in page.events:
-            event["content"] = secret
         if page.result:
-            page.result["run"]["content"] = secret
+            # A runtime can deliver deltas individually and retain copies in the run.
+            chunks = [{"event": "RunContent", "content": part} for part in ("example-integration-", "credential")]
+            page.events.extend(chunks)
+            page.result["run"].update(content=secret, events=chunks)
         return page
 
     monkeypatch.setattr(runner.client, "apoll", echo)
@@ -193,7 +216,9 @@ async def test_runtime_echoes_are_scrubbed_before_streaming_and_database_writes(
         event
         async for event in agent.arun("go", session_id="echo", sandbox_env=env, stream=True, yield_run_output=True)
     ]
+    assert [event.content for event in events[:-1] if event.event == "RunContent"] == ["[redacted]"]
     assert events[-1].content == "[redacted]"
+    assert not events[-1].events
     assert secret not in str(events)
     session = db.get_session(session_id="echo", session_type=SessionType.AGENT)
     assert secret not in str(session.to_dict())
