@@ -42,7 +42,7 @@ from agno.models.base import Model
 from agno.models.fallback import acall_model_with_fallback, call_model_with_fallback
 from agno.models.message import Message
 from agno.models.response import ModelResponse, ToolExecution, merge_tool_executions
-from agno.run import CancellationStage, RunContext, RunStatus
+from agno.run import CancellationStage, RunContext, RunStatus, resolve_retry_attempts
 from agno.run.agent import (
     RunCancelledEvent as AgentRunCancelledEvent,
 )
@@ -1162,7 +1162,7 @@ def _run(
     learning_future = None
     try:
         # Set up retry logic
-        num_attempts = team.retries + 1
+        num_attempts = resolve_retry_attempts(team.retries)
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -1527,7 +1527,7 @@ def _run_stream(
     learning_future = None
     try:
         # Set up retry logic
-        num_attempts = team.retries + 1
+        num_attempts = resolve_retry_attempts(team.retries)
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -3166,7 +3166,7 @@ async def _arun(
         )
 
         # Set up retry logic
-        num_attempts = team.retries + 1
+        num_attempts = resolve_retry_attempts(team.retries)
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -3745,7 +3745,7 @@ async def _arun_stream(
         )
 
         # Set up retry logic
-        num_attempts = team.retries + 1
+        num_attempts = resolve_retry_attempts(team.retries)
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -8406,7 +8406,7 @@ def _continue_run(
     team.model = cast(Model, team.model)
 
     try:
-        num_attempts = team.retries + 1
+        num_attempts = resolve_retry_attempts(team.retries)
         for attempt in range(num_attempts):
             try:
                 raise_if_cancelled(run_response.run_id)  # type: ignore
@@ -8592,7 +8592,7 @@ def _continue_run_stream(
     run_response.metrics.resume_timer(run_response.created_at)
 
     try:
-        num_attempts = team.retries + 1
+        num_attempts = resolve_retry_attempts(team.retries)
         for attempt in range(num_attempts):
             try:
                 # Yield RunContinued event
@@ -9565,7 +9565,7 @@ async def _acontinue_run(
     routed_member_results: List[str] = []
 
     try:
-        num_attempts = team.retries + 1
+        num_attempts = resolve_retry_attempts(team.retries)
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -10056,7 +10056,7 @@ async def _acontinue_run_stream(
     routed_member_results: List[str] = []
 
     try:
-        num_attempts = team.retries + 1
+        num_attempts = resolve_retry_attempts(team.retries)
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages

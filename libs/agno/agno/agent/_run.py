@@ -47,7 +47,7 @@ from agno.models.base import Model
 from agno.models.fallback import acall_model_with_fallback, call_model_with_fallback
 from agno.models.message import Message
 from agno.models.response import ModelResponse, merge_tool_executions
-from agno.run import CancellationStage, RunContext, RunStatus
+from agno.run import CancellationStage, RunContext, RunStatus, resolve_retry_attempts
 from agno.run.agent import (
     RunCancelledEvent,
     RunCompletedEvent,
@@ -424,7 +424,7 @@ def _run(
 
     try:
         # Set up retry logic
-        num_attempts = agent.retries + 1
+        num_attempts = resolve_retry_attempts(agent.retries)
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -832,7 +832,7 @@ def _run_stream(
 
     try:
         # Set up retry logic
-        num_attempts = agent.retries + 1
+        num_attempts = resolve_retry_attempts(agent.retries)
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -1570,7 +1570,7 @@ async def _arun(
     agent_session: Optional[AgentSession] = None
 
     # Set up retry logic
-    num_attempts = agent.retries + 1
+    num_attempts = resolve_retry_attempts(agent.retries)
 
     try:
         for attempt in range(num_attempts):
@@ -2178,7 +2178,7 @@ async def _arun_stream(
     agent_session: Optional[AgentSession] = None
 
     # Set up retry logic
-    num_attempts = agent.retries + 1
+    num_attempts = resolve_retry_attempts(agent.retries)
     try:
         for attempt in range(num_attempts):
             if attempt > 0:
@@ -3723,7 +3723,7 @@ def _continue_run(
     agent.model = cast(Model, agent.model)
 
     try:
-        num_attempts = agent.retries + 1
+        num_attempts = resolve_retry_attempts(agent.retries)
         for attempt in range(num_attempts):
             try:
                 # 1. Handle the updated tools
@@ -3953,7 +3953,7 @@ def _continue_run_stream(
     run_response.metrics.resume_timer(run_response.created_at)
 
     # Set up retry logic
-    num_attempts = agent.retries + 1
+    num_attempts = resolve_retry_attempts(agent.retries)
     try:
         for attempt in range(num_attempts):
             try:
@@ -4764,7 +4764,7 @@ async def _acontinue_run(
 
     # Resolve retry parameters
     try:
-        num_attempts = agent.retries + 1
+        num_attempts = resolve_retry_attempts(agent.retries)
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -5293,7 +5293,7 @@ async def _acontinue_run_stream(
 
     # Resolve retry parameters
     try:
-        num_attempts = agent.retries + 1
+        num_attempts = resolve_retry_attempts(agent.retries)
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages

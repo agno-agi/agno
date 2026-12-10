@@ -482,3 +482,15 @@ METRICS_FINAL_STATUSES: list["RunStatus"] = [
     RunStatus.error,
     RunStatus.cancelled,
 ]
+
+
+def validate_retries(retries: int) -> int:
+    """Validate that a retry count is non-negative and return it."""
+    if retries < 0:
+        raise ValueError(f"retries must be non-negative, got {retries}")
+    return retries
+
+
+def resolve_retry_attempts(retries: int) -> int:
+    """Validate ``retries`` and return the total number of run attempts (``retries + 1``)."""
+    return validate_retries(retries) + 1
