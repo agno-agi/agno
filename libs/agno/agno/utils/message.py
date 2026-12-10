@@ -69,6 +69,18 @@ def first_unanswered_tool_call_index(messages: Sequence[Message]) -> Optional[in
     return min(unanswered) if unanswered else None
 
 
+def tool_call_limit_left(limit: Optional[int], messages: Sequence[Message]) -> Optional[int]:
+    """What is left of a run's tool call limit after the tool results the run already has."""
+    if limit is None:
+        return None
+    from agno.offload.types import NEVER_OFFLOADED_TOOLS
+
+    used = sum(
+        1 for m in messages if m.tool_call_id and not m.from_history and m.tool_name not in NEVER_OFFLOADED_TOOLS
+    )
+    return max(limit - used, 0)
+
+
 def normalize_tool_messages(messages: List[Message]) -> List[Message]:
     """
     Split combined tool result messages into individual canonical messages.
