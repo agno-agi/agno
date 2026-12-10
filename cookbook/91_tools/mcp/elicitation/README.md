@@ -50,7 +50,7 @@ Limits:
 
 ## Pause the run instead
 
-Set `pause_on_elicitation=True` (with `protocol_mode="auto"`) and no handler is needed. When a tool asks, the run pauses with a user input requirement, like any human-in-the-loop tool:
+Set `pause_on_elicitation=True` and no handler is needed (it uses `protocol_mode="auto"`, set for you unless you pass `"legacy"`). When a tool asks, the run pauses with a user input requirement, like any human-in-the-loop tool:
 
 ```python
 response = await agent.arun("Plan me a trip to Lisbon.")

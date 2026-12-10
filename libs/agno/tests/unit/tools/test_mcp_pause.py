@@ -300,8 +300,14 @@ def test_a_question_asked_twice_keeps_its_answers_apart():
 def test_pause_on_elicitation_rejects_conflicting_options():
     with pytest.raises(ValueError, match="either pause_on_elicitation or elicitation_handler"):
         MCPTools(command="x", protocol_mode="auto", pause_on_elicitation=True, elicitation_handler=lambda *a: None)
-    with pytest.raises(ValueError, match='protocol_mode="auto"'):
-        MCPTools(command="x", pause_on_elicitation=True)
+    with pytest.raises(ValueError, match='needs protocol_mode="auto"'):
+        MCPTools(command="x", pause_on_elicitation=True, protocol_mode="legacy")
+
+
+def test_pause_on_elicitation_implies_auto_protocol_mode():
+    assert MCPTools(command="python x.py", pause_on_elicitation=True).protocol_mode == "auto"
+    # Without a feature that needs it, the default stays legacy
+    assert MCPTools(command="python x.py").protocol_mode == "legacy"
 
 
 def _form(message, properties, required=()):

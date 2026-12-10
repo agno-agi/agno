@@ -374,7 +374,7 @@ class MCPTools(Toolkit):
         tool_name_prefix: Optional[str] = None,
         headers: Optional[dict[str, Any]] = None,
         header_provider: Optional[Callable[..., dict[str, Any]]] = None,
-        protocol_mode: Literal["legacy", "auto"] = "legacy",
+        protocol_mode: Optional[Literal["legacy", "auto"]] = None,
         elicitation_handler: Optional[Callable[..., Any]] = None,
         enable_tasks: bool = False,
         task_timeout_seconds: float = 300,
@@ -411,8 +411,9 @@ class MCPTools(Toolkit):
                 Only relevant with HTTP transports (Streamable HTTP or SSE).
                 Invoked during connect() so secured servers receive auth on the handshake,
                 and again per agent run when run context is available.
-            protocol_mode: Which MCP protocol era to negotiate. "legacy" (the default)
-                keeps the session-based era (<= 2025-11-25), where the connection is
+            protocol_mode: Which MCP protocol era to negotiate. Left unset, it is "auto" with
+                ``enable_tasks`` or ``pause_on_elicitation``, which need it, and "legacy" otherwise.
+                "legacy" keeps the session-based era (<= 2025-11-25), where the connection is
                 long-lived and liveness checks work. "auto" negotiates the newest era both
                 sides support; the 2026-07-28 era is sessionless, so a server that gates on
                 initialize, keeps per-session state, or pushes elicitation/create during an
@@ -432,14 +433,14 @@ class MCPTools(Toolkit):
                 over HTTP) gets it on either protocol. Not supported with ``session``.
             enable_tasks: If True, a tool the server runs as a task (MCP tasks extension) is
                 awaited up to ``task_timeout_seconds`` and cancelled on the server when the wait
-                ends early or the Agno run is cancelled. Requires ``protocol_mode="auto"`` and
-                ``pip install 'agno[mcp-tasks]'``. Not supported with ``session``.
+                ends early or the Agno run is cancelled. Uses ``protocol_mode="auto"`` (set for you
+                when left unset) and needs ``pip install 'agno[mcp-tasks]'``. Not supported with ``session``.
             task_timeout_seconds: How long to wait for a task to finish when ``enable_tasks`` is True.
             pause_on_elicitation: If True, a tool that asks the user for input pauses the agent's run
                 instead of failing: the questions arrive as a user input requirement, and
                 ``acontinue_run`` sends the answers back to the server, which may ask again.
-                The server must ask through InputRequiredResult, so this requires
-                ``protocol_mode="auto"``; answers reach it only while its request state is
+                The server must ask through InputRequiredResult, so this uses
+                ``protocol_mode="auto"`` (set for you when left unset); answers reach it only while its request state is
                 valid. Works for an agent's own run, not yet for teams or workflows. Not
                 supported with ``elicitation_handler``, ``enable_tasks`` or ``session``.
         """
@@ -484,6 +485,10 @@ class MCPTools(Toolkit):
         self.show_result_tools = show_result_tools or []
         self.refresh_connection = refresh_connection
         self.tool_name_prefix = tool_name_prefix
+        # Unset, the mode is the one the requested features need
+        explicit_mode = protocol_mode
+        if protocol_mode is None:
+            protocol_mode = "auto" if (enable_tasks or pause_on_elicitation) else "legacy"
         self.protocol_mode = protocol_mode
 
         if elicitation_handler is not None and session is not None:
@@ -502,8 +507,11 @@ class MCPTools(Toolkit):
         if enable_tasks:
             if session is not None:
                 raise ValueError("enable_tasks is not supported with a caller-supplied session.")
-            if protocol_mode != "auto":
-                raise ValueError('enable_tasks requires protocol_mode="auto": MCP tasks exist only on 2026-07-28.')
+            if explicit_mode == "legacy":
+                raise ValueError(
+                    'enable_tasks needs protocol_mode="auto" (MCP tasks exist only on 2026-07-28): '
+                    'drop protocol_mode="legacy", or leave protocol_mode unset.'
+                )
             if task_timeout_seconds <= 0:
                 raise ValueError(f"task_timeout_seconds must be greater than 0, got {task_timeout_seconds}.")
 
@@ -517,10 +525,10 @@ class MCPTools(Toolkit):
                 raise ValueError("pause_on_elicitation is not supported with enable_tasks yet.")
             if session is not None:
                 raise ValueError("pause_on_elicitation is not supported with a caller-supplied session.")
-            if protocol_mode != "auto":
+            if explicit_mode == "legacy":
                 raise ValueError(
-                    'pause_on_elicitation requires protocol_mode="auto": a tool can pause only when the server '
-                    "asks through InputRequiredResult."
+                    'pause_on_elicitation needs protocol_mode="auto" (a tool can pause only when the server asks '
+                    'through InputRequiredResult): drop protocol_mode="legacy", or leave protocol_mode unset.'
                 )
             # A client with an elicitation callback tells servers it can answer their questions
             self._elicitation_callback = _cancel_pushed_question
