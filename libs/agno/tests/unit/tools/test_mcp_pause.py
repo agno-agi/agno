@@ -933,3 +933,127 @@ async def test_a_tool_that_does_not_pause_runs_as_before(mode, tmp_path):
     assert run.content == "done: 5"
     assert [(t.tool_name, t.result, t.is_paused) for t in run.tools] == [("add", "5", False)]
     assert not run.requirements
+
+
+def test_public_payload_drops_the_resume_record_only_from_tool_calls():
+    from agno.os.utils import public_payload
+
+    tool = {"tool_name": "t", "resume_state": {"request_state": "sealed"}, "pause_id": "p"}
+    stored = {
+        "tools": [tool],
+        "requirements": [{"id": "r", "tool_execution": dict(tool)}],
+        "events": [
+            {"event": "RunPaused", "tools": [dict(tool)]},
+            {"event": "ToolCallStarted", "tool": dict(tool)},
+            {"event": "CustomEvent", "tool": {"tool_name": "x", "resume_state": "user data"}},
+        ],
+        # Data that only looks like a tool call is kept
+        "metadata": {"tool_name": "x", "resume_state": "user data"},
+        "content": {"tool_name": "x", "resume_state": "user data"},
+    }
+    public = public_payload(stored)
+    assert public["tools"] == [{"tool_name": "t", "pause_id": "p"}]
+    assert public["requirements"][0]["tool_execution"] == {"tool_name": "t", "pause_id": "p"}
+    assert public["events"][0]["tools"] == [{"tool_name": "t", "pause_id": "p"}]
+    assert public["events"][1]["tool"] == {"tool_name": "t", "pause_id": "p"}
+    assert public["events"][2]["tool"] == {"tool_name": "x", "resume_state": "user data"}
+    assert public["metadata"] == {"tool_name": "x", "resume_state": "user data"}
+    assert public["content"] == {"tool_name": "x", "resume_state": "user data"}
+    # A copy: the stored run keeps its resume record
+    assert stored["tools"][0]["resume_state"] == {"request_state": "sealed"}
+
+
+@pytest.mark.parametrize("result_mode", ["trimmed", "full"])
+async def test_agentos_mcp_results_never_send_the_resume_record(server_command, tmp_path, result_mode):
+    from agno.os.mcp_results import build_run_tool_result
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _worker(server_command, db)
+    try:
+        await agent.arun("plan", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        assert run.tools[0].resume_state is not None
+        result = build_run_tool_result(run, result_mode=result_mode)
+        assert "resume_state" not in json.dumps(result.structured_content, default=str)
+        assert "resume_state" not in json.dumps([block.model_dump() for block in result.content], default=str)
+        # The paused question is still there for the client to answer
+        assert "pause_id" in json.dumps(result.structured_content, default=str)
+    finally:
+        await tools.close()
+
+
+def test_agentos_never_sends_the_resume_record_and_continue_still_works(server_command, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from agno.os import AgentOS
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _worker(server_command, db)
+    app = AgentOS(agents=[agent], telemetry=False).get_app()
+    with TestClient(app) as client:
+        created = client.post("/agents/trip-agent/runs", data={"message": "plan", "session_id": "s1", "stream": "false"})
+        assert created.status_code == 200, created.text
+        body = created.json()
+        assert body["status"] == "PAUSED"
+        assert "resume_state" not in created.text
+        # What a UI needs stays
+        [paused] = body["tools"]
+        assert paused["pause_id"] and paused["pause_source"] == "mcp_elicitation"
+        assert [f["name"] for f in paused["user_input_schema"]] == ["city"]
+        assert body["requirements"][0]["tool_execution"]["pause_id"] == paused["pause_id"]
+
+        run_id = body["run_id"]
+        for path in (f"/agents/trip-agent/runs/{run_id}?session_id=s1", "/sessions/s1/runs", "/agents/trip-agent/runs?session_id=s1"):
+            response = client.get(path)
+            assert response.status_code == 200, (path, response.text)
+            assert "resume_state" not in response.text, path
+
+        # Storage keeps the record, so any worker can resume the call
+        stored = agent.get_run_output(run_id, session_id="s1")
+        assert stored.tools[0].resume_state is not None
+
+        # A client continues with what it was sent, which never held the record
+        paused["user_input_schema"][0]["value"] = "Paris"
+        continued = client.post(
+            f"/agents/trip-agent/runs/{run_id}/continue",
+            data={"tools": json.dumps([paused]), "session_id": "s1", "stream": "true"},
+        )
+        assert continued.status_code == 200, continued.text
+        assert "RunPaused" in continued.text and "pause_id" in continued.text
+        assert "resume_state" not in continued.text
+        run = agent.get_run_output(run_id, session_id="s1")
+        assert [f.name for f in run.active_requirements[0].user_input_schema] == ["nights"]
+
+
+@tool
+def lookalike() -> dict:
+    """An ordinary tool whose result happens to look like a paused tool call."""
+    return {"tool_name": "x", "resume_state": "user data"}
+
+
+@pytest.mark.parametrize("stream", ["false", "true"])
+def test_agentos_passes_ordinary_tool_results_and_metadata_through(tmp_path, stream):
+    from fastapi.testclient import TestClient
+
+    from agno.os import AgentOS
+
+    agent = Agent(
+        id="plain-agent",
+        model=ScriptedModel([("tool", "lookalike", {}), ("text", None)]),
+        tools=[lookalike],
+        db=SqliteDb(db_file=str(tmp_path / "runs.db")),
+        metadata={"tool_name": "x", "resume_state": "user metadata"},
+        telemetry=False,
+    )
+    app = AgentOS(agents=[agent], telemetry=False).get_app()
+    with TestClient(app) as client:
+        response = client.post("/agents/plain-agent/runs", data={"message": "go", "session_id": "s1", "stream": stream})
+        assert response.status_code == 200, response.text
+        # The tool's own result and the run's metadata reach the client unchanged
+        assert "user data" in response.text
+        if stream == "false":
+            assert response.json()["metadata"]["resume_state"] == "user metadata"
+        run_id = agent.get_last_run_output(session_id="s1").run_id
+        stored = client.get(f"/agents/plain-agent/runs/{run_id}?session_id=s1").json()
+        assert stored["status"] == "COMPLETED"
+        assert "'resume_state': 'user data'" in stored["tools"][0]["result"]
