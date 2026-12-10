@@ -380,6 +380,13 @@ class InputCheckError(Exception):
         self.additional_data = additional_data
 
 
+class SandboxCredentialError(InputCheckError, ValueError):
+    """A submission contains a credential supplied by a trusted sandbox environment."""
+
+    def __init__(self) -> None:
+        super().__init__("Workflow submission contains an environment credential")
+
+
 class MediaStagingError(InputCheckError, ValueError):
     """Raised when an attachment cannot be staged safely in the harness workspace: a run id that
     is not a single path component, or a symlink where the uploads directory or file should be.

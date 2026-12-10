@@ -3628,7 +3628,7 @@ async def aaccept_queued_run(
         from agno.workflow.workflow import Workflow
 
         if isinstance(component, Workflow):
-            component._check_sandbox_submission(payload, run_id, session_id, user_id, media)
+            await asyncio.to_thread(component._check_sandbox_submission, payload, run_id, session_id, user_id, media)
 
     job = QueuedJob(
         id=run_id,

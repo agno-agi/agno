@@ -830,3 +830,142 @@ def test_provider_errors_and_runtime_echoes_are_redacted(coordinator, sandbox):
     resolved = coordinator.calls[0][1]["env"]
     assert "sensitive-token" not in repr(resolved)
     assert _redact("output sensitive-token", resolved.secrets) == "output [redacted]"
+
+
+@pytest.fixture
+def scoped_workflow(sandbox, tmp_path):
+    from agno.db.sqlite import SqliteDb
+    from agno.workflow import Step, Workflow
+    from agno.workflow.types import HumanReview
+
+    agent = ClaudeAgent(id="reviewer", sandbox=sandbox)
+    scope = SandboxEnv("review", lambda: {"GH_TOKEN": "fixture-read-token"})
+    return Workflow(
+        id="wf",
+        db=SqliteDb(db_file=str(tmp_path / "wf.db")),
+        steps=[
+            Step(name="Review", agent=agent, sandbox_env=scope, human_review=HumanReview(requires_confirmation=True))
+        ],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("in_run", [False, True])
+async def test_scoped_resume_rejects_feedback_before_updating_paused_history(scoped_workflow, use_async, in_run):
+    wf = scoped_workflow
+    paused = await wf.arun("review", session_id="parent") if use_async else wf.run("review", session_id="parent")
+    assert paused.is_paused
+    stored = wf.db.get_run(paused.run_id, deserialize=False)
+    requirement = paused.active_step_requirements[0]
+    requirement.reject(feedback="copied fixture-read-token")
+    params = (
+        {"run_response": paused}
+        if in_run
+        else {"run_id": paused.run_id, "session_id": "parent", "step_requirements": [requirement]}
+    )
+    with pytest.raises(ValueError, match="environment credential"):
+        if use_async:
+            await wf.acontinue_run(**params)
+        else:
+            wf.continue_run(**params)
+    assert wf.db.get_run(paused.run_id, deserialize=False) == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["metadata", "session_state", "file", "filename"])
+async def test_scoped_workflow_checks_defaults_and_file_bytes_before_creating_session(
+    scoped_workflow, tmp_path, source
+):
+    from agno.db.base import SessionType
+    from agno.media import File
+    from agno.media.storage.local import LocalMediaStorage
+
+    wf = scoped_workflow
+    storage_dir = tmp_path / "media"
+    wf.media_storage = LocalMediaStorage(base_path=str(storage_dir))
+    wf.store_media = True
+    kwargs = {}
+    if source in ("file", "filename"):
+        path = tmp_path / ("fixture-read-token.txt" if source == "filename" else "logs.txt")
+        path.write_bytes(b"report" if source == "filename" else b"." * 65531 + b"fixture-read-token")
+        kwargs["files"] = [File(filepath=path)]
+    else:
+        setattr(wf, source, {"nested": [{"fixture-read-token"}]})
+    for session_id in ("async", "sync"):
+        with pytest.raises(ValueError, match="environment credential"):
+            if session_id == "async":
+                await wf.arun("review", session_id=session_id, **kwargs)
+            else:
+                wf.run("review", session_id=session_id, **kwargs)
+        assert wf.db.get_session(session_id=session_id, session_type=SessionType.WORKFLOW) is None
+    assert not any(p.is_file() for p in storage_dir.rglob("*"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async", "async_sync_storage"])
+async def test_scoped_nested_media_is_checked_at_upload_and_safe_files_still_persist(scoped_workflow, tmp_path, mode):
+    from agno.media import File
+    from agno.media.storage.local import LocalMediaStorage
+    from agno.run.workflow import WorkflowRunOutput
+    from agno.workflow.types import StepOutput
+
+    wf = scoped_workflow
+    from agno.media.storage.local import AsyncLocalMediaStorage
+
+    use_async = mode != "sync"
+    directory = tmp_path / "objects"
+    backend = AsyncLocalMediaStorage if mode == "async" else LocalMediaStorage
+    wf.media_storage = backend(base_path=str(directory))
+    wf.store_media = True
+    path = tmp_path / "diagnostics.txt"
+    run = WorkflowRunOutput(
+        run_id="run",
+        session_id="parent",
+        step_results=[StepOutput(step_name="diagnostics", files=[File(filepath=path)])],
+    )
+    path.write_bytes(b"fixture-read-token")
+    with pytest.raises(ValueError, match="environment credential"):
+        if use_async:
+            await wf.asave_run(run, "parent")
+        else:
+            wf.save_run(run, "parent")
+    assert not any(p.is_file() for p in directory.rglob("*"))
+    path.write_bytes(b"safe report")
+    if use_async:
+        await wf.asave_run(run, "parent")
+    else:
+        wf.save_run(run, "parent")
+    assert any(p.is_file() and p.read_bytes() == b"safe report" for p in directory.rglob("*"))
+
+
+def test_scoped_env_reports_short_flags_at_resolution():
+    with pytest.raises(ValueError, match="short flags in sandbox.env"):
+        SandboxEnv("read", lambda: {"GH_PROMPT_DISABLED": "1"})._resolve({})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_scoped_workflow_rechecks_state_at_persistence(scoped_workflow, use_async):
+    from agno.db.base import SessionType
+
+    wf = scoped_workflow
+    run = wf.run("review", session_id="parent")
+    session = wf.db.get_session(session_id="parent", session_type=SessionType.WORKFLOW)
+    saved = wf.db.get_run(run.run_id, deserialize=False)
+    session.session_data["session_state"]["copied"] = "fixture-read-token"
+    run.metadata = {"copied": "fixture-read-token"}
+    with pytest.raises(ValueError, match="environment credential"):
+        if use_async:
+            await wf.asave_session(session)
+        else:
+            wf.save_session(session)
+    with pytest.raises(ValueError, match="environment credential"):
+        if use_async:
+            await wf.asave_run(run, "parent")
+        else:
+            wf.save_run(run, "parent")
+    assert wf.db.get_run(run.run_id, deserialize=False) == saved
+    assert "fixture-read-token" not in str(
+        wf.db.get_session(session_id="parent", session_type=SessionType.WORKFLOW).to_dict()
+    )

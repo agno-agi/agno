@@ -447,6 +447,8 @@ Re-run on 20 October 2026 with the store chosen by `AGNO_SANDBOX_CHECKPOINT_BUCK
 
 **Description:** Ran the CLI help and all three rounds with ClaudeAgent, CodexAgent and a fake coordinator using test credentials.
 
+**Verification on 10 December 2026:** The CLI started with `--help` on CPython 3.9.25. The documented Dockerfile built successfully, and `gh --version` in the image reported 2.46.0.
+
 **Result:** Nine calls used three stable sandbox sessions. Each implementation prompt included both reports. Rechecked all three rounds during security review. The test used local fixtures for model execution and GitHub access.
 
 ---

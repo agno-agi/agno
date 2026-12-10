@@ -8,6 +8,8 @@ image needs both harnesses, Git and the GitHub CLI.
     .venv/bin/python cookbook/frameworks/sandbox/docker/review_and_improve_pr.py owner/repo 123
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 from uuid import uuid4

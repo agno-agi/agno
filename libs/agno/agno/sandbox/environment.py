@@ -2,8 +2,12 @@
 
 import hashlib
 import json
+import os
 import re
-from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Sequence
+import stat
+from dataclasses import fields, is_dataclass
+from pathlib import Path, PurePath
+from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Sequence, Union
 
 from pydantic import BaseModel
 
@@ -104,6 +108,10 @@ class SandboxEnv:
                 values.pop(key, None)
             elif not isinstance(value, str) or any(char in value for char in "\0\r\n"):
                 raise ValueError("Sandbox environment values must be single-line strings or None")
+            elif value and len(value) < 4:
+                raise ValueError(
+                    "SandboxEnv credentials need at least four characters. Put short flags in sandbox.env."
+                )
             else:
                 values[key] = value
         return _SessionEnv(self.session, values, overrides)
@@ -139,16 +147,38 @@ class _SensitiveOutput(SandboxError):
 def _has_secret(value: Any, secrets: Sequence[str]) -> bool:
     if not secrets:
         return False
+    if isinstance(value, PurePath):
+        value = str(value)
     if isinstance(value, str):
         return any(secret in value for secret in secrets)
     if isinstance(value, bytes):
         return any(secret.encode() in value for secret in secrets)
     if isinstance(value, dict):
         return any(_has_secret(k, secrets) or _has_secret(v, secrets) for k, v in value.items())
-    if isinstance(value, (tuple, list)):
+    if isinstance(value, (tuple, list, set, frozenset)):
         return any(_has_secret(v, secrets) for v in value)
     if isinstance(value, BaseModel):
         return _has_secret(value.model_dump(mode="python"), secrets)
+    if is_dataclass(value) and not isinstance(value, type):
+        return any(_has_secret(getattr(value, field.name), secrets) for field in fields(value))
+    return False
+
+
+def _file_has_secret(path: Union[str, Path], secrets: Sequence[str]) -> bool:
+    """Check an explicit local attachment without following symlinks or reading a FIFO."""
+    needles = [secret.encode() for secret in secrets]
+    if not needles:
+        return False
+    overlap = max(map(len, needles)) - 1
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("Sandbox local attachments must be regular files")
+        tail = b""
+        while chunk := stream.read(64 * 1024):
+            block = tail + chunk
+            if any(needle in block for needle in needles):
+                return True
+            tail = block[-overlap:] if overlap else b""
     return False
 
 
