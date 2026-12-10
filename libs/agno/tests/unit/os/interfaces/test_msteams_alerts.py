@@ -7,8 +7,8 @@ from agno.db.base import BaseDb
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("shutdown_while_waiting", [False, True])
-async def test_proactive_cookbook_lifespan_retries_and_cancels(shutdown_while_waiting, monkeypatch, capsys):
+@pytest.mark.parametrize("outcome", ["delivered", "shutdown", "failed"])
+async def test_proactive_cookbook_lifespan(outcome, monkeypatch, capsys):
     import asyncio
     import runpy
     from pathlib import Path
@@ -23,7 +23,7 @@ async def test_proactive_cookbook_lifespan_retries_and_cancels(shutdown_while_wa
         runpy.run_path(str(cookbook))
     assert "lifespan" in os_cls.call_args.kwargs
     lifespan = os_cls.call_args.kwargs["lifespan"]
-    send = AsyncMock(side_effect=[False, True])
+    send = AsyncMock(side_effect=[RuntimeError("private failure detail")] if outcome == "failed" else [False, True])
     teams_cls.return_value.asend_alert = send
     delays = []
     tasks = []
@@ -33,7 +33,7 @@ async def test_proactive_cookbook_lifespan_retries_and_cancels(shutdown_while_wa
         delays.append(seconds)
         if seconds == 15:
             waiting.set()
-            if shutdown_while_waiting:
+            if outcome == "shutdown":
                 await asyncio.Event().wait()
 
     def create_task(coro):
@@ -47,14 +47,18 @@ async def test_proactive_cookbook_lifespan_retries_and_cancels(shutdown_while_wa
         SimpleNamespace(sleep=sleep, create_task=create_task, CancelledError=asyncio.CancelledError),
     )
     async with lifespan(os_cls.return_value.get_app.return_value, os_cls.return_value):
-        await asyncio.wait_for(waiting.wait(), timeout=1)
-        if not shutdown_while_waiting:
-            await tasks[0]
+        if outcome == "shutdown":
+            await asyncio.wait_for(waiting.wait(), timeout=1)
+        else:
+            await asyncio.wait_for(tasks[0], timeout=1)
     assert len(tasks) == 1
-    assert tasks[0].cancelled() is shutdown_while_waiting
-    assert delays == [30, 15]
-    assert send.await_count == (1 if shutdown_while_waiting else 2)
-    assert "private-user-fixture" not in capsys.readouterr().out
+    assert tasks[0].cancelled() is (outcome == "shutdown")
+    assert delays == ([30] if outcome == "failed" else [30, 15])
+    assert send.await_count == (2 if outcome == "delivered" else 1)
+    output = capsys.readouterr().out
+    assert "private-user-fixture" not in output
+    assert "private failure detail" not in output
+    assert ("[demo] Proactive alert delivery failed; stopping." in output) is (outcome == "failed")
 
 
 @pytest.mark.asyncio

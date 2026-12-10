@@ -69,8 +69,8 @@ async def _send_demo_alert() -> None:
                 user_id=target_user_id,
                 text="**Demo alert** from the Teams cookbook — this arrived without you asking.",
             )
-        except httpx.HTTPError:
-            # A failed delivery is not a missing reference; don't retry it here.
+        except (httpx.HTTPError, httpx.InvalidURL, RuntimeError, ValueError):
+            # Stop on delivery or token setup failure; cancellation still propagates.
             print("[demo] Proactive alert delivery failed; stopping.")
             return
         if sent:
