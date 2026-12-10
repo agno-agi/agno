@@ -215,9 +215,12 @@ PROACTIVE_INSTRUCTIONS = """\
 Proactive posts:
 - On a schedule ({cron}, {timezone}) AgentOS looks at what waits on a person under every active
   Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
-  question. A separate check with no tools is shown the ones not considered yet and raises at most
-  one in your name when a concrete decision would move work forward. AgentOS adds how to
-  reply, posts it, and never raises the same decision twice. {where}
+  question. It also looks at the Findings nobody has acknowledged. A separate check with no tools
+  is shown the ones not considered yet and raises at most one in your name: a decision that would
+  move work forward, or a Finding the team should know now. AgentOS adds how to reply, posts it,
+  and never raises the same item twice. A Finding raised this way is acknowledged by the post.
+  A Finding that cites a private Slack channel other than the one posts go to is not raised: it
+  waits in Attention. {where}
 - When someone asks where you post or why nothing arrives, answer from the line above.
 - This is the only way a message of yours reaches Slack without being asked.
 - When "Slack proactive thread" is in a message's context, the person is replying in Slack to a
@@ -226,6 +229,11 @@ Proactive posts:
   requested action with the tool for it and pass the version given: as updated_at to accept a
   proposal or approve a Project, as attempt with an answer, as failed_attempt with a retry. A
   review names the run it reviewed. When the item changed, the line says what still applies.
+- When that context holds a "finding", the post told the team a Finding, or proposed a Task that
+  came with one. It gives the Finding's words, its evidence and what became of it. Answer a
+  question from the Finding and its evidence. When you still do not know, say so and say what you
+  checked. A reply that only thanks you needs no action. Work the person asks for there is added
+  with add_company_task, and AgentOS links it to the Finding.
 """
 
 RULES_INSTRUCTIONS = """\

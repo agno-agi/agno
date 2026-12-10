@@ -683,6 +683,7 @@ class CompanyManager:
         accepted_by: Optional[str] = None,
         context: Optional[List[Any]] = None,
         start_on_request: bool = False,
+        finding_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Create a Task. With no project_id it goes into the Default Project.
 
@@ -695,6 +696,8 @@ class CompanyManager:
         goal_id that differs is refused. In the Default Project it carries the goal_id given, or
         none. scoped_user_id filters the Goal and the Project while user_id records the creator.
         context lists what a run of the Task is given beside its brief, as {kind, ref} references.
+        finding_id is the Finding the Task came from, under the same Goal: the Task stores it, and
+        the Finding shows the Task unless it already shows one.
         """
         from agno.company.routines import _RoutineAuthorization
         from agno.run.authorization import current_authorization
@@ -739,6 +742,14 @@ class CompanyManager:
             "updated_at": None,
             "deleted_at": None,
         }
+        if finding_id is not None:
+            finding = self.db.get_finding(finding_id)
+            if finding is None:
+                raise LookupError("Finding not found")
+            if finding["goal_id"] != goal_id:
+                raise ValueError("A Task from a Finding belongs to the Finding's Goal")
+            # Stored before the acceptance below, which only a person gives a Task that came from a Finding.
+            task["metadata"] = {"finding_id": finding_id}
         if status != "backlog":
             from agno.db.schemas.tasks import task_transition_fields
 
@@ -753,8 +764,11 @@ class CompanyManager:
         if start_on_request:
             # Kept on the Task, so every acceptance from Backlog is held: the first one of a Task
             # recorded as a proposal, and a later one after a return to Backlog.
-            task["metadata"] = {"start_on_request": True}
-        return self.db.create_task(task)
+            task["metadata"] = {**(task.get("metadata") or {}), "start_on_request": True}
+        created = self.db.create_task(task)
+        if finding_id is not None:
+            self.db.link_finding_task(finding_id, created["id"])
+        return created
 
     def get_task(
         self, task_id: str, user_id: Optional[str] = None, include_deleted: bool = False
@@ -1962,6 +1976,7 @@ class AsyncCompanyManager:
         accepted_by: Optional[str] = None,
         context: Optional[List[Any]] = None,
         start_on_request: bool = False,
+        finding_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Create a Task. With no project_id it goes into the Default Project.
 
@@ -1974,6 +1989,8 @@ class AsyncCompanyManager:
         goal_id that differs is refused. In the Default Project it carries the goal_id given, or
         none. scoped_user_id filters the Goal and the Project while user_id records the creator.
         context lists what a run of the Task is given beside its brief, as {kind, ref} references.
+        finding_id is the Finding the Task came from, under the same Goal: the Task stores it, and
+        the Finding shows the Task unless it already shows one.
         """
         from agno.company.routines import _RoutineAuthorization
         from agno.run.authorization import current_authorization
@@ -2018,6 +2035,14 @@ class AsyncCompanyManager:
             "updated_at": None,
             "deleted_at": None,
         }
+        if finding_id is not None:
+            finding = await self.db.get_finding(finding_id)
+            if finding is None:
+                raise LookupError("Finding not found")
+            if finding["goal_id"] != goal_id:
+                raise ValueError("A Task from a Finding belongs to the Finding's Goal")
+            # Stored before the acceptance below, which only a person gives a Task that came from a Finding.
+            task["metadata"] = {"finding_id": finding_id}
         if status != "backlog":
             from agno.db.schemas.tasks import task_transition_fields
 
@@ -2032,8 +2057,11 @@ class AsyncCompanyManager:
         if start_on_request:
             # Kept on the Task, so every acceptance from Backlog is held: the first one of a Task
             # recorded as a proposal, and a later one after a return to Backlog.
-            task["metadata"] = {"start_on_request": True}
-        return await self.db.create_task(task)
+            task["metadata"] = {**(task.get("metadata") or {}), "start_on_request": True}
+        created = await self.db.create_task(task)
+        if finding_id is not None:
+            await self.db.link_finding_task(finding_id, created["id"])
+        return created
 
     async def get_task(
         self, task_id: str, user_id: Optional[str] = None, include_deleted: bool = False

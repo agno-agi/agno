@@ -1,12 +1,15 @@
-"""Super Agent's proactive check: post the company's waiting decisions in Slack, one decision per post.
+"""Super Agent's proactive check: post the company's waiting decisions and Findings in Slack, one per post.
 
 - _missing and _aresolve_destination say where posts go, or what stops them.
 - _ensure_proactive_schedule keeps one built-in schedule in step with OSManager(proactive=...).
-- _adecisions lists what waits on a person under every active Goal, each with its requested action.
-- _run_proactive_check is what the schedule runs. Decisions with no receipt go together, with their
+- _adecisions lists what waits on a person under every active Goal, each with its requested action, and
+  the Findings nobody has acknowledged that show no Task.
+- _run_proactive_check is what the schedule runs. Items with no receipt go together, with their
   details, to one run of Super Agent's model that has no tools and raises at most one. Nothing without
   a receipt means no model run. The chosen item is read again before it is posted.
-- _ProactiveReceipts keeps a receipt per decision: asked, or passed over. A decision is asked once, and a
+- A Finding is posted in its own words with its evidence, and the post acknowledges it. A proposed Task
+  that came with a Finding is one post: the proposal, with the Finding's reason and evidence.
+- _ProactiveReceipts keeps a receipt per item: asked, or passed over. An item is raised once, and a
   reply in the thread is given what was posted and whether its action still applies. A receipt is
   dropped only after its own item was read.
 """
@@ -78,12 +81,19 @@ _CONFIRM_SECONDS = 24 * 60 * 60
 _DETAIL_SHOWN = 700
 _UNDERWAY_SHOWN = 15
 # What a check is shown of an item and a receipt does not keep.
-_SHOWN_ONLY = ("detail", "source", "question", "waiting_since")
+_SHOWN_ONLY = ("detail", "source", "question", "waiting_since", "finding")
 # What the receipt of an item passed over keeps: enough to know it again and to read its item.
 _PASSED_KEPT = ("key", "mark", "item_type", "item_id", "kind", "title")
 # Bytes the receipts file may hold, and characters of a post that are the model's.
 _RECEIPT_BYTES = 4_000_000
 _ANSWER_LENGTH = 1500
+# Characters a post holds of a Finding's title, of what was found and of each other part, and its evidence links.
+_FINDING_TITLE = 200
+_FINDING_SUMMARY = 700
+_FINDING_PART = 400
+_EVIDENCE_LINKED = 10
+# What a post says when it holds less than the Finding does.
+_FINDING_CUT = "Shortened. The full Finding is on its Goal in AgentOS."
 # Slack errors that can follow a message that was delivered.
 _UNSETTLED_ERRORS = frozenset({"internal_error", "fatal_error"})
 # What Slack turns into a notification: <!channel>, <@U123>, and @channel written plainly.
@@ -132,6 +142,13 @@ _ACTIONS: Dict[str, Dict[str, str]] = {
         "reply": "Reply in this thread: {mention} **approve it**",
         "effect": "approves the proposed Project",
     },
+    # A Finding asks for no decision: the post tells the team, and a reply asks about it or asks for work.
+    "finding": {
+        "name": "tell",
+        "label": "Tell the team",
+        "reply": "Reply in this thread with {mention} to ask about it or to ask for work.",
+        "effect": "tells the team what was found and asks for no decision",
+    },
 }
 _WAITS = {
     "proposed": "it is proposed and waits for someone to accept it",
@@ -139,6 +156,7 @@ _WAITS = {
     "failed": "its last run failed",
     "needs_input": "its run asked a person a question",
     "project_proposed": "it is proposed and waits for approval",
+    "finding": "nobody has acknowledged it",
 }
 
 
@@ -197,6 +215,7 @@ class _Destination:
     channel_id: Optional[str] = None
     channel_name: Optional[str] = None
     bot_user_id: Optional[str] = None
+    team_id: Optional[str] = None
     interface: Any = None
     problem: Optional[str] = None
 
@@ -242,7 +261,8 @@ async def _alookup_destination(interface: Any, channel: str) -> _Destination:
     client = interface.ctx.web()
 
     async def lookup() -> Dict[str, Any]:
-        found.bot_user_id = (await client.auth_test()).get("user_id")
+        bot = await client.auth_test()
+        found.bot_user_id, found.team_id = bot.get("user_id"), bot.get("team_id")
         if _CHANNEL_ID.match(channel):
             return (await client.conversations_info(channel=channel)).get("channel") or {}
         return await _afind_channel(client, channel) or {}
@@ -407,6 +427,9 @@ def _decision(kind: str, row: Dict[str, Any], goal: Dict[str, Any]) -> Dict[str,
         links = [str(item.get("link")) for item in row.get("evidence") or [] if item.get("link")]
         if row.get("routine_id") or links:
             decision["source"] = {"routine_id": row.get("routine_id"), "links": links[:3]}
+        if not project and (row.get("metadata") or {}).get("finding_id"):
+            # The proposal is raised with the reason and the evidence of the Finding it came with.
+            decision["finding_id"] = row["metadata"]["finding_id"]
     else:
         # A review, a retry and an answer are about one attempt of the Task.
         decision["version"] = {"attempt": _attempt(row)}
@@ -419,15 +442,37 @@ def _decision(kind: str, row: Dict[str, Any], goal: Dict[str, Any]) -> Dict[str,
     return decision
 
 
+def _finding_decision(row: Dict[str, Any], goal: Dict[str, Any]) -> Dict[str, Any]:
+    """A Finding nobody has acknowledged, as the check considers it beside the decisions."""
+    words = [row.get("title"), row.get("summary"), row.get("why_it_matters"), row.get("uncertainty")]
+    decision: Dict[str, Any] = {
+        "item_type": "finding",
+        "item_id": row["id"],
+        "finding_id": row["id"],
+        "title": row.get("title"),
+        "goal_id": goal.get("id"),
+        "goal_name": goal.get("name"),
+        "kind": "finding",
+        "action": dict(_ACTIONS["finding"]),
+        "waiting_since": row.get("created_at"),
+        # A Finding has no version: its words are saved once.
+        "version": {},
+        "mark": sha256(json.dumps(words, default=str).encode()).hexdigest()[:16],
+        "finding": row,
+    }
+    decision["key"] = _key(decision)
+    return decision
+
+
 def _key(decision: Dict[str, Any]) -> str:
-    """What a person is asked once about.
+    """What a person is asked or told once about.
 
     A proposal is one decision however long it waits and however its words are edited. A Task's question
     is one decision until a person answers it, whichever attempt asks it and in whatever words. A review
-    and a failure are about one attempt.
+    and a failure are about one attempt. A Finding is told once.
     """
     base = f"{decision['item_type']}:{decision['item_id']}:{decision['kind']}"
-    if decision["kind"] in ("proposed", "project_proposed"):
+    if decision["kind"] in ("proposed", "project_proposed", "finding"):
         return base
     if decision["kind"] == "needs_input":
         return f"{base}:{decision.get('answers') or 0}"
@@ -479,7 +524,25 @@ async def _adecisions(agent_os: Any) -> List[Dict[str, Any]]:
         for kind, row in found
         if kind is not None and row.get("goal_id") in goals and row.get("deleted_at") is None
     ]
+    decisions += [
+        _finding_decision(row, goals[row["goal_id"]]) for row in await _afindings(db) if row.get("goal_id") in goals
+    ]
     return sorted(decisions, key=lambda decision: decision["waiting_since"] or 0)
+
+
+async def _afindings(db: Any) -> List[Dict[str, Any]]:
+    """The Findings under active Goals that nobody has acknowledged and that show no Task.
+
+    A Finding that shows a Task is raised with that Task while it is a proposal, never beside it.
+    """
+    from agno.company.execution import _call
+
+    try:
+        rows = await _call(db, "get_attention_candidates", projects=False, tasks=False, findings=True)
+    except NotImplementedError:
+        # A database that stores no Findings has none to raise.
+        return []
+    return [row for row in rows if "acknowledged_at" in row and not row.get("task_id")][:_LISTED]
 
 
 async def _aproject_stops(db: Any, task: Dict[str, Any], kind: str) -> Optional[str]:
@@ -501,6 +564,12 @@ async def _anow(db: Any, receipt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     from agno.company.execution import _call
     from agno.db.schemas.tasks import task_attempt
 
+    if receipt["item_type"] == "finding":
+        found = await _call(db, "get_finding", receipt["item_id"])
+        if found is None or found.get("acknowledged_at") is not None or found.get("task_id"):
+            return None
+        goal = {"id": found.get("goal_id"), "name": receipt.get("goal_name")}
+        return {**_finding_decision(found, goal), "status": "unacknowledged", "attempt": None}
     project = receipt["item_type"] == "project"
     row = await _call(db, "get_project" if project else "get_task", receipt["item_id"])
     if row is None or row.get("deleted_at") is not None:
@@ -663,6 +732,124 @@ async def _aconfirmed_here(
     return None
 
 
+def _evidence_label(source: Dict[str, Any], item: Dict[str, Any]) -> str:
+    """What a piece of evidence is called in a post: its Slack channel, its address, or its document."""
+    reference, link = str(source.get("reference") or ""), str(item.get("link") or "")
+    if source.get("type") == "slack":
+        name = f"{reference} thread" if reference.startswith("#") else "Slack thread"
+    elif link.startswith(("http://", "https://")):
+        name = link.split("://", 1)[1].rstrip("/")
+    else:
+        name = str(item.get("path") or "a document")
+    name = " ".join(_calm(name).split()).replace("[", "(").replace("]", ")")
+    return name if len(name) <= 80 else name[:77] + "..."
+
+
+async def _acited(db: Any, finding: Dict[str, Any], known: Optional[Dict[Any, Any]] = None) -> List[Dict[str, Any]]:
+    """Each piece of a Finding's evidence with the Source it was read from, in the order it was cited."""
+    from agno.company.execution import _call
+
+    known = {} if known is None else known
+    cited: List[Dict[str, Any]] = []
+    for item in finding.get("evidence") or []:
+        source_id = item.get("source_id")
+        if source_id not in known:
+            known[source_id] = await _call(db, "get_source", source_id, include_deleted=True) or {}
+        source = known[source_id]
+        cited.append(
+            {
+                "source_id": source_id,
+                "source": " ".join(str(source[name]) for name in ("type", "reference") if source.get(name)) or None,
+                "path": item.get("path"),
+                "link": item.get("link"),
+                "label": _evidence_label(source, item),
+            }
+        )
+    return cited
+
+
+def _acknowledged(finding: Dict[str, Any], timezone: str) -> str:
+    """How a Finding was acknowledged, in words."""
+    if finding.get("acknowledged_at") is None:
+        return "by nobody yet"
+    when = _when(finding["acknowledged_at"], timezone)
+    if finding.get("acknowledgement_interface") == "slack":
+        return f"through Slack, when it was raised there on {when}"
+    by = f"by {finding['acknowledged_by']}" if finding.get("acknowledged_by") else "by a person"
+    decision = (finding.get("acknowledgement_location") or {}).get("decision")
+    return f"{by} on {when}" + (f", who {decision} its Task" if decision else "")
+
+
+async def _atold_finding(db: Any, finding_id: Any, timezone: str) -> Optional[Dict[str, Any]]:
+    """A Finding as a reply in its thread is given it: its words, its evidence and what became of it."""
+    from agno.company.execution import _call
+    from agno.db.schemas.tasks import TASK_STATUS_MEANING
+
+    found = await _call(db, "get_finding", finding_id)
+    if found is None:
+        return None
+    told: Dict[str, Any] = {
+        "finding id": found["id"],
+        "goal id": found.get("goal_id"),
+        "title": found.get("title"),
+        "what was found": found.get("summary"),
+        "why it matters": found.get("why_it_matters"),
+    }
+    if found.get("uncertainty"):
+        told["still unsure"] = found["uncertainty"]
+    told["reported"] = f"by the Routine {found.get('routine_id')} on {_when(found.get('created_at'), timezone)}"
+    told["evidence"] = [
+        {name: item[name] for name in ("source_id", "source", "path", "link")} for item in await _acited(db, found)
+    ]
+    told["acknowledged"] = _acknowledged(found, timezone)
+    if found.get("task_id"):
+        task = await _call(db, "get_task", found["task_id"])
+        told["task"] = (
+            f"{json.dumps(task.get('title'))} (ID {task['id']}), "
+            f"{TASK_STATUS_MEANING.get(task['status'], task['status'])}"
+            if task is not None
+            else f"Task {found['task_id']}, which was deleted"
+        )
+    return told
+
+
+# What a reply in a Finding's thread is told to do.
+_FINDING_TO_ACT = (
+    "The original post told the team this Finding. It asks for no decision. "
+    "When the reply asks a question, answer it from the Finding. When the answer is not there, read its "
+    "evidence with read_goal_source, passing a piece's source_id and path, and the Goal's other Sources "
+    "when they may hold it. When you still do not know, say so and say what you checked. "
+    "When the reply only thanks you or says someone has it, there is nothing to do: call no tool and "
+    "record no work. "
+    "When the reply asks for work, record it with add_company_task. AgentOS files it under this Goal and "
+    "links it to this Finding. Accepting and starting it work as in any conversation."
+)
+# What a reply under a proposal is told about the Finding the proposal came with.
+_PROPOSAL_FINDING = (
+    "The proposed Task came with this Finding. Answer a question about it from the Finding and its "
+    "evidence, as read_goal_source returns it for a piece's source_id and path. When you still do not "
+    "know, say so and say what you checked."
+)
+
+
+def _finding_thread(config: Proactive, receipt: Dict[str, Any], finding: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """What a reply under a Finding's post is given: the post, the Finding and what to do with the reply."""
+    told: Dict[str, Any] = {
+        "original post": receipt.get("text"),
+        "posted": _when(receipt.get("at"), config.timezone),
+        "item": f'Finding "{receipt.get("title")}" (ID {receipt["item_id"]}) under Goal "{receipt.get("goal_name")}"',
+    }
+    if finding is None:
+        told["state now"] = "the Finding no longer exists, or its Goal was archived"
+        told["to act"] = "Answer from the original post, and say what became of the Finding when it matters."
+        return told
+    told.update({"finding id": finding["finding id"], "goal id": finding["goal id"], "finding": finding})
+    shows = f"It shows the Task {finding['task']}" if finding.get("task") else "It shows no Task"
+    told["state now"] = f"acknowledged {finding['acknowledged']}. {shows}."
+    told["to act"] = _FINDING_TO_ACT
+    return told
+
+
 async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> Optional[Dict[str, Any]]:
     """What Super Agent posted at the top of a Slack thread, its requested action and whether that still applies."""
     config = _setting(agent_os)
@@ -684,6 +871,9 @@ async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> 
         receipt = await _aconfirmed_here(agent_os, config, receipts, channel_id, thread_ts)
     if receipt is None:
         return None
+    finding = await _atold_finding(db, receipt["finding_id"], config.timezone) if receipt.get("finding_id") else None
+    if receipt["item_type"] == "finding":
+        return _finding_thread(config, receipt, finding)
     kind = "Project" if receipt["item_type"] == "project" else "Task"
     # Older review posts suggested completion even when their question offered several choices.
     action = _ACTIONS["in_review"] if receipt["kind"] == "in_review" else receipt["action"]
@@ -694,6 +884,10 @@ async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> 
         "item id": receipt["item_id"],
         "requested action": f"{action['label']}: a reply that asks for it {action['effect']}",
     }
+    if finding is not None:
+        # Work asked for in this thread is linked to the Finding, as in the thread of a Finding's own post.
+        told.update({"finding id": finding["finding id"], "goal id": finding["goal id"], "finding": finding})
+        told["about the finding"] = _PROPOSAL_FINDING
     if receipt.get("kind") == "failed":
         # The retry tool is given the attempt that failed, so a reply never starts an attempt after the next one.
         told["failed attempt"] = (receipt.get("version") or {}).get("attempt")
@@ -773,7 +967,32 @@ def _quoted(text: Any, length: int = _DETAIL_SHOWN) -> str:
     return json.dumps(cleaned if len(cleaned) <= length else cleaned[: length - 3] + "...", ensure_ascii=False)
 
 
+def _finding_lines(finding: Dict[str, Any]) -> List[str]:
+    """What a check is shown of a Finding: its words and where its evidence is."""
+    lines = [
+        f"   What was found: {_quoted(finding.get('summary'))}",
+        f"   Why it matters: {_quoted(finding.get('why_it_matters'))}",
+    ]
+    if finding.get("uncertainty"):
+        lines.append(f"   Still unsure: {_quoted(finding['uncertainty'])}")
+    links = [_quoted(item.get("link"), 300) for item in finding.get("cited") or []][:_EVIDENCE_LINKED]
+    if links:
+        lines.append(f"   Its evidence: {', '.join(links)}")
+    return lines
+
+
 def _line(number: int, decision: Dict[str, Any], timezone: str) -> str:
+    if decision["kind"] == "finding":
+        finding = decision.get("finding") or {}
+        return "\n".join(
+            [
+                f"{number}. Finding {_quoted(decision['title'], 200)} under Goal {_quoted(decision['goal_name'], 200)}: "
+                f"the Routine {_quoted(finding.get('routine_id'), 100)} reported it, and {_WAITS['finding']}, "
+                f"since {_when(decision['waiting_since'], timezone)}.",
+                *_finding_lines(finding),
+                "   It asks for no decision. A post tells the team, in the Finding's own words and with its evidence.",
+            ]
+        )
     kind = "Project" if decision["item_type"] == "project" else "Task"
     lines = [
         f"{number}. {kind} {_quoted(decision['title'], 200)} under Goal {_quoted(decision['goal_name'], 200)}: "
@@ -790,6 +1009,9 @@ def _line(number: int, decision: Dict[str, Any], timezone: str) -> str:
     if decision.get("detail"):
         named = {"proposed": "Its brief", "project_proposed": "Its outcome"}.get(decision["kind"], "Its last result")
         lines.append(f"   {named}: {_quoted(decision['detail'])}")
+    if decision.get("finding"):
+        lines.append(f"   It came with the Finding {_quoted(decision['finding'].get('title'), 200)}:")
+        lines += _finding_lines(decision["finding"])
     action = decision["action"]
     lines.append(f"   One reply can: {action['label'].lower()}, which {action['effect']}.")
     return "\n".join(lines)
@@ -798,13 +1020,19 @@ def _line(number: int, decision: Dict[str, Any], timezone: str) -> str:
 # What a check's model run is told about choosing. The items come in its input.
 _JUDGMENT = """\
 You are Super Agent's proactive check in an AgentOS. No person is present, and you have no tools. \
-You are given the work that waits on a person and has not been raised in the team's Slack channel. \
-You decide whether one item is worth a post there now, and you write that post.
+You are given the work that waits on a person and the Findings nobody has acknowledged, none of \
+which has been raised in the team's Slack channel. You decide whether one item is worth a post there \
+now, and you write that post.
 
 Would a decision today unblock work or move a concrete fix or outcome forward for an active Goal? \
 Use the brief, result or question to name the decision and what the team's reply would change. A \
 reported problem with a specific next step can qualify before it becomes urgent. Check for accepted, \
 running, finished or already raised work that covers the same step. Pass over anything it covers.
+
+A Finding is something a Routine learned from a Goal's Sources and reported. It asks for no \
+decision. Raise it when it would change what someone on the team does this week, and nothing \
+already raised, accepted or under way shows that the team knows. A Finding and a decision compete \
+for the one post: raise the one that helps most now.
 
 Usually worth a post:
 - A question that stopped a Task in the middle of its work. The Task is the blocked work, and it does \
@@ -839,7 +1067,10 @@ The message is at most three sentences: what you found, the decision and what it
 only what you were given. For a Task in review, ask the decision its result leaves to the reviewer. \
 When it gives alternatives, name them in the question so the person can reply with a choice. If \
 the only decision is whether to accept the result, ask that directly. Leave out IDs, greetings and \
-how to reply: AgentOS adds the reply line.\
+how to reply: AgentOS adds the reply line.
+For a Finding, set "message" to null: AgentOS posts the Finding in its own words, with its evidence. \
+For a proposed Task that came with a Finding, AgentOS adds the Finding's reason and evidence after \
+your message, so leave them out of it.\
 """
 
 
@@ -861,7 +1092,7 @@ def _check_input(
     """The input of a check's one model run: all it is told of the company, and nothing from outside an active Goal."""
     lines = [
         f"{PROACTIVE_LABEL}, for the Slack channel {destination.label}.",
-        "These items wait on a person and have not been raised in Slack:",
+        "These items have not been raised in Slack. Each waits on a person, or is a Finding nobody acknowledged:",
         *[_line(number, decision, config.timezone) for number, decision in enumerate(shown, start=1)],
     ]
     if asked:
@@ -904,8 +1135,13 @@ async def _aunderway(db: Any) -> List[str]:
     return lines
 
 
-def _choice(content: Any, shown: int) -> Optional[Tuple[Optional[int], str, List[int]]]:
-    """The item raised (from 0), its message and the items kept for later; None when the answer cannot be read."""
+def _choice(
+    content: Any, shown: int, written: frozenset = frozenset()
+) -> Optional[Tuple[Optional[int], str, List[int]]]:
+    """The item raised (from 0), its message and the items kept for later; None when the answer cannot be read.
+
+    written holds the items (from 0) whose post AgentOS writes itself, so they need no message.
+    """
     if isinstance(content, BaseModel):
         content = content.model_dump()
     if isinstance(content, str):
@@ -917,10 +1153,13 @@ def _choice(content: Any, shown: int) -> Optional[Tuple[Optional[int], str, List
     if not isinstance(content, dict) or "item" not in content:
         return None
     item, message = content.get("item"), content.get("message")
-    if item is None or not isinstance(message, str) or not message.strip():
+    if item is None:
         # Quiet: everything shown was considered and left out.
-        return None if item is not None else (None, "", [])
+        return None, "", []
     if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= shown:
+        return None
+    message = message if isinstance(message, str) else ""
+    if not message.strip() and item - 1 not in written:
         return None
     later = [
         number - 1
@@ -930,16 +1169,66 @@ def _choice(content: Any, shown: int) -> Optional[Tuple[Optional[int], str, List
     return item - 1, message.strip(), later
 
 
-def _post_text(answer: str, decision: Dict[str, Any], destination: _Destination, name: str) -> str:
-    """The post: what Super Agent wrote, then the one reply that acts on it."""
-    mention = f"<@{destination.bot_user_id}>" if destination.bot_user_id else f"@{name}"
-    # The model read text from outside the company: nothing it wrote may notify the channel or a person.
-    calm, before = answer, ""
-    while calm != before:
+def _calm(text: str) -> str:
+    """Text a model wrote after reading from outside the company, with nothing that notifies the channel or a person."""
+    before = ""
+    while text != before:
         # Again until nothing changes: removing one token can leave another behind.
-        before, calm = calm, _PING_WORD.sub("", _PING_TOKEN.sub("", calm))
-    calm = calm[:_ANSWER_LENGTH].strip()
-    return f"{calm}\n\n{decision['action']['reply'].format(mention=mention)}"
+        before, text = text, _PING_WORD.sub("", _PING_TOKEN.sub("", text))
+    return text
+
+
+def _part(text: Any, length: int = _FINDING_PART) -> str:
+    """One part of a Finding as a post holds it: calm, on one line and cut."""
+    cleaned = " ".join(_calm(str(text or "")).split())
+    return cleaned if len(cleaned) <= length else cleaned[: length - 3] + "..."
+
+
+def _is_cut(finding: Dict[str, Any], *limits: Tuple[str, int]) -> bool:
+    """Whether a post holds less of these parts of a Finding than the Finding does."""
+    return any(len(_part(finding.get(name), 10**9)) > length for name, length in limits)
+
+
+def _finding_reason(finding: Dict[str, Any], cut: bool = False) -> List[str]:
+    """Why a Finding matters, what is still unsure and a link to each piece of its evidence.
+
+    cut says the post already holds less than the Finding does.
+    """
+    parts = [f"Why it matters: {_part(finding.get('why_it_matters'))}"]
+    if str(finding.get("uncertainty") or "").strip():
+        parts.append(f"Still unsure: {_part(finding['uncertainty'])}")
+    cited = finding.get("cited") or []
+    named = []
+    for item in cited[:_EVIDENCE_LINKED]:
+        link = str(item.get("link") or "")
+        # A document on the server's disk has no address Slack can open, so it is named.
+        opens = link.startswith(("http://", "https://")) and not any(sign in link for sign in " \n\t<>")
+        named.append(f"[{item['label']}]({link.replace('(', '%28').replace(')', '%29')})" if opens else item["label"])
+    if len(cited) > _EVIDENCE_LINKED:
+        named.append(f"and {len(cited) - _EVIDENCE_LINKED} more on the Finding in AgentOS")
+    if named:
+        parts.append("Evidence: " + ", ".join(named))
+    if cut or _is_cut(finding, ("why_it_matters", _FINDING_PART), ("uncertainty", _FINDING_PART)):
+        parts.append(_FINDING_CUT)
+    return parts
+
+
+def _post_text(answer: str, decision: Dict[str, Any], destination: _Destination, name: str) -> str:
+    """The post: what Super Agent wrote or the Finding in its own words, then the one reply that acts on it."""
+    mention = f"<@{destination.bot_user_id}>" if destination.bot_user_id else f"@{name}"
+    finding = decision.get("finding")
+    if decision["kind"] == "finding" and finding:
+        # The Routine wrote these words beside the documents it read. The check, which read none, does not rewrite them.
+        cut = _is_cut(finding, ("title", _FINDING_TITLE), ("summary", _FINDING_SUMMARY))
+        parts = [
+            f"**{_part(finding.get('title'), _FINDING_TITLE).replace('*', '')}**",
+            _part(finding.get("summary"), _FINDING_SUMMARY),
+            *_finding_reason(finding, cut),
+            f"Goal: {_part(decision.get('goal_name'), _FINDING_TITLE)}",
+        ]
+    else:
+        parts = [_calm(answer)[:_ANSWER_LENGTH].strip(), *(_finding_reason(finding) if finding else [])]
+    return "\n\n".join([*parts, decision["action"]["reply"].format(mention=mention)])
 
 
 def _message(interface: Any, channel: str, text: str, receipt_id: str) -> Dict[str, Any]:
@@ -1217,6 +1506,93 @@ async def _asend(destination: _Destination, receipt: Dict[str, Any], store: _Pro
     return None
 
 
+async def _aacknowledge(db: Any, receipt: Dict[str, Any], destination: _Destination) -> bool:
+    """Record on the Finding a post raised that Slack told the team, and where. True when the receipt changed.
+
+    The Finding then leaves Attention. One a person acknowledged first keeps that acknowledgement.
+    """
+    from agno.company.execution import _call
+
+    if receipt.get("state") != "posted" or not receipt.get("finding_id") or receipt.get("acknowledged"):
+        return False
+    location = {"channel_id": receipt.get("channel_id"), "message_ts": receipt.get("ts")}
+    if destination.channel_name and destination.channel_id == receipt.get("channel_id"):
+        location["channel_name"] = destination.channel_name
+    try:
+        await _call(db, "acknowledge_finding", receipt["finding_id"], None, "slack", location)
+    except Exception as exc:
+        # The post is in Slack. The next check records it on the Finding.
+        log_warning(f"The Finding raised in Slack as {receipt.get('title')!r} is not acknowledged yet: {exc}")
+        return False
+    receipt["acknowledged"] = True
+    return True
+
+
+async def _ais_open(destination: _Destination, source: Dict[str, Any], channels: Dict[str, bool]) -> bool:
+    """Whether what a Source holds may be told in the channel posts go to.
+
+    A private Slack channel is told only in that channel. One whose kind Slack does not confirm counts
+    as private. channels keeps what Slack said, per channel, for one check.
+    """
+    if not source:
+        # The Source's record is gone, so nothing says it was not a private channel.
+        return False
+    if source.get("type") != "slack":
+        return True
+    config, reference = source.get("config") or {}, str(source.get("reference") or "")
+    channel_id = config.get("channel_id") or (reference if _CHANNEL_ID.match(reference) else None)
+    if channel_id is None:
+        return False
+    if channel_id == destination.channel_id:
+        return True
+    if config.get("team_id") and destination.team_id and config["team_id"] != destination.team_id:
+        # Another workspace's channel, which the bot that posts cannot ask about.
+        return False
+    if channel_id not in channels:
+        try:
+            response = await asyncio.wait_for(
+                destination.interface.ctx.web().conversations_info(channel=channel_id), timeout=_SLACK_SECONDS
+            )
+            info = response.get("channel") or {}
+        except Exception:
+            info = {}
+        channels[channel_id] = info.get("is_private") is False and not (info.get("is_im") or info.get("is_mpim"))
+    return channels[channel_id]
+
+
+async def _ashown(
+    db: Any, destination: _Destination, waiting: List[Dict[str, Any]]
+) -> Tuple[List[Dict[str, Any]], int]:
+    """The items one model run is shown, each with its Finding, and how many Findings were held back.
+
+    A Finding that cites a private Slack channel other than the one posts go to is not raised: it
+    waits in Attention, and gets no receipt. A proposed Task that came with such a Finding is shown
+    without it.
+    """
+    from agno.company.execution import _call
+
+    sources: Dict[Any, Any] = {}
+    channels: Dict[str, bool] = {}
+    shown: List[Dict[str, Any]] = []
+    held = 0
+    for decision in waiting:
+        if len(shown) == _SHOWN:
+            break
+        if decision.get("finding_id"):
+            finding = decision.pop("finding", None) or await _call(db, "get_finding", decision["finding_id"])
+            cited = await _acited(db, finding, sources) if finding is not None else []
+            told = [await _ais_open(destination, sources[item["source_id"]], channels) for item in cited]
+            if finding is not None and all(told):
+                decision["finding"] = {**finding, "cited": cited}
+            elif decision["kind"] == "finding":
+                held += 1
+                continue
+            else:
+                del decision["finding_id"]
+        shown.append(decision)
+    return shown, held
+
+
 async def _run_proactive_check(agent_os: Any, schedule: Any) -> Dict[str, Any]:
     """Run one check. Returns what the schedule's run record keeps."""
     config = _setting(agent_os)
@@ -1289,6 +1665,9 @@ async def _acheck(
     db = agent_os._company_db
     receipts, version = await store.aload()
     changed = await _areconcile(destination, receipts)
+    # A post an earlier check could not record on its Finding, or whose delivery was confirmed just now.
+    for receipt in receipts:
+        changed = await _aacknowledge(db, receipt, destination) or changed
     decisions = await _adecisions(agent_os)
     current = {decision["key"]: decision for decision in decisions}
     kept = await _akept(db, receipts, current)
@@ -1322,14 +1701,21 @@ async def _acheck(
         else:
             counts["posted"] += 1
             said["raised"] = receipt.get("title")
+            # Raising a Finding in Slack acknowledges it.
+            if await _aacknowledge(db, receipt, destination):
+                version = await store.asave(receipts, version)
 
     # A post chosen earlier that Slack refused is sent now, with no model run. It is this check's one post.
     for receipt in [receipt for receipt in receipts if receipt.get("state") == "unsent"]:
         if not counts["posted"] and not errors:
             await send(receipt)
     known = {receipt.get("key"): receipt for receipt in receipts}
-    shown = [decision for decision in decisions if not _considered(decision, known.get(decision["key"]))][:_SHOWN]
+    waiting = [decision for decision in decisions if not _considered(decision, known.get(decision["key"]))]
+    shown, held = await _ashown(db, destination, waiting)
     counts["new"] = len(shown)
+    if held:
+        # Findings that cite a private Slack channel and wait in Attention.
+        counts["held"] = held
     if shown and not errors and not counts["posted"]:
         asked = [receipt for receipt in receipts if receipt.get("state") == "posted" and receipt.get("key") in current]
         # The run ends inside the lease, so no second check starts beside it.
@@ -1337,7 +1723,8 @@ async def _acheck(
         counts["model_runs"] = 1
         message = _check_input(config, destination, shown, asked[-_ASKED_SHOWN:], await _aunderway(db))
         status, answer, ids = await _aask(agent_os, message, seconds)
-        choice = _choice(answer, len(shown)) if status == "success" else None
+        written = frozenset(index for index, decision in enumerate(shown) if decision["kind"] == "finding")
+        choice = _choice(answer, len(shown), written) if status == "success" else None
         if status != "success":
             errors.append(status)
             counts["model_runs"] = 0 if status.startswith(_NOT_ASKED) else 1

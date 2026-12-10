@@ -1903,3 +1903,447 @@ def test_a_models_own_searches_servers_and_stores_are_left_out_of_the_check(sett
     assert bare is not model and all(getattr(bare, name) == value for name, value in left.items())
     assert not any(getattr(bare, name, None) for name in proactive._HOSTED_FIELDS)
     assert all(getattr(model, name) == value for name, value in settings.items())
+
+
+# ----------------------------------------------------------------- Findings
+
+PILOT = "The pilot may be able to start testing this week"
+PILOT_FOUND = (
+    "Sales says the pilot is waiting on production credentials. "
+    "Engineering confirmed that integration testing can start in a sandbox."
+)
+PILOT_WHY = "Testing could start this week without the production credentials."
+PILOT_UNSURE = "We still don't know whether this customer has sandbox access."
+SALES_THREAD = "https://acme.slack.com/archives/C0SALES/p1796400000000100"
+ENGINEERING_THREAD = "https://acme.slack.com/archives/C0ENGINEERING/p1796400000000200"
+WEBHOOKS = "Multiple reports of webhook failures"
+WEBHOOK_ASK = "Three customers reported the same webhook timeout. Should I try to reproduce it and open a PR?"
+ASK_LINE = f"Reply in this thread with <@{BOT}> to ask about it or to ask for work."
+
+
+def channel(system, name, private=False, goal_id=GOAL):
+    """A Slack channel the bot is in, read by a Source of the Goal. Returns the Source's ID."""
+    channel_id = f"C0{name.upper()}"
+    system.slack.channels.append({"id": channel_id, "name": name, "is_member": True, "is_private": private})
+    system.db.create_source(
+        {
+            "id": name,
+            "goal_id": goal_id,
+            "type": "slack",
+            "reference": f"#{name}",
+            "config": {"channel_id": channel_id},
+            "created_at": int(time.time()),
+        }
+    )
+    return name
+
+
+def found(system, title, threads, task=None, goal_id=GOAL, **words):
+    """A Finding as a Routine's run saved it, from the threads it read, with the Task it proposed if any."""
+    from agno.company.findings import records
+    from agno.db.schemas.findings import FindingReport
+
+    words = {"summary": PILOT_FOUND, "why_it_matters": PILOT_WHY, "uncertainty": PILOT_UNSURE, **words}
+    cited = [{"source_id": source, "link": link, "content_hash": "read"} for source, link in threads]
+    report = FindingReport(dedupe_key=title, title=title, evidence=cited, proposed_task=task, **words)
+    evidence = [{**item, "run_id": "routine-run", "path": item["link"].rsplit("/p", 1)[-1]} for item in cited]
+    project = system.company._task_project(None, None)["id"] if task else None
+    finding, proposal = records(report, goal_id, f"{goal_id}.watch", "routine-run", evidence, project, None)
+    return system.db.create_finding({**finding, "schedule_run_id": None}, [], proposal)
+
+
+def pilot(system, **words):
+    """The Finding that connects a Sales thread and an Engineering thread nobody connected."""
+    threads = [(channel(system, "sales"), SALES_THREAD), (channel(system, "engineering"), ENGINEERING_THREAD)]
+    return found(system, PILOT, threads, **words)
+
+
+def webhooks(system):
+    """Three support threads about one timeout, as one Finding with one proposed Task."""
+    support = channel(system, "support")
+    threads = [(support, f"https://acme.slack.com/archives/C0SUPPORT/p179640000000030{n}") for n in range(3)]
+    task = {"title": "Fix the webhook timeout", "brief": "Reproduce the timeout and open a PR with a fix."}
+    return found(
+        system,
+        WEBHOOKS,
+        threads,
+        task=task,
+        summary="Three customers reported the same timeout in #support.",
+        why_it_matters="Three customers cannot receive webhooks.",
+        uncertainty="They may not share one cause.",
+    )
+
+
+def in_attention(system):
+    """The IDs of the Findings that wait in Attention."""
+    rows = system.db.get_attention_candidates(projects=False, tasks=False, findings=True)
+    return [row["id"] for row in rows]
+
+
+def reply(system, ts, user="alex"):
+    """The run context of a reply in a Slack thread, as the Slack interface gives it to Super Agent."""
+    thread = system.thread(ts)
+    return RunContext(
+        run_id=f"reply-{user}",
+        session_id=f"superagent:{CHANNEL_ID}:{ts}",
+        user_id=user,
+        dependencies={proactive.PROACTIVE_THREAD_DEPENDENCY: thread} if thread else {},
+    )
+
+
+def add_task(system, context, title, **arguments):
+    from agno.os.manager.company_tasks import CompanyTaskTools
+
+    tools = CompanyTaskTools(system.os)
+    return asyncio.run(
+        tools.aadd_company_task(title, "Ask Sales and report back.", False, **arguments, _agno_run_context=context)
+    )
+
+
+def test_a_finding_is_raised_once_in_its_own_words_and_the_post_acknowledges_it(system):
+    finding = pilot(system)
+    assert [(item["kind"], item["title"]) for item in decisions(system)] == [("finding", PILOT)]
+    assert in_attention(system) == [finding["id"]]
+    # The check chooses the Finding and writes nothing: the post is the Finding's own words.
+    result = system.check(item=1)
+    assert result["status"] == "success" and result["output"]["raised"] == PILOT
+    assert tally(result, waiting=1, new=1, posted=1, model_runs=1)
+    assert [post["markdown_text"] for post in system.slack.posts] == [
+        "\n\n".join(
+            [
+                f"**{PILOT}**",
+                PILOT_FOUND,
+                f"Why it matters: {PILOT_WHY}",
+                f"Still unsure: {PILOT_UNSURE}",
+                f"Evidence: [#sales thread]({SALES_THREAD}), [#engineering thread]({ENGINEERING_THREAD})",
+                "Goal: AgentOS maintenance",
+                ASK_LINE,
+            ]
+        )
+    ]
+    shown = system.model.runs[0]["sent"]
+    assert (
+        f'1. Finding "{PILOT}" under Goal "AgentOS maintenance": the Routine "this-agentos.watch" reported it' in shown
+    )
+    assert f'   Still unsure: "{PILOT_UNSURE}"' in shown and f'"{SALES_THREAD}"' in shown
+    assert (
+        "It asks for no decision." in shown
+        and "would change what someone on the team does this week" in (system.model.runs[0]["system"])
+    )
+    # Raising it acknowledged it through Slack, with the channel and the message. It left Attention.
+    ts = system.slack.messages[0]["ts"]
+    saved = system.db.get_finding(finding["id"])
+    assert saved["acknowledged_at"] is not None and saved["acknowledged_by"] is None
+    assert saved["acknowledgement_interface"] == "slack"
+    assert saved["acknowledgement_location"] == {"channel_id": CHANNEL_ID, "channel_name": "agentos", "message_ts": ts}
+    assert in_attention(system) == [] and saved["task_id"] is None
+    # The Routine runs again tomorrow and the same two messages are there: nobody is told again.
+    again = system.check(item=1)
+    assert tally(again) and len(system.slack.posts) == 1 and len(system.model.runs) == 1
+
+
+def test_a_reply_in_a_findings_thread_is_given_the_finding_its_evidence_and_its_state(system):
+    finding = pilot(system)
+    system.check(item=1)
+    ts = system.slack.messages[0]["ts"]
+    told = system.thread(ts)
+    assert told["item"] == f'Finding "{PILOT}" (ID {finding["id"]}) under Goal "AgentOS maintenance"'
+    assert (told["finding id"], told["goal id"]) == (finding["id"], GOAL)
+    assert told["original post"].startswith(f"**{PILOT}**") and "requested action" not in told
+    about = told["finding"]
+    assert (about["what was found"], about["why it matters"], about["still unsure"]) == (
+        PILOT_FOUND,
+        PILOT_WHY,
+        PILOT_UNSURE,
+    )
+    assert about["reported"].startswith("by the Routine this-agentos.watch on ")
+    assert about["evidence"] == [
+        {"source_id": "sales", "source": "slack #sales", "path": "1796400000000100", "link": SALES_THREAD},
+        {
+            "source_id": "engineering",
+            "source": "slack #engineering",
+            "path": "1796400000000200",
+            "link": ENGINEERING_THREAD,
+        },
+    ]
+    assert told["state now"].startswith("acknowledged through Slack, when it was raised there on ")
+    assert told["state now"].endswith(". It shows no Task.")
+    for said in (
+        "answer it from the Finding",
+        "read_goal_source",
+        "say so and say what you checked",
+        "call no tool and record no work",
+        "record it with add_company_task",
+    ):
+        assert said in told["to act"]
+    # Super Agent's instructions say what the block is for.
+    resolve(system)
+    assert 'When that context holds a "finding"' in instructions(system)
+
+
+def test_a_question_and_a_thanks_in_a_findings_thread_reach_super_agent_and_change_nothing(system):
+    finding = pilot(system)
+    system.check(item=1)
+    ts = system.slack.messages[0]["ts"]
+    acknowledged = system.db.get_finding(finding["id"])
+
+    def say(text, answer, user):
+        context = reply(system, ts, user)
+        system.model.plans.append(answer)
+        return asyncio.run(
+            system.os.manager.arun(
+                text,
+                user_id=user,
+                session_id=context.session_id,
+                dependencies=context.dependencies,
+                add_dependencies_to_context=True,
+            )
+        )
+
+    unknown = "We still don't know. I read both threads again and neither says."
+    answered = say("Does this customer have sandbox access?", unknown, "alex")
+    assert answered.content == unknown
+    # The question came with the Finding, its evidence and what to do when the answer is not known.
+    asked = system.model.runs[-1]
+    assert "Does this customer have sandbox access?" in asked["sent"]
+    for given in (PILOT_UNSURE, SALES_THREAD, ENGINEERING_THREAD, "say so and say what you checked"):
+        assert given in asked["sent"] + asked["system"]
+    assert {"read_goal_source", "get_company_finding", "add_company_task"} <= asked["offered"]
+    assert say("Thanks, I've got it.", "Good.", "sam").content == "Good."
+    # Neither reply recorded work or touched the Finding, and nothing more was posted.
+    assert system.db.get_tasks(goal_id=GOAL)[1] == 0 and system.db.get_finding(finding["id"]) == acknowledged
+    assert tally(system.check(item=1)) and len(system.slack.posts) == 1
+
+
+def test_work_asked_for_in_a_findings_thread_is_a_task_linked_to_the_finding(system):
+    finding = pilot(system)
+    system.check(item=1)
+    ts = system.slack.messages[0]["ts"]
+    # "Please check with Sales and get back to me." No Goal is named: the Task takes the Finding's.
+    added = add_task(system, reply(system, ts), "Check sandbox access with Sales")
+    (task,), _ = system.db.get_tasks(goal_id=GOAL)
+    assert f"(Task {task['id']}), linked to the Finding this thread is about" in added, added
+    assert task["metadata"]["finding_id"] == finding["id"] and task["status"] == "ready"
+    assert (task["transitions"][-1]["target"], task["transitions"][-1]["user_id"]) == ("ready", "alex")
+    # The Finding shows the Task, and the thread says so from then on.
+    assert system.db.get_finding(finding["id"])["task_id"] == task["id"]
+    assert system.thread(ts)["state now"].endswith(
+        f'It shows the Task "Check sandbox access with Sales" (ID {task["id"]}), accepted, not started.'
+    )
+    # A second request stores the Finding too, and the Finding keeps showing the first Task.
+    add_task(system, reply(system, ts, "sam"), "Ask Engineering for a sandbox")
+    rows, total = system.db.get_tasks(goal_id=GOAL)
+    assert total == 2 and all(row["metadata"]["finding_id"] == finding["id"] for row in rows)
+    assert system.db.get_finding(finding["id"])["task_id"] == task["id"]
+    # Work the person files under another Goal is not the Finding's.
+    system.company.create(id="billing", name="Billing", objective="Send correct invoices.")
+    elsewhere = add_task(system, reply(system, ts), "Fix the invoice footer", goal_id="billing")
+    (other,), _ = system.db.get_tasks(goal_id="billing")
+    assert "linked to the Finding" not in elsewhere and "finding_id" not in (other.get("metadata") or {})
+
+
+def test_a_task_added_in_any_other_thread_is_linked_to_no_finding(system):
+    pilot(system)
+    system.propose()
+    proposal = [item["kind"] for item in decisions(system)].index("proposed") + 1
+    system.check(item=proposal, message=FOUND)
+    ts = system.slack.messages[0]["ts"]
+    assert "finding" not in system.thread(ts)
+    for context in (reply(system, ts), reply(system, "1796400000.000001")):
+        add_task(system, context, "Unrelated work", goal_id=GOAL)
+    rows, _ = system.db.get_tasks(goal_id=GOAL, status="ready")
+    assert len(rows) == 2 and not any("finding_id" in (row.get("metadata") or {}) for row in rows)
+
+
+def test_a_finding_with_a_proposed_task_is_one_post_the_proposals(system):
+    finding = webhooks(system)
+    task = system.db.get_task(finding["task_id"])
+    # One item waits, the proposal. The Finding is not a second one.
+    assert [(item["kind"], item["item_id"]) for item in decisions(system)] == [("proposed", task["id"])]
+    result = system.check(item=1, message=WEBHOOK_ASK)
+    assert tally(result, waiting=1, new=1, posted=1, model_runs=1)
+    links = ", ".join(
+        f"[#support thread](https://acme.slack.com/archives/C0SUPPORT/p179640000000030{n})" for n in range(3)
+    )
+    assert [post["markdown_text"] for post in system.slack.posts] == [
+        "\n\n".join(
+            [
+                WEBHOOK_ASK,
+                "Why it matters: Three customers cannot receive webhooks.",
+                "Still unsure: They may not share one cause.",
+                f"Evidence: {links}",
+                REPLY_LINE,
+            ]
+        )
+    ]
+    shown = system.model.runs[0]["sent"]
+    assert f'   It came with the Finding "{WEBHOOKS}":' in shown
+    assert '   Why it matters: "Three customers cannot receive webhooks."' in shown
+    # The post told the team the Finding, so it is acknowledged through Slack. The proposal still waits.
+    saved = system.db.get_finding(finding["id"])
+    assert saved["acknowledgement_interface"] == "slack" and saved["acknowledged_by"] is None
+    assert system.db.get_task(task["id"])["status"] == "backlog"
+    # A reply is given the requested action as for any proposal, and the Finding beside it.
+    told = system.thread(system.slack.messages[0]["ts"])
+    assert told["requested action"].startswith("Start it:") and told["item id"] == task["id"]
+    assert told["finding"]["title"] == WEBHOOKS and len(told["finding"]["evidence"]) == 3
+    assert told["finding"]["task"] == f'"Fix the webhook timeout" (ID {task["id"]}), proposed, not accepted'
+    assert "say so and say what you checked" in told["about the finding"]
+    # Nothing is raised at the next check: neither the proposal again nor the Finding by itself.
+    assert tally(system.check(item=1), waiting=1) and len(system.slack.posts) == 1
+
+
+def test_a_finding_and_a_decision_share_the_one_post_of_a_check(system):
+    pilot(system)
+    system.propose()
+    order = [item["kind"] for item in decisions(system)]
+    assert sorted(order) == ["finding", "proposed"]
+    first = system.check(item=order.index("proposed") + 1, message=FOUND, later=[order.index("finding") + 1])
+    assert tally(first, waiting=2, new=2, posted=1, model_runs=1) and first["output"]["raised"] == UPGRADE
+    # The Finding was kept for later and is the next check's one post.
+    second = system.check(item=1)
+    assert tally(second, waiting=2, new=1, posted=1, model_runs=1) and second["output"]["raised"] == PILOT
+    assert len(system.slack.posts) == 2
+
+
+def test_a_finding_passed_over_waits_in_attention_and_is_not_shown_again(system):
+    finding = pilot(system)
+    assert tally(system.check(item=None), waiting=1, new=1, passed=1, model_runs=1)
+    assert system.slack.posts == [] and in_attention(system) == [finding["id"]]
+    assert system.db.get_finding(finding["id"])["acknowledged_at"] is None
+    assert tally(system.check(item=1), waiting=1) and len(system.model.runs) == 1
+    # A person acknowledges it in AgentOS, and its receipt goes with it.
+    system.db.acknowledge_finding(finding["id"], "sam")
+    assert tally(system.check(item=1)) and system.receipts() == []
+
+
+def test_a_finding_acknowledged_while_the_model_chose_is_not_posted(system):
+    finding = pilot(system)
+    system.model.meanwhile = lambda: system.db.acknowledge_finding(finding["id"], "sam")
+    assert tally(system.check(item=1), waiting=1, new=1, dropped=1, model_runs=1)
+    saved = system.db.get_finding(finding["id"])
+    assert system.slack.posts == [] and (saved["acknowledged_by"], saved["acknowledgement_interface"]) == ("sam", "api")
+
+
+def test_a_finding_whose_delivery_is_unsure_is_acknowledged_once_slack_shows_the_post(system):
+    finding = pilot(system)
+    system.slack.fails_after_taking = slack_refusal("internal_error")
+    assert system.check(item=1)["status"] == "failed"
+    # The post may be in Slack: it is not sent again, and the Finding waits in Attention until Slack shows it.
+    assert system.receipts()[0]["state"] == "sending" and in_attention(system) == [finding["id"]]
+    system.slack.fails_after_taking = None
+    # The next check finds the post in the channel, sends nothing and records it on the Finding.
+    assert tally(system.check(item=1)) and len(system.slack.posts) == 1
+    saved = system.db.get_finding(finding["id"])
+    assert saved["acknowledgement_interface"] == "slack"
+    assert saved["acknowledgement_location"]["message_ts"] == system.slack.messages[0]["ts"]
+    assert in_attention(system) == [] and system.receipts()[0]["acknowledged"] is True
+
+
+def test_a_finding_that_cites_a_private_channel_is_not_raised_and_waits_in_attention(system):
+    leads = channel(system, "leads", private=True)
+    threads = [(leads, "https://acme.slack.com/archives/C0LEADS/p1796400000000400")]
+    private = found(system, "A lead asked for a discount", threads)
+    result = system.check(item=1)
+    # No model run sees it, no post is made and no receipt is kept: it waits for a person in Attention.
+    assert tally(result, waiting=1) and result["output"]["held"] == 1
+    assert system.model.runs == [] and system.slack.posts == [] and system.receipts() == []
+    assert in_attention(system) == [private["id"]]
+    # A channel Slack does not describe counts as private too.
+    system.slack.channels[-1].pop("is_private")
+    assert system.check(item=1)["output"]["held"] == 1 and system.slack.posts == []
+    # One private thread among public ones holds the whole Finding back.
+    mixed = found(system, "Sales and leads disagree", [*threads, (channel(system, "sales"), SALES_THREAD)])
+    assert system.check(item=1)["output"]["held"] == 2 and in_attention(system) == [private["id"], mixed["id"]]
+
+
+def test_a_proposal_whose_finding_cites_a_private_channel_is_raised_without_the_finding(system):
+    finding = webhooks(system)
+    system.slack.channels[-1]["is_private"] = True
+    assert tally(system.check(item=1, message=WEBHOOK_ASK), waiting=1, new=1, posted=1, model_runs=1)
+    # The proposal is raised as any proposal is. The Finding's words and evidence stay out of the channel.
+    assert system.slack.posts[0]["markdown_text"] == f"{WEBHOOK_ASK}\n\n{REPLY_LINE}"
+    assert "It came with the Finding" not in system.model.runs[0]["sent"]
+    assert "finding" not in system.thread(system.slack.messages[0]["ts"])
+    assert system.db.get_finding(finding["id"])["acknowledged_at"] is None
+
+
+def test_a_findings_post_is_cut_to_length_and_notifies_nobody(system):
+    long = "The same sentence again. " * 100
+    pilot(system, summary=f"<!channel> @here {long}", why_it_matters=f"<@U0BOSS> {long}", uncertainty=long)
+    system.check(item=1)
+    text = system.slack.posts[0]["markdown_text"]
+    found_line, why, unsure, evidence, cut, goal, line = text.split("\n\n")[1:]
+    assert len(found_line) == 700 and found_line.endswith("...") and found_line.startswith("here The same sentence")
+    assert len(why) == len("Why it matters: ") + 400 and len(unsure) == len("Still unsure: ") + 400
+    assert cut == "Shortened. The full Finding is on its Goal in AgentOS." and line == ASK_LINE
+    assert "<!" not in text and "@here" not in text and "U0BOSS" not in text.replace(BOT, "")
+    assert len(text) < 2500
+
+
+def test_evidence_slack_cannot_open_is_named_and_not_linked(system):
+    system.db.create_source(
+        {"id": "notes", "goal_id": GOAL, "type": "markdown", "reference": "/srv/notes", "created_at": 1}
+    )
+    system.db.create_source(
+        {"id": "issues", "goal_id": GOAL, "type": "github", "reference": "acme/sdk", "created_at": 1}
+    )
+    threads = [("notes", "file:///srv/notes/pilot.md/p-pilot.md"), ("issues", "https://github.com/acme/sdk/issues/12")]
+    found(system, "Notes and an issue agree", threads)
+    system.check(item=1)
+    text = system.slack.posts[0]["markdown_text"]
+    assert "Evidence: -pilot.md, [github.com/acme/sdk/issues/12](https://github.com/acme/sdk/issues/12)" in text
+    assert "/srv/notes" not in text
+
+
+def test_a_person_who_rejects_a_proposal_in_agentos_acknowledges_its_finding(tmp_path):
+    from fastapi.testclient import TestClient
+
+    system = System(tmp_path, authorization=Authorization(verification_keys=[TOKEN_SECRET], algorithm="HS256"))
+    finding = webhooks(system)
+    client = TestClient(system.app)
+    path = f"/company/tasks/{finding['task_id']}/transitions"
+    reject = {"target": "cancelled", "reason": "Not now"}
+    # A person who may change Tasks and not Findings rejects it: the Finding still waits for someone who may.
+    assert client.post(path, headers=headers(["tasks:write", "tasks:read"], user="sam"), json=reject).status_code == 200
+    assert in_attention(system) == [finding["id"]]
+    back = {"target": "backlog", "reason": "Look again"}
+    assert client.post(path, headers=headers(["agent_os:admin"], user="ada"), json=back).status_code == 200
+    assert client.post(path, headers=headers(["agent_os:admin"], user="ada"), json=reject).status_code == 200
+    saved = system.db.get_finding(finding["id"])
+    assert (saved["acknowledged_by"], saved["acknowledgement_interface"]) == ("ada", "api")
+    # Nothing is left for a check to raise.
+    assert in_attention(system) == [] and decisions(system) == []
+    system.close()
+
+
+def test_a_finding_that_shows_a_task_is_never_raised_by_itself(system):
+    finding = webhooks(system)
+    # The proposal is rejected in a place that does not settle the Finding: it waits in Attention, out of Slack.
+    system.db.transition_task(finding["task_id"], "cancelled", "Not now", accepted_by="alex")
+    assert in_attention(system) == [finding["id"]] and decisions(system) == []
+    assert tally(system.check(item=1)) and system.slack.posts == []
+
+
+def test_with_no_slack_a_finding_waits_in_attention(tmp_path):
+    system = System(tmp_path, slack=False)
+    finding = pilot(system)
+    result = system.check(item=1)
+    assert result["status"] == "failed" and result["error"].startswith("Proactive checks cannot post:")
+    assert in_attention(system) == [finding["id"]] and system.model.runs == []
+    system.close()
+
+
+def test_with_no_proactive_channel_a_finding_waits_in_attention(tmp_path, monkeypatch):
+    monkeypatch.delenv(proactive.CHANNEL_ENV)
+    system = System(tmp_path)
+    finding = pilot(system)
+    assert system.check(item=1)["status"] == "failed" and system.slack.posts == []
+    assert in_attention(system) == [finding["id"]] and system.model.runs == []
+    system.close()
+
+
+def test_a_finding_needs_no_message_and_a_decision_still_does():
+    answer = {"item": 1, "message": None, "later": [2]}
+    assert proactive._choice(answer, 2, frozenset({0})) == (0, "", [1])
+    assert proactive._choice(answer, 2) is None and proactive._choice({**answer, "item": 2}, 2, frozenset({0})) is None

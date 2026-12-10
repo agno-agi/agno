@@ -78,12 +78,17 @@ def get_findings(sess, goals, findings, goal_id, limit, page):
     return [dict(row) for row in sess.execute(stmt).mappings()], total
 
 
-def acknowledge_finding(sess, goals, findings, finding_id, acknowledged_by):
+def acknowledge_finding(sess, goals, findings, finding_id, acknowledged_by, interface="api", location=None):
     stmt = active_parents(findings.update(), findings, goals).where(
         findings.c.id == finding_id, findings.c.acknowledged_at.is_(None)
     )
     sess.execute(
-        stmt.values(acknowledged_at=int(time.time()), acknowledged_by=acknowledged_by, acknowledgement_interface="api")
+        stmt.values(
+            acknowledged_at=int(time.time()),
+            acknowledged_by=acknowledged_by,
+            acknowledgement_interface=interface,
+            acknowledgement_location=location,
+        )
     )
     return get_finding(sess, goals, findings, finding_id)
 
@@ -91,9 +96,12 @@ def acknowledge_finding(sess, goals, findings, finding_id, acknowledged_by):
 def acknowledge_proposal(sess, findings, task, fields, finding_id):
     from agno.db.schemas.tasks import _finding_needs_approval
 
-    if fields["status"] != "ready" or not fields.get("accepted_by") or not _finding_needs_approval(task):
+    # A proposal is settled by the person who accepts it, or who rejects it from Backlog.
+    rejected = fields["status"] == "cancelled" and task["status"] == "backlog"
+    decided_by = fields["transitions"][-1].get("user_id") if rejected else fields.get("accepted_by")
+    if (fields["status"] != "ready" and not rejected) or not decided_by or not _finding_needs_approval(task):
         return
-    acknowledge_linked_finding(sess, findings, task, finding_id, fields["accepted_by"], fields["accepted_at"])
+    acknowledge_linked_finding(sess, findings, task, finding_id, decided_by, fields["updated_at"])
 
 
 def acknowledge_linked_finding(sess, findings, task, finding_id, actor, accepted_at):
@@ -113,3 +121,12 @@ def acknowledge_linked_finding(sess, findings, task, finding_id, actor, accepted
             acknowledgement_interface="api",
         )
     )
+
+
+def link_finding_task(sess, goals, findings, finding_id, task_id):
+    """Show a Task on the Finding it came from. A Finding that already shows a Task keeps that one."""
+    stmt = active_parents(findings.update(), findings, goals).where(
+        findings.c.id == finding_id, findings.c.task_id.is_(None)
+    )
+    sess.execute(stmt.values(task_id=task_id))
+    return get_finding(sess, goals, findings, finding_id)

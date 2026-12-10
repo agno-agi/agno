@@ -2039,7 +2039,18 @@ class BaseDb(ABC):
     def get_findings(self, goal_id: str, limit: int = 20, page: int = 1) -> Tuple[List[Dict[str, Any]], int]:
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
-    def acknowledge_finding(self, finding_id: str, acknowledged_by: str) -> Optional[Dict[str, Any]]:
+    def acknowledge_finding(
+        self,
+        finding_id: str,
+        acknowledged_by: Optional[str],
+        interface: str = "api",
+        location: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Acknowledge a Finding once. interface and location say through what and where: api, mcp or slack."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def link_finding_task(self, finding_id: str, task_id: str) -> Optional[Dict[str, Any]]:
+        """Show a Task on the Finding it came from. A Finding that already shows a Task keeps that one."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
@@ -2361,7 +2372,8 @@ class BaseDb(ABC):
         expected_status and expected_job_id name the stage and run the caller observed:
         the transition applies only while the Task still holds them. expected_transitions also guards its history.
         acknowledge_finding_on_start defers acknowledgement until the accepted run is reserved.
-        acknowledge_finding_id settles the linked proposal with its named approver in the same transaction.
+        acknowledge_finding_id settles the linked proposal in the same transaction, for the person who accepts it or
+        rejects it from Backlog.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -4335,7 +4347,18 @@ class AsyncBaseDb(ABC):
     async def get_findings(self, goal_id: str, limit: int = 20, page: int = 1) -> Tuple[List[Dict[str, Any]], int]:
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
-    async def acknowledge_finding(self, finding_id: str, acknowledged_by: str) -> Optional[Dict[str, Any]]:
+    async def acknowledge_finding(
+        self,
+        finding_id: str,
+        acknowledged_by: Optional[str],
+        interface: str = "api",
+        location: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Acknowledge a Finding once. interface and location say through what and where: api, mcp or slack."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def link_finding_task(self, finding_id: str, task_id: str) -> Optional[Dict[str, Any]]:
+        """Show a Task on the Finding it came from. A Finding that already shows a Task keeps that one."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     async def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
@@ -4661,7 +4684,8 @@ class AsyncBaseDb(ABC):
         expected_status and expected_job_id name the stage and run the caller observed:
         the transition applies only while the Task still holds them. expected_transitions also guards its history.
         acknowledge_finding_on_start defers acknowledgement until the accepted run is reserved.
-        acknowledge_finding_id settles the linked proposal with its named approver in the same transaction.
+        acknowledge_finding_id settles the linked proposal in the same transaction, for the person who accepts it or
+        rejects it from Backlog.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")

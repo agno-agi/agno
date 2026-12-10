@@ -145,6 +145,19 @@ def _posted_failed_attempt(run_context: Any, task_id: str) -> Optional[int]:
     return attempt if isinstance(attempt, int) else None
 
 
+def _thread_finding(run_context: Any) -> Tuple[Optional[str], Optional[str]]:
+    """The Finding a post told and the Finding's Goal, when the run answers a reply under that post."""
+    from agno.os.manager.proactive import PROACTIVE_THREAD_DEPENDENCY
+
+    thread = (getattr(run_context, "dependencies", None) or {}).get(PROACTIVE_THREAD_DEPENDENCY)
+    if not isinstance(thread, dict):
+        return None, None
+    finding_id, goal_id = thread.get("finding id"), thread.get("goal id")
+    if not isinstance(finding_id, str) or not isinstance(goal_id, str):
+        return None, None
+    return finding_id, goal_id
+
+
 def _requested_from(run_context: Any) -> Dict[str, Any]:
     from agno.run.background import turn_from_run_route
 
@@ -289,6 +302,9 @@ class CompanyTaskTools(Toolkit):
         adding another. When its executor cannot do the work or is not the one the person asked for,
         give that Task to the right executor with reassign_company_task.
 
+        Work asked for in a reply under a post about a Finding is linked to that Finding by AgentOS,
+        and takes the Finding's Goal when you name no Goal and no Project.
+
         Some Tasks are recorded as proposals instead, and the result says so: a Task for an executor
         that pushes code, and every Task after the fifth accepted in one run. Call accept_company_task
         for those in the same turn: it pauses for the person's confirmation.
@@ -342,6 +358,7 @@ class CompanyTaskTools(Toolkit):
                     await authority.arequire(resource, action)
             starter = _TaskStarter(agent_os)
             project = _named(project_id)
+            stored = None
             if project is not None and not is_default_project(project):
                 stored = await _manager_call(starter.manager, "get_project", project)
                 if stored is None:
@@ -362,6 +379,15 @@ class CompanyTaskTools(Toolkit):
             run_id = getattr(_agno_run_context, "run_id", None)
             waits = None
             goal = _named(goal_id)
+            # Work asked for under a post about a Finding comes from that Finding. It takes the Finding's
+            # Goal when none is named, and work filed under another Goal is not the Finding's.
+            finding_id, finding_goal = _thread_finding(_agno_run_context)
+            if finding_id is not None:
+                filed = goal or (stored or {}).get("goal_id")
+                if filed is None:
+                    goal = finding_goal
+                elif filed != finding_goal:
+                    finding_id = None
             component = starter.executor(executor)
             if _is_sandboxed(component):
                 waits = f"{kind} {name} runs in a sandbox and can push code"
@@ -386,6 +412,7 @@ class CompanyTaskTools(Toolkit):
                         origin="human",
                         # Stored whether the Task is accepted or held back for confirmation.
                         context=context,
+                        **({"finding_id": finding_id} if finding_id is not None else {}),
                         **executor,
                         **accepted,
                     )
@@ -395,6 +422,8 @@ class CompanyTaskTools(Toolkit):
                 raise
             link_task(_agno_run_context, task)
             named = f"'{task['title']}' (Task {task['id']})"
+            if finding_id is not None:
+                named += ", linked to the Finding this thread is about"
             if waits:
                 then = " Then start it with start_company_task." if start else ""
                 return (

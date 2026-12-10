@@ -83,4 +83,5 @@ class Finding(BaseModel):
     acknowledged_at: Optional[int] = None
     acknowledged_by: Optional[str] = None
     acknowledgement_interface: Optional[Literal["api", "mcp", "slack"]] = None
+    # Raised in Slack: channel_id, channel_name and message_ts.
     acknowledgement_location: Optional[Dict[str, Any]] = None

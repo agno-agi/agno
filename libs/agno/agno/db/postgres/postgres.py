@@ -10502,7 +10502,13 @@ class PostgresDb(BaseDb):
         with self.Session() as sess:
             return get_findings(sess, goals, findings, goal_id, limit, page)
 
-    def acknowledge_finding(self, finding_id: str, acknowledged_by: str) -> Optional[Dict[str, Any]]:
+    def acknowledge_finding(
+        self,
+        finding_id: str,
+        acknowledged_by: Optional[str],
+        interface: str = "api",
+        location: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
         from agno.db.sql.findings import acknowledge_finding
 
         findings = self._get_table(table_type="findings")
@@ -10510,7 +10516,17 @@ class PostgresDb(BaseDb):
         if findings is None or goals is None:
             return None
         with self.Session() as sess, sess.begin():
-            return acknowledge_finding(sess, goals, findings, finding_id, acknowledged_by)
+            return acknowledge_finding(sess, goals, findings, finding_id, acknowledged_by, interface, location)
+
+    def link_finding_task(self, finding_id: str, task_id: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import link_finding_task
+
+        findings = self._get_table(table_type="findings")
+        goals = self._get_table(table_type="goals")
+        if findings is None or goals is None:
+            return None
+        with self.Session() as sess, sess.begin():
+            return link_finding_task(sess, goals, findings, finding_id, task_id)
 
     def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
         from agno.db.sql.company import create_company_source

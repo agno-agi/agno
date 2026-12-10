@@ -287,3 +287,73 @@ async def test_run_reservation_acknowledges_the_confirmed_finding(system):  # no
     assert started["status"] == "in_progress"
     settled = await _call(db, "get_finding", finding["id"])
     assert settled["acknowledged_by"] == "alex" and settled["acknowledged_at"] == ready["accepted_at"]
+
+
+@pytest.mark.asyncio
+async def test_slack_acknowledgement_task_link_and_settled_proposals_parity(system):  # noqa: F811
+    client, db, _, _, _ = system
+    goal = (await client.post("/company/goals", json={"name": "Pilots"})).json()["id"]
+    # A Task created with no Project makes the Default Project, where a proposal can be accepted.
+    project = (await client.post("/company/tasks", json={"goal_id": goal, "title": "Other work"})).json()["project_id"]
+
+    async def report(key, task_id=None):
+        record = dict(
+            id=key,
+            goal_id=goal,
+            routine_id="watch",
+            reported_by_run_id="scan-" + key,
+            dedupe_key=key,
+            title="Found " + key,
+            summary="found",
+            why_it_matters="why",
+            evidence=[{"source_id": "sales", "link": "https://example.org/" + key, "content_hash": "read"}],
+            created_at=1,
+            task_id=task_id,
+        )
+        proposal = None
+        if task_id is not None:
+            proposal = dict(
+                id=task_id,
+                goal_id=goal,
+                project_id=project,
+                title="Follow up " + key,
+                brief="Do it",
+                status="backlog",
+                origin="routine",
+                routine_id="watch",
+                transitions=[],
+                created_at=1,
+                session_id="session-" + key,
+                metadata={"finding_id": key},
+            )
+        return await _call(db, "create_finding", record, [], proposal)
+
+    async def pending():
+        rows = await _call(db, "get_attention_candidates", projects=False, tasks=False, findings=True)
+        return sorted(row["id"] for row in rows)
+
+    # Raised in Slack: acknowledged with no person, through Slack, with the channel and the message. Once.
+    await report("raised")
+    where = {"channel_id": "C0TEAM", "channel_name": "team", "message_ts": "1796400000.000100"}
+    raised = await _call(db, "acknowledge_finding", "raised", None, "slack", where)
+    assert (raised["acknowledged_by"], raised["acknowledgement_interface"]) == (None, "slack")
+    assert raised["acknowledgement_location"] == where and raised["acknowledged_at"] is not None
+    assert await _call(db, "acknowledge_finding", "raised", "alex") == raised
+
+    # A Task asked for from a Finding shows on it. A Finding that shows a Task keeps that one.
+    assert (await _call(db, "link_finding_task", "raised", "first"))["task_id"] == "first"
+    assert (await _call(db, "link_finding_task", "raised", "second"))["task_id"] == "first"
+    assert await _call(db, "link_finding_task", "no-such-finding", "first") is None
+
+    # Rejecting a proposal settles its Finding for the person who rejects it, and only when the caller asks.
+    for key in ("rejected", "unasked"):
+        await report(key, task_id="task-" + key)
+    assert await pending() == ["rejected", "unasked"]
+    await _call(db, "transition_task", "task-unasked", "cancelled", "Not now", accepted_by="sam")
+    rejected = await _call(
+        db, "transition_task", "task-rejected", "cancelled", "No", accepted_by="sam", acknowledge_finding_id="rejected"
+    )
+    assert await pending() == ["unasked"]
+    saved = await _call(db, "get_finding", "rejected")
+    assert (saved["acknowledged_by"], saved["acknowledgement_interface"]) == ("sam", "api")
+    assert saved["acknowledged_at"] == rejected["updated_at"] and saved["acknowledgement_location"] is None

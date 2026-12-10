@@ -454,6 +454,8 @@ def get_tasks_router(
                 )
             await _require_accept(request, body.executor_type, body.executor_id)
             bound["acknowledge_finding_id"] = await _proposal_acknowledgement(request, existing)
+        elif body.target == "cancelled" and existing["status"] == "backlog":
+            bound["acknowledge_finding_id"] = await _proposal_acknowledgement(request, existing)
         record = await _call(
             "transition_task",
             task_id=task_id,
