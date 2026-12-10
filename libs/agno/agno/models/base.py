@@ -701,6 +701,8 @@ class Model(ABC):
         model_response = ModelResponse()
 
         function_call_count = 0
+        # Whether the run took a steer in: what it answers then is not the answer to its input alone
+        steered = False
 
         _tool_dicts = self._format_tools(tools) if tools is not None else []
         _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)} if tools is not None else {}
@@ -855,10 +857,13 @@ class Model(ABC):
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
+                    held = len(messages)
                     try:
                         after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
+                    # The only message the hook adds is a steer
+                    steered = steered or len(messages) > held
 
                 # If we have any tool calls that require confirmation, break the loop
                 if any(tc.requires_confirmation for tc in model_response.tool_executions or []):
@@ -887,8 +892,9 @@ class Model(ABC):
 
         log_debug(f"{self.get_provider()} Response End", center=True, symbol="-")
 
-        # Save to cache if enabled
-        if self.cache_response:
+        # Save to cache if enabled. A response a steer changed is not cached: the cache is keyed on
+        # the run's input, and the next run with that input has no steer to answer.
+        if self.cache_response and not steered:
             self._save_model_response_to_cache(cache_key, model_response, is_streaming=False)
 
         return model_response
@@ -942,6 +948,8 @@ class Model(ABC):
         _compression_manager = compression_manager if _compress_tool_results else None
 
         function_call_count = 0
+        # Whether the run took a steer in: what it answers then is not the answer to its input alone
+        steered = False
 
         while True:
             # Compress existing tool results BEFORE making API call to avoid context overflow
@@ -1118,10 +1126,13 @@ class Model(ABC):
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
+                    held = len(messages)
                     try:
                         await after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
+                    # The only message the hook adds is a steer
+                    steered = steered or len(messages) > held
                 if interrupt is not None:
                     # A steer that stopped this batch was taken in with its results, just above.
                     interrupt.reset()
@@ -1161,7 +1172,7 @@ class Model(ABC):
 
         # Save to cache if enabled. A response a steer changed is not cached: the cache is keyed on
         # the run's input, and the next run with that input has no steer to answer.
-        if self.cache_response and not (interrupt is not None and interrupt.interrupted):
+        if self.cache_response and not steered and not (interrupt is not None and interrupt.interrupted):
             self._save_model_response_to_cache(cache_key, model_response, is_streaming=False)
 
         return model_response
@@ -1472,6 +1483,8 @@ class Model(ABC):
         _compression_manager = compression_manager if _compress_tool_results else None
 
         function_call_count = 0
+        # Whether the run took a steer in: what it answers then is not the answer to its input alone
+        steered = False
 
         while True:
             # Compress existing tool results BEFORE invoke
@@ -1630,10 +1643,13 @@ class Model(ABC):
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
+                    held = len(messages)
                     try:
                         after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
+                    # The only message the hook adds is a steer
+                    steered = steered or len(messages) > held
 
                 # If we have any tool calls that require confirmation, break the loop
                 if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
@@ -1662,8 +1678,9 @@ class Model(ABC):
 
         log_debug(f"{self.get_provider()} Response Stream End", center=True, symbol="-")
 
-        # Save streaming responses to cache if enabled
-        if self.cache_response and cache_key and streaming_responses:
+        # Save streaming responses to cache if enabled. A stream a steer changed is not cached: the cache
+        # is keyed on the run's input, and the next run with that input has no steer to answer.
+        if self.cache_response and cache_key and streaming_responses and not steered:
             self._save_streaming_responses_to_cache(cache_key, streaming_responses)
 
     async def aprocess_response_stream(
@@ -1758,6 +1775,8 @@ class Model(ABC):
         _compression_manager = compression_manager if _compress_tool_results else None
 
         function_call_count = 0
+        # Whether the run took a steer in: what it answers then is not the answer to its input alone
+        steered = False
 
         while True:
             # Compress existing tool results BEFORE making API call to avoid context overflow
@@ -1977,10 +1996,13 @@ class Model(ABC):
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
+                    held = len(messages)
                     try:
                         await after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
+                    # The only message the hook adds is a steer
+                    steered = steered or len(messages) > held
                 if interrupt is not None:
                     # A steer that stopped this batch was taken in with its results, just above.
                     interrupt.reset()
@@ -2024,6 +2046,7 @@ class Model(ABC):
             self.cache_response
             and cache_key
             and streaming_responses
+            and not steered
             and not (interrupt is not None and interrupt.interrupted)
         ):
             self._save_streaming_responses_to_cache(cache_key, streaming_responses)

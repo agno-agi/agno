@@ -482,20 +482,28 @@ async def test_interrupted_stream_keeps_the_text_it_already_sent(component_type:
     assert run.content == "answer to the steer"
 
 
-@pytest.mark.parametrize("stopped", ["model", "tool"])
+@pytest.mark.parametrize("steered", ["model call stopped", "tool stopped", "after a protected batch", "plain steer"])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
-async def test_a_response_a_steer_changed_is_not_cached(stopped: str, stream: bool, tmp_path):
+async def test_a_response_a_steer_changed_is_not_cached(steered: str, stream: bool, tmp_path):
     # The cache is keyed on the run's input. The next run with that input has no steer to answer.
     signals = _Signals()
-    if stopped == "model":
+    if steered == "model call stopped":
         model = _Model(signals, hang=True, partial=["Here is ", "the long report "])
     else:
-        model = _Model(signals, tools=[("slow", {})])
+        model = _Model(signals, tools=[("payment" if steered == "after a protected batch" else "slow", {})])
     model.cache_response, model.cache_dir = True, str(tmp_path)
     agent = _component(signals, model)
 
-    run, _, _ = await _steer_while_waiting(agent, signals, stream=stream)
+    async def _release_later() -> None:
+        await signals.waiting.wait()
+        await asyncio.sleep(0.1)
+        signals.release.set()
+
+    releaser = asyncio.create_task(_release_later()) if steered == "after a protected batch" else None
+    run, _, _ = await _steer_while_waiting(agent, signals, stream=stream, interrupt=steered != "plain steer")
+    if releaser is not None:
+        await releaser
     assert run.content == "answer to the steer"
     assert list(tmp_path.iterdir()) == []
 
@@ -626,3 +634,30 @@ def test_a_sync_run_takes_an_interrupting_steer_in_after_the_batch():
 
     assert model.calls[1][-2:] == [("tool", "first done"), ("user", STEER)]
     assert run.content == "answer to the steer"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_sync_response_a_steer_changed_is_not_cached(stream: bool, tmp_path):
+    signals = _Signals()
+    steers = iter([True, False])
+
+    @tool
+    def first() -> str:
+        """Steers its own run, the first time."""
+        if next(steers):
+            Agent.steer_run(RUN_ID, STEER)
+        return "first done"
+
+    model = _Model(signals, tools=[("first", {})])
+    model.cache_response, model.cache_dir = True, str(tmp_path)
+    component = Agent(model=model, tools=[first], telemetry=False)
+
+    if stream:
+        run = list(component.run("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True, yield_run_output=True))[-1]
+    else:
+        run = component.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+    assert run.content == "answer to the steer"
+    assert list(tmp_path.iterdir()) == []
+
+    again = component.run("go", session_id="s2")
+    assert again.content == "answer"
