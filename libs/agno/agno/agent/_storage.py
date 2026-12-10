@@ -6,9 +6,11 @@ import re
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     List,
     Optional,
+    Sequence,
     Set,
     Type,
     Union,
@@ -30,7 +32,13 @@ from agno.metrics import SessionMetrics
 from agno.models.base import Model
 from agno.models.message import Message
 from agno.registry._reserved import RESERVED_MANAGER_IDS, _reserved_manager_id_message
-from agno.registry.registry import Registry, _memory_manager_resource_name
+from agno.registry.registry import (
+    Registry,
+    ToolDictKind,
+    _memory_manager_resource_name,
+    classify_tool_dict,
+    tool_dict_display_name,
+)
 from agno.run.agent import RunOutput
 from agno.session import AgentSession, TeamSession, WorkflowSession
 from agno.tools.function import Function
@@ -787,21 +795,40 @@ def _unresolvable_tool_name(entry: Any) -> Optional[str]:
 
     A rebuilt Function with no entrypoint (and no client-side execution) lost
     its implementation and needs the registry - or a connected MCP toolkit -
-    to supply one. A dict that is nothing but a name (and provenance) is a
-    bare reference no registry can satisfy (rehydration needs a ``parameters``
-    key), so it needs the component re-saved from code. Any other dict is the
-    provider's to accept or reject and rides through untouched.
+    to supply one. A partial Function reference (identity/metadata keys
+    without ``parameters``) cannot be resolved from a registry and needs the
+    component re-saved from code. Provider builtins and client function schemas
+    are handled separately by the tool-dict taxonomy.
     """
     if isinstance(entry, Function):
         if entry.entrypoint is None and not entry.external_execution:
             return f"{entry.owning_toolkit}.{entry.name}" if entry.owning_toolkit else entry.name
         return None
-    if isinstance(entry, dict) and entry.get("name") and set(entry.keys()) <= {"name", "description", "toolkit"}:
-        # Positively a reference: nothing but a name (and provenance). Every
-        # provider-native shape carries more - a type, a schema, parameters,
-        # or a provider envelope - and rides through untouched.
-        return str(entry["name"])
+    if isinstance(entry, dict) and classify_tool_dict(entry) is ToolDictKind.PARTIAL_FUNCTION_REFERENCE:
+        return tool_dict_display_name(entry)
     return None
+
+
+def _client_function_schema_name(entry: Any) -> Optional[str]:
+    """Return the display name when ``entry`` is a plain client function schema dict."""
+    if isinstance(entry, dict) and classify_tool_dict(entry) is ToolDictKind.CLIENT_FUNCTION_SCHEMA:
+        return tool_dict_display_name(entry)
+    return None
+
+
+def _warn_client_function_schemas(
+    tools: Sequence[Any],
+    component_label: str,
+    warn_fn: Callable[[str], None] = log_warning,
+) -> None:
+    """Warn once per load when plain client function schemas lack a runtime entrypoint."""
+    client_schemas = [name for entry in tools if (name := _client_function_schema_name(entry)) is not None]
+    if client_schemas:
+        warn_fn(
+            f"{component_label} includes plain client function schema dict(s) without a runtime "
+            f"entrypoint: {client_schemas}. They will be advertised to the model, but tool calls "
+            "will fail at runtime unless backed by a registered Function or external_execution=True."
+        )
 
 
 def to_dict(agent: Agent) -> Dict[str, Any]:
@@ -1303,6 +1330,7 @@ def from_dict(
             if unresolved_tools:
                 log_warning(f"No registry provided; these tools cannot execute: {unresolved_tools}")
             config["tools"] = rehydrated_tools
+        _warn_client_function_schemas(config["tools"], component_label, warn_fn=log_warning)
 
     # --- Handle DB reconstruction ---
     if "db" in config and isinstance(config["db"], dict):
