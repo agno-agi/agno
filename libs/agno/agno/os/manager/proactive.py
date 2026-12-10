@@ -1426,33 +1426,34 @@ async def _acheck(
         if not counts["posted"] and not errors:
             await send(receipt)
     known = {receipt.get("key"): receipt for receipt in receipts}
-    on_its_way = set()
+    shown: List[Dict[str, Any]] = []
     for decision in decisions:
-        if decision["kind"] not in _ATTEMPT_KINDS or decision["key"] in known:
+        if len(shown) == _SHOWN:
+            break
+        if _considered(decision, known.get(decision["key"])):
             continue
-        thread_ts, coming = await _aresult_thread(agent_os, destination, decision)
-        if thread_ts is not None:
-            # The result is in a thread of this channel, where a reply acts on it: that is its one place.
-            fields = {name: value for name, value in decision.items() if name not in _SHOWN_ONLY}
-            known[decision["key"]] = {
-                **fields,
-                "id": uuid4().hex,
-                "channel": destination.channel,
-                "channel_id": destination.channel_id,
-                "state": "posted",
-                "in_thread": True,
-                "ts": thread_ts,
-                "at": int(time.time()),
-            }
-            receipts.append(known[decision["key"]])
-            changed = True
-        elif coming:
-            on_its_way.add(decision["key"])
-    shown = [
-        decision
-        for decision in decisions
-        if decision["key"] not in on_its_way and not _considered(decision, known.get(decision["key"]))
-    ][:_SHOWN]
+        if decision["kind"] in _ATTEMPT_KINDS:
+            thread_ts, coming = await _aresult_thread(agent_os, destination, decision)
+            if thread_ts is not None:
+                # The result is in a thread of this channel, where a reply acts on it: that is its one place.
+                fields = {name: value for name, value in decision.items() if name not in _SHOWN_ONLY}
+                receipts[:] = [receipt for receipt in receipts if receipt.get("key") != decision["key"]]
+                receipts.append(
+                    {
+                        **fields,
+                        "id": uuid4().hex,
+                        "channel": destination.channel,
+                        "channel_id": destination.channel_id,
+                        "state": "posted",
+                        "in_thread": True,
+                        "ts": thread_ts,
+                        "at": int(time.time()),
+                    }
+                )
+                changed = True
+            if thread_ts is not None or coming:
+                continue
+        shown.append(decision)
     counts["new"] = len(shown)
     if shown and not errors and not counts["posted"]:
         asked = [receipt for receipt in receipts if receipt.get("state") == "posted" and receipt.get("key") in current]
