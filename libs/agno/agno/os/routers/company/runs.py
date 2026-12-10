@@ -25,17 +25,21 @@ from agno.company.execution import (
     _task_submission,
     _task_transport,
     _TaskRunConflict,
+    _TaskRunEnded,
     _TaskRunUnavailable,
 )
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.schemas.scheduler import COMPANY_TASK_METADATA_KEY
 from agno.db.schemas.tasks import (
+    NEEDS_INPUT_MEANING,
     TASK_STATUS_MEANING,
+    task_needs_input,
     task_next_attempt,
     task_run_fields,
     task_run_id,
     task_sessions,
+    task_waiting_since,
 )
 from agno.os.auth import get_authentication_dependency
 from agno.os.job_queue import ticket_status_to_api, validate_seam_input
@@ -59,7 +63,7 @@ class _StartCaller:
     authorization_enabled: bool
     require_accept: Callable[[str], Awaitable[None]]
     # The conversation that asked for the run, recorded on its Task attempt.
-    requested_from: Optional[Dict[str, str]] = None
+    requested_from: Optional[Dict[str, Any]] = None
 
     @classmethod
     def from_request(cls, request: Request) -> "_StartCaller":
@@ -82,7 +86,7 @@ class _StartCaller:
         app: Any,
         authority: Any,
         user_id: Optional[str],
-        requested_from: Optional[Dict[str, str]] = None,
+        requested_from: Optional[Dict[str, Any]] = None,
     ) -> "_StartCaller":
         """A caller acting through a run's authority instead of an HTTP request, as a Super Agent tool does."""
         from dataclasses import replace
@@ -163,6 +167,7 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
         "title": value.get("title"),
         "status": value["status"],
         "meaning": _STATUS_MEANING.get(value["status"], value["status"]),
+        "waiting_since": task_waiting_since(value),
         "executor": value.get("executor_id"),
         "attempt": latest.get("attempt"),
         "run_id": value.get("job_id"),
@@ -191,6 +196,11 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
         if value["status"] == "in_review" and result.get("status") in ("ERROR", "CANCELLED"):
             # The run did not finish the work. The Task waits for a person to retry it or close it.
             state["meaning"] = "its run failed or was cancelled, waiting for a person"
+        asked = task_needs_input(value)
+        if asked is not None:
+            # The run ended to ask a person. Their answer starts the next attempt.
+            state["meaning"] = NEEDS_INPUT_MEANING
+            state["needs_input"] = asked
     return state
 
 
@@ -401,7 +411,8 @@ class _TaskStarter:
         """Cancel a Task's run through its executor's cancel route, for the HTTP API and the Super Agent alike.
 
         The caller must be allowed to run the executor. A run the queue no longer holds has its
-        Task result saved here; a live ticket saves its own when the queue settles it.
+        Task result saved here; a live ticket saves its own when the queue settles it. A run that
+        has already ended is not sent to the cancel route: its Task result is saved, and it is refused.
         """
         job, value = await self.run_task(run_id, caller.app)
         target = {"executor_type": job["component_type"], "executor_id": job["component_id"]}
@@ -415,6 +426,13 @@ class _TaskStarter:
         if run is not None and run["session_id"] not in task_sessions(value):
             raise _TaskRunConflict("Run identifier conflicts with another session")
         owner = _reservation_owner(value, run) if run is not None else job.get("user_id")
+        # A ticket is live while queued, running or paused; a stored run whose ticket is gone, while pending,
+        # running or paused.
+        if job["status"] not in {"pending", "queued", "running", "paused"}:
+            if run is not None:
+                queue = getattr(caller.app.state, "queue_worker", None)
+                await _reconcile_task_run(self.db, original_db, value, run, owner, worker=queue)
+            raise _TaskRunEnded("Company run has already ended")
         response = await _run_route(
             caller,
             path + f"/{quote(run_id, safe='')}/cancel",
@@ -618,6 +636,7 @@ class _TaskStarter:
                 "attempt": attempt,
                 "run_db_id": run_db.id,
                 "started_by": started_by,
+                "automatic_dispatch": observed is not None,
                 "requested_from": caller.requested_from,
                 # What this input carries of the Task's context, recorded on the attempt it starts.
                 "context_sent": context_sent(message),
@@ -652,6 +671,9 @@ def get_company_runs_router(os: Any) -> APIRouter:
         dependencies=[Depends(get_scoped_user_id), Depends(refuse_product_id)],
     )
     auth = get_authentication_dependency(os.settings)
+    from agno.os.routers.company.attention import get_attention_router
+
+    router.include_router(get_attention_router(os))
     starter = _TaskStarter(os)
     db, manager = starter.db, starter.manager
     task, executor, endpoint = starter.task, starter.executor, starter.endpoint
@@ -811,7 +833,7 @@ def get_company_runs_router(os: Any) -> APIRouter:
             return await cancel_task_run(run_id, request)
         except _TaskRunUnavailable as exc:
             raise HTTPException(503, str(exc)) from exc
-        except _TaskRunConflict as exc:
+        except (_TaskRunConflict, _TaskRunEnded) as exc:
             raise HTTPException(409, str(exc)) from exc
 
     async def cancel_task_run(run_id: str, request: Request):

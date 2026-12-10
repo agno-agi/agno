@@ -85,6 +85,19 @@ class BaseRunCancellationManager(ABC):
         """Get all currently tracked runs and their cancellation status (async version)."""
         pass
 
+    def is_executing(self, run_id: str) -> bool:
+        """Whether the run is registered and nobody asked to cancel it: it executes where this manager reaches.
+
+        A run registers itself when it starts or is continued and is removed when it ends, so this
+        is true for a run in flight whatever its stored row still says. The default lists every
+        run; override it when the manager can answer for one.
+        """
+        return self.get_active_runs().get(run_id) is False
+
+    async def ais_executing(self, run_id: str) -> bool:
+        """Whether the run is registered and nobody asked to cancel it (async version)."""
+        return (await self.aget_active_runs()).get(run_id) is False
+
     # Member-run tracking (team cancel-cascade). Default no-ops so existing custom
     # managers stay instantiable; override these to support team cancel-cascade.
     def register_member_run(self, team_run_id: str, member_run_id: str) -> None:

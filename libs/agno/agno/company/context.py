@@ -36,7 +36,7 @@ CONTEXT_NOTE = (
 
 _AREA = {"wiki": "wiki", "goal": "goals", "file": "tasks"}
 _SHAPE = {
-    "wiki": "a page under wiki/, such as wiki/priorities.md",
+    "wiki": "a page under wiki/, such as wiki/rules.md",
     "goal": "a page of a Goal, such as goals/<goal-id>/status.md",
     "file": "a file a Task wrote, such as tasks/<task-id>/report.md",
 }
@@ -115,6 +115,11 @@ def _admit(kind: str, ref: str, goal_id: Optional[str], target: Optional[Dict[st
     if isinstance(current_authorization(), _RoutineAuthorization) and kind != "wiki":
         _require_routine_goal(goal_id if target is None else target["goal_id"])
     if not exists:
+        if kind == "goal" and ref.split("/")[2:] == ["status.md"]:
+            # A Goal's status page is there once a status is written. Said so, so the reference is not sent again.
+            raise ValueError(
+                f"No status has been written for this Goal yet, so there is no {ref} to attach. Leave it out."
+            )
         raise ValueError(f"{ref} does not exist. Attach a file that exists.")
 
 

@@ -862,6 +862,19 @@ def test_a_task_that_was_not_started_is_cancelled_with_no_run_to_stop(system):
     assert db.get_task(task["id"])["status"] == "cancelled"
 
 
+def test_cancelling_a_run_that_has_ended_is_refused_first_to_a_person_who_may_not_run_its_executor(system):
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    run_id = queued(client, task["id"])
+    finish(db, queue, task["id"])
+    without = [scope for scope in EVERYONE if scope != "agents:writer:run"]
+    refused = client.post(f"/company/runs/{run_id}/cancel", headers=headers(scopes=without))
+    assert refused.status_code == 403, refused.text
+    ended = client.post(f"/company/runs/{run_id}/cancel", headers=headers(scopes=EVERYONE))
+    assert ended.status_code == 409, ended.text
+    assert ended.json()["detail"] == "Company run has already ended"
+
+
 def test_a_cancelled_task_comes_back_accepted_and_not_started(system):
     client, db, agent_os, queue = system
     _, task = records(client)
@@ -1075,12 +1088,15 @@ def test_a_ready_task_changes_executor_through_the_api_too(system):
 def test_the_prompt_sends_nobody_to_the_company_pages_for_a_task():
     said = " ".join(COMPANY_INSTRUCTIONS.split())
     assert "Tasks are reassigned" not in said
-    assert "A Routine's instructions or times are changed in the" in said
-    assert "give that same Task to the right executor with reassign_company_task" in said
-    assert "Asked to cancel, drop or stop a Task, call cancel_company_task, also for a teammate's Task" in said
-    assert "asked to bring a cancelled one back, restore_company_task" in said
+    assert (
+        "To change a Routine’s instructions or schedule, tell the person which Routine to open in the Company pages."
+        in said
+    )
+    # Reassigning, cancelling and restoring are done from the chat, with no confirmation of its own.
+    assert "reassign it, cancel it or bring it back" in said
+    assert "Use the existing Task and act on the request without asking for confirmation again." in said
     # A run is told to stop and ends later; the reply does not say it has stopped.
-    assert "told to stop and ends at its next step: say that, not that it has stopped" in said
+    assert "If an action asks an active run to stop, tell the person it will stop at its next step." in said
     assert "what was stopped" not in said
 
 

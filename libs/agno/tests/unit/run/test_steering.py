@@ -1,7 +1,7 @@
 """The steering managers, and the rule for when a run takes a steer in."""
 
 from types import SimpleNamespace
-from typing import List
+from typing import Any, List
 
 import pytest
 
@@ -377,3 +377,60 @@ def test_queue_coordination_keeps_an_explicit_steering_manager(monkeypatch, mana
     )
 
     assert steer_module.get_steering_manager() is manager
+
+
+# -- Whether a run is executing -----------------------------------------------
+
+
+def _cancellation_managers() -> List[Any]:
+    from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
+
+    managers: List[Any] = [InMemoryRunCancellationManager()]
+    try:
+        import fakeredis
+
+        from agno.run.cancellation_management.redis_cancellation_manager import RedisRunCancellationManager
+    except ImportError:
+        return managers
+    server = fakeredis.FakeServer()
+    managers.append(
+        RedisRunCancellationManager(
+            redis_client=fakeredis.FakeRedis(server=server),
+            async_redis_client=fakeredis.FakeAsyncRedis(server=server),
+        )
+    )
+    return managers
+
+
+@pytest.mark.parametrize("cancellation", _cancellation_managers(), ids=lambda m: type(m).__name__)
+@pytest.mark.asyncio
+async def test_a_run_is_executing_from_its_registration_to_its_cleanup(cancellation: Any):
+    async def _executing(run_id: str) -> bool:
+        # The sync and the async query agree.
+        assert cancellation.is_executing(run_id) == await cancellation.ais_executing(run_id)
+        return cancellation.is_executing(run_id)
+
+    assert await _executing("r1") is False
+
+    await cancellation.aregister_run("r1")
+    assert await _executing("r1") is True
+    assert await _executing("r2") is False
+
+    await cancellation.acancel_run("r1")
+    assert await _executing("r1") is False
+
+    cancellation.register_run("r3")
+    assert await _executing("r3") is True
+    cancellation.cleanup_run("r3")
+    assert await _executing("r3") is False
+
+
+def test_the_module_asks_the_installed_manager_whether_a_run_is_executing():
+    from agno.run.cancel import cleanup_run, is_run_executing, register_run
+
+    register_run("r-module")
+    try:
+        assert is_run_executing("r-module") is True
+    finally:
+        cleanup_run("r-module")
+    assert is_run_executing("r-module") is False

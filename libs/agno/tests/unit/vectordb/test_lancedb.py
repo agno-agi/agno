@@ -9,7 +9,8 @@ from agno.vectordb.lancedb import LanceDb
 from agno.vectordb.search import SearchType
 
 TEST_TABLE = "test_table"
-TEST_PATH = "tmp/test_lancedb"
+# One folder per xdist worker, so parallel workers never delete each other's database.
+TEST_PATH = f"tmp/test_lancedb_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
 
 
 @pytest.fixture
@@ -207,6 +208,16 @@ def test_delete_by_metadata(lance_db, sample_documents):
     result = lance_db.delete_by_metadata({"cuisine": "Italian"})
     assert result is False
     assert lance_db.get_count() == 2
+
+
+def test_delete_by_metadata_empty_filter_deletes_nothing(lance_db, sample_documents):
+    """An empty metadata dict must not match every row"""
+    lance_db.insert(documents=sample_documents, content_hash="test_hash")
+    assert lance_db.get_count() == 3
+
+    result = lance_db.delete_by_metadata({})
+    assert result is False
+    assert lance_db.get_count() == 3
 
 
 def test_delete_by_content_id(lance_db, sample_documents):

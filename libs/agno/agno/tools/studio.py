@@ -4869,7 +4869,7 @@ class StudioTools(Toolkit):
                 "created",
                 id=schedule.id,
                 name=schedule.name,
-                cron=schedule.cron_expr,
+                cron=schedule.cron,
                 target_type=target_type,
                 target_id=component_id,
                 endpoint=schedule.endpoint,
@@ -4958,7 +4958,7 @@ class StudioTools(Toolkit):
             if cron is not None or timezone is not None:
                 from agno.scheduler.cron import next_run_for, validate_cron_expr, validate_timezone
 
-                new_cron = cron if cron is not None else existing.cron_expr
+                new_cron = cron if cron is not None else existing.cron
                 new_tz = timezone if timezone is not None else (existing.timezone or "UTC")
                 if not validate_cron_expr(new_cron):
                     return error_result(
@@ -5007,7 +5007,7 @@ class StudioTools(Toolkit):
                 warnings=warnings,
                 id=schedule.id,
                 name=schedule.name,
-                cron=schedule.cron_expr,
+                cron=schedule.cron,
                 timezone=schedule.timezone,
                 enabled=schedule.enabled,
                 next_run_at=schedule.next_run_at,

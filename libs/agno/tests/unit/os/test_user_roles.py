@@ -3,6 +3,7 @@
 One AgentOS per test on a temporary SQLite file, called through the real app with signed tokens.
 """
 
+import json
 import logging
 import time
 from types import SimpleNamespace
@@ -14,7 +15,10 @@ from fastapi.testclient import TestClient
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
 from agno.db.sqlite import SqliteDb
-from agno.os import AgentOS
+from agno.models.base import Model
+from agno.models.message import MessageMetrics
+from agno.models.response import ModelResponse
+from agno.os import AgentOS, OSManager
 from agno.os.auth import aprovision_user_with_default_role, provision_user_with_default_role
 from agno.os.authz import PLATFORM, READ, RUN, Authorization, Role, ScopeAuthorizationProvider, UserDirectory
 from agno.os.authz._composite import CompositeAuthorizationProvider
@@ -23,7 +27,8 @@ from agno.os.authz._scope_policy import scope_to_resource_action
 from agno.os.authz.provider import AuthorizationContext, AuthorizationProvider
 from agno.os.config import AuthorizationConfig
 from agno.os.scopes import get_default_scope_mappings
-from agno.registry._reserved import MANAGER_RESOURCES
+from agno.registry._reserved import MANAGER_RESOURCES, MANAGER_TEAM_ID
+from agno.tools.workspace import Workspace
 
 SECRET = "user-roles-secret-at-least-256-bits-long-xxxxxxxxxxxx"
 OS_ID = "user-roles-os"
@@ -123,6 +128,7 @@ def test_the_lists_hold_the_agreed_scopes():
     for scope in ("company:read", "company:write", "wiki:read", "wiki:write", "decisions:read", "decisions:write"):
         assert scope in PLATFORM
     assert "registry:read" in PLATFORM and "config:read" in PLATFORM
+    assert "filesystem:read" in PLATFORM
     everything = READ + RUN + PLATFORM
     assert "agent_os:admin" not in everything and "sessions:delete" not in everything
     assert len(set(everything)) == len(everything)
@@ -840,6 +846,124 @@ def test_an_admin_moves_a_user_to_platform_and_it_applies_on_the_next_request(tm
     assert client.get("/agents/research", headers=alice).status_code == 403
     scoped = _auth("alice@example.com", ["agents:read"])
     assert client.get("/agents/research", headers=scoped).json()["detail"] == "User is disabled"
+
+
+# ----------------------------------------------------------------- reading files, by role
+
+
+class _OneToolModel(Model):
+    """Calls one tool, then answers with what the tool returned."""
+
+    def __init__(self, tool, arguments):
+        super().__init__(id="fixture", provider="test")
+        self.tool = tool
+        self.arguments = arguments
+
+    def invoke(self, messages, **kwargs):
+        if messages[-1].role != "tool":
+            call = {
+                "id": "call",
+                "type": "function",
+                "function": {"name": self.tool, "arguments": json.dumps(self.arguments)},
+            }
+            return ModelResponse(role="assistant", tool_calls=[call], response_usage=MessageMetrics())
+        return ModelResponse(role="assistant", content=str(messages[-1].content), response_usage=MessageMetrics())
+
+    async def ainvoke(self, *args, **kwargs):
+        return self.invoke(*args, **kwargs)
+
+    def invoke_stream(self, *args, **kwargs):
+        yield self.invoke(*args, **kwargs)
+
+    async def ainvoke_stream(self, *args, **kwargs):
+        yield self.invoke(*args, **kwargs)
+
+    def _parse_provider_response(self, response, **kwargs):
+        return response
+
+    def _parse_provider_response_delta(self, response):
+        return response
+
+
+READ_THE_FILE = ("read_file", {"path": "example.py"})
+MEMBER_USER, PLATFORM_USER = "member@example.com", "platform@example.com"
+
+
+def _reading(tmp_path, manager_call=READ_THE_FILE):
+    """The two template roles, each held by one person, on an AgentOS whose Super Agent reads a
+    source folder. The agent beside it reads the same folder with its own workspace tools."""
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "example.py").write_text("SOURCE_LINE = 42\n")
+    member, platform = _roles()
+    authz = _verified(roles=[member, platform])
+    authz.assign(MEMBER_USER, "member")
+    authz.assign(PLATFORM_USER, "platform")
+    db = _db(tmp_path)
+    reader = Agent(
+        id="reader",
+        name="Reader",
+        model=_OneToolModel(*READ_THE_FILE),
+        tools=[Workspace(root=root, allowed=Workspace.READ_TOOLS)],
+        db=db,
+    )
+    agent_os = AgentOS(
+        id=OS_ID,
+        db=db,
+        agents=[reader],
+        manager=OSManager(model=_OneToolModel(*manager_call), root=root, access_docs=False),
+        authorization=authz,
+        telemetry=False,
+    )
+    return TestClient(agent_os.get_app())
+
+
+def _run(client, path, user):
+    return client.post(path, headers=_auth(user), data={"message": "Read it", "stream": "false"})
+
+
+@pytest.mark.parametrize(
+    "call, expected",
+    [
+        (READ_THE_FILE, "SOURCE_LINE = 42"),
+        (("list_files", {}), "example.py"),
+        (("search_content", {"query": "SOURCE_LINE"}), "example.py"),
+    ],
+)
+def test_a_platform_user_reads_files_through_super_agent(tmp_path, call, expected):
+    client = _reading(tmp_path, call)
+    response = _run(client, f"/teams/{MANAGER_TEAM_ID}/runs", PLATFORM_USER)
+    assert response.status_code == 200, response.text
+    content = response.json()["content"]
+    assert "Permission required" not in content and expected in content, content
+
+
+def test_a_platform_user_reads_files_in_a_run_super_agent_starts(tmp_path):
+    # Super Agent checks its caller's permissions, and so does the work it starts: the agent's
+    # workspace tools ask for filesystem:read there, as Super Agent's own do.
+    client = _reading(tmp_path, ("run_agent", {"agent_id": "reader", "message": "Read it"}))
+    response = _run(client, f"/teams/{MANAGER_TEAM_ID}/runs", PLATFORM_USER)
+    assert response.status_code == 200, response.text
+    content = response.json()["content"]
+    assert "Permission required" not in content and "SOURCE_LINE = 42" in content, content
+
+
+def test_a_platform_user_opens_the_file_browser(tmp_path):
+    client = _reading(tmp_path)
+    assert client.get("/filesystem/namespaces", headers=_auth(PLATFORM_USER)).status_code == 200
+
+
+def test_a_member_reads_files_through_an_agent_they_run_and_nowhere_else(tmp_path):
+    client = _reading(tmp_path)
+    # An agent a person runs themselves does not check its tools against their role: running it is the permission.
+    own = _run(client, "/agents/reader/runs", MEMBER_USER)
+    assert own.status_code == 200, own.text
+    assert "SOURCE_LINE = 42" in own.json()["content"], own.text
+    # Super Agent is not a member's to run, and the file browser asks for filesystem:read.
+    assert _run(client, f"/teams/{MANAGER_TEAM_ID}/runs", MEMBER_USER).status_code == 403
+    browsed = client.get("/filesystem/namespaces", headers=_auth(MEMBER_USER))
+    assert browsed.status_code == 403 and "filesystem:read" in browsed.json()["detail"]
+    assert "filesystem:read" not in READ + RUN
 
 
 # ----------------------------------------------------------------- provisioning, sync and async

@@ -1,10 +1,39 @@
+import json
 from copy import deepcopy
-from typing import Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from pydantic import BaseModel
 
 from agno.models.message import Message
 from agno.utils.log import log_debug
+
+
+def is_message_dict(data: Any) -> bool:
+    """True when a dict validates as a chat Message. Any other dict is a payload of data."""
+    if not isinstance(data, dict):
+        return False
+    try:
+        Message.model_validate(data)
+        return True
+    except Exception:
+        return False
+
+
+def dict_to_json_content(data: Dict[str, Any]) -> str:
+    """Serialize a dict of data to the JSON text a model reads as message content."""
+    return json.dumps(data, indent=2, ensure_ascii=False, default=str)
+
+
+def message_from_dict(data: Dict[str, Any], role: str = "user") -> Message:
+    """Build the input Message for a dict.
+
+    A dict that validates as a Message is used as one. A dict that does not is
+    data, and is sent as JSON content under `role` so it still reaches the model.
+    """
+    try:
+        return Message.model_validate(data)
+    except Exception:
+        return Message(role=role, content=dict_to_json_content(data))
 
 
 def copy_history_message(msg: Message) -> Message:
@@ -54,14 +83,19 @@ def safe_truncation_index(messages: Sequence[Message], requested_index: int) -> 
 
 
 def first_unanswered_tool_call_index(messages: Sequence[Message]) -> Optional[int]:
-    """Index of the first message with a tool call that no message in the list answers, or None."""
-    answered = {getattr(message, "tool_call_id", None) for message in messages}
+    """Index of the first message with a tool call that no later message in the list answers, or None."""
+    # An id can be used again within a run: a result answers the nearest earlier open call with its id.
+    open_calls: Dict[str, List[int]] = {}
     for idx, message in enumerate(messages):
+        result_id = getattr(message, "tool_call_id", None)
+        if result_id and open_calls.get(result_id):
+            open_calls[result_id].pop()
         for tool_call in getattr(message, "tool_calls", None) or []:
             call_id = tool_call.get("id") if isinstance(tool_call, dict) else getattr(tool_call, "id", None)
-            if call_id and call_id not in answered:
-                return idx
-    return None
+            if call_id:
+                open_calls.setdefault(call_id, []).append(idx)
+    unanswered = [idx for indices in open_calls.values() for idx in indices]
+    return min(unanswered) if unanswered else None
 
 
 def normalize_tool_messages(messages: List[Message]) -> List[Message]:
