@@ -80,11 +80,7 @@ class Slack(BaseInterface):
             prefix: Custom prefix for the router (e.g., "/slack/v1", defaults to "/slack")
             tags: Custom tags for the router (e.g., ["Slack", "Chat"], defaults to ["Slack"])
             reply_to_mentions_only: In channels, answer only messages that mention the bot; DMs are always answered
-            reply_to_thread_after_mention: Answer untagged human replies in mention-only mode once this bot has
-                been mentioned in the thread or has posted in it. Invite the bot to the conversation and add the
-                bot event and scope for its type: message.channels with channels:history, message.groups with
-                groups:history, or message.mpim with mpim:history. A thread with no cached answer is read with
-                conversations.replies; a thread found without the bot is read again after a minute.
+            reply_to_thread_after_mention: Also answer untagged replies in threads the bot was mentioned or posted in
             token: The Slack bot token (defaults to SLACK_TOKEN)
             signing_secret: The Slack signing secret (defaults to SLACK_SIGNING_SECRET)
             streaming: Stream the reply as it is generated
