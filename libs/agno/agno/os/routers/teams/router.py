@@ -34,6 +34,7 @@ from agno.os.auth import (
     require_approval_resolved,
     require_resource_access,
 )
+from agno.os.cancel_paused import acancel_paused_run
 from agno.os.checkpoints import build_run_checkpoint_snapshot, list_run_checkpoints
 from agno.os.event_streams import get_event_stream
 from agno.os.job_queue import (
@@ -1208,6 +1209,8 @@ def get_team_router(
         if queue_worker is not None:
             await queue_worker.acancel_queued(run_id)
         await team.acancel_run(run_id=run_id)
+        # A paused run has no execution to read that intent; end it here
+        await acancel_paused_run(team, run_id, queue_worker)  # type: ignore[arg-type]
         return JSONResponse(content={}, status_code=200)
 
     @router.post(
