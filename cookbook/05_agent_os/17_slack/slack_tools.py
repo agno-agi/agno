@@ -29,17 +29,15 @@ db = SqliteDb(
 
 workspace_tools = SlackTools(
     output_directory="tmp/slack_downloads",
-    enable_send_message=False,
-    enable_send_message_thread=False,
-    enable_list_channels=True,
-    enable_get_channel_history=True,
-    enable_upload_file=True,
-    enable_download_file=True,
-    enable_search_workspace=True,
-    enable_get_thread=True,
-    enable_list_users=False,
-    enable_get_user_info=False,
-    enable_get_channel_info=True,
+    include_tools=[
+        "list_channels",
+        "get_channel_history",
+        "get_thread",
+        "get_channel_info",
+        "search_workspace",
+        "download_file",
+        "upload_file",
+    ],
 )
 
 workspace_analyst = Agent(

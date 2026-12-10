@@ -87,32 +87,20 @@ class SlackTools(Toolkit):
                 text += "\nWhen to use: only when search_workspace is unavailable."
             sections.append(text)
 
-        # Messaging guidance — critical for thread-aware responses
-        if "send_message" in enabled and "send_message_thread" in enabled:
-            sections.append(
-                "**send_message** vs **send_message_thread** — choosing correctly:\n"
-                "- If you have a `Slack thread_ts` in your context/dependencies, "
-                "ALWAYS use send_message_thread with that thread_ts. "
-                "Never use send_message when replying inside a thread.\n"
-                "- Only use send_message for new top-level channel messages."
+        if {"send_message", "send_message_thread"} & enabled:
+            text = (
+                "The Slack interface delivers ordinary answers. Use a posting tool when a person asks "
+                "you to send a message. Mention people with <@USER_ID>."
             )
-        elif "send_message_thread" in enabled:
-            sections.append(
-                "**send_message_thread** — reply inside a thread.\n"
-                "When you have a `Slack thread_ts` in your context/dependencies, use it."
-            )
+            if "send_message_thread" in enabled:
+                text += " Use send_message_thread to post in a thread."
+            if "send_message" in enabled:
+                text += " Use send_message for a top-level channel post."
+            if "list_users" in enabled:
+                text += " Use list_users to look up a person's Slack ID."
+            sections.append(text)
 
-        # Mention formatting — required for real @mentions in Slack
-        if "send_message" in enabled or "send_message_thread" in enabled:
-            sections.append(
-                "**@mentions in Slack messages:**\n"
-                "- To mention a user, use the format `<@USER_ID>` (e.g., `<@U0AQXMJ3FUP>`).\n"
-                "- Plain text like `@username` does NOT create a real mention.\n"
-                "- Use list_users to find a user's ID if you need to mention them."
-            )
-
-        # Only inject guidance when there are multiple tools to choose between
-        if len(sections) < 2:
+        if not sections:
             return ""
 
         result = "## Slack Tool Selection\n\n" + "\n\n".join(sections)
@@ -151,16 +139,17 @@ class SlackTools(Toolkit):
         enable_get_channel_history: bool = True,
         enable_upload_file: bool = True,
         enable_download_file: bool = True,
-        enable_search_messages: bool = False,
-        enable_search_workspace: bool = False,
-        enable_get_thread: bool = False,
-        enable_list_users: bool = False,
-        enable_get_user_info: bool = False,
-        enable_get_channel_info: bool = False,
+        enable_search_messages: Optional[bool] = None,
+        enable_search_workspace: Optional[bool] = None,
+        enable_get_thread: Optional[bool] = None,
+        enable_list_users: Optional[bool] = None,
+        enable_get_user_info: Optional[bool] = None,
+        enable_get_channel_info: Optional[bool] = None,
         all: bool = False,
         ssl: Optional[SSLContext] = None,
         max_file_size: int = 1_073_741_824,  # 1GB
         thread_message_limit: int = 20,
+        include_tools: Optional[List[str]] = None,
         **kwargs,
     ):
         """
@@ -190,6 +179,8 @@ class SlackTools(Toolkit):
             ssl (SSLContext): Optional SSL context for the Slack WebClient. Defaults to None.
             max_file_size (int): Maximum file size in bytes for uploads and downloads. Defaults to 1GB.
             thread_message_limit (int): Maximum number of messages to fetch in get_thread. Defaults to 20.
+            include_tools: Register only these methods, including optional methods such as get_thread.
+                An explicitly disabled method cannot be included unless all=True. search_messages needs a user token.
         """
         _token = token or getenv("SLACK_TOKEN")
         if not _token:
@@ -225,45 +216,38 @@ class SlackTools(Toolkit):
         else:
             self.output_directory = None
 
+        requested = set(include_tools or [])
+        methods = (
+            (self.send_message, enable_send_message),
+            (self.send_message_thread, enable_send_message_thread),
+            (self.list_channels, enable_list_channels),
+            (self.get_channel_history, enable_get_channel_history),
+            (self.upload_file, enable_upload_file),
+            (self.download_file, enable_download_file),
+            (self.search_messages, enable_search_messages),
+            (self.search_workspace, enable_search_workspace),
+            (self.get_thread, enable_get_thread),
+            (self.list_users, enable_list_users),
+            (self.get_user_info, enable_get_user_info),
+            (self.get_channel_info, enable_get_channel_info),
+        )
         tools: List[Any] = []
-        if enable_send_message or all:
-            tools.append(self.send_message)
-        if enable_send_message_thread or all:
-            tools.append(self.send_message_thread)
-        if enable_list_channels or all:
-            tools.append(self.list_channels)
-        if enable_get_channel_history or all:
-            tools.append(self.get_channel_history)
-        if enable_upload_file or all:
-            tools.append(self.upload_file)
-        if enable_download_file or all:
-            tools.append(self.download_file)
-        if enable_search_messages or all:
-            if self._user_client:
-                tools.append(self.search_messages)
-            elif enable_search_messages:
-                # Only warn when explicitly requested, not via all=True
-                log_warning("search_messages disabled: no user token (SLACK_USER_TOKEN) provided")
-        if enable_search_workspace or all:
-            tools.append(self.search_workspace)
-        if enable_get_thread or all:
-            tools.append(self.get_thread)
-        if enable_list_users or all:
-            tools.append(self.list_users)
-        if enable_get_user_info or all:
-            tools.append(self.get_user_info)
-        if enable_get_channel_info or all:
-            tools.append(self.get_channel_info)
+        for method, enabled in methods:
+            if not (all or enabled or (enabled is None and method.__name__ in requested)):
+                continue
+            if method == self.search_messages and not self._user_client:
+                if "search_messages" in requested:
+                    raise ValueError("Including search_messages requires a Slack user token (SLACK_USER_TOKEN).")
+                if enable_search_messages:
+                    log_warning("search_messages disabled: no user token (SLACK_USER_TOKEN) provided")
+                continue
+            tools.append(method)
 
-        # Build tool instructions dynamically based on enabled tools
-        if kwargs.get("instructions") is None:
-            tool_names = [t.__name__ for t in tools]
-            built = self._build_instructions(tool_names)
-            if built:
-                kwargs["instructions"] = built
-                kwargs.setdefault("add_instructions", True)
-
-        super().__init__(name="slack", tools=tools, **kwargs)
+        super().__init__(name="slack", tools=tools, include_tools=include_tools, **kwargs)
+        if self.instructions is None:
+            self.instructions = self._build_instructions(list(self.functions)) or None
+        if "add_instructions" not in kwargs:
+            self.add_instructions = bool(self.instructions)
 
     # ── Private helpers ──────────────────────────────────────────────
 
@@ -521,7 +505,7 @@ class SlackTools(Toolkit):
     # ── Public tool methods ──────────────────────────────────────────
 
     def send_message(self, channel: str, text: str) -> str:
-        """Send a message to a Slack channel.
+        """Post a requested top-level message to a Slack channel. The Slack interface delivers ordinary answers.
 
         Args:
             channel (str): The channel ID or name to send the message to.
@@ -538,7 +522,7 @@ class SlackTools(Toolkit):
             return json.dumps({"error": str(e)})
 
     def send_message_thread(self, channel: str, text: str, thread_ts: str) -> str:
-        """Reply to a message thread in a Slack channel.
+        """Post a requested reply in a Slack thread. The Slack interface delivers ordinary answers.
 
         Args:
             channel (str): The channel ID or name where the thread exists.
@@ -864,11 +848,16 @@ class SlackTools(Toolkit):
             return json.dumps({"error": str(e)})
 
     def get_thread(self, channel: str, thread_ts: str, limit: int = 20) -> str:
-        """Get all messages in a thread by the parent message's timestamp.
+        """Read a Slack thread or a linked message. Use a supplied quote if it already answers the request.
+
+        For the current Slack thread, use Slack channel_id and Slack thread_ts from context.
+        For a message link, use the channel after /archives/ and the timestamp after /p, inserting
+        a decimal before its last six digits. Match the returned timestamp to the linked message.
+        Use the parent thread_ts from the link when the surrounding conversation is needed.
 
         Args:
             channel (str): The channel ID or name where the thread exists.
-            thread_ts (str): The timestamp of the parent message.
+            thread_ts (str): The timestamp of the parent or linked message.
             limit (int): The maximum number of replies to fetch. Defaults to 20. Capped by thread_message_limit.
 
         Returns:

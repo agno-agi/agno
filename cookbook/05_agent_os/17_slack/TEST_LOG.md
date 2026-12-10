@@ -94,7 +94,8 @@ the streaming paths it teaches on a test server.
 
 **Description:** One real message to the `SlackTools` analyst in the agent view.
 
-**Result:** The message was answered in its thread.
+**Result:** The message was answered in its thread. A local startup check with
+`include_tools` registered all seven selected methods for sync and async runs.
 
 ---
 

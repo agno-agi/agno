@@ -460,9 +460,34 @@ def test_search_workspace_api_error():
 # === Dynamic Instructions ===
 
 
-def test_build_instructions_single_tool_returns_empty():
-    result = SlackTools._build_instructions(["get_channel_history"])
-    assert result == ""
+def test_include_tools_selects_optional_tools_and_builds_instructions_after_filtering():
+    names = ["get_channel_history", "get_thread", "send_message", "send_message_thread"]
+    tools = SlackTools(token="test", include_tools=[*names, "list_users"], exclude_tools=["list_users"])
+    assert set(tools.get_functions()) == set(tools.get_async_functions()) == set(names)
+    assert tools.add_instructions
+    assert "The Slack interface delivers ordinary answers" in tools.instructions
+    assert "list_users" not in tools.instructions
+
+
+def test_explicit_tool_settings_and_credentials_are_respected():
+    with pytest.raises(ValueError, match="get_thread"):
+        SlackTools(token="test", include_tools=["get_thread"], enable_get_thread=False)
+    with patch.dict("os.environ", {}, clear=True), pytest.raises(ValueError, match="SLACK_USER_TOKEN"):
+        SlackTools(token="test", include_tools=["search_messages"])
+    assert not SlackTools(token="test", include_tools=[]).get_functions()
+
+
+def test_custom_instructions_are_used_unless_disabled():
+    tools = SlackTools(token="test", include_tools=["get_thread"], instructions="Custom")
+    assert tools.add_instructions and tools.instructions == "Custom"
+    tools = SlackTools(token="test", instructions="Custom", add_instructions=False)
+    assert not tools.add_instructions
+
+
+def test_build_instructions_for_one_selected_tool():
+    tools = SlackTools(token="test", include_tools=["get_channel_history"])
+    assert "get_channel_history" in tools.instructions
+    assert "get_thread" not in tools.instructions
 
 
 def test_build_instructions_multiple_tools():
