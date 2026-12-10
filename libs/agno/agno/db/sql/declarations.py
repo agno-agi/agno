@@ -206,8 +206,11 @@ def reserve_routine_target(sess, schedules, schedule_id, endpoint):
 
 def _routine_fields(row):
     payload = row.get("payload") or {}
+    # Merge the skill selection and rendered instructions together. Older baselines store only the message.
+    skills = (payload.get("metadata") or {}).get("skills")
+    message = payload.get("message")
     return {
-        "instructions": payload.get("message"),
+        "instructions": {"skills": skills, "message": message} if skills else message,
         "template": (payload.get("metadata") or {}).get("template"),
         "executor": row["endpoint"],
         "cron": row["cron_expr"],
@@ -278,7 +281,13 @@ def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous, ado
                 conflicts.append(key)
     updates = {}
     if "instructions" in changes:
-        payload["message"] = changes["instructions"]
+        payload["message"] = fields["payload"]["message"]
+        skills = fields["payload"]["metadata"].get("skills")
+        if skills:
+            metadata["skills"] = skills
+        else:
+            metadata.pop("skills", None)
+        payload["metadata"] = metadata
     if "template" in changes:
         metadata["template"] = changes["template"]
         payload["metadata"] = metadata

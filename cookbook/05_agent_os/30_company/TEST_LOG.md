@@ -1,3 +1,16 @@
+# Routine skills — December 10, 2026
+
+### 08_custom_routines.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/08_custom_routines.py` against temporary SQLite.
+
+**Result:** The saved Routine selected both skills and included the Task proposal instructions.
+Scheduling, repeated Source discovery and archiving assertions passed.
+
+---
+
 # `cron` is the name of a cron expression — December 5, 2026
 
 Branch: `feat/cron-name`. `Routine(...)`, `CompanyConfig(...)` and the Routine routes take `cron`.

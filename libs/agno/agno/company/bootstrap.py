@@ -349,7 +349,7 @@ async def arehydrate_goal(
             row = await _link_created_routine(db, schedule_db, goal_id, schedule.id)
         if trusted and goal.sync_on_deploy and not archived:
             explicit = routine.model_fields_set & {"cron", "timezone", "instructions", "template"}
-            if routine.template is not None:
+            if routine.template is not None or "skills" in routine.model_fields_set:
                 explicit.add("instructions")
             if "executor_id" in routine.model_fields_set:
                 explicit.add("executor")

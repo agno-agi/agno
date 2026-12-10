@@ -1080,3 +1080,36 @@ async def test_render_issue_triage_adopts_daily_cadence_once(system, recorded_ba
     await _start_company(os)
     assert (await _call(db, "get_goal", goal.id))["objective"] == "Only billing issues."
     assert await _call(db, "get_schedule", sid) == edited
+
+
+@pytest.mark.asyncio
+async def test_deploy_syncs_skills_with_their_instructions(system):
+    from agno.company import Goal, Routine
+
+    client, db, _, os, _ = system
+    routine = Routine(
+        name="scan", template="intake", instructions="Review.", executor_type="agent", executor_id="writer"
+    )
+    goal = Goal(id="triage", name="Triage", routines=[routine], sync_on_deploy=True)
+
+    async def deploy(**changes):
+        goal.routines = [routine.model_copy(update=changes)]
+        row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        (sid,) = row["metadata"]["routine_ids"]
+        return await _call(db, "get_schedule", sid)
+
+    original = await deploy()
+    assert "skills" not in original["payload"]["metadata"]
+    selected = await deploy(template=None, skills=["scan-sources"])
+    assert selected["id"] == original["id"]
+    assert selected["payload"]["metadata"]["skills"] == ["scan-sources"]
+    assert selected["payload"]["metadata"]["template"] is None
+    assert "list_goal_sources" in selected["payload"]["message"]
+    assert (await deploy())["payload"] == original["payload"]
+
+    selected = await deploy(template=None, skills=["propose-task"])
+    edited = await client.patch("/company/routines/" + selected["id"], json={"instructions": "Check releases."})
+    assert edited.status_code == 200, edited.text
+    redeployed = await deploy(template=None, skills=["scan-sources"])
+    assert redeployed["payload"]["message"] == edited.json()["payload"]["message"]
+    assert redeployed["payload"]["metadata"]["skills"] == ["propose-task"]

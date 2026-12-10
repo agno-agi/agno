@@ -677,7 +677,9 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                 raise HTTPException(422, "Routine instructions must be nonempty")
             updates["payload"] = {
                 **updates.get("payload", row["payload"]),
-                "message": _routine_message(row["payload"]["metadata"]["goal_id"], updates.pop("instructions")),
+                "message": await call(
+                    _routine_message, goal_id, updates.pop("instructions"), row["payload"]["metadata"].get("skills", [])
+                ),
             }
         update = await call(ScheduleUpdate, **updates)
         update._routine_before = routine_write_condition(row)

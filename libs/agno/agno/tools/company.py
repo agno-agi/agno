@@ -15,8 +15,8 @@ from weakref import ReferenceType
 from pydantic import BeforeValidator
 
 from agno.company.context import ContextRef, read_permissions
-from agno.company.declarations import Goal, Routine, Source
-from agno.company.intake import corrected_proposal_source, retry_source
+from agno.company.declarations import Goal, Routine, RoutineSkill, Source
+from agno.company.intake import corrected_proposal_source, retry_source, scans_sources
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.playbook import PageNotFound
 from agno.company.routines import _require_routine_goal, _RoutineAuthorization, _run_kind
@@ -35,10 +35,7 @@ def _empty_to_none(value: Any) -> Any:
 
 def _intake_goal(context):
     authority = _authority(context)
-    if (
-        isinstance(authority, _RoutineAuthorization)
-        and (getattr(context, "metadata", None) or {}).get("template") == "intake"
-    ):
+    if isinstance(authority, _RoutineAuthorization) and scans_sources(getattr(context, "metadata", None) or {}):
         return authority.goal_id
     return None
 
@@ -304,7 +301,7 @@ def _hidden_from_model(*names):
 
 
 def _routine_declaration(
-    name, executor_type, executor_id, template, instructions, cron, timezone, enabled=True, cron_expr=None
+    name, executor_type, executor_id, template, instructions, cron, timezone, enabled=True, cron_expr=None, skills=None
 ):
     return Routine.model_validate(
         dict(
@@ -312,6 +309,7 @@ def _routine_declaration(
             executor_type=executor_type,
             executor_id=executor_id,
             template=_empty_to_none(template),
+            skills=[] if skills is None else skills,
             instructions=_empty_to_none(instructions),
             cron=_empty_to_none(cron),
             cron_expr=_empty_to_none(cron_expr),
@@ -806,6 +804,7 @@ class CompanyTools(Toolkit):
         leave_auto_accept_off: _OptionalBool = False,
         _agno_run_context: Optional[Any] = None,
         cron_expr: _OptionalString = None,
+        skills: Optional[List[RoutineSkill]] = None,
     ) -> str:
         """Create a Routine for the calling human; automated runs cannot create Routines.
 
@@ -817,7 +816,8 @@ class CompanyTools(Toolkit):
         Args:
             executor_type: agent, team or workflow. Null with a null executor_id runs it on Mini Agent.
             executor_id: ID of that component; null with a null executor_type.
-            template: Optional intake, refresh or summary template; null requires instructions.
+            template: Optional intake, refresh or summary template supplying default instructions.
+            skills: Ordered built-in skills to apply alongside the instructions.
             instructions: Custom instructions; null uses the selected template.
             cron: Cron expression; null creates an on-demand Routine.
             timezone: Schedule timezone; null uses UTC.
@@ -831,7 +831,7 @@ class CompanyTools(Toolkit):
         _permission("schedules", "write", _agno_run_context)
         _permission("routines", "write", _agno_run_context)
         routine = _routine_declaration(
-            name, executor_type, executor_id, template, instructions, cron, timezone, enabled, cron_expr
+            name, executor_type, executor_id, template, instructions, cron, timezone, enabled, cron_expr, skills
         )
         manager = self._sync()
         row = manager.create_routine(
@@ -962,6 +962,7 @@ class CompanyTools(Toolkit):
         leave_auto_accept_off: _OptionalBool = False,
         _agno_run_context: Optional[Any] = None,
         cron_expr: _OptionalString = None,
+        skills: Optional[List[RoutineSkill]] = None,
     ) -> str:
         """Create a Routine for the calling human; automated runs cannot create Routines.
 
@@ -973,7 +974,8 @@ class CompanyTools(Toolkit):
         Args:
             executor_type: agent, team or workflow. Null with a null executor_id runs it on Mini Agent.
             executor_id: ID of that component; null with a null executor_type.
-            template: Optional intake, refresh or summary template; null requires instructions.
+            template: Optional intake, refresh or summary template supplying default instructions.
+            skills: Ordered built-in skills to apply alongside the instructions.
             instructions: Custom instructions; null uses the selected template.
             cron: Cron expression; null creates an on-demand Routine.
             timezone: Schedule timezone; null uses UTC.
@@ -987,7 +989,7 @@ class CompanyTools(Toolkit):
         await _apermission("schedules", "write", _agno_run_context)
         await _apermission("routines", "write", _agno_run_context)
         routine = _routine_declaration(
-            name, executor_type, executor_id, template, instructions, cron, timezone, enabled, cron_expr
+            name, executor_type, executor_id, template, instructions, cron, timezone, enabled, cron_expr, skills
         )
         # A synchronous database runs the manager in a worker thread, where only a plain check can run.
         check = (

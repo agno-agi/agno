@@ -1,4 +1,4 @@
-"""Create a template-free Routine and save an agent-discovered website Source.
+"""Compose Routine skills with custom instructions and save an agent-discovered website Source.
 
 Run: .venv/bin/python cookbook/05_agent_os/30_company/08_custom_routines.py
 The example makes no model calls, website requests, or outbound deliveries.
@@ -29,8 +29,9 @@ if __name__ == "__main__":
                     name="watch",
                     executor_type="agent",
                     executor_id="researcher",
-                    instructions="Find relevant release pages. Save useful website Sources. Read selected pages and "
-                    "propose evidence-backed Tasks only for actionable changes. A quiet check needs no Task.",
+                    skills=["scan-sources", "propose-task"],
+                    instructions="Find relevant release pages. Save useful website Sources. Propose a Task "
+                    "only for a release that requires a change to our deployment.",
                 )
             ],
         )
@@ -43,6 +44,11 @@ if __name__ == "__main__":
         with TestClient(agent_os.get_app()) as client:
             routine = client.get("/company/routines").json()["data"][0]
             assert routine["payload"]["metadata"]["template"] is None
+            assert routine["payload"]["metadata"]["skills"] == [
+                "scan-sources",
+                "propose-task",
+            ]
+            assert "intake_goal_source" in routine["payload"]["message"]
             path = "/company/routines/" + routine["id"]
             assert client.get(path).json() == routine
             assert routine["schedule_type"] == "on_demand"

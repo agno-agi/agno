@@ -14,7 +14,7 @@ from tests.unit.os.test_company_declared_routine_auth import authorized_system, 
 
 
 @pytest.fixture
-async def intake(tmp_path):
+async def intake(tmp_path, request):
     system = authorized_system(tmp_path)
     await system.authz._aprovision_service_accounts(system.db)
     system.os.company.goals = [
@@ -26,7 +26,14 @@ async def intake(tmp_path):
                 Source(id="bugs", type="slack", reference="#bugs"),
                 Source(id="feedback", type="slack", reference="#feedback"),
             ],
-            routines=[Routine(name="intake", template="intake", auto_accept=False, service_account=routine_worker)],
+            routines=[
+                Routine(
+                    name="intake",
+                    auto_accept=False,
+                    service_account=routine_worker,
+                    **getattr(request, "param", {"template": "intake"}),
+                )
+            ],
         )
     ]
     assert await _start_company(system.os)
@@ -83,6 +90,12 @@ def run_output(system, run):
     return next(row["output"] for row in response.json()["data"] if row["output"]["content"] == run.content)
 
 
+@pytest.mark.parametrize(
+    "intake",
+    [{"template": "intake"}, {"skills": ["scan-sources", "propose-task"]}],
+    indirect=True,
+    ids=["template", "skills"],
+)
 @pytest.mark.parametrize("indexed", [False, True], ids=["unrelated-later-read", "corrected-id"])
 async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, indexed):  # noqa: F811
     calls = []
