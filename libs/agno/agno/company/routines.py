@@ -531,6 +531,22 @@ class _RoutineAuthorization(_ExecutorAuthorization):
         self.service_account_name: Optional[str] = None
         self.goal_id = goal_id
 
+    def _select_tools(self, tools: List[Any]) -> List[Any]:
+        from agno.run.authorization import _allowed
+        from agno.tools.company import _offers_finding_report, _without_finding_report
+
+        if any(_offers_finding_report(tool) for tool in tools) and not _allowed(self, "findings", "write"):
+            return _without_finding_report(tools)
+        return tools
+
+    async def _aselect_tools(self, tools: List[Any]) -> List[Any]:
+        from agno.run.authorization import _aallowed
+        from agno.tools.company import _offers_finding_report, _without_finding_report
+
+        if any(_offers_finding_report(tool) for tool in tools) and not await _aallowed(self, "findings", "write"):
+            return _without_finding_report(tools)
+        return tools
+
     def snapshot(self) -> Dict[str, Any]:
         return {
             **super().snapshot(),

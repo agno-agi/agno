@@ -592,7 +592,7 @@ def get_resolved_knowledge(entity: Any, run_context: Optional["RunContext"] = No
     return None
 
 
-def get_resolved_tools(entity: Any, run_context: Optional["RunContext"] = None) -> Optional[list]:
+def _configured_tools(entity: Any, run_context: Optional["RunContext"] = None) -> Optional[list]:
     """Get the resolved tools: run_context.tools > entity.tools (if list)."""
     if run_context is not None and run_context.tools is not None:
         return run_context.tools
@@ -600,6 +600,24 @@ def get_resolved_tools(entity: Any, run_context: Optional["RunContext"] = None) 
     if tools is not None and isinstance(tools, list):
         return tools
     return None
+
+
+def get_resolved_tools(entity: Any, run_context: Optional["RunContext"] = None) -> Optional[list]:
+    """Select tools for this caller after resolving the component's tool factory."""
+    from agno.run.authorization import _caller_authorization
+
+    tools = _configured_tools(entity, run_context)
+    select = getattr(_caller_authorization(run_context), "_select_tools", None) if tools else None
+    return select(tools) if select else tools
+
+
+async def aget_resolved_tools(entity: Any, run_context: Optional["RunContext"] = None) -> Optional[list]:
+    """Select tools using the caller's async permission provider."""
+    from agno.run.authorization import _caller_authorization
+
+    tools = _configured_tools(entity, run_context)
+    select = getattr(_caller_authorization(run_context), "_aselect_tools", None) if tools else None
+    return await select(tools) if select else tools
 
 
 def get_resolved_members(entity: Any, run_context: Optional["RunContext"] = None) -> Optional[list]:

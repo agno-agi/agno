@@ -35,11 +35,40 @@ from agno.db.schemas.projects import refuse_default_project
 from agno.run.authorization import (
     _aallowed,
     _allowed,
-    _offer_with_permission,
     current_authorization,
     requires_permission,
 )
 from agno.tools import Toolkit
+
+
+def _finding_report_tool(fn):
+    """Identify the reporting entrypoint even when a registry exposes it as a standalone function."""
+    fn._company_finding_report = True
+    return fn
+
+
+def _offers_finding_report(tool: Any) -> bool:
+    if isinstance(tool, CompanyTools):
+        return "report_goal_finding" in tool.functions or "report_goal_finding" in tool.async_functions
+    return getattr(getattr(tool, "entrypoint", tool), "_company_finding_report", False) is True
+
+
+def _without_finding_report(tools: List[Any]) -> List[Any]:
+    from copy import copy
+
+    selected = []
+    for tool in tools:
+        if _offers_finding_report(tool):
+            if not isinstance(tool, CompanyTools):
+                continue
+            # Toolkits can be shared between concurrent runs with different grants.
+            tool = copy(tool)
+            tool.functions = tool.functions.copy()
+            tool.async_functions = tool.async_functions.copy()
+            tool.functions.pop("report_goal_finding", None)
+            tool.async_functions.pop("report_goal_finding", None)
+        selected.append(tool)
+    return selected
 
 
 def _empty_to_none(value: Any) -> Any:
@@ -2048,7 +2077,7 @@ class CompanyTools(Toolkit):
                 source_id = candidate
         return _public_json({"skipped": "Source not found", "source_id": source_id})
 
-    @_offer_with_permission(_RoutineAuthorization, "findings", "write")
+    @_finding_report_tool
     @requires_permission()
     def report_goal_finding(
         self,
@@ -2402,7 +2431,7 @@ class CompanyTools(Toolkit):
                 source_id = candidate
         return _public_json({"skipped": "Source not found", "source_id": source_id})
 
-    @_offer_with_permission(_RoutineAuthorization, "findings", "write")
+    @_finding_report_tool
     @requires_permission()
     async def areport_goal_finding(
         self,

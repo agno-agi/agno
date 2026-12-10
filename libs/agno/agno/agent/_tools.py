@@ -360,10 +360,10 @@ async def aget_tools(
 ) -> List[Union[Toolkit, Callable, Function, Dict]]:
     from agno.agent import _default_tools, _init
     from agno.utils.callables import (
+        aget_resolved_tools,
         aresolve_callable_knowledge,
         aresolve_callable_tools,
         get_resolved_knowledge,
-        get_resolved_tools,
     )
 
     agent_tools: List[Union[Toolkit, Callable, Function, Dict]] = []
@@ -372,7 +372,7 @@ async def aget_tools(
     await aresolve_callable_tools(agent, run_context)
     await aresolve_callable_knowledge(agent, run_context)
 
-    resolved_tools = get_resolved_tools(agent, run_context)
+    resolved_tools = await aget_resolved_tools(agent, run_context)
     resolved_knowledge = get_resolved_knowledge(agent, run_context)
 
     # Append client_tools (e.g., AG-UI frontend tools) if present

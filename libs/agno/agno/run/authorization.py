@@ -14,11 +14,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import wraps
 from inspect import isasyncgen, iscoroutinefunction, isgenerator, signature
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Literal, Optional, Tuple, Union, overload
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Literal, Optional, overload
 
 if TYPE_CHECKING:
     from agno.os.authz.provider import AuthorizationContext, AuthorizationProvider
-    from agno.tools.function import Function
 
 
 @dataclass
@@ -172,39 +171,6 @@ async def _aallowed(authority: Optional[RunAuthorization], resource: str, action
         return True
     except PermissionError:
         return False
-
-
-def _offer_with_permission(authority_type: type, resource: str, action: str) -> Callable:
-    """Check tool visibility when preparing a model call under this kind of authority."""
-
-    def decorate(fn: Callable) -> Callable:
-        setattr(fn, "_agno_offer_permission", (authority_type, resource, action))
-        return fn
-
-    return decorate
-
-
-def _tool_offer_permission(tool: Union[Function, dict]) -> Optional[Tuple[RunAuthorization, str, str]]:
-    permission = getattr(getattr(tool, "entrypoint", None), "_agno_offer_permission", None)
-    if permission is None:
-        return None
-    authority_type, resource, action = permission
-    authority = _caller_authorization(getattr(tool, "_run_context", None))
-    if authority is not None and isinstance(authority, authority_type):
-        return authority, resource, action
-    return None
-
-
-def _visible_tools(tools: Optional[List[Union[Function, dict]]]) -> Optional[List[Union[Function, dict]]]:
-    if not tools:
-        return tools
-    return [tool for tool in tools if (check := _tool_offer_permission(tool)) is None or _allowed(*check)]
-
-
-async def _avisible_tools(tools: Optional[List[Union[Function, dict]]]) -> Optional[List[Union[Function, dict]]]:
-    if not tools:
-        return tools
-    return [tool for tool in tools if (check := _tool_offer_permission(tool)) is None or await _aallowed(*check)]
 
 
 def require_permission(resource: str, action: str, resource_id: Optional[str] = None, run_context: Any = None) -> None:

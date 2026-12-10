@@ -385,6 +385,54 @@ async def test_managed_role_controls_tools_offered_to_routine(tmp_path, use_asyn
 
 
 @pytest.mark.asyncio
+async def test_delegated_routine_refreshes_finding_tool_on_role_changes(tmp_path):
+    from agno.agent import Agent
+    from agno.company.routines import _RoutineAuthorization
+    from agno.db.sqlite import AsyncSqliteDb
+    from agno.os.authz.engine import EngineAuthorizationProvider
+    from agno.os.authz.native_engine import NativePolicyEngine
+    from agno.os.authz.provider import AuthorizationContext
+    from agno.run.authorization import RunAuthorization, authorization_scope
+    from agno.team import Team
+    from tests.unit.os.routers.test_company_manager_routines import ScriptedModel
+
+    offered = {}
+
+    class ObserveTools(ScriptedModel):
+        def invoke(self, messages, **kwargs):
+            offered[self.id] = {tool["function"]["name"] for tool in kwargs["tools"]}
+            return super().invoke(messages, **kwargs)
+
+    db = AsyncSqliteDb(db_file=str(tmp_path / "roles.db"))
+    engine = NativePolicyEngine(db=db)
+    caller = RunAuthorization(
+        EngineAuthorizationProvider(engine), AuthorizationContext(principal_id="worker", roles=["triage"])
+    )
+    toolkit = CompanyTools(db, include_tools=["intake_goal_source", "report_goal_finding"])
+    member_model = ObserveTools()
+    member_model.id = "reader"
+    leader_model = ObserveTools([("delegate_task_to_member", {"member_id": "reader", "task": "Scan"})])
+    leader_model.id = "leader"
+    reader = Agent(id="reader", name="Reader", model=member_model, tools=list(toolkit.get_async_functions().values()))
+    team = Team(name="Review", model=leader_model, members=[reader], tools=[toolkit])
+    try:
+        for granted in (False, True, False):
+            scopes = [("goals:read", "allow")]
+            if granted:
+                scopes.append(("findings:write", "allow"))
+            await engine.aset_role_scopes("triage", scopes)
+            offered.clear()
+            with authorization_scope(lambda: _RoutineAuthorization(caller, "triage", "goal")):
+                await team.arun("Delegate the scan")
+            assert set(offered) == {"reader", "leader"}
+            for names in offered.values():
+                assert "intake_goal_source" in names
+                assert ("report_goal_finding" in names) == granted
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
 async def test_team_shares_one_finding_budget_between_member_and_leader(tmp_path):
     from agno.agent import Agent
     from agno.team import Team

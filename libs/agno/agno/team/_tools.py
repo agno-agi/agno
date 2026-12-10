@@ -134,6 +134,7 @@ def _determine_tools_for_model(
     stream_events: Optional[bool] = None,
     check_mcp_tools: bool = True,
     learning_tools: Optional[List[Callable]] = None,
+    resolved_tools: Optional[List[Any]] = None,
 ) -> List[Union[Function, dict]]:
     # Connect tools that require connection management
     from functools import partial
@@ -166,7 +167,8 @@ def _determine_tools_for_model(
         resolve_callable_knowledge(team, run_context)
         resolve_callable_members(team, run_context)
 
-    resolved_tools = get_resolved_tools(team, run_context)
+    if resolved_tools is None:
+        resolved_tools = get_resolved_tools(team, run_context)
     resolved_knowledge = get_resolved_knowledge(team, run_context)
     resolved_members = get_resolved_members(team, run_context)
 

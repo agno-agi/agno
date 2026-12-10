@@ -43,7 +43,6 @@ from agno.metrics import MessageMetrics, ModelType, ToolCallMetrics
 from agno.models.message import Citations, Message
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, CustomEvent, RunContentEvent, RunOutput, RunOutputEvent
-from agno.run.authorization import _avisible_tools, _visible_tools
 from agno.run.requirement import RunRequirement
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.run.team import RunContentEvent as TeamRunContentEvent
@@ -694,7 +693,6 @@ class Model(ABC):
                 (``checkpoint="tool-batch"``) to persist mid-run state. Exceptions are caught and
                 logged — a failed callback must not kill the run.
         """
-        tools = _visible_tools(tools)
         # Check cache if enabled
         if self.cache_response:
             cache_key = self._get_model_cache_key(messages, stream=False, response_format=response_format, tools=tools)
@@ -926,7 +924,6 @@ class Model(ABC):
         mid-run state. Exceptions are caught and logged — a failed callback must not kill the run.
         """
 
-        tools = await _avisible_tools(tools)
         # Check cache if enabled
         if self.cache_response:
             cache_key = self._get_model_cache_key(messages, stream=False, response_format=response_format, tools=tools)
@@ -1410,7 +1407,6 @@ class Model(ABC):
         argument. Used by Agent-level checkpointing (``checkpoint="tool-batch"``) to persist mid-run
         state. Exceptions are caught and logged — a failed callback must not kill the run.
         """
-        tools = _visible_tools(tools)
         # Check cache if enabled - capture key BEFORE streaming to avoid mismatch
         cache_key = None
         if self.cache_response:
@@ -1692,7 +1688,6 @@ class Model(ABC):
         single argument. Used by Agent-level checkpointing (``checkpoint="tool-batch"``) to persist
         mid-run state. Exceptions are caught and logged — a failed callback must not kill the run.
         """
-        tools = await _avisible_tools(tools)
         # Check cache if enabled - capture key BEFORE streaming to avoid mismatch
         cache_key = None
         if self.cache_response:

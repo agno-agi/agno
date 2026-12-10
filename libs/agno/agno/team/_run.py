@@ -112,6 +112,7 @@ from agno.utils.agent import (
     wait_for_open_threads,
     wait_for_thread_tasks_stream,
 )
+from agno.utils.callables import aget_resolved_tools
 from agno.utils.events import (
     add_team_error_event,
     create_team_run_cancelled_event,
@@ -2231,6 +2232,7 @@ async def _arun_tasks(
             session=team_session,
             user_id=user_id,
             async_mode=True,
+            resolved_tools=await aget_resolved_tools(team, run_context) or [],
             input_message=run_input.input_content,
             images=run_input.images,
             videos=run_input.videos,
@@ -2614,6 +2616,7 @@ async def _arun_tasks_stream(
             session=team_session,
             user_id=user_id,
             async_mode=True,
+            resolved_tools=await aget_resolved_tools(team, run_context) or [],
             input_message=run_input.input_content,
             images=run_input.images,
             videos=run_input.videos,
@@ -3219,6 +3222,7 @@ async def _arun(
                     session=team_session,
                     user_id=user_id,
                     async_mode=True,
+                    resolved_tools=await aget_resolved_tools(team, run_context) or [],
                     input_message=run_input.input_content,
                     images=run_input.images,
                     videos=run_input.videos,
@@ -3797,6 +3801,7 @@ async def _arun_stream(
                     session=team_session,  # type: ignore
                     user_id=user_id,
                     async_mode=True,
+                    resolved_tools=await aget_resolved_tools(team, run_context) or [],
                     input_message=run_input.input_content,
                     images=run_input.images,
                     videos=run_input.videos,
@@ -9815,6 +9820,7 @@ async def _acontinue_run(
                         session=team_session,
                         user_id=user_id,
                         async_mode=True,
+                        resolved_tools=await aget_resolved_tools(team, run_context) or [],
                         learning_tools=learning_tools,
                     )
 
@@ -9868,6 +9874,7 @@ async def _acontinue_run(
                         session=team_session,
                         user_id=user_id,
                         async_mode=True,
+                        resolved_tools=await aget_resolved_tools(team, run_context) or [],
                         learning_tools=learning_tools,
                     )
 
@@ -10309,6 +10316,7 @@ async def _acontinue_run_stream(
                         session=team_session,
                         user_id=user_id,
                         async_mode=True,
+                        resolved_tools=await aget_resolved_tools(team, run_context) or [],
                         stream=True,
                         stream_events=stream_events,
                         learning_tools=learning_tools,
@@ -10442,6 +10450,7 @@ async def _acontinue_run_stream(
                         session=team_session,
                         user_id=user_id,
                         async_mode=True,
+                        resolved_tools=await aget_resolved_tools(team, run_context) or [],
                         stream=True,
                         stream_events=stream_events,
                         learning_tools=learning_tools,
