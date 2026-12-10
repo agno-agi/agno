@@ -265,6 +265,29 @@ def _client_class() -> Any:
     return _AgnoClient
 
 
+@functools.lru_cache(maxsize=None)
+def _form_only_transport_options() -> Any:
+    """Transport options whose session tells servers it answers forms only.
+
+    A pausing client turns a form into a user input requirement but cannot show a link yet, so it
+    must not claim URL elicitation. The SDK declares both modes whenever a client has an elicitation
+    callback, so this session narrows what it declares.
+    """
+    from fastmcp.client.transports.base import TransportOptions, VersionAwareClientSession
+    from mcp_types import ElicitationCapability, FormElicitationCapability
+
+    class _FormOnlyElicitationSession(VersionAwareClientSession):
+        def _build_capabilities(self, version: str) -> Any:
+            capabilities = super()._build_capabilities(version)
+            if capabilities.elicitation is None:
+                return capabilities
+            return capabilities.model_copy(
+                update={"elicitation": ElicitationCapability(form=FormElicitationCapability())}
+            )
+
+    return TransportOptions(session_class=_FormOnlyElicitationSession)
+
+
 def _build_fastmcp_client(
     transport: str,
     params: dict,
@@ -336,13 +359,17 @@ def _build_fastmcp_client(
 
     client_timeout = _request_timeout(timeout_seconds, timeout)
 
-    return _client_class()(
+    client = _client_class()(
         fastmcp_transport,
         timeout=client_timeout,
         mode=protocol_mode,
         elicitation_handler=elicitation_handler,
         extensions=extensions,
     )
+    if elicitation_handler is _cancel_pushed_question:
+        # A pausing client answers forms only; fastmcp's own proxy sets its session class the same way
+        client._transport_options = _form_only_transport_options()
+    return client
 
 
 class MCPTools(Toolkit):

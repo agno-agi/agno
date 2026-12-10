@@ -112,6 +112,16 @@ SERVER_SOURCE = textwrap.dedent(
         return f"{reply.action} {reply.content}"
 
 
+    # Reports which elicitation modes the client declared
+    @mcp.tool
+    async def elicitation_modes(ctx: Context):
+        capabilities = ctx.session.client_capabilities
+        elicitation = capabilities.elicitation if capabilities else None
+        if elicitation is None:
+            return "none"
+        return f"form={elicitation.form is not None} url={elicitation.url is not None}"
+
+
     # Asks only when the client declared it can answer forms, as the spec requires
     @mcp.tool
     async def checked_form(ctx: Context):
@@ -1088,5 +1098,24 @@ async def test_an_answer_lands_by_field_name_whatever_description_the_client_sen
         run = await agent.aget_run_output(run.run_id, session_id="s1")
         assert run.status == RunStatus.completed
         assert run.content == "done: trip to Rome from Paris for 3 nights"
+    finally:
+        await tools.close()
+
+
+async def test_a_pausing_client_declares_forms_but_not_links(server_command, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    tools = MCPTools(command=server_command, pause_on_elicitation=True)
+    agent = Agent(
+        id="modes-agent",
+        model=ScriptedModel([("tool", "elicitation_modes", {}), ("text", None)]),
+        tools=[tools],
+        db=db,
+        telemetry=False,
+    )
+    try:
+        await agent.arun("go", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        # A link cannot pause the run yet, so the client must not claim it can open one
+        assert run.tools[0].result == "form=True url=False"
     finally:
         await tools.close()
