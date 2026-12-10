@@ -86,6 +86,9 @@ class RunInterrupt:
         self.messages = messages
         # True from the moment a steer asked the run to stop until the run has acted on it.
         self.fired = False
+        # True once a steer has stopped the run at all. What the run answers from then on answers that
+        # steer too, so it is not the answer to the run's input alone.
+        self.interrupted = False
         self._seen: Set[str] = set()
 
     async def wait(self) -> None:
@@ -94,7 +97,7 @@ class RunInterrupt:
             try:
                 seen = self._seen | {message.id for message in self.messages or [] if message.id}
                 self._seen.update(await _steering_manager.await_interrupt(self.run_id, seen))
-                self.fired = True
+                self.fired = self.interrupted = True
                 return
             except asyncio.CancelledError:
                 raise
@@ -118,6 +121,7 @@ class RunInterrupt:
             return False
         self._seen.update(ids)
         self.fired = bool(ids)
+        self.interrupted = self.interrupted or self.fired
         return self.fired
 
     def reset(self) -> None:

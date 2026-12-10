@@ -1158,8 +1158,9 @@ class Model(ABC):
 
         log_debug(f"{self.get_provider()} Async Response End", center=True, symbol="-")
 
-        # Save to cache if enabled
-        if self.cache_response:
+        # Save to cache if enabled. A response a steer changed is not cached: the cache is keyed on
+        # the run's input, and the next run with that input has no steer to answer.
+        if self.cache_response and not (interrupt is not None and interrupt.interrupted):
             self._save_model_response_to_cache(cache_key, model_response, is_streaming=False)
 
         return model_response
@@ -2015,8 +2016,14 @@ class Model(ABC):
 
         log_debug(f"{self.get_provider()} Async Response Stream End", center=True, symbol="-")
 
-        # Save streaming responses to cache if enabled
-        if self.cache_response and cache_key and streaming_responses:
+        # Save streaming responses to cache if enabled. A stream a steer changed is not cached: the cache
+        # is keyed on the run's input, and the next run with that input has no steer to answer.
+        if (
+            self.cache_response
+            and cache_key
+            and streaming_responses
+            and not (interrupt is not None and interrupt.interrupted)
+        ):
             self._save_streaming_responses_to_cache(cache_key, streaming_responses)
 
     def _populate_assistant_message_from_stream_data(

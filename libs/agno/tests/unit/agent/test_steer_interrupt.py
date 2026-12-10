@@ -454,6 +454,31 @@ async def test_interrupted_stream_keeps_the_text_it_already_sent(component_type:
     assert run.content == "answer to the steer"
 
 
+@pytest.mark.parametrize("stopped", ["model", "tool"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_response_a_steer_changed_is_not_cached(stopped: str, stream: bool, tmp_path):
+    # The cache is keyed on the run's input. The next run with that input has no steer to answer.
+    signals = _Signals()
+    if stopped == "model":
+        model = _Model(signals, hang=True, partial=["Here is ", "the long report "])
+    else:
+        model = _Model(signals, tools=[("slow", {})])
+    model.cache_response, model.cache_dir = True, str(tmp_path)
+    agent = _component(signals, model)
+
+    run, _, _ = await _steer_while_waiting(agent, signals, stream=stream)
+    assert run.content == "answer to the steer"
+    assert list(tmp_path.iterdir()) == []
+
+    # The same input again, and nobody steers: the model is asked, and its own answer is cached.
+    signals.release.set()
+    calls = len(model.calls)
+    again = await agent.arun("go", session_id="s2", stream=False)
+    assert len(model.calls) > calls and again.content == "answer"
+    assert len(list(tmp_path.iterdir())) == 1
+
+
 @pytest.mark.asyncio
 async def test_an_interrupt_that_arrives_as_the_model_finishes_is_still_answered():
     signals = _Signals()
