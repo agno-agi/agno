@@ -723,3 +723,37 @@ async def test_an_answer_to_an_earlier_round_cannot_answer_the_same_question_ask
         assert run.content == "done: first Paris, second Lisbon"
     finally:
         await mcp_tools.close()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_sync_continue_is_refused_before_any_tool_runs(stream):
+    from collections import deque
+
+    from agno.agent._tools import handle_tool_call_updates, handle_tool_call_updates_stream
+    from agno.run.agent import RunOutput
+    from agno.run.messages import RunMessages
+    from agno.tools.function import Function
+
+    calls: List[str] = []
+
+    def send_email() -> str:
+        calls.append("send_email")
+        return "sent"
+
+    agent = Agent(model=ScriptedModel([("text", None)]), telemetry=False)
+    run = RunOutput(
+        run_id="r1",
+        tools=[
+            ToolExecution(tool_call_id="c1", tool_name="send_email", tool_args={}, requires_confirmation=True, confirmed=True),
+            ToolExecution(tool_call_id="c2", tool_name="plan_trip", tool_args={}, requires_user_input=True, resume_state={"kind": "mcp_input_required"}),
+        ],
+    )
+    functions: List[Any] = [Function.from_callable(send_email)]
+    with pytest.raises(ValueError, match="continue the run with acontinue_run"):
+        if stream:
+            deque(handle_tool_call_updates_stream(agent, run, RunMessages(), functions), maxlen=0)
+        else:
+            handle_tool_call_updates(agent, run, RunMessages(), functions)
+    # The confirmed tool listed first did not run: a later acontinue_run runs it once
+    assert calls == []
+    assert run.tools[0].result is None

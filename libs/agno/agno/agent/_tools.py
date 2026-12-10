@@ -1187,12 +1187,20 @@ async def aresume_paused_tool(
     tool.resume_state = None
 
 
+def _refuse_mid_call_pause(run_response: RunOutput) -> None:
+    """Refuse a sync continue of a call paused mid-call, before any tool runs: only acontinue_run can resume it."""
+    for _t in run_response.tools or []:
+        if _t.requires_user_input is True and _t.resume_state is not None:
+            raise ValueError(f"Tool {_t.tool_name} paused mid-call; continue the run with acontinue_run")
+
+
 def handle_tool_call_updates(
     agent: Agent, run_response: RunOutput, run_messages: RunMessages, tools: List[Union[Function, dict]]
 ):
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
+    _refuse_mid_call_pause(run_response)
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
@@ -1213,9 +1221,6 @@ def handle_tool_call_updates(
             handle_external_execution_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
             _maybe_create_audit_approval(agent, _t, run_response, "approved")
 
-        # A tool that paused mid-call is async: only acontinue_run can resume it
-        elif _t.requires_user_input is True and _t.resume_state is not None:
-            raise ValueError(f"Tool {_t.tool_name} paused mid-call; continue the run with acontinue_run")
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_get_user_input_tool_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
@@ -1248,6 +1253,7 @@ def handle_tool_call_updates_stream(
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
+    _refuse_mid_call_pause(run_response)
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
@@ -1269,9 +1275,6 @@ def handle_tool_call_updates_stream(
             handle_external_execution_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
             _maybe_create_audit_approval(agent, _t, run_response, "approved")
 
-        # A tool that paused mid-call is async: only acontinue_run can resume it
-        elif _t.requires_user_input is True and _t.resume_state is not None:
-            raise ValueError(f"Tool {_t.tool_name} paused mid-call; continue the run with acontinue_run")
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_get_user_input_tool_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
