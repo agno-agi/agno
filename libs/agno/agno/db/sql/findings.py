@@ -5,7 +5,13 @@ import time
 from sqlalchemy import func, select
 
 from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FindingLimitReached
-from agno.db.sql.company import active_parents, lock_goal, require_project, require_proposal_source
+from agno.db.sql.company import (
+    active_parents,
+    existing_task_proposal,
+    lock_goal,
+    require_project,
+    require_proposal_source,
+)
 
 
 def create_finding(sess, goals, findings, sources, tasks, projects, finding, source_rows, task):
@@ -36,8 +42,23 @@ def create_finding(sess, goals, findings, sources, tasks, projects, finding, sou
     if count >= 3:
         raise FindingLimitReached("A Routine may report at most three Findings per run")
     if task is not None:
-        require_project(sess, projects, task["project_id"], goal_id, "backlog")
-        sess.execute(tasks.insert().values(**task))
+        previous_task = existing_task_proposal(sess, tasks, task)
+        if previous_task is None:
+            require_project(sess, projects, task["project_id"], goal_id, "backlog")
+            sess.execute(tasks.insert().values(**task))
+        else:
+            # Intake and Findings hold the same Goal lock while choosing or creating the proposal.
+            finding = {**finding, "task_id": previous_task["id"]}
+            metadata = previous_task.get("metadata") or {}
+            if not metadata.get("finding_id"):
+                sess.execute(
+                    tasks.update()
+                    .where(tasks.c.id == previous_task["id"])
+                    .values(
+                        metadata={**metadata, "finding_id": finding["id"]},
+                        updated_at=max(int(time.time()), (previous_task.get("updated_at") or 0) + 1),
+                    )
+                )
     row = sess.execute(findings.insert().values(**finding).returning(findings)).mappings().one()
     return dict(row)
 

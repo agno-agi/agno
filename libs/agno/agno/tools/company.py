@@ -16,6 +16,7 @@ from pydantic import BeforeValidator
 
 from agno.company.context import ContextRef, read_permissions
 from agno.company.declarations import Goal, Routine, Source
+from agno.company.findings import _avisible_task_evidence, _visible_task_evidence
 from agno.company.intake import corrected_proposal_source, retry_source
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.playbook import PageNotFound
@@ -1208,6 +1209,7 @@ class CompanyTools(Toolkit):
         _permission("tasks", "read", _agno_run_context)
         manager = self._sync()
         result = manager.list_tasks(goal_id=goal_id, status=status, limit=limit, page=page)
+        result = (_visible_task_evidence(result[0], _authority(_agno_run_context)), result[1])
         at_limit: List[Dict[str, Any]] = []
         # A listing that holds Backlog work is where a person looks for what needs a decision.
         if status in (None, "backlog"):
@@ -1332,7 +1334,8 @@ class CompanyTools(Toolkit):
         _require_routine_goal(row["goal_id"])
         stage = _automated_edit_stage(row, _agno_run_context)
         edited = manager.update_task(task_id, user_id=None, expected_status=stage, title=title, brief=brief)
-        return _public_json(_require_edited(edited, stage))
+        rows = _visible_task_evidence([_require_edited(edited, stage)], _authority(_agno_run_context))
+        return _public_json(rows[0])
 
     @requires_permission()
     def update_company_task_context(
@@ -1356,7 +1359,9 @@ class CompanyTools(Toolkit):
             _permission(resource, action, _agno_run_context)
         self._scoped_user(_agno_run_context)
         user_id = _identity(_agno_run_context)
-        return _public_json(self._sync().change_task_context(task_id, add=add, remove=remove, user_id=user_id))
+        task = self._sync().change_task_context(task_id, add=add, remove=remove, user_id=user_id)
+        rows = _visible_task_evidence([task], _authority(_agno_run_context))
+        return _public_json(rows[0])
 
     @requires_permission()
     def list_company_wiki(
@@ -1628,6 +1633,7 @@ class CompanyTools(Toolkit):
         await _apermission("tasks", "read", _agno_run_context)
         manager = self._async()
         result = await manager.list_tasks(goal_id=goal_id, status=status, limit=limit, page=page)
+        result = (await _avisible_task_evidence(result[0], _authority(_agno_run_context)), result[1])
         at_limit: List[Dict[str, Any]] = []
         # A listing that holds Backlog work is where a person looks for what needs a decision.
         if status in (None, "backlog"):
@@ -1756,7 +1762,8 @@ class CompanyTools(Toolkit):
         _require_routine_goal(row["goal_id"])
         stage = _automated_edit_stage(row, _agno_run_context)
         edited = await manager.update_task(task_id, user_id=None, expected_status=stage, title=title, brief=brief)
-        return _public_json(_require_edited(edited, stage))
+        rows = await _avisible_task_evidence([_require_edited(edited, stage)], _authority(_agno_run_context))
+        return _public_json(rows[0])
 
     @requires_permission()
     async def aupdate_company_task_context(
@@ -1771,7 +1778,9 @@ class CompanyTools(Toolkit):
             await _apermission(resource, action, _agno_run_context)
         self._scoped_user(_agno_run_context)
         user_id = _identity(_agno_run_context)
-        return _public_json(await self._async().change_task_context(task_id, add=add, remove=remove, user_id=user_id))
+        task = await self._async().change_task_context(task_id, add=add, remove=remove, user_id=user_id)
+        rows = await _avisible_task_evidence([task], _authority(_agno_run_context))
+        return _public_json(rows[0])
 
     @requires_permission()
     async def alist_company_wiki(

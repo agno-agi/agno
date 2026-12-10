@@ -159,6 +159,20 @@ def task_transition_fields(
     blocker = None if target == "in_progress" or regiven else task_transition_blocker(existing, target)
     if blocker is not None:
         raise ValueError(blocker)
+    if existing["status"] == "backlog" and target == "ready" and (existing.get("metadata") or {}).get("finding_id"):
+        from agno.os.middleware.jwt import is_reserved_principal
+        from agno.run.authorization import current_authorization
+
+        authority = current_authorization()
+        if is_reserved_principal(accepted_by) or (
+            authority is not None
+            and (
+                authority.service_account
+                or authority.scheduled
+                or is_reserved_principal(authority.context.principal_id)
+            )
+        ):
+            raise PermissionError("A Task proposed with a Finding needs human approval")
     now = int(time.time())
     fields: Dict[str, Any] = {"status": target, "updated_at": now}
     entry: Dict[str, Any] = {

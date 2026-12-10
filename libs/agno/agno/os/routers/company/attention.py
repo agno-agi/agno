@@ -174,7 +174,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                 continue
             project = "name" in row
             decision = decision_kind(row, project)
-            if decision is None or (kind is not None and kind != decision):
+            if decision is None:
                 continue
             if row.get("project_status") == "proposed" and decision in {"proposed", "needs_input", "failed"}:
                 continue
@@ -193,7 +193,14 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             ):
                 continue
             found.append((decision, row, attempt, task_waiting_since(row), creator, recipient))
-        return found
+        represented = {
+            row["finding_id"] for decision, row, *_ in found if decision == "proposed" and row.get("finding_id")
+        }
+        return [
+            entry
+            for entry in found
+            if (kind is None or entry[0] == kind) and not (entry[0] == "finding" and entry[1]["id"] in represented)
+        ]
 
     @router.get("/attention/counts", response_model=AttentionCounts)
     async def counts(found=Depends(decisions)) -> AttentionCounts:
@@ -219,19 +226,19 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         known: Dict[str, Dict[str, Any]] = {}
 
         async def sources(row: Dict[str, Any]) -> List[AttentionSource]:
-            # Only a Routine saves evidence the OS wrote. A person can write evidence on their own Task by hand.
-            if not can_read_sources or row.get("origin") != "routine":
+            if not can_read_sources:
                 return []
-            task = await _call(agent_os._company_db, "get_task", row["id"]) or {}
+            finding_id = row.get("finding_id")
+            if finding_id:
+                evidence = row["finding_evidence"]
+            elif row.get("origin") == "routine":
+                task = await _call(agent_os._company_db, "get_task", row["id"]) or {}
+                evidence = task.get("evidence") or []
+            else:
+                # A person can write arbitrary evidence on a Task by hand.
+                return []
             found_sources = []
-            local_citations = {
-                (item["source_id"], item["link"], item["content_hash"]): citation_url(
-                    row["finding_id"], index, item["link"]
-                )
-                for index, item in enumerate(row.get("finding_evidence") or [])
-                if item["link"].startswith("file://")
-            }
-            for record in task.get("evidence") or []:
+            for index, record in enumerate(evidence):
                 try:
                     source = AttentionSource.model_validate(record)
                 except ValidationError:
@@ -241,14 +248,8 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                     known[source.source_id] = (
                         await _call(agent_os._company_db, "get_source", source.source_id, include_deleted=True) or {}
                     )
-                if (
-                    local_citations
-                    and isinstance(record.get("link"), str)
-                    and isinstance(record.get("content_hash"), str)
-                ):
-                    source.link = local_citations.get(
-                        (source.source_id, record["link"], record["content_hash"]), source.link
-                    )
+                if finding_id:
+                    source.link = citation_url(finding_id, index, record["link"])
                 saved = known[source.source_id]
                 source.type, source.reference = saved.get("type"), saved.get("reference")
                 found_sources.append(source)

@@ -742,7 +742,11 @@ def test_one_thread_is_one_backlog_task_however_often_it_is_scanned(tmp_path, sl
         saved = await call("create_source", goal_id=goal["id"], type="slack", reference="#bugs")
         # The Source is bound to the workspace and channel the name stands for when it is added.
         assert saved["config"] == {"channel_id": "C0BUGS", "team_id": "T0ACME"}
+        from agno.company.findings import _finding_task_key
+
         task = await scan("run-1", "export-500")
+        assert _finding_task_key([saved], task["evidence"], None) == task["dedupe_key"]
+        assert _finding_task_key([saved], [{"link": link(slack.report)}, {"link": link(ts(5))}], None) is None
         assert task["status"] == "backlog"
         assert [item["link"] for item in task["evidence"]] == [link(slack.report)]
         # The next scan gives the proposal another key, and a third comes after a new reply.

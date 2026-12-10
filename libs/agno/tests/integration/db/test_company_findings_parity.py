@@ -100,6 +100,8 @@ async def test_report_and_acknowledgement_parity(system, tmp_path):  # noqa: F81
     assert all(row["evidence"] == [] for row in (await invoke("list_goal_findings", goal))["data"])
     with pytest.raises(PermissionError):
         await report("first", 0)
+    context.authorization = scoped("tasks:read")
+    assert (await invoke("list_company_tasks", goal, status="backlog"))["data"][0]["evidence"] == []
     context.authorization = original
     public = await invoke("get_company_finding", first["id"])
     assert public["acknowledgement_interface"] == "api" and public["acknowledgement_location"] is None
@@ -120,8 +122,12 @@ async def test_report_and_acknowledgement_parity(system, tmp_path):  # noqa: F81
 async def test_same_goal_id_in_two_company_tables_is_isolated(system):  # noqa: F811
     client, db, _, _, _ = system
     goal = (await client.post("/company/goals", json={"name": "Triage"})).json()["id"]
-    config = {**db.to_dict(), "goals_table": "customer_success_operations_triage_goals"}
-    config.pop("findings_table")
+    from agno.os.routers.components.components import _resolve_db_in_config
+
+    component = {"id": db.id, "goals_table": "customer_success_operations_triage_goals"}
+    config = _resolve_db_in_config({"db": component}, db)["db"]
+    explicit = _resolve_db_in_config({"db": {**component, "findings_table": "chosen_findings"}}, db)["db"]
+    assert explicit["findings_table"] == "chosen_findings"
     other = type(db).from_dict(config)
     try:
         assert other.findings_table_name != db.findings_table_name
@@ -145,3 +151,46 @@ async def test_same_goal_id_in_two_company_tables_is_isolated(system):  # noqa: 
         assert await _call(other, "get_finding", "my-finding") is None
     finally:
         await _call(other, "close")
+
+
+@pytest.mark.asyncio
+async def test_intake_and_finding_race_to_propose_one_task(system):  # noqa: F811
+    client, db, _, _, _ = system
+    goal = (await client.post("/company/goals", json={"name": "Bugs"})).json()["id"]
+    project = (await client.post("/company/projects", json={"goal_id": goal, "name": "Triage"})).json()["id"]
+    evidence = [{"source_id": "issues", "link": "https://github.com/acme/sdk/issues/12", "content_hash": "read"}]
+    finding = dict(
+        id="report",
+        goal_id=goal,
+        routine_id="triage",
+        reported_by_run_id="scan",
+        dedupe_key="crash",
+        title="Crash on launch",
+        summary="An issue reports a crash",
+        why_it_matters="Blocks users",
+        evidence=evidence,
+        created_at=1,
+        task_id="from-report",
+    )
+    common = dict(
+        goal_id=goal,
+        project_id=project,
+        title="Investigate",
+        brief="Fix the crash",
+        status="backlog",
+        origin="routine",
+        routine_id="triage",
+        transitions=[],
+        created_at=1,
+        evidence=evidence,
+        dedupe_key="canonical-issue",
+        session_id="session",
+    )
+    intake, saved = await asyncio.gather(
+        _call(db, "create_task", {**common, "id": "from-intake"}),
+        _call(db, "create_finding", finding, [], {**common, "id": "from-report", "metadata": {"finding_id": "report"}}),
+    )
+    (task,), total = await _call(db, "get_tasks", goal_id=goal)
+    assert total == 1
+    assert saved["task_id"] == intake["id"] == task["id"]
+    assert task["metadata"]["finding_id"] == saved["id"]

@@ -775,6 +775,8 @@ def get_company_runs_router(os: Any) -> APIRouter:
                     executor_id=body.executor_id,
                     expected_updated_at=value["updated_at"],
                 )
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
             except ValueError as exc:
                 accepted, detail = None, str(exc)
             else:

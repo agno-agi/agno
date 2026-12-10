@@ -269,6 +269,8 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         "created": created,
                         "task_id": result.get("task_id"),
                     }
+                    if created and result.get("task_created") is False and args.get("proposed_task"):
+                        findings[result["id"]]["task_reused"] = True
                 task_id = result.get("task_id")
                 proposal = args.get("proposed_task")
                 if result.get("task_created", created) and task_id and isinstance(proposal, dict):
@@ -378,11 +380,15 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     for finding in findings.values():
         if finding["created"]:
             sentences.append(f"Finding reported: {finding['title']}.")
-            if finding["task_id"]:
+            if finding.get("task_reused"):
+                sentences.append("The Finding matched an existing Task.")
+            elif finding["task_id"]:
                 sentences.append("One Task proposed with the Finding.")
         else:
             sentences.append(f"Matched existing Finding: {finding['title']}.")
-    if not any(created for _, created in counts) and not any(f["created"] and f["task_id"] for f in findings.values()):
+    if not any(created for _, created in counts) and not any(
+        f["created"] and f["task_id"] and not f.get("task_reused") for f in findings.values()
+    ):
         sentences.insert(0, "0 new Tasks proposed.")
     if not read:
         sentences.insert(0, "No Source could be read.")

@@ -70,7 +70,7 @@ async def system(tmp_path, request):
 
 
 @pytest.mark.asyncio
-async def test_pilot_and_webhook(system, tmp_path):
+async def test_pilot_and_webhook(system, tmp_path, monkeypatch):
     client = system.client
     auth = system.caller("admin", "role")
     collection = "/company/goals/triage/findings"
@@ -170,6 +170,39 @@ async def test_pilot_and_webhook(system, tmp_path):
     assert task["evidence"] == [
         {k: v for k, v in citation.items() if k != "open_url"} for citation in linked["evidence"]
     ]
+
+    task_path = "/company/tasks/" + task["id"]
+    assert client.get(task_path, headers=task_reader).json()["evidence"] == []
+    assert client.get("/company/tasks?goal_id=triage", headers=task_reader).json()["data"][0]["evidence"] == []
+
+    executor = {"executor_type": "agent", "executor_id": "miniagent"}
+    scopes = ["tasks:write", "wiki:read", "agents:miniagent:run"]
+    account = client.post(
+        "/service-accounts",
+        headers=auth,
+        json={
+            "name": "task-worker",
+            "allow_privileged_scopes": True,
+            "scopes": [{"scope": s, "effect": "allow"} for s in scopes],
+        },
+    )
+    assert account.status_code == 201, account.text
+    token = {"Authorization": "Bearer " + account.json()["token"]}
+    accept = {"target": "ready", "reason": "Approve", **executor}
+    # The start route needs a queue, but refusal must happen before it submits a job.
+    monkeypatch.setattr(system.app.state, "queue_worker", object(), raising=False)
+    for route, body in [("/transitions", accept), ("/runs", executor)]:
+        refused = client.post(task_path + route, headers=token, json=body)
+        assert refused.status_code == 403 and "human approval" in refused.text, refused.text
+    assert client.get(task_path, headers=auth).json()["status"] == "backlog"
+    assert client.delete(task_path, headers=auth).status_code == 204
+    (standalone,) = client.get(attention, headers=task_reader).json()["data"]
+    assert (standalone["kind"], standalone["record_id"]) == ("finding", linked["id"])
+    assert client.get("/company/attention/counts", headers=task_reader).json()["by_kind"]["finding"] == 1
+    assert client.post(task_path + "/restore", headers=auth).status_code == 200
+    assert [row["kind"] for row in client.get(attention, headers=auth).json()["data"]] == ["proposed"]
+    assert client.post(task_path + "/transitions", headers=auth, json=accept).status_code == 200
+    assert client.get(attention, headers=auth).json()["data"][0]["record_id"] == linked["id"]
 
 
 def test_chat_cannot_report(tmp_path):

@@ -140,8 +140,12 @@ def get_tasks_router(
 
     async def task_responses(request: Request, tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         from agno.company.execution import _pending_task_attempt
+        from agno.company.findings import _avisible_task_evidence
         from agno.db.schemas.tasks import TASK_TRANSITIONS, task_transition_blocker
         from agno.job_queue.session import HOLDING_STATUSES
+        from agno.os.authz.run_context import request_authorization
+
+        tasks = await _avisible_task_evidence(tasks, request_authorization(request))
 
         def reads_ticket(task: Dict[str, Any]) -> bool:
             # A live attempt is only on its ticket, and a failed or cancelled one keeps its end time there.

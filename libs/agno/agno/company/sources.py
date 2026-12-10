@@ -349,6 +349,21 @@ async def aread_source(
     return await asyncio.to_thread(read_source, source, run_id, paths, links, fresh, slack)
 
 
+def _proposal_dedupe_key(source: Dict[str, Any], links: List[str], proposal_key: str) -> str:
+    # A stable issue identity survives edits to the evidence or proposal wording.
+    # The database enforces uniqueness within the Goal, including completed Tasks.
+    identity: List[Any] = [source["id"], proposal_key]
+    if source["type"] == "github":
+        from agno.company.github_source import proposal_identity
+
+        # GitHub numbers its items, so the identity does not depend on the key a model chose.
+        identity = proposal_identity(source, links)
+    if source["type"] == "slack":
+        # The key names the workspace, channel and thread, so two Sources on one channel give one Task.
+        identity = ["slack", proposal_key]
+    return hash_string_sha256(json.dumps(identity))
+
+
 def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[str, Any]]) -> Dict[str, Any]:
     from agno.company.declarations import IntakeProposal
 
@@ -361,21 +376,10 @@ def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[
         raise ValueError("Proposal evidence requires an observed content hash for every selected link")
     if any(proposal.evidence_hashes[item["link"]] != item["content_hash"] for item in selected):
         raise ValueError("Proposal evidence changed; read the Source again before proposing work")
-    # A stable issue identity survives edits to the evidence or proposal wording.
-    # The database enforces uniqueness within the Goal, including completed Tasks.
-    identity: List[Any] = [source["id"], proposal.proposal_key]
-    if source["type"] == "github":
-        from agno.company.github_source import proposal_identity
-
-        # GitHub numbers its items, so the identity does not depend on the key a model chose.
-        identity = proposal_identity(source, [item["link"] for item in selected])
-    if source["type"] == "slack":
-        # The key names the workspace, channel and thread, so two Sources on one channel give one Task.
-        identity = ["slack", proposal.proposal_key]
     fields = {
         "title": proposal.title,
         "brief": proposal.brief,
-        "dedupe_key": hash_string_sha256(json.dumps(identity)),
+        "dedupe_key": _proposal_dedupe_key(source, [item["link"] for item in selected], proposal.proposal_key),
         "evidence": [
             {k: v for k, v in item.items() if k not in {"content", "document_hash", "matches_filters"}}
             for item in selected

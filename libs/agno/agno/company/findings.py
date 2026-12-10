@@ -8,6 +8,30 @@ from agno.company.intake import _current_reads
 from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FINDING_HASH_NOT_OBSERVED, FindingReport
 
 
+def _linked_evidence(task):
+    return task and (task.get("metadata") or {}).get("finding_id") and task.get("evidence")
+
+
+def _redact_task_evidence(tasks):
+    return [{**task, "evidence": []} if _linked_evidence(task) else task for task in tasks]
+
+
+def _visible_task_evidence(tasks, authority):
+    from agno.run.authorization import _allowed
+
+    if any(_linked_evidence(task) for task in tasks) and not _allowed(authority, "sources", "read"):
+        return _redact_task_evidence(tasks)
+    return tasks
+
+
+async def _avisible_task_evidence(tasks, authority):
+    from agno.run.authorization import _aallowed
+
+    if any(_linked_evidence(task) for task in tasks) and not await _aallowed(authority, "sources", "read"):
+        return _redact_task_evidence(tasks)
+    return tasks
+
+
 def observed_evidence(context, report: FindingReport):
     observed = {
         (doc.get("source_id"), doc.get("link"), doc.get("content_hash")): doc["path"]
@@ -40,9 +64,29 @@ def verify_documents(source, run_id, expected, documents):
         raise ValueError(FINDING_EVIDENCE_CHANGED)
 
 
+def _finding_task_key(sources, evidence, slack):
+    """Use Intake's Task identity only when all the evidence names one issue or thread."""
+    from agno.company.sources import _proposal_dedupe_key
+
+    links = {item["link"] for item in evidence}
+    if len(links) != 1:
+        return None
+    keys = set()
+    for source in sources:
+        if source["type"] not in {"github", "slack"}:
+            return None
+        proposal_key = ""
+        if source["type"] == "slack":
+            from agno.company.slack_source import slack_proposal_key
+
+            proposal_key = slack_proposal_key(source, list(links), slack)
+        keys.add(_proposal_dedupe_key(source, list(links), proposal_key))
+    return keys.pop() if len(keys) == 1 else None
+
+
 def _report_receipt(finding, saved, task):
     created = saved["id"] == finding["id"]
-    task_created = created and task is not None
+    task_created = created and task is not None and saved["task_id"] == task["id"]
     return {
         **saved,
         "created": created,

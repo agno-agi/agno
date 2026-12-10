@@ -413,6 +413,56 @@ def test_a_window_longer_than_github_can_be_asked_for_lists_every_item(github):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("finding_first", [False, True])
+async def test_intake_and_finding_share_one_issue_task(chat, finding_first):
+    from agno.company.routines import _RoutineAuthorization
+    from agno.models.message import Message
+
+    source_id = (await chat.add())["id"]
+    chat.context.authorization = _RoutineAuthorization(None, "triage", chat.goal["id"])
+    if not finding_first:
+        intake = await chat.propose(source_id)
+    args = {"source_id": source_id, "path": "issues/1"}
+    read = await chat.call("read_goal_source", **args)
+    chat.context.messages = [
+        Message(role="tool", tool_name="read_goal_source", tool_args=args, content=json.dumps(read))
+    ]
+    finding = await chat.call(
+        "report_goal_finding",
+        dedupe_key="crash",
+        title="App crashes",
+        summary="Crash on launch",
+        why_it_matters="Blocks users",
+        evidence=[{k: read[k] for k in ("source_id", "link", "content_hash")}],
+        proposed_task={"title": "Debug launch", "brief": "Find the cause"},
+    )
+    if finding_first:
+        intake = await chat.propose(source_id)
+    (task,) = chat.tasks()
+    assert finding["created"] and finding["task_created"] is finding_first
+    assert finding["task_id"] == intake["id"] == task["id"]
+    assert task["metadata"]["finding_id"] == finding["id"] and task["status"] == "backlog"
+    assert task["title"] == ("Debug launch" if finding_first else "Fix the crash on start")
+    from agno.company.intake import intake_report
+
+    output = intake_report(
+        {
+            "metadata": {"template": "intake", "goal_id": chat.goal["id"]},
+            "tools": [
+                {
+                    "tool_name": "report_goal_finding",
+                    "result": json.dumps(finding),
+                    "tool_args": {"proposed_task": {"title": "Debug launch"}},
+                }
+            ],
+        }
+    )
+    assert ("One Task proposed with the Finding." in output["content"]) is finding_first
+    assert ("The Finding matched an existing Task." in output["content"]) is not finding_first
+    assert ("0 new Tasks proposed." in output["content"]) is not finding_first
+
+
+@pytest.mark.asyncio
 async def test_one_issue_is_one_task_whatever_key_or_title_the_proposal_carries(chat, github):
     added = await chat.add()
     first = await chat.propose(added["id"], key="crash-on-start")

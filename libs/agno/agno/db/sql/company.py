@@ -849,8 +849,6 @@ def attention_candidates(
     rows: List[Dict[str, Any]] = []
     if findings is not None and goals is not None:
         pending = active_parents(select(findings), findings, goals).where(findings.c.acknowledged_at.is_(None))
-        if tasks is not None:
-            pending = pending.where(findings.c.task_id.is_(None))
         if goal_id is not None:
             pending = pending.where(findings.c.goal_id == goal_id)
         rows.extend(dict(row) for row in sess.execute(pending).mappings())

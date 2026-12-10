@@ -1342,7 +1342,13 @@ class CompanyManager:
         return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
     def report_finding(self, report, run_context, authority, user_id=None):
-        from agno.company.findings import _report_receipt, observed_evidence, records, verify_documents
+        from agno.company.findings import (
+            _finding_task_key,
+            _report_receipt,
+            observed_evidence,
+            records,
+            verify_documents,
+        )
         from agno.company.routines import _RoutineAuthorization
 
         if not isinstance(authority, _RoutineAuthorization) or not authority.goal_id or not authority.routine_id:
@@ -1369,6 +1375,8 @@ class CompanyManager:
             user_id,
         )
         finding["schedule_run_id"] = authority.schedule_run_id
+        if task is not None:
+            task["dedupe_key"] = _finding_task_key(sources, evidence, self.slack)
         saved = self.db.create_finding(finding, sources, task)
         return _report_receipt(finding, saved, task)
 
@@ -2626,7 +2634,13 @@ class AsyncCompanyManager:
         return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
     async def report_finding(self, report, run_context, authority, user_id=None):
-        from agno.company.findings import _report_receipt, observed_evidence, records, verify_documents
+        from agno.company.findings import (
+            _finding_task_key,
+            _report_receipt,
+            observed_evidence,
+            records,
+            verify_documents,
+        )
         from agno.company.routines import _RoutineAuthorization
 
         if not isinstance(authority, _RoutineAuthorization) or not authority.goal_id or not authority.routine_id:
@@ -2653,6 +2667,8 @@ class AsyncCompanyManager:
             user_id,
         )
         finding["schedule_run_id"] = authority.schedule_run_id
+        if task is not None:
+            task["dedupe_key"] = await asyncio.to_thread(_finding_task_key, sources, evidence, self.slack)
         saved = await self.db.create_finding(finding, sources, task)
         return _report_receipt(finding, saved, task)
 
