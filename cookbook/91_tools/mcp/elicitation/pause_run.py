@@ -7,7 +7,8 @@ Pause the agent's run when an MCP tool asks the user for input, then continue it
 With pause_on_elicitation=True, a tool's question does not need a handler. The
 run pauses with a user input requirement, the same as any human-in-the-loop
 tool. Fill in the fields and call acontinue_run: the answers go back to the
-server, which may ask again, pausing the run once more.
+server, which may ask again, pausing the run once more. Or call reject() to
+decline the question: the server is told, and decides what follows.
 
 Nothing waits while the run is paused, and the paused run is stored, so it can
 be continued later or from another process, while the server still accepts
@@ -49,8 +50,12 @@ async def run_agent(message: str) -> None:
             for requirement in response.active_requirements:
                 answers = {}
                 for field in requirement.user_input_schema or []:
-                    answers[field.name] = input(f"\n{field.description}\n  {field.name}: ").strip()
-                requirement.provide_user_input(answers)
+                    prompt = f"\n{field.description}\n  {field.name} (or 'decline'): "
+                    answers[field.name] = input(prompt).strip()
+                if "decline" in answers.values():
+                    requirement.reject()
+                else:
+                    requirement.provide_user_input(answers)
             response = await agent.acontinue_run(
                 run_id=response.run_id,
                 session_id=response.session_id,

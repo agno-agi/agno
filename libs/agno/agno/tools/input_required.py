@@ -37,6 +37,8 @@ class ToolResume:
 
     state: Dict[str, Any]
     answers: Dict[str, Any]
+    # The user declined to answer: the tool tells the server so instead of sending answers
+    declined: bool = False
 
 
 # Set only by the continue path, so a model can never supply resume data as a tool argument

@@ -16,7 +16,7 @@
 
 **Description:** Agent (`gpt-5.6-luna`) plans a trip through the local `pause_server.py` with `protocol_mode="auto"` and `pause_on_elicitation=True`. The `plan_trip` tool asks two questions in turn through `InputRequiredResult`; each pauses the run, and `acontinue_run` sends the answer back.
 
-**Result:** The run paused on "Which city do you fly from?", continued with `Porto`, paused again on "How many nights do you stay?", continued with `4`, and finished: "Your Lisbon trip is planned for 4 nights, flying from Porto." The string `4` from the console reached the server as the integer its form asks for.
+**Result:** The run paused on "Which city do you fly from?", continued with `Porto`, paused again on "How many nights do you stay?", continued with `4`, and finished: "Your Lisbon trip is planned for 4 nights, flying from Porto." The string `4` from the console reached the server as the integer its form asks for. Decline (2026-12-10): typing `decline` at either question called `reject()`; the server received `decline` and the tool returned "Trip to Lisbon not planned: the user declined to answer.", and the agent asked for the details in chat.
 
 ---
 

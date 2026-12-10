@@ -69,6 +69,7 @@ while response.is_paused:
 - An answer is converted to the form's type only when nothing is lost: `"4"` becomes `4`, but `"2.9"` for an integer or `"treu"` for a boolean is rejected.
 - The form's limits are checked too: choices (`enum`, or `oneOf` with `const`), `minLength`/`maxLength`, `minimum`/`maximum`, and the `email`, `uri`, `date` and `date-time` formats. A field's choices are listed in its `description`, a titled choice as `First (q1)`; either the title or the value is accepted, unless the title is ambiguous.
 - A rejected answer is never sent to the server: the run pauses again on the same question, with the reason added to the field's `description`.
+- To decline instead of answering, call `requirement.reject()` (a REST client sends the requirement back with `"confirmation": false`). Every question of that round goes to the server as `decline`, and the server decides what follows: `pause_server.py` stops planning, and `pause_run.py` declines when you type `decline`.
 - The answers go back to the server, which may ask again: the run then pauses once more.
 - The call's arguments and the server's request state are stored with the run. A continue request cannot change them, and any process with the same database can continue the run.
 - The server's request state expires (10 minutes by default in FastMCP). A late answer fails the tool call, and the model sees the error.

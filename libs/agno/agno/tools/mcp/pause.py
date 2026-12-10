@@ -223,6 +223,11 @@ def resume_call(
     state = resume.state
     if state.get("kind") != _STATE_KIND or state.get("tool") != tool_name:
         raise ValueError(f"No paused call of MCP tool '{tool_name}' to resume")
+    if resume.declined:
+        # Every question of the round is declined; the server decides what follows
+        request_ids = dict.fromkeys(field["request"] for field in state["fields"].values())
+        declined = {request_id: ElicitResult(action="decline") for request_id in request_ids}
+        return state["arguments"], declined, state.get("request_state")
     contents: Dict[str, Dict[str, Any]] = {field["request"]: {} for field in state["fields"].values()}
     problems: Dict[str, str] = {}
     for field_name, field in state["fields"].items():

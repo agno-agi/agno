@@ -3376,7 +3376,12 @@ def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) ->
             ),
             None,
         )
-        if answer is not None:
+        if answer is not None and answer.tool_execution.confirmed is False:
+            # Declined: nothing is answered, and the tool tells its server
+            tool.confirmed = False
+            tool.confirmation_note = answer.tool_execution.confirmation_note
+            tool.answered = True
+        elif answer is not None:
             given = {
                 (field.name, field.description): field.value
                 for field in answer.tool_execution.user_input_schema or []

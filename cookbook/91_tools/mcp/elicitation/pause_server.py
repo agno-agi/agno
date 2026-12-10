@@ -35,6 +35,11 @@ async def plan_trip(destination: str, ctx: Context):
             input_requests={"origin": ask(f"Planning a trip to {destination}. Which city do you fly from?", {"city": {"type": "string"}})},
             request_state="origin",
         )
+    # The user can decline a question: the tool decides what to do without the answer
+    # request_state is "origin", then "stay|<origin>": its first part names the question
+    reply = ctx.input_responses[state.split("|", 1)[0]]
+    if reply.action != "accept":
+        return f"Trip to {destination} not planned: the user declined to answer."
     if state == "origin":
         origin = ctx.input_responses["origin"].content["city"]
         return InputRequiredResult(

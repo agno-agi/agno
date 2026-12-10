@@ -96,6 +96,22 @@ SERVER_SOURCE = textwrap.dedent(
         return f"{city}: out from {origin}, back to {back}"
 
 
+    # Reports how the user replied; with ask_again, a decline asks once more
+    @mcp.tool
+    async def ask_city(ask_again: bool, ctx: Context):
+        state = ctx.request_state
+        if not state:
+            return InputRequiredResult(
+                input_requests={"q": ask("Which city?", {"city": {"type": "string"}})}, request_state="1"
+            )
+        reply = ctx.input_responses["q"]
+        if reply.action == "decline" and ask_again and state == "1":
+            return InputRequiredResult(
+                input_requests={"q": ask("Which city, really?", {"city": {"type": "string"}})}, request_state="2"
+            )
+        return f"{reply.action} {reply.content}"
+
+
     if __name__ == "__main__":
         mcp.run(show_banner=False)
     """
@@ -757,3 +773,70 @@ def test_a_sync_continue_is_refused_before_any_tool_runs(stream):
     # The confirmed tool listed first did not run: a later acontinue_run runs it once
     assert calls == []
     assert run.tools[0].result is None
+
+
+def _ask_city_worker(server_command: str, db: SqliteDb, ask_again: bool) -> Tuple[Agent, MCPTools]:
+    tools = MCPTools(command=server_command, protocol_mode="auto", pause_on_elicitation=True)
+    agent = Agent(
+        id="city-agent",
+        model=ScriptedModel([("tool", "ask_city", {"ask_again": ask_again}), ("text", None)]),
+        tools=[tools],
+        db=db,
+        telemetry=False,
+    )
+    return agent, tools
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("style", ["sdk", "rest"])
+async def test_rejecting_a_question_declines_it_on_the_server(server_command, tmp_path, stream, style):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _ask_city_worker(server_command, db, ask_again=False)
+    try:
+        await _start(agent, stream)
+        run = await agent.aget_last_run_output(session_id="s1")
+        if style == "sdk":
+            requirement = RunRequirement.from_dict(run.active_requirements[0].to_dict())
+            requirement.reject("not telling")
+        else:
+            # A REST client sends the requirement back as JSON with only the top-level confirmation
+            payload = run.active_requirements[0].to_dict()
+            payload["confirmation"] = False
+            requirement = RunRequirement.from_dict(payload)
+        assert requirement.is_resolved()
+        await _continue(agent, run.run_id, [requirement], stream)
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.completed
+        assert run.tools[0].result == "decline None"
+    finally:
+        await tools.close()
+
+
+async def test_a_question_asked_again_after_a_decline_is_open(server_command, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _ask_city_worker(server_command, db, ask_again=True)
+    try:
+        await agent.arun("go", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        declined = RunRequirement.from_dict(run.active_requirements[0].to_dict())
+        declined.reject()
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=[declined])
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.paused
+        [again] = run.active_requirements
+        # The new question is not declined by the last reply, and can be answered
+        assert again.id != declined.id and again.needs_user_input
+        assert again.tool_execution.confirmed is None
+        answer = RunRequirement.from_dict(again.to_dict())
+        answer.provide_user_input({"city": "Oslo"})
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=[answer])
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.tools[0].result == "accept {'city': 'Oslo'}"
+    finally:
+        await tools.close()
+
+
+def test_reject_still_needs_a_confirmation_or_an_open_question():
+    ordinary_input = RunRequirement(tool_execution=ToolExecution(tool_name="t", requires_user_input=True))
+    with pytest.raises(ValueError, match="does not require confirmation"):
+        ordinary_input.reject()

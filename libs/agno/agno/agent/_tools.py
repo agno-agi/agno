@@ -1062,6 +1062,9 @@ async def arun_tool(
                 paused_tool = call_result.tool_executions[0]
                 tool.requires_user_input = True
                 tool.answered = None
+                # A new question: a decline of the last one does not carry over
+                tool.confirmed = None
+                tool.confirmation_note = None
                 tool.user_input_schema = paused_tool.user_input_schema
                 tool.resume_state = paused_tool.resume_state
                 tool.pause_source = paused_tool.pause_source
@@ -1141,7 +1144,7 @@ async def aresume_paused_tool(
     answered_tool = deepcopy(tool)
     answered_tool.answered = True
     answered_tool.resume_state = None
-    token = tool_resume.set(ToolResume(state=asked or {}, answers=answers))
+    token = tool_resume.set(ToolResume(state=asked or {}, answers=answers, declined=tool.confirmed is False))
     try:
         async for event in arun_tool(
             agent, run_response, run_messages, tool, functions=functions, stream_events=stream_events
