@@ -347,6 +347,69 @@ class TestStatus:
 
 class TestRunKwargs:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("reply", [False, True])
+    async def test_same_channel_permalink_reaches_run_as_quoted_text(self, reply):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        ts = "1700000000.000005"
+        link = "https://example.slack.com/archives/C123/p1700000000000005"
+        if reply:
+            link += "?thread_ts=1700000000.000001&cid=C123"
+        question = f"Reword <{link}|original message>"
+        event = make_message_event_context(ctx, text=question, channel="C123")
+        reader = client.conversations_replies if reply else client.conversations_history
+        reader.return_value = {
+            "messages": [
+                {"text": "another post", "ts": "1700000000.000001"},
+                {"blocks": [{"type": "markdown", "text": "The build passed."}], "ts": ts},
+            ]
+        }
+        await run_event(event, client, ctx)
+        prompt = entity.calls[0][0][0]
+        assert prompt.startswith(question)
+        assert "The build passed." in prompt
+        assert "another post" not in prompt
+        assert reader.await_args.kwargs["oldest"] == reader.await_args.kwargs["latest"] == ts
+        assert reader.await_args.kwargs["channel"] == "C123"
+        if reply:
+            assert reader.await_args.kwargs["ts"] == "1700000000.000001"
+
+    @pytest.mark.asyncio
+    async def test_forwarded_preview_supplies_text_without_a_history_read(self):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        link = "https://example.slack.com/archives/C123/p1700000000000005"
+        preview = {"is_msg_unfurl": True, "channel_id": "C123", "ts": "1700000000.000005", "text": "Build passed"}
+        event = make_message_event_context(ctx, text=f"Reword <{link}|{link}>", channel="C123", attachments=[preview])
+        await run_event(event, client, ctx)
+        assert entity.calls[0][0][0].count("Build passed") == 1
+        client.conversations_history.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_other_channel_link_is_not_read(self):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        question = "Reword https://example.slack.com/archives/C999/p1700000000000005"
+        await run_event(make_message_event_context(ctx, text=question, channel="C123"), client, ctx)
+        assert entity.calls[0][0][0] == question
+        client.conversations_history.assert_not_awaited()
+        client.conversations_replies.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_inaccessible_link_preserves_the_question(self):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        client.conversations_history.side_effect = slack_error("missing_scope")
+        question = "Reword https://example.slack.com/archives/C123/p1700000000000005"
+        await run_event(make_message_event_context(ctx, text=question, channel="C123"), client, ctx)
+        prompt = entity.calls[0][0][0]
+        assert prompt.startswith(question) and "[Message unavailable]" in prompt
+
+    @pytest.mark.asyncio
     async def test_run_id_and_action_token_reach_arun(self):
         entity = make_streaming_entity([content("ok")])
         ctx = make_ctx(agent=entity, streaming=True)

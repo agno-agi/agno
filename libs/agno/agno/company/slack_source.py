@@ -395,7 +395,7 @@ def _attachment_lines(attachment: Dict[str, Any]) -> List[str]:
     return lines if any(lines) else [_plain(attachment.get("fallback"))]
 
 
-def _text(message: Dict[str, Any]) -> str:
+def slack_message_text(message: Dict[str, Any]) -> str:
     """What a person sees in a message: its text, its blocks and attachments, and the names of its files."""
     typed = _plain(message.get("text"))
     lines = _block_lines(message.get("blocks"), typed)
@@ -432,7 +432,7 @@ def _recent_parents(workspace: _Workspace, channel_id: str, hours: int) -> List[
             if not _readable(workspace, message) or message.get("thread_ts") not in (None, message.get("ts")):
                 continue
             # A post that shows no text and has no replies has nothing to read.
-            if _text(message) or message.get("reply_count"):
+            if slack_message_text(message) or message.get("reply_count"):
                 parents.append(message)
         cursor = (page.get("response_metadata") or {}).get("next_cursor")
         if not page.get("has_more") or not cursor:
@@ -457,7 +457,7 @@ def _thread(
         return None
     lines = []
     for message in messages:
-        text = _text(message)
+        text = slack_message_text(message)
         if text and _readable(workspace, message):
             posted = datetime.fromtimestamp(float(message["ts"]), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
             lines.append(f"[{posted}] {workspace.sender(message)}: {text}")
@@ -577,7 +577,7 @@ def slack_index(source: Dict[str, Any], access: Optional[SlackAccess]) -> List[D
             "path": message["ts"],
             "link": workspace.link(channel_id, message["ts"]),
             # Enough to tell a report from chatter without reading the thread.
-            "preview": " ".join(_text(message).split())[:_PREVIEW_CHARS],
+            "preview": " ".join(slack_message_text(message).split())[:_PREVIEW_CHARS],
             "replies": int(message.get("reply_count") or 0),
         }
         for message in _recent_parents(workspace, channel_id, _lookback_hours(source))

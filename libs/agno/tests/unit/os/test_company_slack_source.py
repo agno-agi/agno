@@ -397,7 +397,7 @@ def test_the_same_card_posted_by_super_agent_itself_is_not_listed_or_read(slack,
 
 
 def test_what_a_message_shows_is_read_once(slack):
-    text = slack_source._text
+    text = slack_source.slack_message_text
     # A message a person typed carries its text again as a rich text block.
     typed = [{"type": "rich_text_section", "elements": [{"type": "text", "text": "export is broken"}]}]
     assert (
