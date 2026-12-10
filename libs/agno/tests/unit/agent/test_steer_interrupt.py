@@ -349,19 +349,67 @@ async def test_a_sync_tool_is_given_up_on_and_reported_as_interrupted():
         release.set()
 
 
-@pytest.mark.asyncio
-async def test_interrupt_stops_a_member_the_leader_delegated_to():
-    signals = _Signals()
-    member = Agent(id="member", name="Member", model=_Model(signals, hang=True), telemetry=False)
-    leader = _Model(signals, tools=[("delegate_task_to_member", {"member_id": "member", "task": "research"})])
-    team = Team(id="team-1", members=[member], model=leader, db=InMemoryDb(), telemetry=False)
+def _team_that_delegates(signals: _Signals, how: str) -> tuple:
+    """A team whose leader hands work to a member that waits, by each of the tools that can."""
+    from agno.team.mode import TeamMode
+    from agno.team.task import TASK_LIST_KEY, TaskList
 
-    run, steer, _ = await _steer_while_waiting(team, signals, stream=True)
+    member = Agent(id="member", name="Member", model=_Model(signals, hang=True), telemetry=False)
+    options: Dict[str, Any] = {}
+    if how == "delegate_task_to_member":
+        call = (how, {"member_id": "member", "task": "research"})
+    elif how == "delegate_task_to_members":
+        call = (how, {"task": "research"})
+        options["delegate_to_all_members"] = True
+    else:
+        tasks = TaskList()
+        task = tasks.create_task(title="research", description="research", assignee="member")
+        options.update(mode=TeamMode.tasks, session_state={TASK_LIST_KEY: tasks.to_dict()})
+        call = (how, {"task_id": task.id, "member_id": "member"} if how == "execute_task" else {"task_ids": [task.id]})
+    leader = _Model(signals, tools=[call])
+    return Team(id="team-1", members=[member], model=leader, db=InMemoryDb(), telemetry=False, **options), leader
+
+
+DELEGATIONS = ["delegate_task_to_member", "delegate_task_to_members", "execute_task", "execute_tasks_parallel"]
+
+
+@pytest.mark.parametrize("how", DELEGATIONS)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_interrupt_stops_a_member_the_leader_delegated_to(how: str, stream: bool):
+    signals = _Signals()
+    team, leader = _team_that_delegates(signals, how)
+
+    run, steer, _ = await _steer_while_waiting(team, signals, stream=stream)
 
     assert signals.cancelled == ["model"]
-    assert INTERRUPTED in _tool_results(run)["delegate_task_to_member"].content
+    assert INTERRUPTED in _tool_results(run)[how].content
     assert leader.calls[1][-1] == ("user", STEER)
-    assert run.content == "answer to the steer"
+    # A team in tasks mode asks its leader again for as long as a task is open, and adds the answers up.
+    assert run.content.startswith("answer to the steer")
+    assert run.content == "answer to the steer" or how.startswith("execute_task")
+
+
+@pytest.mark.parametrize("how", DELEGATIONS)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_the_run_of_a_member_an_interrupt_stopped_is_recorded(how: str, stream: bool):
+    from agno.db.base import SessionType
+
+    signals = _Signals()
+    team, _ = _team_that_delegates(signals, how)
+
+    run, _, _ = await _steer_while_waiting(team, signals, stream=stream)
+
+    # The member started and may have done part of its work: its run is kept, as cancelled, under the leader's.
+    stored = team.db.get_session(session_id=SESSION_ID, session_type=SessionType.TEAM).runs
+    member_runs = [r for r in stored if r.run_id != RUN_ID]
+    assert [(r.agent_id, r.parent_run_id, r.status) for r in member_runs] == [("member", RUN_ID, RunStatus.cancelled)]
+    assert [m.role for m in member_runs[0].messages if m.role != "system"] == ["user"]
+    if not stream:
+        # The run handed back holds it too; a stored team run does not hold its members' runs.
+        assert [m.run_id for m in run.member_responses] == [member_runs[0].run_id]
+    assert run.status == RunStatus.completed
 
 
 # -- A model call -------------------------------------------------------------
@@ -402,6 +450,8 @@ async def test_interrupted_stream_keeps_the_text_it_already_sent(component_type:
     steered = names.index(f"{prefix}RunSteered")
     assert names[steered - 1] == f"{prefix}ModelRequestCompleted"
     assert names[steered + 1] == f"{prefix}ModelRequestStarted"
+    # The text stays in the messages. The run's content is the answer, as in a run that does not stream.
+    assert run.content == "answer to the steer"
 
 
 @pytest.mark.asyncio

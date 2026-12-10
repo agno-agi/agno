@@ -404,3 +404,24 @@ def test_a_stored_run_without_a_tool_result_holds_no_steer():
     )
 
     assert stored_steers(db, RUN_ID, "session", ["s1"]) == []
+
+
+# -- The content of a streaming run -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "accumulated, interrupted, expected",
+    [
+        ("Let me check. Here is the long", "Here is the long", "Let me check. "),  # earlier text is kept
+        ("Here is the long", "Here is the long", None),
+        ("Here is the long", None, "Here is the long"),
+        ("Here is the long", "", "Here is the long"),
+        ("something else", "Here is the long", "something else"),  # not what was added up: left alone
+        (None, "Here is the long", None),
+        ({"word": "x"}, "x", {"word": "x"}),  # structured content is not text
+    ],
+)
+def test_the_text_of_an_interrupted_call_is_taken_out_of_the_content(accumulated, interrupted, expected):
+    from agno.run.steer import without_interrupted_text
+
+    assert without_interrupted_text(accumulated, interrupted) == expected

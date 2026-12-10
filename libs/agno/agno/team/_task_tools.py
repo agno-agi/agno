@@ -39,7 +39,13 @@ from agno.run.agent import (
     RunOutputEvent,
 )
 from agno.run.base import RunStatus
-from agno.run.cancel import araise_if_cancelled, aregister_member_run, raise_if_cancelled, register_member_run
+from agno.run.cancel import (
+    araise_if_cancelled,
+    aregister_member_run,
+    raise_if_cancelled,
+    register_member_run,
+    stopped_run,
+)
 from agno.run.team import (
     RunCancelledEvent as TeamMemberRunCancelledEvent,
 )
@@ -779,7 +785,10 @@ def _get_task_management_tools(
                 check_if_run_cancelled(member_run_response)
                 if run_response.run_id is not None:
                     await araise_if_cancelled(run_response.run_id)
-        except RunCancelledException:
+        except (RunCancelledException, asyncio.CancelledError) as stopped:
+            # A cancelled run hands back what it has. A member stopped with its task (a steer stopped
+            # the leader's tool batch) hands it over on the cancellation.
+            member_run_response = member_run_response or stopped_run(stopped)
             use_team_logger()
             await _apost_process_member_run(
                 member_run_response,
@@ -1138,6 +1147,17 @@ def _get_task_management_tools(
                 )
                 return (task_obj.id, member_run_response, member_session_state_copy, member_task_description, None)
             except RunCancelledException:
+                raise
+            except asyncio.CancelledError as stopped:
+                # Stopped with its task (a steer stopped the leader's tool batch): record how far it got
+                await _apost_process_member_run(
+                    stopped_run(stopped),
+                    member_agent,
+                    member_task_description,
+                    member_session_state_copy,
+                    tool_name="execute_tasks_parallel",
+                    skip_session_merge=True,
+                )
                 raise
             except Exception as e:
                 return (task_obj.id, None, member_session_state_copy, member_task_description, e)

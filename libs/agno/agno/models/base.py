@@ -1852,6 +1852,15 @@ class Model(ABC):
                 # message, so the model reads what the person read; a half-made tool call does not.
                 yield ModelResponse(event=ModelResponseEvent.model_request_completed.value)
                 _streamed = stream_data.response_content
+                # The run's content is the answer, not the answer the steer replaced: say what this
+                # call had streamed, so whoever adds the stream up can take it out again.
+                yield ModelResponse(
+                    event=ModelResponseEvent.model_request_interrupted.value,
+                    content=_streamed if isinstance(_streamed, str) else None,
+                    reasoning_content=stream_data.response_reasoning_content
+                    if isinstance(stream_data.response_reasoning_content, str)
+                    else None,
+                )
                 _partial = (
                     Message(role=self.assistant_message_role, content=_streamed.rstrip())
                     if isinstance(_streamed, str) and _streamed.strip()

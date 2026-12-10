@@ -1393,6 +1393,21 @@ def _handle_model_response_chunk(
             run_response.content = None
             run_response.reasoning_content = None
             return
+        # A steer stopped the model call: its text is not part of the run's content
+        if model_response_event.event == ModelResponseEvent.model_request_interrupted.value:
+            from agno.run.steer import without_interrupted_text
+
+            full_model_response.content = without_interrupted_text(
+                full_model_response.content, model_response_event.content
+            )
+            full_model_response.reasoning_content = without_interrupted_text(
+                full_model_response.reasoning_content, model_response_event.reasoning_content
+            )
+            run_response.content = without_interrupted_text(run_response.content, model_response_event.content)
+            run_response.reasoning_content = without_interrupted_text(
+                run_response.reasoning_content, model_response_event.reasoning_content
+            )
+            return
         # If the model response is an assistant_response, yield a RunOutput
         if model_response_event.event == ModelResponseEvent.assistant_response.value:
             content_type = "str"

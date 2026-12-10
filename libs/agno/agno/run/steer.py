@@ -387,3 +387,14 @@ async def aack_steers(run_id: Optional[str], steer_ids: Iterable[str]) -> None:
         await _steering_manager.aack_steers(run_id, ids)
     except Exception as e:
         log_warning(f"Could not acknowledge the steers of run {run_id}: {e}")
+
+
+def without_interrupted_text(accumulated: Any, interrupted: Optional[str]) -> Any:
+    """The content a streaming run has added up, without the text of a model call a steer stopped.
+
+    That text stays in the run's messages, as the assistant message the steer follows. It is not
+    part of the run's content: the model answers again, and a plain run would never have held it.
+    """
+    if not interrupted or not isinstance(accumulated, str) or not accumulated.endswith(interrupted):
+        return accumulated
+    return accumulated[: -len(interrupted)] or None

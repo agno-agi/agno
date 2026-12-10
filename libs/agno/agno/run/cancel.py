@@ -1,7 +1,7 @@
 """Run cancellation management."""
 
 import asyncio
-from typing import Dict, Set
+from typing import Any, Dict, Optional, Set
 
 from agno.run.cancellation_management.base import BaseRunCancellationManager
 from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
@@ -173,3 +173,18 @@ async def adrain_member_tasks(team_run_id: str, timeout: float = 5.0) -> None:
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=timeout)
     except asyncio.TimeoutError:
         logger.warning(f"Timed out draining {len(tasks)} member task(s) for run {team_run_id}")
+
+
+def keep_stopped_run(cancellation: BaseException, run_response: Any) -> None:
+    """Hand the run that the cancellation of its task stopped to whoever awaited it.
+
+    The run cannot be returned, because the cancellation carries on up. It rides on the exception
+    instead. A team reads it to record the run of a member that a steer, or the end of the team's own
+    task, stopped while it executed.
+    """
+    cancellation.stopped_run = run_response  # type: ignore[attr-defined]
+
+
+def stopped_run(cancellation: BaseException) -> Optional[Any]:
+    """The run a cancellation stopped, when the run handed it over (see keep_stopped_run)."""
+    return getattr(cancellation, "stopped_run", None)

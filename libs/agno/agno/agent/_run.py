@@ -71,6 +71,7 @@ from agno.run.cancel import (
     araise_if_cancelled,
     aregister_run,
     cleanup_run,
+    keep_stopped_run,
     raise_if_cancelled,
     register_run,
 )
@@ -1907,6 +1908,7 @@ async def _arun(
                         )
                 # Re-raise on disconnect to propagate it; return the partial on Ctrl-C
                 if isinstance(cancel_exc, asyncio.CancelledError):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 return run_response
             except Exception as e:
@@ -2653,6 +2655,7 @@ async def _arun_stream(
                         )
                 # Re-raise on disconnect (client gone); yield the terminal events on Ctrl-C
                 if isinstance(cancel_exc, (asyncio.CancelledError, GeneratorExit)):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 yield cancelled_event  # type: ignore
                 yield completed_event  # type: ignore
@@ -5188,6 +5191,7 @@ async def _acontinue_run(
                         )
                 # Re-raise on disconnect to propagate it; return the partial on Ctrl-C
                 if isinstance(cancel_exc, asyncio.CancelledError):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 return run_response
             except (ValueError, RunNotFoundError):
@@ -5826,6 +5830,7 @@ async def _acontinue_run_stream(
                         )
                 # Re-raise on disconnect (client gone); yield the terminal events on Ctrl-C
                 if isinstance(cancel_exc, (asyncio.CancelledError, GeneratorExit)):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 yield cancelled_event  # type: ignore
                 yield completed_event  # type: ignore
