@@ -1577,8 +1577,12 @@ def test_nothing_is_posted_under_a_proposal_unless_the_place_is_right_now(system
     task = system.propose(goal_id=goal["id"])
     system.check(item=1, message=FOUND)
     system.finish(task["id"], 1, content="Opened PR #41.")
+    assert asyncio.run(proactive._aproposal_thread(system.os, system.db.get_task(task["id"]))) is not None
     change(system, task)
     assert system.sweep() == []
+    # The same answer for the Task as it was read before the change: a deleted Task is not read at all.
+    stored = system.db.get_task(task["id"])
+    assert stored is None or asyncio.run(proactive._aproposal_thread(system.os, stored)) is None
 
 
 def test_a_task_its_project_stops_gets_no_result_under_its_proposal(system):

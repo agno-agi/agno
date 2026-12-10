@@ -689,19 +689,18 @@ async def _aproposal_thread(agent_os: Any, task: Dict[str, Any]) -> Optional[Tup
 
     No person asked there, so the place is checked, at every post: the proactive check can post now, the
     proposal's post is in the channel the check posts to now, and the Task is one the check may show there:
-    not deleted, under an active Goal, and not stopped by its Project.
+    under an active Goal, and not stopped by its Project.
     """
     from agno.company.execution import _call
 
-    db = getattr(agent_os, "_company_db", None)
-    if _setting(agent_os) is None or db is None or getattr(agent_os, "_manager", None) is None:
-        return None
+    # A check that is off, or has no Company or channel, resolves to a problem.
     destination = await _aresolve_destination(agent_os)
     if destination.problem is not None:
         return None
+    db = agent_os._company_db
     receipts, _ = await _ProactiveReceipts(db).aload()
     post = _proposal_post(receipts, destination, task["id"])
-    if post is None or task.get("deleted_at") is not None or not task.get("goal_id"):
+    if post is None or not task.get("goal_id"):
         return None
     goal = await _call(db, "get_goal", task["goal_id"])
     if goal is None or goal.get("deleted_at") is not None:
