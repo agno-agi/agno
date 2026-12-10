@@ -106,8 +106,7 @@ That is the same link the channel's **Open in Teams** action produces, and it is
 enough to exercise everything except channels and group chats.
 
 **For channels and group chats**, upload an app package: a `manifest.json`
-declaring `scopes` of `personal`, `team` and `groupChat`, and `supportsFiles: true`
-on the bot entry to enable file uploads, plus a 192x192 colour
+declaring `scopes` of `personal`, `team` and `groupChat`, plus a 192x192 colour
 icon and a 32x32 transparent outline icon, zipped with all three at the root.
 Upload it under **Apps → Manage your apps → Upload an app**.
 
@@ -115,6 +114,13 @@ The manifest's `id` and the bot's `botId` are independent values. Set `botId` to
 the app id; give `id` a fresh guid. Reusing the app id for both is refused with
 "the app's external ID is already being used" whenever a catalogue entry already
 holds it.
+
+**For personal-chat file uploads**, set `supportsFiles: true` on the bot entry
+in the manifest. Attach a file directly from your device in a 1:1 chat, and use
+an entity with a model that supports that file type. Traditional Teams bots
+cannot receive file uploads in channels or group chats. If Teams only sends an
+HTML attachment reference, the bot asks you to attach the file in a private
+chat or paste the text. Inline images are handled separately.
 
 ## Endpoints
 
@@ -142,7 +148,8 @@ hex characters. Resets within one second sort by that millisecond prefix; resets
 within the same millisecond still use the random suffix as their tie-break.
 The bot's own mention is removed from the message; other mentions appear as
 `@Name`. In replies, Teams tags exact names of the sender and people mentioned
-in the incoming activity. Ambiguous names and mentions inside code stay plain.
+in the incoming activity. Ambiguous names and mentions inside links, URLs,
+email addresses, or code stay plain.
 An addressed command such as `@bot /new` still resets the session. A bot-only
 mention gets a greeting without invoking the entity if there are no attachments
 other than a `text/html` copy of the message.
@@ -218,9 +225,8 @@ two failure modes want opposite handling. `False` means no reference is stored
 yet — retryable, and the thing to wait for. A reference that exists but no longer
 works is rejected by the Bot Connector, which surfaces as a raised
 `httpx.HTTPError` rather than `False`; retrying that address is a loop that never
-ends. The same clause also catches a transport failure, which is not a dead
-address but is not worth a retry every fifteen seconds either.
-`proactive_alert.py` reports the failure without logging the recipient and stops.
+ends. The demo also stops on a transport or setup error. It prints a fixed
+message without logging the recipient or exception details.
 
 ## Webhook Security
 
@@ -240,8 +246,8 @@ admin and Azure permissions to control who can reach the bot in that tenant.
 
 The Teams interface never logs message text, but Agno core logs run content at
 debug level. Enable debug logging only where that is acceptable. Teams failure
-logs use exception types and safe diagnostics such as HTTP status, method, host
-and Microsoft error code, not full URLs, user IDs, or response bodies.
+logs use exception types and safe diagnostics such as HTTP status and method,
+not URLs, identifiers, or response bodies.
 
 For local development against the Bot Framework Emulator, the library
 supports:
@@ -263,8 +269,10 @@ emulator; live Teams delivery in bypass mode has not been verified.
 
 Inbound images and supported documents are downloaded with a 1 GB cap
 (`max_file_size`, default `1_073_741_824` bytes). Downloads exceeding the cap are
-skipped with a notice; the text is still sent. Archives are skipped. An
-`application/octet-stream` document response is resolved from the filename.
+skipped with a separate Teams notice. If you also sent text, the bot still
+answers it. Archives and HTML downloads are skipped. For a generic binary
+download (`application/octet-stream` or `binary/octet-stream`), Teams file
+metadata and the filename help identify the type. PDFs must start with `%PDF-`.
 For pasted images with no concrete declared image type, the interface checks the
 bytes, then the download's image type. If neither identifies an image, it skips it.
 There is no aggregate attachment-size cap across a message. The model provider
@@ -280,10 +288,12 @@ SSRF boundary.
 
 HITL approval, outbound/generated media, and streaming replies are not supported
 yet. Runs explicitly request `stream=False` even when the entity's default is
-streaming. A paused run produces an approval-unavailable notice, not its partial
-output. Long replies are sent in order as parts of at most 80,000 bytes of UTF-16
-text, preferring line breaks. Markdown hard breaks preserve prose line breaks
-outside fenced code and table blocks. This bounds text per part, not the serialized JSON
+streaming. A paused run produces an approval-unavailable notice. A cancelled
+run produces a generic error notice, without partial output. Replies and
+reasoning use bold text for Markdown ATX headings. Long replies are sent in
+order as parts of at most 80,000 bytes of UTF-16 text, preferring line breaks.
+Markdown hard breaks preserve line breaks in plain paragraphs. This bounds text
+per part, not the serialized JSON
 payload, and does not make delivery atomic: an earlier part can succeed before
 a later part fails.
 

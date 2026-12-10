@@ -81,7 +81,7 @@ async def test_attachment_redirect_never_forwards_auth_to_other_origin(destinati
         requests.append(request)
         if request.url.host == "svc":
             return httpx.Response(302, headers={"Location": destination})
-        return httpx.Response(200, content=b"pdf", headers={"Content-Type": "application/pdf"})
+        return httpx.Response(200, content=b"%PDF-1.4", headers={"Content-Type": "application/pdf"})
 
     factory = httpx.AsyncClient
     transport = httpx.MockTransport(handle)
@@ -98,7 +98,7 @@ async def test_attachment_redirect_never_forwards_auth_to_other_origin(destinati
     assert len(requests) == (2 if downloaded else 1)
     if downloaded:
         assert "Authorization" not in requests[1].headers
-        assert kwargs["files"][0].content == b"pdf"
+        assert kwargs["files"][0].content == b"%PDF-1.4"
         assert skipped == []
     else:
         assert kwargs == {}
@@ -533,7 +533,9 @@ async def test_send_message_hard_breaks_leave_markdown_structure_intact():
         await send_teams_message_async("svc", "conv", markdown, _make_config())
     post.assert_awaited_once()
     payload = post.call_args.args[2]
-    assert payload["text"] == markdown.replace("first\nsecond", "first  \nsecond")
+    assert payload["text"] == markdown.replace("# Results #", "**Results**  ").replace(
+        "first\nsecond", "first  \nsecond"
+    )
 
 
 @pytest.mark.asyncio
@@ -556,7 +558,7 @@ async def test_send_message_italics_wraps_each_line():
             "## Choose the default database\nUse SQLite\nKeep # in text",
             "**Choose the default database**  \n_Use SQLite_  \n_Keep # in text_",
         ),
-        ("#hashtag\n####### Not a heading\n\nDone", "_#hashtag_  \n_####### Not a heading_  \n  \n_Done_"),
+        ("#hashtag\n####### Not a heading\n\nDone", "_#hashtag_  \n_####### Not a heading_\n\n_Done_"),
     ],
 )
 @pytest.mark.asyncio
@@ -565,6 +567,67 @@ async def test_send_message_italics_formats_headings(message, expected):
         await send_teams_message_async("svc", "conv", message, _make_config(), italics=True)
     mock_post.assert_awaited_once()
     assert mock_post.call_args.args[2]["text"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning", [False, True])
+async def test_teams_headings_and_structured_markdown(reasoning):
+    original = (
+        "   ##\tTitle ###\r\n\r\n> ### Quote #\r\n> Continued\r\n\r\n"
+        "- #### **Existing** ##\r\n  continuation\r\n\r\n"
+        "- ```txt\r\n  ## Code\r\n  ```\r\n\r\n"
+        "  - ~~~\r\n    ## Nested code\r\n    ~~~\r\n\r\n"
+        "Summary## Title\r\nA field like __init__ or _private_value\r\n\r\n"
+        "`code\r\n## still code`\r\n\r\nnext\r\nline"
+    )
+    expected = (
+        original.replace("##\tTitle ###", "**Title**")
+        .replace("### Quote #", "**Quote**")
+        .replace("#### **Existing** ##", "**Existing**")
+    )
+    if reasoning:
+        expected = expected.replace(
+            "Summary## Title\r\nA field like __init__ or _private_value",
+            "_Summary## Title_  \r\n_A field like \\_\\_init\\_\\_ or \\_private\\_value_",
+        ).replace("next\r\nline", "_next_  \r\n_line_")
+    else:
+        expected = expected.replace("Summary## Title\r\n", "Summary## Title  \r\n").replace(
+            "next\r\nline", "next  \r\nline"
+        )
+    with patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post:
+        await send_teams_message_async("svc", "conv", original, _make_config(), italics=reasoning)
+    post.assert_awaited_once()
+    assert post.call_args.args[2]["text"] == expected
+
+
+@pytest.mark.asyncio
+async def test_send_message_tags_only_prose_across_two_parts():
+    protected = "[@Ann](https://example.com/@Ann) https://example.com/@Ann team@Ann.example `@Ann`"
+    line = f"Hi @Ann and @Ann. {protected}"
+    with patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post:
+        await send_teams_message_async(
+            "svc", "conv", line + "\n\n" + "x" * 39985 + " @Ann", _make_config(), mention_ids={"Ann": "u"}
+        )
+        first, second = [call.args[2] for call in post.await_args_list]
+        entity = {"type": "mention", "text": "<at>Ann</at>", "mentioned": {"id": "u", "name": "Ann"}}
+        assert first["entities"] == second["entities"] == [entity]
+        assert first["text"] == f"Hi <at>Ann</at> and <at>Ann</at>. {protected}\n\n"
+        assert second["text"].endswith(" <at>Ann</at>")
+        post.reset_mock()
+        await send_teams_message_async("svc", "conv", "Hi @Ann", _make_config(), italics=True, mention_ids={"Ann": "u"})
+    payload = post.call_args.args[2]
+    assert payload["text"] == "_Hi @Ann_"
+    assert "entities" not in payload
+
+
+@pytest.mark.asyncio
+async def test_hard_break_at_exact_utf16_budget():
+    first = "\U00010400" * 19998
+    with patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post:
+        await send_teams_message_async("svc", "conv", first + "\r\nend", _make_config())
+    parts = [call.args[2]["text"] for call in post.await_args_list]
+    assert parts == [first + "  \r\n", "end"]
+    assert len(parts[0].encode("utf-16-le")) == 80_000
 
 
 @pytest.mark.asyncio
@@ -724,7 +787,7 @@ async def test_download_attachments_returns_images_and_files():
     async def fake_download(url, config, use_bot_token=False, **kwargs):
         if url.endswith(".png"):
             return b"pngbytes", "image/png"
-        return b"pdfbytes", "application/pdf"
+        return b"%PDF-1.4", "application/pdf"
 
     with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
         run_kwargs, skipped = await download_attachments_async(parsed, cfg)
@@ -735,7 +798,7 @@ async def test_download_attachments_returns_images_and_files():
     assert run_kwargs["images"][0].content == b"pngbytes"
     assert "files" in run_kwargs
     assert len(run_kwargs["files"]) == 1
-    assert run_kwargs["files"][0].content == b"pdfbytes"
+    assert run_kwargs["files"][0].content == b"%PDF-1.4"
 
 
 @pytest.mark.asyncio
@@ -907,7 +970,7 @@ async def test_download_attachments_resolves_supported_mime_from_filename():
     cfg = _make_config()
 
     async def fake_download(url, config, use_bot_token=False, **kwargs):
-        return b"pdfbytes", None
+        return b"%PDF-1.4", None
 
     with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
         run_kwargs, skipped = await download_attachments_async(parsed, cfg)
@@ -936,14 +999,14 @@ async def test_download_attachments_prefers_content_download_url():
 
     async def fake_download(url, config, use_bot_token=False, **kwargs):
         requested.append(url)
-        return b"pdfbytes", "application/pdf"
+        return b"%PDF-1.4", "application/pdf"
 
     with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
         run_kwargs, skipped = await download_attachments_async(parsed, cfg)
 
     assert requested == ["https://download.example/preauth/report.pdf"]
     assert skipped == []
-    assert run_kwargs["files"][0].content == b"pdfbytes"
+    assert run_kwargs["files"][0].content == b"%PDF-1.4"
 
 
 @pytest.mark.asyncio
@@ -978,7 +1041,7 @@ async def test_download_attachments_supported_mime_is_preserved():
     cfg = _make_config()
 
     async def fake_download(url, config, use_bot_token=False, **kwargs):
-        return b"pdfbytes", "application/pdf"
+        return b"%PDF-1.4", "application/pdf"
 
     with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
         run_kwargs, skipped = await download_attachments_async(parsed, cfg)
@@ -998,6 +1061,7 @@ async def test_download_attachments_supported_mime_is_preserved():
         ("https://svc/file", None, True),
         ("https://other/file", None, False),
         ("https://svc/file", "https://svc/preauthorized", False),
+        ("https://svc/file", " ", True),
     ],
 )
 async def test_attachment_token_only_for_verified_host(url, download_url, authorized):
@@ -1008,7 +1072,7 @@ async def test_attachment_token_only_for_verified_host(url, download_url, author
 
     def handle(request):
         seen.append(request)
-        return httpx.Response(200, content=b"pdf", headers={"Content-Type": "application/pdf"})
+        return httpx.Response(200, content=b"%PDF-1.4", headers={"Content-Type": "application/pdf"})
 
     att = {"contentUrl": url, "name": "report.pdf"}
     if download_url:
@@ -1024,10 +1088,10 @@ async def test_attachment_token_only_for_verified_host(url, download_url, author
             ActivityContent(text="hi", file_attachments=[att]), cfg, service_url="https://svc/"
         )
     assert not skipped
-    assert kwargs["files"][0].content == b"pdf"
+    assert kwargs["files"][0].content == b"%PDF-1.4"
     assert (seen[0].headers.get("Authorization") == "Bearer bot-token") == authorized
     assert token.await_count == int(authorized)
-    assert str(seen[0].url) == (download_url or url)
+    assert str(seen[0].url) == ((download_url or "").strip() or url)
 
 
 @pytest.mark.asyncio
@@ -1075,7 +1139,7 @@ async def test_attachment_type_resolution(mime, name, field):
     with patch(
         "agno.os.interfaces.msteams.helpers._download_attachment",
         new_callable=AsyncMock,
-        return_value=(b"content", mime),
+        return_value=(b"%PDF-1.4" if name.endswith(".pdf") else b"content", mime),
     ):
         kwargs, skipped = await download_attachments_async(parsed, _make_config())
     assert parsed.text == "keep text"
@@ -1124,9 +1188,9 @@ async def test_streamed_attachment_error_logs_only_safe_fields(caplog):
 
     class ErrorBody(httpx.AsyncByteStream):
         async def __aiter__(self):
-            yield b'{"error":{"code":"Forbidden","message":"user@example.com ?tempauth=SECRET"}}'
+            yield b'{"error":{"code":"private-principal-id","message":"user@example.com ?tempauth=SECRET"}}'
 
-    url = "https://svc/user@example.com?tempauth=SECRET"
+    url = "https://private-tenant.example/user@example.com?tempauth=SECRET"
     client = httpx.AsyncClient(
         transport=httpx.MockTransport(
             lambda request: httpx.Response(403, headers={"Content-Type": "application/json"}, stream=ErrorBody())
@@ -1137,8 +1201,11 @@ async def test_streamed_attachment_error_logs_only_safe_fields(caplog):
             ActivityContent(text="hi", file_attachments=[{"name": "report.pdf", "contentUrl": url}]), _make_config()
         )
     assert (kwargs, skipped) == ({}, ["report.pdf"])
-    assert "GET host=svc status=403, code=Forbidden" in caplog.text
-    assert all(value not in caplog.text for value in (url, "user@example.com", "SECRET"))
+    assert "GET status=403" in caplog.text
+    assert all(
+        value not in caplog.text
+        for value in (url, "private-tenant.example", "private-principal-id", "user@example.com", "SECRET")
+    )
 
 
 @pytest.mark.asyncio
@@ -1245,17 +1312,18 @@ async def test_connector_errors_log_safe_diagnostics(failure, caplog):
     ):
         with pytest.raises(httpx.HTTPError):
             await _post_activity(f"https://svc/{user_id}", "c", {"type": "message", "text": secret_url}, cfg)
-    assert "POST" in caplog.text and "host=svc" in caplog.text
+    assert "POST" in caplog.text and "host=svc" not in caplog.text
     assert user_id not in caplog.text
     assert "tempauth" not in caplog.text
     assert all(not record.exc_info for record in caplog.records)
     assert secret_url not in caplog.text
     assert "SECRET123" not in caplog.text
     assert "TOKEN123" not in caplog.text
-    if failure == "json":
-        assert "403" in caplog.text and "BadArgument" in caplog.text
+    assert "BadArgument" not in caplog.text
     if failure == "transport":
         assert "ReadError" in caplog.text
+    else:
+        assert "status=403" in caplog.text
 
 
 @pytest.mark.asyncio

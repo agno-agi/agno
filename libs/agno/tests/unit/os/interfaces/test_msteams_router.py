@@ -251,8 +251,8 @@ def test_activity_logs_never_include_content_or_exception_text(mode, caplog):
         assert secret_url not in caplog.text
         assert "SECRET123" not in caplog.text
         if mode == "error":
-            assert "failed-run" in caplog.text
-            assert "status" in caplog.text
+            assert "MSTeams run did not complete" in caplog.text
+            assert "failed-run" not in caplog.text
     finally:
         env.stop()
 
@@ -478,7 +478,7 @@ def _stub_agent_with_db():
     return SimpleNamespace(id="agent-1", name="Stub Agent", db=fake_db)
 
 
-def _build_test_client(agent=None, team=None, workflow=None):
+def _build_test_client(agent=None, team=None, workflow=None, *, show_reasoning=False):
     """No credentials plus the bypass flag: the only shape in which the bypass
     applies. Caller must ``env_patch.stop()`` after the request runs, since the
     flag is read lazily inside the webhook."""
@@ -489,7 +489,7 @@ def _build_test_client(agent=None, team=None, workflow=None):
         clear=True,
     )
     env_patch.start()
-    attach_routes(router, agent=agent, team=team, workflow=workflow)
+    attach_routes(router, agent=agent, team=team, workflow=workflow, show_reasoning=show_reasoning)
     app = FastAPI()
     app.include_router(router)
     return TestClient(app), env_patch
@@ -582,19 +582,18 @@ def test_format_reasoning_strips_action_lines():
     assert "Final thought." in formatted
 
 
-def test_format_reasoning_drops_blank_and_divider_lines():
+def test_format_reasoning_drops_dividers_but_preserves_paragraphs():
     raw = "line one\n\n---\n—\nline two"
-    formatted = _format_reasoning(raw)
-    assert formatted == "line one\nline two"
+    assert _format_reasoning(raw) == "line one\n\nline two"
 
 
 def test_format_reasoning_empty_input():
     assert _format_reasoning("") == ""
 
 
-def test_format_reasoning_strips_whitespace_per_line():
-    raw = "  hello  \n  world  "
-    assert _format_reasoning(raw) == "hello\nworld"
+def test_format_reasoning_preserves_action_lines_in_code():
+    code = "- ```text\r\n  Action: preserve this\r\n  Confidence: also this\r\n  ```\r\n"
+    assert _format_reasoning("Action: drop this\r\n" + code + "Confidence: drop this") == code
 
 
 # === GET /status ===
@@ -1018,15 +1017,10 @@ def test_operation_ids_fall_back_to_entity_type_when_name_missing():
 
 
 @pytest.mark.parametrize(
-    "mime,content,notice",
-    [
-        ("application/zip", b"zip", "archive.zip"),
-        ("application/x-zip", b"zip", "archive.zip"),
-        ("application/x-zip-compressed", b"zip", "archive.zip"),
-        ("application/pdf", b"oversized", "archive.zip (too large)"),
-    ],
+    "mime,content",
+    [("application/zip", b"zip"), ("application/pdf", b"%PDF-1.4")],
 )
-def test_attachment_notice_keeps_text_and_interface_cap(mime, content, notice):
+def test_attachment_notice_keeps_text_and_interface_cap(mime, content):
     from unittest.mock import AsyncMock
 
     import httpx
@@ -1046,7 +1040,7 @@ def test_attachment_notice_keeps_text_and_interface_cap(mime, content, notice):
         patch.dict("os.environ", {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true"}, clear=True),
         patch("httpx.AsyncClient", return_value=client),
         patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
-        patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock),
+        patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post,
     ):
         app = FastAPI()
         app.include_router(MSTeams(agent=entity, max_file_size=4).get_router())
@@ -1064,8 +1058,180 @@ def test_attachment_notice_keeps_text_and_interface_cap(mime, content, notice):
             )
     assert response.status_code == 200
     entity.arun.assert_awaited_once()
-    assert entity.arun.call_args.args[0] == f"[Some attachments could not be read: {notice}]\n\nkeep my text"
+    assert entity.arun.call_args.args[0] == "keep my text"
     assert "files" not in entity.arun.call_args.kwargs
+    assert [call.args[2]["text"] for call in post.await_args_list] == [
+        "I couldn't read that file. Please attach a fresh copy from your device in this chat.",
+        "done",
+    ]
+
+
+@pytest.mark.parametrize(
+    "scope,text,attachment,mime,body,notice",
+    [
+        (
+            "channel",
+            "",
+            {"contentType": "TeXt/HTML; charset=UTF-8", "content": '<ATTACHMENT ID="x" />'},
+            None,
+            None,
+            True,
+        ),
+        (
+            "groupChat",
+            "Read this",
+            {"contentType": "text/html", "content": '<attachment id="x"></attachment>'},
+            None,
+            None,
+            True,
+        ),
+        ("channel", "Read this", {"contentType": "text/html", "content": "<p>Read this</p>"}, None, None, False),
+        ("personal", "", {"contentType": "application/vnd.microsoft.teams.file.download.info"}, None, None, True),
+        (
+            "personal",
+            "",
+            {"name": "private.pdf", "contentUrl": "https://files.example/file"},
+            "application/pdf",
+            b"not a PDF",
+            True,
+        ),
+        (
+            "personal",
+            "Read this",
+            {"name": "private.txt", "contentUrl": "https://files.example/file"},
+            "text/html",
+            b"<html>Sign in</html>",
+            True,
+        ),
+    ],
+)
+def test_media_notices_are_separate_from_prompt_and_answer(scope, text, attachment, mime, body, notice):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from agno.run.agent import RunOutput
+
+    entity = SimpleNamespace(id="agent", db=None, arun=AsyncMock(return_value=RunOutput(run_id="run", content="done")))
+    client, env = _build_test_client(agent=entity)
+    try:
+        with (
+            patch(
+                "httpx.AsyncClient",
+                return_value=httpx.AsyncClient(
+                    transport=httpx.MockTransport(
+                        lambda request: httpx.Response(200, content=body, headers={"Content-Type": mime})
+                    )
+                ),
+            ) as download_client,
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+            patch("agno.os.interfaces.msteams.helpers._post_activity", new_callable=AsyncMock) as post,
+        ):
+            assert (
+                client.post(
+                    "/messages",
+                    json={
+                        "type": "message",
+                        "text": text,
+                        "serviceUrl": "https://svc",
+                        "from": {"id": "u"},
+                        "conversation": {"id": "c", "conversationType": scope},
+                        "attachments": [attachment],
+                    },
+                ).status_code
+                == 200
+            )
+        assert download_client.call_count == int(mime is not None)
+        replies = []
+        if notice:
+            replies.append(
+                "I couldn't read that file. Please attach a fresh copy from your device in this chat."
+                if scope == "personal"
+                else "I can't read files attached in channels or group chats. "
+                "Please attach the file from your device in a private chat with me, or paste the text here."
+            )
+        if text:
+            entity.arun.assert_awaited_once()
+            assert entity.arun.call_args.args[0] == text
+            assert "files" not in entity.arun.call_args.kwargs
+            replies.append("done")
+        else:
+            entity.arun.assert_not_awaited()
+        assert [call.args[2]["text"] for call in post.await_args_list] == replies
+    finally:
+        env.stop()
+
+
+@pytest.mark.parametrize("name,file_type", [("report.pdf", None), (None, "PDF"), ("report", None)])
+def test_personal_pdf_reaches_responses_input(name, file_type):
+    import base64
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from agno.models.openai import OpenAIResponses
+    from agno.run.agent import RunOutput
+
+    pdf = b"%PDF-1.4\n"
+    offsets = []
+    for index, obj in enumerate(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+        ],
+        1,
+    ):
+        offsets.append(len(pdf))
+        pdf += f"{index} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref = len(pdf)
+    pdf += b"xref\n0 4\n0000000000 65535 f \n"
+    pdf += b"".join(f"{offset:010} 00000 n \n".encode() for offset in offsets)
+    pdf += f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+
+    entity = SimpleNamespace(id="agent", db=None, arun=AsyncMock(return_value=RunOutput(run_id="run")))
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=pdf, headers={"Content-Type": "binary/octet-stream"})
+    )
+    client, env = _build_test_client(agent=entity)
+    try:
+        with (
+            patch("httpx.AsyncClient", return_value=httpx.AsyncClient(transport=transport)),
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+        ):
+            response = client.post(
+                "/messages",
+                json={
+                    "type": "message",
+                    "text": "Read this",
+                    "serviceUrl": "https://svc",
+                    "from": {"id": "u"},
+                    "conversation": {"id": "c", "conversationType": "personal"},
+                    "attachments": [
+                        {
+                            "name": name,
+                            "contentType": "application/vnd.microsoft.teams.file.download.info",
+                            "content": {"downloadUrl": "https://files.example/report", "fileType": file_type},
+                        }
+                    ],
+                },
+            )
+    finally:
+        env.stop()
+    assert response.status_code == 200
+    entity.arun.assert_awaited_once()
+    (file,) = entity.arun.call_args.kwargs["files"]
+    assert (file.content, file.mime_type, file.filename) == (
+        pdf,
+        "application/pdf",
+        "report.pdf" if name == "report.pdf" else "document.pdf",
+    )
+    block = OpenAIResponses._format_file_for_input(file)
+    assert block["type"] == "input_file"
+    assert block["filename"] == file.filename
+    mime, data = block["file_data"].split(",", 1)
+    assert mime == "data:application/pdf;base64"
+    assert base64.b64decode(data) == pdf
 
 
 @pytest.mark.parametrize(
@@ -1112,6 +1278,48 @@ def test_non_commands_keep_mentions_and_reach_agent(text, expected):
         env.stop()
 
 
+@pytest.mark.parametrize("scope", ["personal", "groupChat", "channel"])
+@pytest.mark.parametrize(
+    "bot_text,bot_entity_text,human_name",
+    [
+        ("<AT>Agno&nbsp;Bot</AT>", "<at>Agno Bot</at>", "Other"),
+        ("<at>Agno\u00a0  Bot</at>", "<at>Agno Bot</at>", "Other"),
+        ("<at>Agno</at><at>Bot</at>", "<at>Agno</at><at>Bot</at>", "Agno Bot"),
+    ],
+)
+def test_prompt_strips_only_verified_bot_mention(scope, bot_text, bot_entity_text, human_name):
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    entity = SimpleNamespace(id="agent", db=None, arun=AsyncMock(return_value=RunOutput(run_id="run")))
+    client, env = _build_test_client(agent=entity)
+    try:
+        with patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock):
+            assert (
+                client.post(
+                    "/messages",
+                    json={
+                        "type": "message",
+                        "text": f"{bot_text} please ask <at>{human_name}</at>",
+                        "serviceUrl": "https://svc",
+                        "from": {"id": "u"},
+                        "recipient": {"id": "bot"},
+                        "conversation": {"id": "c", "conversationType": scope},
+                        "entities": [
+                            {"type": "mention", "text": f"<at>{human_name}</at>", "mentioned": {"id": "human"}},
+                            {"type": "mention", "text": bot_entity_text, "mentioned": {"id": "bot"}},
+                        ],
+                    },
+                ).status_code
+                == 200
+            )
+        entity.arun.assert_awaited_once()
+        assert entity.arun.call_args.args[0] == f"please ask @{human_name}"
+    finally:
+        env.stop()
+
+
 @pytest.mark.parametrize("multipart", [False, True])
 def test_reply_tags_only_people_from_the_inbound_activity(multipart):
     from unittest.mock import AsyncMock
@@ -1119,7 +1327,7 @@ def test_reply_tags_only_people_from_the_inbound_activity(multipart):
     from agno.run.agent import RunOutput
 
     prefix = "a" * 39996 + " " if multipart else "Hi "
-    reply = prefix + "@Ann Lee and @Sender. Not @Annex, x@Ann, @Bot, @Unknown, or @<b>Bad</b>."
+    reply = prefix + "@Ann Lee and @Sender. Not @Annex, x@Ann, @Bot, @Unknown, @Pat, or @<b>Bad</b>."
     code = "`@Ann`\n```text\n@Ann Lee\n```\n~~~\n@Sender\n~~~"
     entity = SimpleNamespace(
         id="agent",
@@ -1148,6 +1356,8 @@ def test_reply_tags_only_people_from_the_inbound_activity(multipart):
                             ("bot", "Bot"),
                             ("ann", "Ann"),
                             ("ann-lee", "Ann Lee"),
+                            ("pat-one", "Pat"),
+                            ("pat-two", "Pat"),
                             ("bad", "<b>Bad</b>"),
                         ]
                     ],
@@ -1210,7 +1420,7 @@ def test_mention_only_and_empty_messages(text, attachments, expected_reply):
             patch(
                 "agno.os.interfaces.msteams.helpers._download_attachment",
                 side_effect=lambda url, *args, **kwargs: (
-                    (b"document", "application/pdf") if url.endswith("/file") else (b"image", "image/png")
+                    (b"%PDF-1.4", "application/pdf") if url.endswith("/file") else (b"image", "image/png")
                 ),
             ),
         ):
@@ -1234,7 +1444,7 @@ def test_mention_only_and_empty_messages(text, attachments, expected_reply):
             entity.arun.assert_awaited_once()
             assert entity.arun.call_args.args[0] == ""
             if attachments[0].get("name"):
-                assert entity.arun.call_args.kwargs["files"][0].content == b"document"
+                assert entity.arun.call_args.kwargs["files"][0].content == b"%PDF-1.4"
             else:
                 assert entity.arun.call_args.kwargs["images"][0].content == b"image"
         else:
@@ -1246,7 +1456,8 @@ def test_mention_only_and_empty_messages(text, attachments, expected_reply):
 
 
 @pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
-def test_paused_run_sends_only_approval_notice(kind, caplog):
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_noncompleted_run_sends_only_safe_notice(kind, cancelled, caplog):
     from unittest.mock import AsyncMock
 
     from agno.run.agent import RunOutput
@@ -1255,9 +1466,15 @@ def test_paused_run_sends_only_approval_notice(kind, caplog):
     from agno.run.workflow import WorkflowRunOutput
 
     output_cls = {"agent": RunOutput, "team": TeamRunOutput, "workflow": WorkflowRunOutput}[kind]
-    response = output_cls(run_id="paused-run", status=RunStatus.paused, content="partial content")
+    response = output_cls(
+        run_id="private-run-id",
+        status=RunStatus.cancelled if cancelled else RunStatus.paused,
+        content="partial content",
+    )
+    if kind != "workflow":
+        response.reasoning_content = "private reasoning"
     entity = SimpleNamespace(id="entity-1", name="Stub", db=None, arun=AsyncMock(return_value=response))
-    client, env_patch = _build_test_client(**{kind: entity})
+    client, env_patch = _build_test_client(**{kind: entity}, show_reasoning=True)
     try:
         with (
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
@@ -1277,12 +1494,15 @@ def test_paused_run_sends_only_approval_notice(kind, caplog):
                 == 200
             )
         assert send.await_count == 1
-        assert (
-            send.call_args.args[2]
-            == "This request needs an approval step, which isn't available in Microsoft Teams yet."
+        expected = (
+            "Sorry, there was an error processing your message. Please try again later."
+            if cancelled
+            else "This request needs an approval step, which isn't available in Microsoft Teams yet."
         )
-        assert "paused-run" in caplog.text
-        assert "partial content" not in str(send.call_args_list)
+        assert send.call_args.args[2] == expected
+        for private in ("private-run-id", "partial content", "private reasoning"):
+            assert private not in caplog.text
+            assert private not in str(send.call_args_list)
     finally:
         env_patch.stop()
 

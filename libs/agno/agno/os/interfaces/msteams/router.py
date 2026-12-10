@@ -13,6 +13,7 @@ from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
     _ActivityDeduplicator,
     _format_exception,
+    _markdown_blocks,
     build_conversation_ref,
     download_attachments_async,
     extract_activity_content,
@@ -31,6 +32,11 @@ from agno.workflow import RemoteWorkflow, Workflow
 
 _ERROR_MESSAGE = "Sorry, there was an error processing your message. Please try again later."
 _SESSION_RESET_MESSAGE = "New conversation started!"
+_UNREADABLE_FILE_MESSAGE = "I couldn't read that file. Please attach a fresh copy from your device in this chat."
+_SHARED_FILE_MESSAGE = (
+    "I can't read files attached in channels or group chats. "
+    "Please attach the file from your device in a private chat with me, or paste the text here."
+)
 
 _REASONING_SKIP_PREFIXES = ("Action:", "Next Action:", "Confidence:")
 
@@ -66,14 +72,17 @@ def _resolve_session_config(entity: Any, entity_type: str) -> _SessionConfig:
 
 def _format_reasoning(text: str) -> str:
     lines = []
-    for line in text.split("\n"):
-        stripped = line.strip()
-        if not stripped or stripped in ("—", "---"):
+    for block, fenced in _markdown_blocks(text):
+        if fenced:
+            lines.append(block)
             continue
-        if stripped.startswith(_REASONING_SKIP_PREFIXES):
-            continue
-        lines.append(stripped)
-    return "\n".join(lines)
+        for line in block.splitlines(keepends=True):
+            stripped = line.strip()
+            if line.startswith(("    ", "\t")) or (
+                stripped not in ("—", "---") and not stripped.startswith(_REASONING_SKIP_PREFIXES)
+            ):
+                lines.append(line)
+    return "".join(lines)
 
 
 class MSTeamsWebhookResponse(BaseModel):
@@ -203,7 +212,9 @@ def attach_routes(
             await typing_indicator_async(service_url, conversation_id, config, activity_id, bot_identity=bot_identity)
 
             parsed = extract_activity_content(activity)
-            if parsed is None or not (parsed.text or parsed.image_attachments or parsed.file_attachments):
+            if parsed is None or not (
+                parsed.text or parsed.image_attachments or parsed.file_attachments or parsed.has_html_attachment
+            ):
                 await send_teams_message_async(
                     service_url,
                     conversation_id,
@@ -306,17 +317,28 @@ def attach_routes(
             media_kwargs, skipped_media = await download_attachments_async(
                 parsed, config, service_url=service_url, max_file_size=max_file_size
             )
+            if parsed.has_html_attachment or skipped_media:
+                scope = conversation.get("conversationType")
+                if parsed.has_html_attachment or scope in ("channel", "groupChat"):
+                    notice = _SHARED_FILE_MESSAGE
+                else:
+                    notice = _UNREADABLE_FILE_MESSAGE
+                await send_teams_message_async(
+                    service_url,
+                    conversation_id,
+                    notice,
+                    config,
+                    reply_to_activity_id=activity_id,
+                    bot_identity=bot_identity,
+                )
+                if not parsed.text:
+                    return
+
             run_kwargs: dict = {
                 "user_id": user_id,
                 "session_id": session_id,
                 **media_kwargs,
             }
-
-            if skipped_media:
-                # "read", not "downloaded": an attachment is skipped either because the
-                # download failed or because its type is one the model cannot accept.
-                notice = "[Some attachments could not be read: " + ", ".join(skipped_media) + "]\n\n"
-                parsed.text = notice + parsed.text
 
             if send_user_id_to_context:
                 run_kwargs["dependencies"] = {
@@ -360,19 +382,7 @@ def attach_routes(
                         f"Could not persist conversation reference (non-fatal): {_format_exception(e)}", exc_info=False
                     )
 
-            if getattr(response, "is_paused", False):
-                log_warning(f"MSTeams run {response.run_id} needs approval")
-                await send_teams_message_async(
-                    service_url,
-                    conversation_id,
-                    "This request needs an approval step, which isn't available in Microsoft Teams yet.",
-                    config,
-                    reply_to_activity_id=activity_id,
-                    bot_identity=bot_identity,
-                )
-                return
-
-            if response.status == "ERROR":
+            if response.status in ("ERROR", "CANCELLED"):
                 await send_teams_message_async(
                     service_url,
                     conversation_id,
@@ -381,7 +391,19 @@ def attach_routes(
                     reply_to_activity_id=activity_id,
                     bot_identity=bot_identity,
                 )
-                log_error(f"MSTeams run {response.run_id} failed with status {response.status}")
+                log_warning("MSTeams run did not complete")
+                return
+
+            if getattr(response, "is_paused", False):
+                log_warning("MSTeams run needs approval")
+                await send_teams_message_async(
+                    service_url,
+                    conversation_id,
+                    "This request needs an approval step, which isn't available in Microsoft Teams yet.",
+                    config,
+                    reply_to_activity_id=activity_id,
+                    bot_identity=bot_identity,
+                )
                 return
 
             if show_reasoning and hasattr(response, "reasoning_content") and response.reasoning_content:

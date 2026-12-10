@@ -7,7 +7,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import timezone
 from email.utils import parsedate_to_datetime
-from json import JSONDecodeError, loads
+from json import JSONDecodeError
 from mimetypes import guess_type
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
@@ -24,24 +24,16 @@ _TOKEN_EXPIRY_SKEW_SECONDS = 60
 _MISSING_BOT_TOKEN = "Bot Framework token response missing access_token"
 
 
-def _format_exception(error: Exception, *, body: Optional[bytes] = None) -> str:
+def _format_exception(error: Exception) -> str:
     kind = type(error).__name__
     if isinstance(error, (httpx.HTTPStatusError, httpx.RequestError)):
         try:
             request = error.request
         except RuntimeError:
             request = None
-        details = f"{kind}: {request.method} host={request.url.host}" if request is not None else kind
+        details = f"{kind}: {request.method}" if request is not None and request.method in ("GET", "POST") else kind
         if isinstance(error, httpx.HTTPStatusError):
-            code = None
-            try:
-                payload = error.response.json() if body is None else loads(body)
-                body_error = payload.get("error") if isinstance(payload, dict) else None
-                code = body_error.get("code") if isinstance(body_error, dict) else None
-            except (ValueError, httpx.ResponseNotRead, RecursionError):
-                pass
-            safe_code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code) else "unknown"
-            details += f" status={error.response.status_code}, code={safe_code}"
+            details += f" status={error.response.status_code}"
         return details
     # URL-free exception text can still carry a token, user ID or model input.
     if type(error) is RuntimeError and error.args == (_MISSING_BOT_TOKEN,):
@@ -164,7 +156,14 @@ class ActivityContent:
     image_attachments: List[dict] = field(default_factory=list)
     file_attachments: List[dict] = field(default_factory=list)
     mention_ids: Dict[str, str] = field(default_factory=dict, repr=False)
+    has_html_attachment: bool = False
 
+
+_HTML_ATTACHMENT_RE = re.compile(r"<attachment\s+[^>]*\bid\s*=", re.IGNORECASE)
+_HTML_TYPES = {"text/html", "application/xhtml+xml"}
+_GENERIC_FILE_TYPES = {None, "application/octet-stream", "binary/octet-stream"}
+_PDF_MIME = "application/pdf"
+_TEAMS_FILE_TYPE = "application/vnd.microsoft.teams.file.download.info"
 
 _MENTION_TAG_RE = re.compile(r"<at>(.*?)</at>", flags=re.IGNORECASE | re.DOTALL)
 
@@ -178,21 +177,54 @@ def _clean_mention_text(
         return ""
     recipient = recipient if isinstance(recipient, dict) else {}
     entities = entities if isinstance(entities, list) else []
-    if recipient.get("id"):
-        for entity in entities:
-            if not isinstance(entity, dict):
+    bot_id = recipient.get("id")
+    if not isinstance(bot_id, str) or not bot_id:
+        return _MENTION_TAG_RE.sub(r"@\1", text).strip()
+
+    owners: Dict[str, List[Tuple[str, bool]]] = {}
+    for entity in entities:
+        if not isinstance(entity, dict) or entity.get("type") != "mention":
+            continue
+        mention, person = entity.get("text"), entity.get("mentioned")
+        if not isinstance(mention, str) or not isinstance(person, dict):
+            continue
+        spans = _MENTION_TAG_RE.findall(mention)
+        name = " ".join(re.sub(r"&nbsp;", " ", " ".join(spans), flags=re.IGNORECASE).lower().split())
+        if name:
+            owners.setdefault(name, []).append((mention.strip(), person.get("id") == bot_id))
+
+    human_tags = {mention for mentions in owners.values() for mention, is_bot in mentions if not is_bot}
+    human_spans = [match.span() for match in _MENTION_TAG_RE.finditer(text) if match[0] in human_tags]
+    remove: List[Tuple[int, int]] = []
+    space = r"(?:\s|&nbsp;)"
+    join = rf"(?:{space}+|{space}*</at>{space}*<at>{space}*)"
+    for name in sorted(owners, key=len, reverse=True):
+        pattern = rf"<at>{space}*" + join.join(re.escape(word) for word in name.split()) + rf"{space}*</at>"
+        if not any(is_bot for _, is_bot in owners[name]):
+            continue
+        matches = list(re.finditer(pattern, text, re.IGNORECASE))
+        if len(matches) != len(owners[name]):
+            continue
+        bot_forms = {mention for mention, is_bot in owners[name] if is_bot}
+        human_forms = {mention for mention, is_bot in owners[name] if not is_bot}
+        for match in matches:
+            # Identical same-name tags have no identity in the text; leave them alone.
+            if human_forms and (match[0] not in bot_forms or match[0] in human_forms):
                 continue
-            mention = entity.get("text")
-            if (
-                entity.get("type") == "mention"
-                and isinstance(entity.get("mentioned"), dict)
-                and entity["mentioned"].get("id") == recipient["id"]
-                and isinstance(mention, str)
-                and _MENTION_TAG_RE.fullmatch(mention)
-            ):
-                # Start at the first whitespace character to avoid rescanning long runs of whitespace.
-                text = re.sub(rf"(?:(?<!\s)\s+)?{re.escape(mention)}\s*", " ", text)
-    return _MENTION_TAG_RE.sub(r"@\1", text).strip()
+            if not any(left < match.end() and match.start() < right for left, right in (*human_spans, *remove)):
+                remove.append(match.span())
+
+    parts = []
+    start = 0
+    for left, right in sorted(remove):
+        before = text[start:left].rstrip()
+        if before:
+            parts.append(before)
+        start = right
+        while start < len(text) and text[start].isspace():
+            start += 1
+    parts.append(text[start:])
+    return _MENTION_TAG_RE.sub(r"@\1", " ".join(parts)).strip()
 
 
 def _mention_ids(activity: dict) -> Dict[str, str]:
@@ -236,42 +268,60 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
     file_atts: List[dict] = []
     attachments = activity.get("attachments")
     attachments = attachments if isinstance(attachments, list) else []
-    if not text and isinstance(raw_text, str) and raw_text.strip():
-        # Teams can attach an HTML copy of a bare channel mention.
-        attachments = [att for att in attachments if not isinstance(att, dict) or att.get("contentType") != "text/html"]
+    has_html_attachment = False
+    has_other_attachment = False
     for att in attachments:
         if not isinstance(att, dict):
             continue
-        content_type = att.get("contentType")
-        content_type = content_type.lower() if isinstance(content_type, str) else ""
-        # Teams sends inline images as image/* attachments; files come through
-        # as 'application/vnd.microsoft.teams.file.download.info' or similar
-        if content_type.startswith("image/"):
+        declared = att.get("contentType")
+        content_type = declared.split(";", 1)[0].strip().lower() if isinstance(declared, str) else ""
+        if content_type in _HTML_TYPES:
+            html = att.get("content")
+            has_html_attachment |= isinstance(html, str) and bool(_HTML_ATTACHMENT_RE.search(html))
+        elif content_type.startswith("image/"):
             image_atts.append(att)
-        # Ask the same resolver the download will use. Gating on contentUrl alone
-        # would drop an attachment carrying only content.downloadUrl before
-        # anything could report it -- and that field is the one Teams prefers.
-        elif _attachment_download_url(att):
+        elif (
+            content_type in (*_GENERIC_FILE_TYPES, _TEAMS_FILE_TYPE, _PDF_MIME)
+            or att.get("name")
+            or _attachment_download_url(att)[0]
+        ):
             file_atts.append(att)
+        else:
+            has_other_attachment = True
 
-    if not (text or image_atts or file_atts):
+    conversation = activity.get("conversation")
+    has_html_attachment = (
+        has_html_attachment
+        and isinstance(conversation, dict)
+        and conversation.get("conversationType") in ("channel", "groupChat")
+        and not any(_attachment_download_url(att)[0] for att in file_atts)
+    )
+    if not (text or image_atts or file_atts or has_html_attachment):
         # Only stripping a bot mention can turn nonblank text into empty text.
-        if attachments or not isinstance(raw_text, str) or not raw_text.strip():
+        if has_other_attachment or not isinstance(raw_text, str) or not raw_text.strip():
             return None
 
     return ActivityContent(
-        text=text, image_attachments=image_atts, file_attachments=file_atts, mention_ids=_mention_ids(activity)
+        text=text,
+        image_attachments=image_atts,
+        file_attachments=file_atts,
+        mention_ids=_mention_ids(activity),
+        has_html_attachment=has_html_attachment,
     )
 
 
-def _attachment_download_url(att: dict) -> Optional[str]:
-    """Prefer ``content.downloadUrl``: ``contentUrl`` points at SharePoint, which
-    wants user credentials and answers the bot token with a login page."""
+def _attachment_download_url(att: dict) -> Tuple[Optional[str], bool]:
+    """Return the selected HTTPS URL and whether it is already authorized."""
     content = att.get("content")
-    if isinstance(content, dict) and isinstance(content.get("downloadUrl"), str) and content["downloadUrl"]:
-        return content["downloadUrl"]
-    url = att.get("contentUrl")
-    return url if isinstance(url, str) else None
+    preferred = content.get("downloadUrl") if isinstance(content, dict) else None
+    for url, preauthorized in ((preferred, True), (att.get("contentUrl"), False)):
+        if isinstance(url, str) and url.lower().startswith("https://"):
+            try:
+                if urlparse(url).hostname:
+                    return url, preauthorized
+            except ValueError:
+                continue
+    return None, False
 
 
 class _AttachmentTooLarge(ValueError):
@@ -280,6 +330,7 @@ class _AttachmentTooLarge(ValueError):
 
 # Archives are not readable model inputs; do not lose the accompanying text.
 _ARCHIVE_MIME_TYPES = {"application/zip", "application/x-zip-compressed", "application/x-zip"}
+_HTML_DOCUMENT_RE = re.compile(rb"(?:\xef\xbb\xbf)?\s*<(?:!doctype\s+html|html|head|body)(?=[\s>])", re.IGNORECASE)
 
 
 async def _download_attachment(
@@ -313,17 +364,10 @@ async def _download_attachment(
                 try:
                     resp.raise_for_status()
                 except httpx.HTTPStatusError as e:
-                    body = None
-                    if not resp.is_stream_consumed and "json" in resp.headers.get("content-type", "").lower():
-                        # Inspect small error bodies without buffering an untrusted download.
-                        try:
-                            async for sample in resp.aiter_raw(8193):
-                                if len(sample) <= 8192:
-                                    body = sample
-                                break
-                        except httpx.RequestError:
-                            pass
-                    log_warning(f"Attachment download failed: {_format_exception(e, body=body)}", exc_info=False)
+                    log_warning(f"Attachment download failed: {_format_exception(e)}", exc_info=False)
+                    return None, None
+                mime = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower() or None
+                if mime in _HTML_TYPES:
                     return None, None
                 length = resp.headers.get("content-length", "")
                 if length.isdigit() and int(length) > max_file_size:
@@ -333,7 +377,6 @@ async def _download_attachment(
                     if len(content) + len(chunk) > max_file_size:
                         raise _AttachmentTooLarge
                     content.extend(chunk)
-                mime = resp.headers.get("content-type", "").split(";")[0].strip().lower() or None
                 return bytes(content), mime
     except _AttachmentTooLarge:
         raise
@@ -357,14 +400,10 @@ async def download_attachments_async(
     concrete_image_mime = re.compile(r"image/[a-z0-9][a-z0-9!#$%&'+.^_`|~-]*")
     images: List[Image] = []
     for att in parsed.image_attachments:
-        url = _attachment_download_url(att)
+        url, preauthorized = _attachment_download_url(att)
         if not url:
-            # Reported, not dropped: to the user an attachment with no url is the
-            # same loss as one whose download failed, which is already reported.
             skipped.append("image")
             continue
-        content_info = att.get("content")
-        preauthorized = isinstance(content_info, dict) and bool(content_info.get("downloadUrl"))
         try:
             use_token = bool(
                 service_url and urlparse(url).hostname == urlparse(service_url).hostname and not preauthorized
@@ -378,7 +417,7 @@ async def download_attachments_async(
         except ValueError:
             skipped.append("image")
             continue
-        if not content:
+        if not content or mime in _HTML_TYPES or _HTML_DOCUMENT_RE.match(content):
             skipped.append("image")
             continue
         # The activity's own contentType first, not the download's: it is what
@@ -398,12 +437,10 @@ async def download_attachments_async(
     for att in parsed.file_attachments:
         name = att.get("name")
         name = name if isinstance(name, str) else None
-        url = _attachment_download_url(att)
+        url, preauthorized = _attachment_download_url(att)
         if not url:
             skipped.append(name or "file")
             continue
-        content_info = att.get("content")
-        preauthorized = isinstance(content_info, dict) and bool(content_info.get("downloadUrl"))
         try:
             use_token = bool(
                 service_url and urlparse(url).hostname == urlparse(service_url).hostname and not preauthorized
@@ -417,14 +454,25 @@ async def download_attachments_async(
         except ValueError:
             skipped.append(name or "file")
             continue
-        if not content:
+        if not content or mime in _HTML_TYPES or _HTML_DOCUMENT_RE.match(content):
             skipped.append(name or "file")
             continue
-        # Resolve the type the way the model would, then decide. Forwarding an
-        # unsupported file with mime_type=None does not hide it -- the model falls
-        # back to guessing from the filename and the provider rejects the run,
-        # costing the user their message text as well as the attachment.
-        resolved_mime = guess_type(name or "")[0] if not mime or mime == "application/octet-stream" else mime
+        resolved_mime = mime
+        if mime in _GENERIC_FILE_TYPES:
+            info = att.get("content")
+            file_type = info.get("fileType") if isinstance(info, dict) else None
+            if content.startswith(b"%PDF-"):
+                resolved_mime = _PDF_MIME
+            else:
+                resolved_mime = guess_type((name or "").lower())[0]
+                if not resolved_mime and isinstance(file_type, str) and re.fullmatch(r"\.?[a-zA-Z0-9]+", file_type):
+                    resolved_mime = guess_type("file." + file_type.lower().lstrip("."))[0]
+        if resolved_mime == _PDF_MIME:
+            if not content.startswith(b"%PDF-"):
+                skipped.append(name or "file")
+                continue
+            if not name or not name.lower().endswith(".pdf") or not re.fullmatch(r"[^/\\:\x00-\x1f\x7f]+", name):
+                name = "document.pdf"
         # An image uploaded from the paperclip arrives here rather than above:
         # Teams marks it as a file attachment, and only a pasted image carries an
         # image/* contentType. File's allowlist holds no image types at all, so
@@ -432,7 +480,11 @@ async def download_attachments_async(
         if concrete_image_mime.fullmatch(resolved_mime or ""):
             images.append(Image(content=content, mime_type=resolved_mime))
             continue
-        if resolved_mime in _ARCHIVE_MIME_TYPES or resolved_mime not in File.valid_mime_types():
+        if (
+            resolved_mime in _ARCHIVE_MIME_TYPES
+            or resolved_mime in _HTML_TYPES
+            or resolved_mime not in File.valid_mime_types()
+        ):
             skipped.append(name or "file")
             continue
         files.append(File(content=content, mime_type=resolved_mime, filename=name))
@@ -562,10 +614,24 @@ async def typing_indicator_async(
 
 
 _MESSAGE_LIMIT_BYTES = 80_000
-_FENCE_LINE = re.compile(r"^ {0,3}(?:> ?)*(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)", re.MULTILINE)
-_INLINE_CODE = re.compile(r"(?<![`\\])(`+)(?!`).*?(?<!`)\1(?!`)|^ {0,3}(?: {4}|\t)[^\n]*", re.DOTALL | re.MULTILINE)
+_LIST_MARKER = r"(?:[-+*]|[0-9]{1,9}[.)])[ \t]+"
+_QUOTE_PREFIX = r"(?: {0,3}(?:> {0,3})*>[ \t]?)?"
+_CONTAINER_PREFIX = rf"{_QUOTE_PREFIX} {{0,3}}(?:{_LIST_MARKER})?"
+_FENCE_LINE = re.compile(
+    rf"^(?P<quotes>{_QUOTE_PREFIX})(?P<indent> *)(?P<list>{_LIST_MARKER})?(`{{3,}}|~{{3,}})([^\r\n]*)(?:\r?\n|$)",
+    re.MULTILINE,
+)
+_ATX_HEADING = re.compile(rf"^({_CONTAINER_PREFIX})#{{1,6}}[ \t]+(.*)$")
+_INLINE_CODE = re.compile(r"(?<![`\\])(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
+_NON_PROSE_INLINE = re.compile(
+    rf"{_INLINE_CODE.pattern}|^ {{0,3}}(?: {{4}}|\t)[^\n]*"
+    r"|!?\[[^\[\]\n]*\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]*\])?"
+    r"|\b(?:[a-z][a-z0-9+.-]*://|www\.|mailto:|[\w.-]+\.[a-z]{2,}/)[^\s<>]+|<[^<>\s]+>"
+    r"|(?<![\w@])[\w.!#$%&'*+/=?^_`{|}~-]+@[\w-]+(?:\.[\w-]+)+",
+    re.IGNORECASE | re.DOTALL | re.MULTILINE,
+)
 _TABLE_SEPARATOR = re.compile(r"\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?")
-_BLOCK_LINE = re.compile(r" {0,3}(?:#{1,6}(?:\s|$)|[-+*]\s|[0-9]{1,9}[.)]\s|\t)| {4}")
+_BLOCK_LINE = re.compile(rf" {{0,3}}(?:>|#{{1,6}}(?:[ \t]|$)|{_LIST_MARKER}|\t)| {{4}}")
 _SETEXT_LINE = re.compile(r"[=-]+")
 
 
@@ -573,45 +639,81 @@ def _markdown_blocks(text: str) -> Iterator[Tuple[str, bool]]:
     """Yield prose and fenced blocks in order, keeping the original text."""
     start = 0
     fence = ""
+    quote_depth = max_indent = 0
     for match in _FENCE_LINE.finditer(text):
-        marker, rest = match.groups()
+        quotes, indent, list_marker, marker, rest = match.groups()
         if not fence:
-            if marker[0] == "`" and "`" in rest:
+            if (len(indent) > 3 and not text[start : match.start()].strip()) or (marker[0] == "`" and "`" in rest):
                 continue
             yield text[start : match.start()], False
             start = match.start()
             fence = marker
-        elif marker.startswith(fence) and not rest.strip():
+            quote_depth = quotes.count(">")
+            max_indent = 3 + len(indent) + len(list_marker or "")
+        elif (
+            quotes.count(">") == quote_depth
+            and len(indent) <= max_indent
+            and marker.startswith(fence)
+            and not rest.strip()
+        ):
             yield text[start : match.end()], True
             start = match.end()
             fence = ""
     yield text[start:], bool(fence)
 
 
-def _with_hard_breaks(text: str, *, reasoning: bool) -> str:
+def _format_markdown(text: str, *, reasoning: bool) -> str:
     chunks = []
-    for block, fenced in ((text, False),) if reasoning else _markdown_blocks(text):
+    for block, fenced in _markdown_blocks(text):
         if fenced:
             chunks.append(block)
             continue
         lines = block.split("\n")
-        table = False
-        for index in range(len(lines) - 1):
-            line, following = lines[index], lines[index + 1]
-            raw = line.removesuffix("\r") if not reasoning else line
-            if not reasoning:
-                table = "|" in raw and (table or bool(_TABLE_SEPARATOR.fullmatch(following.strip())))
-                if (
-                    not raw.strip()
-                    or (not following.strip() and index + 2 < len(lines))
-                    or raw.endswith(("  ", "\\"))
-                    or table
-                    or _BLOCK_LINE.match(raw)
-                    or _SETEXT_LINE.fullmatch(raw.strip())
-                    or _SETEXT_LINE.fullmatch(following.strip())
-                ):
-                    continue
-            lines[index] = raw + "  " + line[len(raw) :]
+        code = iter(_INLINE_CODE.finditer(block))
+        span = next(code, None)
+        table = in_container = blank = False
+        offset = 0
+        for index, line in enumerate(lines):
+            raw = line.removesuffix("\r")
+            following = lines[index + 1] if index + 1 < len(lines) else ""
+            while span is not None and span.end() <= offset:
+                span = next(code, None)
+            inside_code = span is not None and span.start() < offset
+            has_code = span is not None and span.start() < offset + len(raw)
+            offset += len(line) + 1
+            table = "|" in raw and (table or bool(_TABLE_SEPARATOR.fullmatch(following.strip())))
+            if blank and not raw.startswith(("  ", "\t")):
+                in_container = False
+            blank = not raw.strip()
+            if re.match(rf" {{0,3}}(?:>|{_LIST_MARKER})", raw):
+                in_container = True
+            heading = _ATX_HEADING.fullmatch(raw)
+            if heading and not inside_code:
+                prefix, title = heading.groups()
+                title = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", title).strip()
+                if title and not re.fullmatch(r"(?:\*\*.+\*\*|__.+__)", title):
+                    title = f"**{title}**"
+                formatted = prefix + title
+                if title and not in_container and following.strip() and not _BLOCK_LINE.match(following):
+                    formatted += "  "
+            elif (
+                blank
+                or in_container
+                or table
+                or has_code
+                or _BLOCK_LINE.match(raw)
+                or _SETEXT_LINE.fullmatch(raw.strip())
+                or _SETEXT_LINE.fullmatch(following.strip())
+            ):
+                continue
+            else:
+                formatted = raw
+                if reasoning:
+                    formatted = "_" + re.sub(r"(?<!\\)_", r"\\_", raw.strip()) + "_"
+                # Teams collapses soft newlines in plain paragraphs.
+                if following.strip() and not _BLOCK_LINE.match(following) and not raw.endswith(("  ", "\\")):
+                    formatted += "  "
+            lines[index] = formatted + line[len(raw) :]
         chunks.append("\n".join(lines))
     return "".join(chunks)
 
@@ -627,7 +729,7 @@ def _render_mentions(text: str, ids: Dict[str, str]) -> Tuple[str, List[Tuple[in
             chunks.append(block)
             offset += len(block)
             continue
-        spans = iter(_INLINE_CODE.finditer(block))
+        spans = iter(_NON_PROSE_INLINE.finditer(block))
         span = next(spans, None)
         start = 0
         for match in pattern.finditer(block):
@@ -715,18 +817,9 @@ async def send_teams_message_async(
     if not message or not message.strip():
         return
 
-    if italics:
-        lines = []
-        for line in message.split("\n"):
-            heading = re.match(r"#{1,6} +(\S.*)", line)
-            if heading:
-                lines.append(f"**{heading[1].rstrip()}**")
-            else:
-                lines.append(f"_{line}_" if line.strip() else "")
-        message = "\n".join(lines)
-
-    # Teams collapses soft newlines in markdown prose.
-    message = _with_hard_breaks(message, reasoning=italics)
+    message = _format_markdown(message, reasoning=italics)
+    if not message.strip():
+        return
     mentions: List[Tuple[int, int, dict]] = []
     if mention_ids and not italics:
         message, mentions = _render_mentions(message, mention_ids)
