@@ -1,9 +1,11 @@
 import asyncio
 import json
+import logging
 import threading
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import jwt
 import pytest
@@ -23,8 +25,7 @@ def signing_key():
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
-@pytest.fixture
-def claims():
+def _claims():
     return {
         "aud": APP_ID,
         "iss": "https://api.botframework.com",
@@ -33,26 +34,47 @@ def claims():
     }
 
 
+@pytest.fixture
+def claims():
+    return _claims()
+
+
 def _token(key, claims, kid="test-kid"):
     return jwt.encode(claims, key, algorithm="RS256", headers={"kid": kid})
 
 
-@pytest.fixture
-def jwks(signing_key, monkeypatch):
+@contextmanager
+def _stub_jwks(signing_key):
     key = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(signing_key.public_key()))
     key.update(kid="test-kid", use="sig", endorsements=["msteams"])
-    monkeypatch.setattr(security, "_jwk_client", security._BotFrameworkJWKClient(security._OPENID_METADATA_URL))
-    monkeypatch.setattr(
-        security, "_fetch_openid_metadata", MagicMock(return_value={"jwks_uri": "https://example.com/keys"})
-    )
 
     # Stub the network fetch, not token decoding or the subclass's endorsement capture.
     def fetch_data(client):
         client._last_successful_fetch = time.monotonic()
         return {"keys": [key]}
 
-    with patch("jwt.PyJWKClient.fetch_data", autospec=True, side_effect=fetch_data) as fetch:
+    with (
+        patch.object(security, "_jwk_client", security._BotFrameworkJWKClient(security._OPENID_METADATA_URL)),
+        patch.object(
+            security, "_fetch_openid_metadata", MagicMock(return_value={"jwks_uri": "https://example.com/keys"})
+        ),
+        patch("jwt.PyJWKClient.fetch_data", autospec=True, side_effect=fetch_data) as fetch,
+    ):
         yield key, fetch
+
+
+@pytest.fixture
+def jwks(signing_key):
+    with _stub_jwks(signing_key) as stub:
+        yield stub
+
+
+@contextmanager
+def signed_headers():
+    """Headers of a valid Bot Framework request to SERVICE_URL for APP_ID, with the key lookup stubbed."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    with _stub_jwks(key):
+        yield {"Authorization": f"Bearer {_token(key, _claims())}"}
 
 
 @pytest.mark.asyncio
@@ -309,3 +331,125 @@ def test_webhook_enforces_serviceurl(signing_key, claims, jwks):
                     headers={"Authorization": f"Bearer {_token(signing_key, claims)}"},
                 )
                 assert response.status_code == status
+
+
+@contextmanager
+def _debug_logs(caplog):
+    """Capture Agno's own logger and every propagating one (SDK, httpx2) at DEBUG."""
+    from agno.utils import log
+
+    with (
+        patch.object(log, "debug_on", True),
+        caplog.at_level(logging.DEBUG),
+        caplog.at_level(logging.DEBUG, logger=log.logger.name),
+    ):
+        yield
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "no-store",
+        "read-only",
+        "outsider-existing",
+        "outsider-new",
+        "member-existing",
+        "slug",
+        "race",
+        "with-role",
+        "new",
+        "grant-failure",
+    ],
+)
+async def test_get_or_provision_sender(mode, caplog):
+    principal = "private-principal"
+    row = {"disabled": False}
+    existing = row if mode in {"outsider-existing", "member-existing", "read-only"} else None
+    users = SimpleNamespace(
+        aget=AsyncMock(return_value=existing),
+        aset_disabled=AsyncMock(),
+        aupsert=AsyncMock(return_value={"disabled": True}),
+        aprovision_from_claims=AsyncMock(return_value=(row, mode != "race")),
+    )
+    roles = SimpleNamespace(
+        aroles_of=AsyncMock(return_value=["admin"] if mode == "with-role" else []),
+        adefault_role=AsyncMock(return_value="member"),
+        aassign=AsyncMock(side_effect=RuntimeError("private-error") if mode == "grant-failure" else None),
+    )
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            user_store=None if mode == "no-store" else users, role_store=roles, user_auto_provision=mode != "read-only"
+        )
+    )
+    with _debug_logs(caplog), patch.object(security, "_ais_role_slug", AsyncMock(return_value=mode == "slug")):
+        result = await security.get_or_provision_sender(
+            app, principal, email="user@example.com", name="User", outsider=mode.startswith("outsider")
+        )
+    assert result == (None if mode in {"no-store", "slug"} else {"disabled": True} if mode == "outsider-new" else row)
+    assert users.aprovision_from_claims.await_count == int(mode in {"race", "with-role", "new", "grant-failure"})
+    assert [call.args for call in roles.aassign.await_args_list] == (
+        [(principal, "member")] if mode in {"new", "grant-failure"} else []
+    )
+    if mode == "outsider-new":
+        users.aset_disabled.assert_awaited_once_with(principal, True, actor="system:jit")
+        users.aupsert.assert_awaited_once_with(principal, email="user@example.com", name="User", actor="system:jit")
+    else:
+        users.aset_disabled.assert_not_awaited()
+    if mode == "grant-failure":
+        assert "could not grant default role: RuntimeError" in caplog.text
+    if mode == "slug":
+        assert "Teams sender not provisioned" in caplog.text
+    assert principal not in caplog.text and "private-error" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["fail-open", "fail-closed"])
+async def test_resolve_principal_authorization(mode, caplog):
+    principal = "private-principal"
+    state = SimpleNamespace(
+        user_store=SimpleNamespace(ais_disabled=AsyncMock(side_effect=RuntimeError("private-error"))),
+        user_directory_fail_closed=mode == "fail-closed",
+    )
+    app = SimpleNamespace(state=state)
+    grant = AsyncMock()
+    with (
+        _debug_logs(caplog),
+        patch.object(security, "_authorization_enforced", return_value=True),
+        patch("agno.run.authorization.RunAuthorization.arequire", grant),
+    ):
+        if mode == "fail-closed":
+            with pytest.raises(security.UserDirectoryUnavailableError):
+                await security.resolve_principal_authorization(app, principal, "agents", "agent-1", ["member"])
+        else:
+            authority = await security.resolve_principal_authorization(app, principal, "agents", "agent-1", ["member"])
+            assert authority is not None
+            assert authority.context.principal_id == principal
+            assert authority.context.roles == ["member"]
+    assert [call.args for call in grant.await_args_list] == (
+        [("agents", "run", "agent-1")] if mode == "fail-open" else []
+    )
+    assert "Teams directory check failed: RuntimeError" in caplog.text
+    assert principal not in caplog.text and "private-error" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "default_role,held,expected", [(None, [], None), ("member", ["admin"], None), ("member", [], ["member"])]
+)
+async def test_sender_roles(default_role, held, expected):
+    role_store = SimpleNamespace(aroles_of=AsyncMock(return_value=held))
+    app = SimpleNamespace(state=SimpleNamespace(role_store=role_store))
+    assert await security.sender_roles(app, default_role, "principal") == expected
+
+
+def test_security_imports_without_slack():
+    import subprocess
+    import sys
+
+    script = (
+        "import sys\n"
+        "sys.modules['agno.os.interfaces.slack'] = None\n"
+        "from agno.os.interfaces.msteams.security import get_or_provision_sender, resolve_principal_authorization\n"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True)
