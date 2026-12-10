@@ -130,3 +130,15 @@ def test_shared_map_does_not_enable_jwt_authorization(tmp_path):
         assert middleware.authorization is False
         assert middleware.scope_mappings is app.state.scope_mappings
         assert middleware.service_account_scope_mappings is app.state.scope_mappings
+
+
+def test_wiki_pages_named_findings_keep_wiki_read():
+    from agno.os.scopes import get_default_scope_mappings, get_required_scopes_for_route
+
+    mappings = get_default_scope_mappings(company=True)
+    for path in ["wiki/findings", "wiki/research/findings"]:
+        assert get_required_scopes_for_route(mappings, "GET", "/company/goals/g1/" + path) == ["wiki:read"]
+    assert get_required_scopes_for_route(mappings, "GET", "/company/goals/g1/findings") == [
+        "goals:read",
+        "findings:read",
+    ]

@@ -2085,3 +2085,5 @@ Project. Load its board with `GET /company/tasks?project_id=default`.
 [23_routine_findings.py](23_routine_findings.py) starts a local AgentOS. Mini Agent connects Sales and Engineering updates, cites both Markdown files and reports what might unblock a pilot. Alex acknowledges it and the next run leaves Attention quiet. A second Routine connects three webhook reports and proposes one Task for a person to approve.
 
 Set `OPENAI_API_KEY` and run `.venv/bin/python cookbook/05_agent_os/30_company/23_routine_findings.py`. The example uses temporary local files and SQLite.
+
+On upgrade, existing managed roles retain their stored scopes. Grant readers `goals:read` and `findings:read` to see Findings, and `sources:read` to open their evidence. Grant `findings:write` to people who acknowledge Findings and to Routines that report them.

@@ -502,13 +502,17 @@ class AsyncPostgresDb(AsyncBaseDb):
 
             # Add multi-column unique constraints with table-specific names
             for constraint in schema_unique_constraints:
-                constraint_name = bound_index_name(type(self).__name__, f"{table_name}_{constraint['name']}")
+                constraint_name = f"{table_name}_{constraint['name']}"
+                if table_type == "findings":
+                    constraint_name = bound_index_name(type(self).__name__, constraint_name)
                 constraint_columns = constraint["columns"]
                 table.append_constraint(UniqueConstraint(*constraint_columns, name=constraint_name))
 
             # Add indexes to the table definition
             for idx_col in indexes:
-                idx_name = bound_index_name(type(self).__name__, f"idx_{table_name}_{idx_col}")
+                idx_name = f"idx_{table_name}_{idx_col}"
+                if table_type == "findings":
+                    idx_name = bound_index_name(type(self).__name__, idx_name)
                 table.append_constraint(Index(idx_name, idx_col))
 
             # Composite indexes

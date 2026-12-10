@@ -204,6 +204,9 @@ def _resolve_db_in_config(
                 resolved_dict = resolved_db.to_dict()
                 component_db = with_current_goals_table(component_db)
                 table_overrides = {key: component_db[key] for key in TABLE_NAME_KEYS if key in component_db}
+                if "goals_table" in table_overrides and table_overrides["goals_table"] != resolved_db.goals_table_name:
+                    # The adapter derives its Findings table from the component's Goals table.
+                    resolved_dict.pop("findings_table", None)
                 config["db"] = {**resolved_dict, **table_overrides}
             else:
                 log_error(f"Could not resolve db with id: {component_db_id}")
