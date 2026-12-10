@@ -33,6 +33,7 @@ from agno.os.job_queue import (
 )
 from agno.run import RunStatus
 from agno.run.concurrency import get_worker_ownership
+from agno.run.status_persist import RunPersistOutcome, apersist_run_status
 from agno.team.team import Team
 from agno.tools import tool
 
@@ -473,6 +474,60 @@ async def test_run_row_reads_pending_from_the_moment_the_continue_is_accepted(mo
         {"fields": {"queue_attempt": 2}, "expected_attempt": 2},
         {"fields": {"status": "RUNNING", "error_cause": None}, "expected_attempt": 2},
     ]
+
+
+@pytest.mark.asyncio
+async def test_in_memory_run_row_reads_pending_right_after_the_continue_is_accepted():
+    harness = _Harness()
+    await harness.lose_worker_mid_run()
+    await harness.fail_the_ticket()
+    harness.store._jobs[RUN_ID]["payload"].update(serialize_session=True, session_seq=1)
+    other_turn = QueuedJob(
+        id="r2",
+        component_type="agent",
+        component_id="component-1",
+        session_id=SESSION_ID,
+        payload={"input": "next", "kwargs": {}, "serialize_session": True, "session_seq": 2},
+    )
+    await harness.store.enqueue_job(other_turn.to_dict())
+
+    # No worker is running: only the accepting door can have written the row.
+    async with harness.client() as client:
+        accepted = await client.post(harness.continue_url, data=_form(stream=False, background=True))
+        polled = await client.get(f"/agents/component-1/runs/{RUN_ID}", params={"session_id": SESSION_ID})
+
+    assert accepted.status_code == 202, accepted.text
+    assert polled.status_code == 200, polled.text
+    assert (polled.json()["status"], polled.json().get("waiting_on")) == ("PENDING", "r2")
+    stored = harness.component.db.get_run(RUN_ID, deserialize=False)
+    assert (stored["status"], stored["queue_attempt"]) == ("PENDING", 1)
+
+
+@pytest.mark.asyncio
+async def test_in_memory_stale_attempt_cannot_write_over_the_leg_that_replaced_it():
+    harness = _Harness()
+    await harness.lose_worker_mid_run()
+    await harness.fail_the_ticket()
+    accepted = await acontinue_after_failure(
+        harness.worker, harness.component, "agent", "component-1", RUN_ID, SESSION_ID, None, {"continue_from": "end"}
+    )
+    assert accepted is not None and accepted["outcome"] == "queued"
+    harness.hold_second_slow_step = asyncio.Event()
+    claimed = await harness.store.claim_job("live-worker")
+    leg = asyncio.create_task(harness.worker._execute_claimed(claimed))  # type: ignore[arg-type]
+    await asyncio.wait_for(harness.slow_step_started.wait(), timeout=5)
+
+    # The failed attempt writes late, as the accepting door does when a worker claimed first.
+    late = await apersist_run_status(
+        harness.component, "agent", SESSION_ID, RUN_ID, {"status": "PENDING"}, expected_attempt=1
+    )
+
+    assert late is RunPersistOutcome.STALE_ATTEMPT
+    stored = harness.component.db.get_run(RUN_ID, deserialize=False)
+    assert (stored["status"], stored["queue_attempt"]) == ("RUNNING", 2)
+    harness.hold_second_slow_step.set()
+    await leg
+    assert (await harness.stored_run()).status == RunStatus.completed
 
 
 @pytest.mark.asyncio
