@@ -384,6 +384,20 @@ class TestRunKwargs:
             assert reader.await_args.kwargs["ts"] == "1700000000.000001"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("suffix", ["", "z"])
+    async def test_quotes_mark_truncation_only_above_the_limit(self, suffix):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        ts = "1700000000.000005"
+        prefix = "x" * 6000
+        client.conversations_history.return_value = {"messages": [{"ts": ts, "text": prefix + suffix}]}
+        question = "Reword https://example.slack.com/archives/C123/p1700000000000005"
+        await run_event(make_message_event_context(ctx, text=question, channel="C123"), client, ctx)
+        quotes = json.loads(entity.calls[0][0][0].splitlines()[-1])
+        assert quotes[ts] == (prefix + "\n[truncated]" if suffix else prefix)
+
+    @pytest.mark.asyncio
     async def test_bare_reply_permalink_is_resolved_by_its_own_timestamp(self):
         entity = make_streaming_entity([content("ok")])
         ctx = make_ctx(agent=entity, streaming=True)

@@ -4,6 +4,7 @@ import html
 import os
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -370,10 +371,10 @@ def _key(text: str) -> str:
     return "".join(character for character in text.lower() if character.isalnum())
 
 
-def _block_lines(blocks: Any, typed: str) -> List[Tuple[str, str]]:
+def _block_groups(blocks: Any, typed: str) -> List[List[Tuple[str, str]]]:
     """What a person sees in a message's blocks, each line as shown and as compared with the message's text."""
-    lines: List[str] = []
-    rich: List[Tuple[str, str]] = []
+    plain: List[List[Tuple[str, str]]] = []
+    rich: List[List[Tuple[str, str]]] = []
     for block in blocks or []:
         if not isinstance(block, dict):
             continue
@@ -382,9 +383,9 @@ def _block_lines(blocks: Any, typed: str) -> List[Tuple[str, str]]:
             compared = _rich_text(block.get("elements"), links=False)
             # A message a person typed carries its text again as this block; an app can put its report here.
             if not (typed and _key(compared) in _key(typed)):
-                rich.extend(zip(_rich_text(block.get("elements")).splitlines(), compared.splitlines()))
+                rich.append(list(zip(_rich_text(block.get("elements")).splitlines(), compared.splitlines())))
             continue
-        lines.append(_plain(block.get("text")))
+        lines = [_plain(block.get("text"))]
         lines.extend(_plain(field) for field in block.get("fields") or [])
         elements = [block.get("accessory"), *(block.get("elements") or [])]
         for element in elements:
@@ -394,10 +395,11 @@ def _block_lines(blocks: Any, typed: str) -> List[Tuple[str, str]]:
                 lines.append(_link(element.get("text"), element.get("url")))
             elif kind == "context":
                 lines.append(_plain(element))
-    return [*rich, *((line, line) for line in lines)]
+        plain.append([(line, line) for line in lines])
+    return [*rich, *plain]
 
 
-def _attachment_lines(attachment: Dict[str, Any]) -> List[str]:
+def _attachment_groups(attachment: Dict[str, Any]) -> List[List[Tuple[str, str]]]:
     """What a person sees in one attachment; its fallback only when it shows nothing else."""
     lines = [_plain(attachment.get("pretext"))]
     lines.append(_link(attachment.get("title"), attachment.get("title_link")) or _plain(attachment.get("title")))
@@ -405,32 +407,43 @@ def _attachment_lines(attachment: Dict[str, Any]) -> List[str]:
     for field in attachment.get("fields") or []:
         if isinstance(field, dict):
             lines.append(": ".join(part for part in (_plain(field.get("title")), _plain(field.get("value"))) if part))
-    lines.extend(shown for shown, _ in _block_lines(attachment.get("blocks"), ""))
+    groups = [[(line, line)] for line in lines if line]
+    groups.extend(_block_groups(attachment.get("blocks"), ""))
     for action in attachment.get("actions") or []:
         if isinstance(action, dict):
-            lines.append(_link(action.get("text"), action.get("url")))
-    return lines if any(lines) else [_plain(attachment.get("fallback"))]
+            link = _link(action.get("text"), action.get("url"))
+            if link:
+                groups.append([(link, link)])
+    if any(shown for group in groups for shown, _ in group):
+        return groups
+    fallback = _plain(attachment.get("fallback"))
+    return [[(fallback, fallback)]]
 
 
 def slack_message_text(message: Dict[str, Any]) -> str:
     """What a person sees in a message: its text, its blocks and attachments, and the names of its files."""
     typed = _plain(message.get("text"))
-    lines = _block_lines(message.get("blocks"), typed)
+    groups = _block_groups(message.get("blocks"), typed)
     for attachment in message.get("attachments") or []:
         if isinstance(attachment, dict):
-            lines.extend((line, line) for line in _attachment_lines(attachment))
+            groups.extend(_attachment_groups(attachment))
     whole = _key(typed)
     # A numbered line of the text is the same line without its number in a block.
-    seen = {key.lstrip(strip) for key in map(_key, typed.splitlines()) for strip in ("", "0123456789")}
+    seen = Counter(alias for key in map(_key, typed.splitlines()) for alias in {key, key.lstrip("0123456789")})
     kept = [typed] if typed else []
-    for shown, compared in lines:
-        key = _key(compared)
-        # An app repeats its text in its blocks; a short value, as a state or a label, is not such a repeat.
-        if not shown.strip() or key in seen or (len(key) >= 20 and key in whole):
-            continue
-        kept.append(shown)
-        if key:
-            seen.add(key)
+    for group in groups:
+        # Only discard as many copies as appeared in the text or an earlier block.
+        occurrences: Counter[str] = Counter()
+        for shown, compared in group:
+            if not shown.strip():
+                continue
+            key = _key(compared)
+            if key:
+                occurrences[key] += 1
+                if occurrences[key] <= seen[key] or (len(key) >= 20 and occurrences[key] <= whole.count(key)):
+                    continue
+            kept.append(shown)
+        seen |= occurrences
     files = [item.get("name") or item.get("title") or "file" for item in message.get("files") or []]
     return "\n".join([*kept, *(f"[file: {name}]" for name in files)]).strip()
 

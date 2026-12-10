@@ -396,6 +396,13 @@ def test_the_same_card_posted_by_super_agent_itself_is_not_listed_or_read(slack,
         read_source(source(), "run-1", links=[link(own["ts"])], slack=ACCESS)
 
 
+@pytest.mark.parametrize("typed", ["", "retry", "retry\nretry"])
+def test_repeated_lines_in_a_rich_text_block_are_preserved(typed):
+    section = {"type": "rich_text_preformatted", "elements": [{"type": "text", "text": "retry\nretry"}]}
+    block = {"type": "rich_text", "elements": [section]}
+    assert slack_source.slack_message_text({"text": typed, "blocks": [block]}) == "retry\nretry"
+
+
 def test_what_a_message_shows_is_read_once(slack):
     text = slack_source.slack_message_text
     # A message a person typed carries its text again as a rich text block.

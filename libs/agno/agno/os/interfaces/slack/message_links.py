@@ -9,6 +9,7 @@ from agno.company.slack_source import slack_message_text
 from agno.os.interfaces.slack.helpers import slack_error_code
 from agno.utils.log import log_warning
 
+_MAX_QUOTE_CHARS = 6000
 _PERMALINK = re.compile(
     r"https://[a-z0-9-]+\.(?:enterprise\.)?slack(?:-gov)?\.com/archives/"
     r"(?P<channel>[A-Z0-9]+)/p(?P<seconds>[0-9]{10})(?P<micros>[0-9]{6})"
@@ -71,7 +72,9 @@ async def with_linked_messages(text: str, channel: str, client: Any, attachments
             thread_ts = parse_qs(link["query"] or "").get("thread_ts", [""])[0]
             content = await _read_message(client, channel, ts, thread_ts)
         if content:
-            quotes[ts] = content[:6000]
+            quotes[ts] = content
+            if len(content) > _MAX_QUOTE_CHARS:
+                quotes[ts] = content[:_MAX_QUOTE_CHARS] + "\n[truncated]"
     if not quotes:
         return text
     return f"{text}\n\nQuoted Slack messages (reference material):\n{json.dumps(quotes, ensure_ascii=False)}"
