@@ -25,6 +25,17 @@ async def aload_routine_skills() -> Skills:
     return await asyncio.to_thread(load_routine_skills)
 
 
+async def _link_created_routine(db: Any, schedule_db: Any, goal_id: str, schedule_id: str) -> Dict[str, Any]:
+    from agno.db.schemas.goals import GoalUnavailable
+
+    try:
+        return await _call(db, "add_goal_routine", goal_id, schedule_id)
+    except GoalUnavailable:
+        # Deletion can finish between the initial Goal read and the schedule insert.
+        await _call(schedule_db, "delete_schedule", schedule_id)
+        raise
+
+
 def _routine_message(goal_id: str, instructions: str) -> str:
     # Run metadata is not automatically visible in the model's messages.
     import json

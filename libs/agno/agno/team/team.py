@@ -2034,29 +2034,21 @@ _COMPONENT_LIST_PAGE = 100
 _COMPONENT_LIST_CAP = 1000
 
 
-def get_teams(
+def list_team_components(
     db: "BaseDb",
-    registry: Optional["Registry"] = None,
     exclude_component_ids: Optional[Set[str]] = None,
     user_id: Optional[str] = None,
-) -> List["Team"]:
+) -> List[Dict[str, Any]]:
     """
-    Get all teams from the database.
+    List the component rows of the stored teams, without reading their configs.
 
     Args:
-        db: Database to load teams from
-        registry: Optional registry for rehydrating tools
+        db: Database to list teams from
         exclude_component_ids: Component IDs to exclude from results.
-        user_id: If set, only load teams owned by this user, unowned (shared), or published.
-
-    Returns:
-        List of Team instances loaded from the database
+        user_id: If set, only list teams owned by this user, unowned (shared), or published.
     """
     exclude_component_ids = set(exclude_component_ids or ()) | RESERVED_MANAGER_IDS
-    teams: List[Team] = []
     try:
-        from agno.utils.component_scope import component_owner_scope
-
         # The DB default page is one small page and the catalog can exceed it
         # (other users' published components compete for the same slots), so
         # page until the filtered total is exhausted or the cap is hit.
@@ -2091,31 +2083,74 @@ def get_teams(
             if scanned >= _COMPONENT_LIST_CAP:
                 log_warning(f"Team listing truncated by safety cap: returning {len(components)} of {total} components")
                 break
-        for component in components:
-            component_id = component["component_id"]
-            try:
-                config = db.get_config(component_id=component_id)
-                if config is not None:
-                    team_config = config.get("config")
-                    if team_config is not None:
-                        if "id" not in team_config:
-                            team_config["id"] = component_id
-                        # Lenient on purpose: listings must show degraded
-                        # components so they stay visible and fixable. Listings
-                        # also show members at their current version; the
-                        # per-version pin links are a detail-read concern.
-                        # Resolve DB-backed members under the same owner scope as the team.
-                        with component_owner_scope(user_id):
-                            team = Team.from_dict(team_config, db=db, registry=registry, strict=False)
-                        team.id = component_id
-                        team._version = component.get("current_version")
-                        team._stage = config.get("stage")
-                        teams.append(team)
-            except Exception as e:
-                log_error(f"Error loading Team {component_id} from database: {str(e)}")
-                continue
-        return teams
-
+        return components
     except Exception as e:
         log_error(f"Error loading Teams from database: {str(e)}")
         return []
+
+
+def get_teams_from_components(
+    db: "BaseDb",
+    components: List[Dict[str, Any]],
+    registry: Optional["Registry"] = None,
+    user_id: Optional[str] = None,
+) -> List["Team"]:
+    """
+    Rebuild teams from the rows ``list_team_components`` returned. Each row costs a
+    config read and a rehydration, and a row that cannot be rebuilt is skipped.
+
+    Args:
+        db: Database to load teams from
+        components: Component rows to rebuild
+        registry: Optional registry for rehydrating tools
+        user_id: Owner scope the teams were listed under.
+    """
+    from agno.utils.component_scope import component_owner_scope
+
+    teams: List[Team] = []
+    for component in components:
+        component_id = component["component_id"]
+        try:
+            config = db.get_config(component_id=component_id)
+            if config is not None:
+                team_config = config.get("config")
+                if team_config is not None:
+                    if "id" not in team_config:
+                        team_config["id"] = component_id
+                    # Lenient on purpose: listings must show degraded
+                    # components so they stay visible and fixable. Listings
+                    # also show members at their current version; the
+                    # per-version pin links are a detail-read concern.
+                    # Resolve DB-backed members under the same owner scope as the team.
+                    with component_owner_scope(user_id):
+                        team = Team.from_dict(team_config, db=db, registry=registry, strict=False)
+                    team.id = component_id
+                    team._version = component.get("current_version")
+                    team._stage = config.get("stage")
+                    teams.append(team)
+        except Exception as e:
+            log_error(f"Error loading Team {component_id} from database: {str(e)}")
+            continue
+    return teams
+
+
+def get_teams(
+    db: "BaseDb",
+    registry: Optional["Registry"] = None,
+    exclude_component_ids: Optional[Set[str]] = None,
+    user_id: Optional[str] = None,
+) -> List["Team"]:
+    """
+    Get all teams from the database.
+
+    Args:
+        db: Database to load teams from
+        registry: Optional registry for rehydrating tools
+        exclude_component_ids: Component IDs to exclude from results.
+        user_id: If set, only load teams owned by this user, unowned (shared), or published.
+
+    Returns:
+        List of Team instances loaded from the database
+    """
+    components = list_team_components(db=db, exclude_component_ids=exclude_component_ids, user_id=user_id)
+    return get_teams_from_components(db=db, components=components, registry=registry, user_id=user_id)
