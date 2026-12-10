@@ -143,6 +143,11 @@ def _tools(signals: _Signals) -> List[Any]:
             raise
         return "slow done"
 
+    @tool(stop_after_tool_call=True)
+    async def finish() -> str:
+        """Ends the run once it returned."""
+        return "finished"
+
     @tool(interruptible=False)
     async def payment() -> str:
         """Must not be stopped halfway."""
@@ -150,7 +155,7 @@ def _tools(signals: _Signals) -> List[Any]:
         await signals.release.wait()
         return "payment done"
 
-    return [fast, slow, payment]
+    return [fast, slow, finish, payment]
 
 
 def _component(
@@ -282,6 +287,41 @@ async def test_a_tool_that_is_not_interruptible_runs_to_its_end(stream: bool):
     assert _tool_results(run)["payment"].content == "payment done"
     assert model.calls[1][-1] == ("user", STEER)
     assert run.content == "answer to the steer"
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_interrupt_is_answered_before_a_finished_tool_ends_the_run(
+    component_type: str, stream: bool, manager: InMemoryRunSteeringManager
+):
+    # The batch holds a tool that ends the run once it returned. It returned, and the other call was stopped.
+    signals = _Signals()
+    model = _Model(signals, tools=[("finish", {}), ("slow", {})])
+    component = _component(signals, model, component_type)
+
+    run, steer, _ = await _steer_while_waiting(component, signals, stream=stream)
+
+    assert signals.cancelled == ["slow"]
+    assert _tool_results(run)["finish"].content == "finished"
+    assert len(model.calls) == 2 and model.calls[1][-1] == ("user", STEER)
+    assert [(m.role, m.content) for m in run.messages][-2:] == [("user", STEER), ("assistant", "answer to the steer")]
+    assert manager.get_pending_steers(RUN_ID) == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_finished_tool_still_ends_a_run_that_nothing_interrupted(stream: bool):
+    signals = _Signals()
+    model = _Model(signals, tools=[("finish", {}), ("slow", {})])
+    component = _component(signals, model)
+
+    run, _, _ = await _steer_while_waiting(component, signals, stream=stream, interrupt=False)
+
+    # The steer waited for the batch, and the batch ended the run: it is not taken in.
+    assert _tool_results(run)["slow"].content == "slow done"
+    assert len(model.calls) == 1
+    assert STEER not in [m.content for m in run.messages]
 
 
 @pytest.mark.asyncio

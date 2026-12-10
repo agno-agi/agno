@@ -1103,6 +1103,14 @@ class Model(ABC):
 
                 # Check if we should stop after tool calls
                 if any(m.stop_after_tool_call for m in function_call_results):
+                    # A steer that stopped this batch is answered before a finished tool ends the run:
+                    # the person replaced the request the tool was finishing.
+                    if (
+                        interrupt is not None
+                        and interrupt.fired
+                        and await self._atake_interrupt(interrupt, after_tool_results, model_response, messages)
+                    ):
+                        continue
                     break
 
                 # Per-turn checkpoint hook: post-gather barrier. Tool results have been
@@ -1113,6 +1121,9 @@ class Model(ABC):
                         await after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
+                if interrupt is not None:
+                    # A steer that stopped this batch was taken in with its results, just above.
+                    interrupt.reset()
 
                 # If we have any tool calls that require confirmation, break the loop
                 if any(tc.requires_confirmation for tc in model_response.tool_executions or []):
@@ -1940,6 +1951,14 @@ class Model(ABC):
 
                 # Check if we should stop after tool calls
                 if any(m.stop_after_tool_call for m in function_call_results):
+                    # A steer that stopped this batch is answered before a finished tool ends the run:
+                    # the person replaced the request the tool was finishing.
+                    if (
+                        interrupt is not None
+                        and interrupt.fired
+                        and await self._atake_interrupt(interrupt, after_tool_results, model_response, messages)
+                    ):
+                        continue
                     break
 
                 # Per-turn checkpoint hook: post-gather barrier. Tool results have been
@@ -1950,6 +1969,9 @@ class Model(ABC):
                         await after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
+                if interrupt is not None:
+                    # A steer that stopped this batch was taken in with its results, just above.
+                    interrupt.reset()
 
                 # If we have any tool calls that require confirmation, break the loop
                 if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
@@ -2399,8 +2421,6 @@ class Model(ABC):
                 yield event
         finally:
             await batch.aclose()
-        # The steer is taken in with the results of this batch, by after_tool_results.
-        interrupt.reset()
 
     def create_tool_call_limit_error_result(self, function_call: FunctionCall) -> Message:
         return Message(
