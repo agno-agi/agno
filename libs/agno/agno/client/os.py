@@ -2092,8 +2092,8 @@ class AgentOSClient:
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> List[SessionRunPreviewSchema]:
-        """Get lightweight previews of a session's runs: ids, status, timestamps and
-        truncated input/output, without messages, events, media or metrics.
+        """Get lightweight previews of a session's runs: ids, status, timestamps, the full
+        input and a truncated output preview, without messages, events, media or metrics.
 
         Args:
             session_id: ID of the session
