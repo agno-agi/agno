@@ -81,6 +81,7 @@ async def test_pilot_and_webhook(system, tmp_path):
     await scan(system, [*pilot, ("report_goal_finding", report)], "complete")
     (finding,) = client.get(collection, headers=auth).json()["data"]
     assert {e["source_id"] for e in finding["evidence"]} == {"sales", "eng"}
+    assert finding["acknowledgement_interface"] is None and finding["acknowledgement_location"] is None
     assert finding["uncertainty"] is None and finding["dedupe_key"] == "sandbox-pilot"
     assert finding["summary"] == "The Sources report a common issue."
     assert finding["reported_by_run_id"] and finding["routine_id"] and finding["task_id"] is None
@@ -106,7 +107,8 @@ async def test_pilot_and_webhook(system, tmp_path):
     assert client.get(path, headers=denied).status_code == 403
     assert client.post(path + "/acknowledge", headers=denied).status_code == 403
     ack = client.post(path + "/acknowledge", json={"user_id": "someone-else"}, headers=auth).json()
-    assert ack["acknowledged_by"] == "admin@example.com" and ack["acknowledged_via"] == "agentos"
+    assert ack["acknowledged_by"] == "admin@example.com"
+    assert ack["acknowledgement_interface"] == "api" and ack["acknowledgement_location"] is None
     assert client.post(path + "/acknowledge", headers=system.caller("platform", "role")).json() == ack
     limited_ack = client.post(
         path + "/acknowledge", headers=_auth("ack-reader", ["goals:read", "findings:read", "findings:write"])

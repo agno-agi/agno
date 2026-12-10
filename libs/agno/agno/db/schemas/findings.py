@@ -1,6 +1,6 @@
 """Inputs and saved records for Company Findings."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -82,5 +82,5 @@ class Finding(BaseModel):
     task_id: Optional[str] = None
     acknowledged_at: Optional[int] = None
     acknowledged_by: Optional[str] = None
-    acknowledged_via: Optional[str] = None
+    acknowledgement_interface: Optional[Literal["api", "mcp", "slack"]] = None
     acknowledgement_location: Optional[Dict[str, Any]] = None

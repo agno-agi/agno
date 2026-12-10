@@ -102,6 +102,7 @@ async def test_report_and_acknowledgement_parity(system, tmp_path):  # noqa: F81
         await report("first", 0)
     context.authorization = original
     public = await invoke("get_company_finding", first["id"])
+    assert public["acknowledgement_interface"] == "api" and public["acknowledgement_location"] is None
     assert public["acknowledged_by"] == results[0]["acknowledged_by"] and public["id"] == first["id"]
     assert (await invoke("list_goal_findings", goal, limit=2))["meta"]["total_count"] == 3
     (tmp_path / "3.md").write_text("Edited after the read.")

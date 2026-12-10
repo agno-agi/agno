@@ -62,6 +62,6 @@ def acknowledge_finding(sess, goals, findings, finding_id, acknowledged_by):
         findings.c.id == finding_id, findings.c.acknowledged_at.is_(None)
     )
     sess.execute(
-        stmt.values(acknowledged_at=int(time.time()), acknowledged_by=acknowledged_by, acknowledged_via="agentos")
+        stmt.values(acknowledged_at=int(time.time()), acknowledged_by=acknowledged_by, acknowledgement_interface="api")
     )
     return get_finding(sess, goals, findings, finding_id)

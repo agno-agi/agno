@@ -65,10 +65,10 @@ class AttentionSource(BaseModel):
 
 class AttentionItem(BaseModel):
     kind: DecisionKind
+    record_id: str
     record_type: Literal["project", "task", "finding"]
     finding_id: Optional[str] = None
     proposal_brief: Optional[str] = None
-    record_id: str
     title: str
     project_id: Optional[str]
     goal_id: Optional[str]
@@ -295,10 +295,10 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             data.append(
                 AttentionItem(
                     kind=kind,
+                    record_id=row["id"],
                     record_type="finding" if kind == "finding" else "project" if project else "task",
                     finding_id=row["id"] if kind == "finding" else row.get("finding_id"),
                     proposal_brief=row.get("brief") if kind == "proposed" and row.get("finding_id") else None,
-                    record_id=row["id"],
                     title=row["name"] if project else row["title"],
                     project_id=row["id"] if project else row.get("project_id"),
                     goal_id=row.get("goal_id"),

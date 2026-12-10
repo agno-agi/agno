@@ -376,7 +376,7 @@ FINDINGS_TABLE_SCHEMA = {
     "created_at": {"type": BigInteger, "nullable": False},
     "acknowledged_at": {"type": BigInteger, "nullable": True},
     "acknowledged_by": {"type": String, "nullable": True},
-    "acknowledged_via": {"type": String, "nullable": True},
+    "acknowledgement_interface": {"type": String, "nullable": True},
     "acknowledgement_location": {"type": JSON, "nullable": True},
     "_unique_constraints": [{"name": "uq_company_finding_key", "columns": ["goal_id", "dedupe_key"]}],
 }
