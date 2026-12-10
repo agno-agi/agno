@@ -68,6 +68,16 @@ class ToolExecution:
     # Enclosing tool invocation, when an external harness delegates work to a subagent.
     parent_tool_call_id: Optional[str] = None
 
+    # A tool's own record of a call it paused mid-call to ask the user, handed back on resume.
+    # Owned by the run: continue keeps the stored copy, never a client's.
+    resume_state: Optional[Dict[str, Any]] = None
+    # What paused the call mid-way, such as "mcp_elicitation". Such a call can pause again after it is
+    # answered, each time with a new requirement id, so a UI keys its forms on the requirement id.
+    pause_source: Optional[str] = None
+    # Names the current round of a mid-call pause. A client sends it back with its answers, so an
+    # answer to an earlier round (even one asking the same question) cannot answer this one.
+    pause_id: Optional[str] = None
+
     @property
     def is_paused(self) -> bool:
         return bool(self.requires_confirmation or self.requires_user_input or self.external_execution_required)
@@ -112,6 +122,9 @@ class ToolExecution:
             external_execution_silent=data.get("external_execution_silent"),
             approval_type=data.get("approval_type"),
             approval_id=data.get("approval_id"),
+            resume_state=data.get("resume_state"),
+            pause_source=data.get("pause_source"),
+            pause_id=data.get("pause_id"),
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )

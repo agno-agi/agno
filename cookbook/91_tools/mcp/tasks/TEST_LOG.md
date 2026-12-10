@@ -19,3 +19,13 @@
 **Result:** Debug log shows `MCP tool 'quarterly_report' is running as task ...` before the question. Answering `Q3` returned the Q3 report and the agent summarized it (29s). An invalid answer (`third`) printed "Please choose one of Q1, Q2, Q3, Q4." and asked again; `Q2` then returned the Q2 report. An empty answer declined, the task returned "No report was generated", and the agent said the quarter selection was declined. `agent.py` still calls `generate_report` after the new tool was added to `server.py`.
 
 ---
+
+### agent.py + task_with_input.py (no protocol_mode)
+
+**Status:** PASS
+
+**Description:** Both cookbooks re-run on 2026-12-10 with `protocol_mode="auto"` removed: `enable_tasks=True` now selects it.
+
+**Result:** `agent.py` returned the cloud market report through `generate_report`. `task_with_input.py` asked "Which quarter should the sales report cover?", and `Q2` returned the Q2 summary.
+
+---
