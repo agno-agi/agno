@@ -228,6 +228,17 @@ def _wrap_elicitation_handler(handler: Callable[..., Any]) -> Callable[..., Any]
     return _handler
 
 
+async def _cancel_pushed_question(message: str, response_type: Any, params: Any, context: Any) -> Any:
+    """With pause_on_elicitation: a question pushed over an open call (older protocol) cannot pause the run."""
+    from fastmcp.client.elicitation import ElicitResult
+
+    log_warning(
+        f"MCP server asked {message!r} over an open call, which cannot pause the run: cancelled. "
+        "The server must ask through InputRequiredResult (protocol 2026-07-28)."
+    )
+    return ElicitResult(action="cancel")
+
+
 def _request_timeout(timeout_seconds: float, transport_timeout: Any) -> float:
     """The read timeout of one request: ``timeout_seconds``, or the transport's timeout when smaller."""
     # A timedelta may arrive from an older config; normalize to seconds.
@@ -511,6 +522,8 @@ class MCPTools(Toolkit):
                     'pause_on_elicitation requires protocol_mode="auto": a tool can pause only when the server '
                     "asks through InputRequiredResult."
                 )
+            # A client with an elicitation callback tells servers it can answer their questions
+            self._elicitation_callback = _cancel_pushed_question
 
         if session is None and server_params is None:
             if transport == "sse" and url is None:

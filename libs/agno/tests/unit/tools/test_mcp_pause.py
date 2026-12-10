@@ -112,6 +112,20 @@ SERVER_SOURCE = textwrap.dedent(
         return f"{reply.action} {reply.content}"
 
 
+    # Asks only when the client declared it can answer forms, as the spec requires
+    @mcp.tool
+    async def checked_form(ctx: Context):
+        capabilities = ctx.session.client_capabilities
+        elicitation = capabilities.elicitation if capabilities else None
+        if elicitation is None or elicitation.form is None:
+            return "this client cannot fill in forms"
+        if not ctx.request_state:
+            return InputRequiredResult(
+                input_requests={"q": ask("Which city?", {"city": {"type": "string"}})}, request_state="q"
+            )
+        return f"city {ctx.input_responses['q'].content['city']}"
+
+
     if __name__ == "__main__":
         mcp.run(show_banner=False)
     """
@@ -840,3 +854,35 @@ def test_reject_still_needs_a_confirmation_or_an_open_question():
     ordinary_input = RunRequirement(tool_execution=ToolExecution(tool_name="t", requires_user_input=True))
     with pytest.raises(ValueError, match="does not require confirmation"):
         ordinary_input.reject()
+
+
+async def test_a_server_that_checks_the_client_capability_asks_its_question(server_command, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    tools = MCPTools(command=server_command, protocol_mode="auto", pause_on_elicitation=True)
+    agent = Agent(
+        id="checked-agent",
+        model=ScriptedModel([("tool", "checked_form", {}), ("text", None)]),
+        tools=[tools],
+        db=db,
+        telemetry=False,
+    )
+    try:
+        await agent.arun("go", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        assert run.status == RunStatus.paused
+        answer = RunRequirement.from_dict(run.active_requirements[0].to_dict())
+        answer.provide_user_input({"city": "Oslo"})
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=[answer])
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.tools[0].result == "city Oslo"
+    finally:
+        await tools.close()
+
+
+async def test_a_question_pushed_over_an_open_call_is_cancelled():
+    from agno.tools.mcp.mcp import _cancel_pushed_question
+
+    tools = MCPTools(command="python server.py", protocol_mode="auto", pause_on_elicitation=True)
+    assert tools._elicitation_callback is _cancel_pushed_question
+    result = await _cancel_pushed_question("Which city?", None, None, None)
+    assert result.action == "cancel"
