@@ -469,6 +469,7 @@ class _SandboxStore:
         queue_attempt: Optional[int] = None,
         lease_seconds: float = 60,
         prepared_run: Optional[Dict[str, Any]] = None,
+        environment_digest: Optional[str] = None,
         session_metadata: Optional[Dict[str, Any]] = None,
     ) -> SandboxState:
         """Own the session for ``run_id``; always continue with the returned state's lease.
@@ -541,6 +542,13 @@ class _SandboxStore:
             )
             if row["agent_id"] != agent_id or row["user_id"] != user_id:
                 raise SandboxLeaseLost("Sandbox session ownership is immutable")
+            # Under the same lock as ownership, before replay, warm reuse or cold restore.
+            # A legacy binding has always run with the default environment.
+            record = dict(row["record"])
+            if row["epoch"] == 0 and environment_digest is not None:
+                record["environment_digest"] = environment_digest
+            if record.get("environment_digest") != environment_digest:
+                raise SandboxError("Sandbox environment changed; start a new session")
             candidate = SandboxLease(agent_id, session_id, user_id, run_id, row["epoch"], owner, queue_attempt)
             run, _ = self._service_run(connection, candidate)
             if row["epoch"] == 0:
@@ -561,7 +569,6 @@ class _SandboxStore:
                     raise SandboxError(
                         "Existing conversation has no sandbox checkpoint; start a new session or migrate explicitly"
                     )
-            record = dict(row["record"])
             now: datetime = connection.execute(select(func.clock_timestamp())).scalar_one()
             active = record["phase"] != "idle"
             # A retryable failure this binding recorded for an earlier queue attempt of this run: the

@@ -14,7 +14,7 @@ from agno.agents.codex import CodexAgent
 from agno.run.agent import RunContentEvent, RunOutput
 from agno.run.base import RunStatus
 from agno.run.status_persist import queue_terminal_writer
-from agno.sandbox import Sandbox, _harness
+from agno.sandbox import Sandbox, SandboxEnv, _harness
 from agno.sandbox.docker import DockerSandbox
 from agno.sandbox.fixture import FixtureAgent
 
@@ -658,3 +658,159 @@ def test_agentos_applies_the_sandbox_startup_checks_to_team_members(tmp_path):
     member = ClaudeAgent(id="coder", sandbox=named)
     AgentOS(teams=[team_with(member, nested=True)], db=db, queue=QueueConfig(durable=True), telemetry=False)
     assert member.db is db, "a sandboxed member without its own database coordinates on the OS database"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_workflow_reviewers_and_implementer_reuse_independent_sessions(coordinator, stream):
+    import json
+
+    from agno.workflow import Parallel, Step, Workflow
+
+    sandbox = FakeSandbox(env={"GH_TOKEN": "inherited-write", "GITHUB_TOKEN": "fallback", "KEEP": "ok"})
+    claude = ClaudeAgent(id="claude-1", sandbox=sandbox)
+    codex = CodexAgent(id="codex-1", sandbox=sandbox)
+    review = SandboxEnv("review", lambda: {"GH_TOKEN": "review-secret", "GITHUB_TOKEN": None})
+    write = SandboxEnv("implement", lambda: {"GH_TOKEN": "implement-secret", "GITHUB_TOKEN": None})
+    steps = []
+    for number in range(3):
+        steps.append(
+            Parallel(
+                Step(name=f"Claude review {number}", agent=claude, sandbox_env=review),
+                Step(name=f"Codex review {number}", agent=codex, sandbox_env=review),
+            )
+        )
+        steps.append(Step(name=f"Implement {number}", agent=claude, sandbox_env=write))
+    workflow = Workflow(id="pr", name="PR", steps=steps)
+    copy = workflow.deep_copy()
+    assert copy.steps[1].sandbox_env is write and copy.steps[1].agent is claude
+    if stream:
+        events = [event async for event in copy.arun("review", session_id="pr1", stream=True)]
+        assert "review-secret" not in str(events) and "implement-secret" not in str(events)
+    else:
+        output = await copy.arun("review", session_id="pr1")
+        assert output.status == RunStatus.completed
+        assert "implement-secret" not in str(output.to_dict())
+    assert len(coordinator.calls) == 9
+    sessions = {}
+    for session, execution in coordinator.calls:
+        environment = execution["env"]
+        assert "GITHUB_TOKEN" not in environment and environment["KEEP"] == "ok"
+        role = execution["agent_id"], environment["GH_TOKEN"]
+        assert sessions.setdefault(role, session) == session
+        assert environment["GH_TOKEN"] not in json.dumps(execution["config"])
+        assert environment["GH_TOKEN"] not in execution["input"]
+    assert set(sessions) == {
+        ("claude-1", "review-secret"),
+        ("codex-1", "review-secret"),
+        ("claude-1", "implement-secret"),
+    }
+    assert len(set(sessions.values())) == 3
+    assert sandbox.env == {"GH_TOKEN": "inherited-write", "GITHUB_TOKEN": "fallback", "KEEP": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_same_agent_concurrent_scoped_and_default_runs(coordinator, monkeypatch):
+    from agno.workflow import Parallel, Step
+
+    agent = ClaudeAgent(id="coder", sandbox=FakeSandbox(env={"GH_TOKEN": "default-secret"}))
+    reader = SandboxEnv("read", lambda: {"GH_TOKEN": "read-secret"})
+    writer = SandboxEnv("write", lambda: {"GH_TOKEN": "write-secret"})
+    Parallel(Step(agent=agent, sandbox_env=reader), Step(agent=agent, sandbox_env=writer))
+    with pytest.raises(ValueError, match="coder"):
+        Parallel(Step(agent=agent, sandbox_env=reader), Step(agent=agent, sandbox_env=reader))
+
+    entered = asyncio.Event()
+    original = coordinator.arun
+
+    async def overlap(session_id, **execution):
+        result = await original(session_id, **execution)
+        if len(coordinator.calls) == 3:
+            entered.set()
+        await asyncio.wait_for(entered.wait(), 3)
+        return result
+
+    monkeypatch.setattr(coordinator, "arun", overlap)
+    await asyncio.gather(
+        agent.arun("review", session_id="r", sandbox_env=reader),
+        agent.arun("fix", session_id="w", sandbox_env=writer),
+        agent.arun("default", session_id="d"),
+    )
+    assert {sid: args["env"]["GH_TOKEN"] for sid, args in coordinator.calls} == {
+        "r": "read-secret",
+        "w": "write-secret",
+        "d": "default-secret",
+    }
+
+
+def test_sandbox_env_is_python_only_and_cannot_disappear_on_load(coordinator, sandbox):
+    import json
+
+    from agno.exceptions import ComponentRehydrationError
+    from agno.workflow import Step, Workflow
+
+    agent = ClaudeAgent(id="coder", sandbox=sandbox)
+    provider = MagicMock(return_value={"GH_TOKEN": "never-serialize"})
+    env = SandboxEnv("reader", provider)
+    step = Step(agent=agent, sandbox_env=env)
+    data = step.to_dict()
+    assert data["requires_sandbox_env"] is True
+    assert "never-serialize" not in json.dumps(Workflow(name="PR", steps=[step]).to_dict()) + repr(step)
+    provider.assert_not_called()
+    with pytest.raises(ComponentRehydrationError):
+        Step.from_dict(data)
+    raw = {"GH_TOKEN": "untrusted"}
+    with pytest.raises(ComponentRehydrationError):
+        Step.from_dict({"agent_id": "coder", "sandbox_env": raw})
+    with pytest.raises(ValueError, match="sandbox_env"):
+        Step(agent=agent, sandbox_env=raw)
+    with pytest.raises(ValueError, match="sandbox_env"):
+        agent.run("go", sandbox_env=raw)
+    with pytest.raises(ValueError, match="sandbox_env"):
+        agent.arun("go", sandbox_env=env, background=True)
+    with pytest.raises(ValueError, match="sandbox_env"):
+        _harness.submission(agent, "go", {"sandbox_env": raw})
+    with pytest.raises(ValueError, match="sandbox_env"):
+        Workflow(name="PR", steps=[step]).run("go", sandbox_env=raw)
+    with pytest.raises(ValueError, match="sandbox_env"):
+        ClaudeAgent().run("go", sandbox_env=env)
+    provider.assert_not_called()
+    assert not coordinator.calls
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "OPENAI_API_KEY",
+        "CODEX_HOME",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_AUTH_TOKEN",
+        "AWS_SESSION_TOKEN",
+        "AGNO_SANDBOX_RUNTIME_TOKEN",
+        "HOME",
+        "PATH",
+        "GIT_ASKPASS",
+        "BAD=NAME",
+    ],
+)
+def test_protected_environment_cannot_be_set_or_removed(key):
+    for value in ("hidden-secret", None):
+        with pytest.raises(ValueError, match="protected") as error:
+            SandboxEnv("read", lambda: {key: value})._resolve({})
+        assert "hidden-secret" not in str(error.value)
+
+
+def test_provider_errors_and_runtime_echoes_are_redacted(coordinator, sandbox):
+    from agno.sandbox.environment import _redact
+
+    agent = ClaudeAgent(id="claude", sandbox=sandbox)
+    provider = MagicMock(side_effect=RuntimeError("sensitive-token"))
+    with pytest.raises(ValueError, match="provider failed") as error:
+        agent.run("review", sandbox_env=SandboxEnv("read", provider))
+    assert "sensitive-token" not in str(error.value)
+    assert not coordinator.calls
+    env = SandboxEnv("read", lambda: {"CUSTOM_TOKEN": "sensitive-token"})
+    agent.run("review", sandbox_env=env)
+    resolved = coordinator.calls[0][1]["env"]
+    assert "sensitive-token" not in repr(resolved)
+    assert _redact([{"content": "output sensitive-token"}], resolved.secrets) == [{"content": "output [redacted]"}]

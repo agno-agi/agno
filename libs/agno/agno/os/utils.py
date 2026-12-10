@@ -168,6 +168,9 @@ async def get_request_kwargs(request: Request, endpoint_func: Callable) -> Dict[
     known_fields = set(sig.parameters.keys())
     kwargs: Dict[str, Any] = {key: value for key, value in form_data.items() if key not in known_fields}
 
+    if "sandbox_env" in kwargs:
+        raise HTTPException(status_code=422, detail="sandbox_env can only be configured in Python")
+
     # Run options that only code in this process can supply, never a caller's form field
     for name in INTERNAL_RUN_OPTIONS.intersection(kwargs):
         kwargs.pop(name)

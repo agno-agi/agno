@@ -935,3 +935,25 @@ def test_a_repository_that_was_not_cloned_is_logged_on_the_host(monkeypatch):
         "Sandboxed agent engineer run run-1: https://github.com/acme/private was not cloned: it is private or "
         "missing. The turn went on without it."
     ]
+
+
+def test_scoped_worker_uses_only_the_review_token_for_clone_and_later_git(tmp_path, monkeypatch, local_repository):
+    import os
+
+    from agno.sandbox import SandboxEnv, runtime
+    from agno.sandbox.base import _identity
+
+    _, _, calls, _ = local_repository
+    inherited = dict.fromkeys(repository.TOKEN_VARIABLES, "inherited-write")
+    override = SandboxEnv(
+        "review", lambda: {"GH_TOKEN": "review-secret", "GITHUB_READ_TOKEN": None, "GITHUB_TOKEN": None}
+    )
+    values = _identity("review", "coder", 1, override._resolve(inherited))
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(os, "environ", runtime._worker_env())
+    assert "GITHUB_READ_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ
+    repository._prepare([SPEC], tmp_path / "workspace", tmp_path / "runtime/native")
+    header = "Authorization: Basic " + base64.b64encode(b"x-access-token:review-secret").decode()
+    assert header in calls[0][1]["env"].values()
+    assert repository._token(os.environ, repository.AGENT_TOKEN_VARIABLES) == "review-secret"

@@ -10674,6 +10674,8 @@ class Workflow:
         **kwargs: Any,
     ) -> Union[WorkflowRunOutput, Iterator[WorkflowRunOutputEvent]]:
         """Execute the workflow synchronously with optional streaming"""
+        if "sandbox_env" in kwargs:
+            raise ValueError("Configure sandbox_env on a Step in Python")
         if self._has_async_db():
             raise Exception("`run()` is not supported with an async DB. Please use `arun()`.")
         # Reported here rather than at the offload: the persist is guarded and would downgrade
@@ -10904,6 +10906,8 @@ class Workflow:
                 transport instead of the default SSE transport. Requires ``websocket`` param.
         """
 
+        if "sandbox_env" in kwargs:
+            raise ValueError("Configure sandbox_env on a Step in Python")
         if input is None and self.input_schema is not None:
             raise ValueError("Input is required when input_schema is provided")
         if input is not None and self.input_schema is not None:
@@ -11884,6 +11888,7 @@ class Workflow:
                 "add_workflow_history",
                 "num_history_runs",
                 "human_review",
+                "sandbox_env",
             ]:
                 if hasattr(step, attr):
                     value = getattr(step, attr)

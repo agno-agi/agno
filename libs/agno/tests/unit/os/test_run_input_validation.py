@@ -222,3 +222,10 @@ def test_invalid_raw_response_formats_rejected(parser_client, schema, raw_schema
     response = parser_client.post("/parse", data={"output_schema": json.dumps(schema), "use_json_schema": raw_schema})
     assert response.status_code == 422, response.text
     assert "output_schema" in response.json()["detail"]
+
+
+def test_sandbox_env_is_rejected_before_dispatch(harness_client):
+    client, run = harness_client
+    response = client.post("/agents/test-inputs/runs", data={"message": "hi", "sandbox_env": '{"GH_TOKEN":"injected"}'})
+    assert response.status_code == 422 and "injected" not in response.text
+    run.assert_not_called()

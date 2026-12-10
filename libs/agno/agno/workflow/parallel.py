@@ -1032,14 +1032,17 @@ class Parallel:
 
 
 def _harness_agent_ids(item: Any) -> set:
-    """Ids of the harness agents (Claude Code, Codex) one Parallel branch runs, at any depth."""
+    """Harness conversations one Parallel branch runs, at any depth."""
     from agno.agents.base import BaseExternalAgent
     from agno.team.team import Team
+    from agno.workflow.step import Step
 
     if isinstance(item, BaseExternalAgent):
         # An agent that runs one piece of work at a time makes a second branch wait its turn, so it
         # may be used in more than one.
-        return set() if item._runs_one_at_a_time else {item.get_id()}
+        return set() if item._runs_one_at_a_time else {(item.get_id(), None)}
+    if isinstance(item, Step) and item.sandbox_env is not None:
+        return {(agent_id, item.sandbox_env.session) for agent_id, _ in _harness_agent_ids(item.agent)}
     if isinstance(item, Team):
         found: set = set()
         for member in item.members if isinstance(item.members, list) else []:
@@ -1062,21 +1065,13 @@ def _harness_agent_ids(item: Any) -> set:
 
 
 def _refuse_shared_harness_agents(branches: List[Any]) -> None:
-    """Refuse a harness agent that more than one branch runs.
-
-    A harness agent keeps one conversation per workflow session, and a conversation takes one turn at
-    a time, so two branches running it at once would leave one waiting on the other until its retries
-    ran out. Different harness agents, and Agno agents, can run side by side. So can two branches of
-    an agent that runs one piece of work at a time, such as a Codex agent on a ChatGPT sign-in: the
-    second branch waits for the first and then continues the same conversation.
-    """
-    seen: Dict[str, int] = {}
-    for index, branch in enumerate(branches):
-        for agent_id in _harness_agent_ids(branch):
-            if agent_id in seen and seen[agent_id] != index:
+    """A conversation takes one turn at a time, unless its agent already serializes the branches."""
+    seen: set = set()
+    for branch in branches:
+        for conversation in _harness_agent_ids(branch):
+            if conversation in seen:
                 raise ValueError(
-                    f"Harness agent '{agent_id}' is used in more than one Parallel branch. It keeps one "
-                    "conversation per workflow session, which takes one turn at a time; use a separate "
-                    "agent, with its own id, for each branch."
+                    f"Harness agent '{conversation[0]}' shares a conversation across Parallel branches. "
+                    "Use distinct agents or distinct SandboxEnv session names."
                 )
-            seen.setdefault(agent_id, index)
+            seen.add(conversation)

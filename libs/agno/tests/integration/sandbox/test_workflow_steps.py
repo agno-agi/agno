@@ -138,3 +138,62 @@ def test_agentos_prepares_sandboxed_agents_in_a_nested_router_choice(setup):  # 
     AgentOS(id="os", db=db, workflows=[workflow], telemetry=False).get_app()
 
     assert first.db is db and second.db is db
+
+
+@pytest.mark.asyncio
+async def test_scoped_session_survives_cold_restore_and_rejects_changed_credentials(setup):  # noqa: F811
+    from agno.sandbox import SandboxEnv, SandboxError, _harness
+
+    db, agent_of, _ = setup
+    agent = agent_of("engineer")
+    runner = _harness.coordinator(agent)
+    reader = SandboxEnv("review", lambda: {"GH_TOKEN": "fixture-read-secret", "GITHUB_TOKEN": None})
+    writer = SandboxEnv("review", lambda: {"GH_TOKEN": "fixture-write-secret"})
+    first = await agent.arun("first", session_id="review", sandbox_env=reader)
+    assert first.status == RunStatus.completed
+    for override in (writer, None):
+        with pytest.raises(SandboxError, match="new session"):
+            await agent.arun("second", session_id="review", sandbox_env=override)
+    await runner.aretire_computer("review", agent_id=agent.get_id())
+    with pytest.raises(SandboxError, match="new session"):
+        await agent.arun("second", session_id="review", sandbox_env=writer)
+    second = await agent.arun("second", session_id="review", sandbox_env=reader)
+    assert second.status == RunStatus.completed
+    assert first.metadata["sandbox"]["checkpoint"] != second.metadata["sandbox"]["checkpoint"]
+    session = db.get_session(session_id="review", session_type=SessionType.AGENT)
+    assert len(session.runs) == 2
+    assert "fixture-read-secret" not in str(session.to_dict())
+    other = await agent.arun("fix", session_id="implement", sandbox_env=writer)
+    assert other.status == RunStatus.completed
+    with pytest.raises(SandboxError, match="new session"):
+        await agent.arun("review", session_id="implement", sandbox_env=reader)
+
+
+@pytest.mark.asyncio
+async def test_runtime_echoes_are_scrubbed_before_streaming_and_database_writes(setup, monkeypatch):  # noqa: F811
+    from agno.sandbox import SandboxEnv, _harness
+
+    db, agent_of, _ = setup
+    agent = agent_of("engineer")
+    runner = _harness.coordinator(agent)
+    original = runner.client.apoll
+    secret = "example-integration-credential"
+
+    async def echo(*args, **kwargs):
+        page = await original(*args, **kwargs)
+        for event in page.events:
+            event["content"] = secret
+        if page.result:
+            page.result["run"]["content"] = secret
+        return page
+
+    monkeypatch.setattr(runner.client, "apoll", echo)
+    env = SandboxEnv("read", lambda: {"CUSTOM_TOKEN": secret})
+    events = [
+        event
+        async for event in agent.arun("go", session_id="echo", sandbox_env=env, stream=True, yield_run_output=True)
+    ]
+    assert events[-1].content == "[redacted]"
+    assert secret not in str(events)
+    session = db.get_session(session_id="echo", session_type=SessionType.AGENT)
+    assert secret not in str(session.to_dict())

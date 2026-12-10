@@ -30,6 +30,7 @@ from agno.run.base import RunStatus
 from agno.sandbox.base import Sandbox, SandboxError, SandboxHandle, _retention, _sync
 from agno.sandbox.checkpoint import CheckpointContentError, CheckpointObjectNotFound, CheckpointRef
 from agno.sandbox.client import RuntimeExecution, SandboxRuntimeClient
+from agno.sandbox.environment import _redact, _SessionEnv
 from agno.sandbox.media import decode_media, encode_media
 from agno.sandbox.postgres import (
     SandboxLease,
@@ -495,6 +496,8 @@ class SandboxCoordinator:
         )
         prepared = run.to_dict()
         prepared["queue_attempt"] = queue_attempt
+        scoped = env if isinstance(env, _SessionEnv) else None
+        secrets = scoped.secrets if scoped is not None else ()
         claim_task = asyncio.create_task(
             self.store.aclaim(
                 agent_id=agent_id,
@@ -505,6 +508,7 @@ class SandboxCoordinator:
                 queue_attempt=queue_attempt,
                 lease_seconds=self.lease_seconds,
                 prepared_run=prepared,
+                environment_digest=scoped.digest if scoped is not None else None,
                 session_metadata=session_metadata,
             )
         )
@@ -640,7 +644,7 @@ class SandboxCoordinator:
             try:
                 state = await self.store._aoperation(lease, provision)
             except ValueError as error:
-                committed = await self._retire_invalid(lease, error)
+                committed = await self._retire_invalid(lease, error, secrets)
                 yield self._terminal(committed)
                 yield RunOutput.from_dict(committed)
                 return
@@ -685,7 +689,7 @@ class SandboxCoordinator:
                             native_session_id=(state.record.get("native") or {}).get(NATIVE_SESSION_KEYS[sdk]),
                         )
                     except ValueError as error:
-                        committed = await self._retire_invalid(lease, error)
+                        committed = await self._retire_invalid(lease, error, secrets)
                         yield self._terminal(committed)
                         yield RunOutput.from_dict(committed)
                         return
@@ -715,7 +719,7 @@ class SandboxCoordinator:
                         # keeps the lease alive. A resumed caller may receive provisional events
                         # again; queue/event transport supplies its own attempt fencing.
                         await self.store.aget(lease)
-                        for event in page.events:
+                        for event in _redact(page.events, secrets):
                             if event.get("event") == "RunPaused" and event.get("external_agent_request"):
                                 await self.store._anative_hitl_event(lease, event)
                                 request = event["external_agent_request"]
@@ -724,20 +728,21 @@ class SandboxCoordinator:
                                 await self.store._anative_hitl_event(lease, event)
                                 pending_requests.pop(event["external_agent_request_id"], None)
                             yield run_output_event_from_dict(event)
-                        if page.result is not None:
-                            if page.result["type"] != "execution_finished":
+                        outcome = _redact(page.result, secrets)
+                        if outcome is not None:
+                            if outcome["type"] != "execution_finished":
                                 committed = await self._stop(
                                     lease,
                                     status="ERROR",
-                                    reason=str(page.result.get("error", "Runtime outcome is unknown"))[:8192],
+                                    reason=str(outcome.get("error", "Runtime outcome is unknown"))[:8192],
                                     # Any other failure may have run tools with side effects; never replay it.
-                                    retryable=page.result.get("reason")
+                                    retryable=outcome.get("reason")
                                     in ("native_state_missing", "repository_preparation_failed"),
                                 )
                                 yield self._terminal(committed)
                                 yield RunOutput.from_dict(committed)
                                 return
-                            state = await self.store.astage_result(lease, page.result)
+                            state = await self.store.astage_result(lease, outcome)
                             break
                 result = state.record["result"]["run"]
                 native_id = (state.record["result"]["session"].get("session_data") or {}).get(NATIVE_SESSION_KEYS[sdk])
@@ -773,7 +778,7 @@ class SandboxCoordinator:
                         and (result.get("metadata") or {}).get("retryable") is not False,
                     )
                 else:
-                    committed = await self._finalize(lease)
+                    committed = await self._finalize(lease, secrets=secrets)
             yield self._terminal(committed)
             yield RunOutput.from_dict(committed)
         except Exception as error:
@@ -792,6 +797,8 @@ class SandboxCoordinator:
                         cancelled = await self.store.acancelled_elsewhere(session_id, run_id)
                 if cancelled:
                     raise RunCancelledException("Run cancelled elsewhere") from error
+            if secrets and _redact(str(error), secrets) != str(error):
+                raise SandboxError("Sandbox operation failed with sensitive output") from None
             raise
         except asyncio.CancelledError:
             from agno.run.cancel import ais_cancelled
@@ -884,12 +891,14 @@ class SandboxCoordinator:
 
         return await self.store._aoperation(lease, confirm)
 
-    async def _retire_invalid(self, lease: SandboxLease, error: ValueError) -> Dict[str, Any]:
+    async def _retire_invalid(self, lease: SandboxLease, error: ValueError, secrets: Sequence[str]) -> Dict[str, Any]:
         # A request the runtime can never accept was only caught after the claim, before anything
         # executed. Retire the turn so the session is released: propagating would leave the run
         # bound to it, and every retry would fail the same way. Provider and transport failures
         # still propagate, since a retry of the same run reconciles them.
-        return await self._stop(lease, status="ERROR", reason=str(error)[:8192] or "Invalid runtime request")
+        return await self._stop(
+            lease, status="ERROR", reason=_redact(str(error), secrets)[:8192] or "Invalid runtime request"
+        )
 
     async def _aresume_warm(
         self, record: Dict[str, Any], allocation: Dict[str, Any], execution_timeout: float
@@ -950,7 +959,7 @@ class SandboxCoordinator:
                     return None
             await asyncio.sleep(1)
 
-    async def _finalize(self, lease: SandboxLease) -> Dict[str, Any]:
+    async def _finalize(self, lease: SandboxLease, *, secrets: Sequence[str] = ()) -> Dict[str, Any]:
         state = await self.store.aget(lease)
         record = state.record
         if record["phase"] != "finalizing":
@@ -981,12 +990,16 @@ class SandboxCoordinator:
             ).hexdigest()
             # Outside the row locks: archiving and uploading a large workspace can take minutes.
             try:
-                reference = await self.transfer.acapture(handle, state={"binding": identity, "result_sha256": digest})
+                reference = await self.transfer.acapture(
+                    handle,
+                    state={"binding": identity, "result_sha256": digest},
+                    **({"secrets": secrets} if secrets else {}),
+                )
             except CheckpointContentError as error:
                 # Capturing the same files again fails the same way; a retry would only keep the session busy.
                 # The turn itself completed, so its answer is published with the reason its files were not
                 # saved, and the session continues from the previous checkpoint.
-                return await self._stop(lease, status="ERROR", reason=str(error)[:8192], unsaved=True)
+                return await self._stop(lease, status="ERROR", reason=_redact(str(error), secrets)[:8192], unsaved=True)
             await self.transfer.store.averify(reference)
             state = await self.store.astage_checkpoint(lease, reference, identity=identity)
         await self.transfer.store.averify(CheckpointRef(**state.record["staged_checkpoint"]))

@@ -26,7 +26,14 @@ def _identity(
         raise ValueError("Sandbox agent id must be None or a nonempty string")
     if type(generation) is not int or generation < 1:
         raise ValueError("Sandbox generation must be a positive integer")
+    from agno.sandbox.environment import _SessionEnv
+
     values = dict(env or {})
+    if isinstance(env, _SessionEnv) and env.unset:
+        # Mask image / platform defaults even on older images. Current runtimes
+        # also remove the names before launching the worker.
+        values.update(dict.fromkeys(env.unset, ""))
+        values["AGNO_SANDBOX_UNSET"] = json.dumps(env.unset)
     for key, value in values.items():
         if (
             not isinstance(key, str)

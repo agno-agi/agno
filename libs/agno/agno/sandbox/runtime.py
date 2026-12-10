@@ -195,7 +195,10 @@ def _start(root: Path, request: Dict[str, Any]) -> Dict[str, Any]:
 
 def _worker_env() -> Dict[str, str]:
     """The worker's environment: everything the container has, minus the control token."""
-    return {key: value for key, value in os.environ.items() if key != _TOKEN_ENV}
+    environment = {key: value for key, value in os.environ.items() if key != _TOKEN_ENV}
+    for key in json.loads(environment.pop("AGNO_SANDBOX_UNSET", "[]")):
+        environment.pop(key, None)
+    return environment
 
 
 # An oversize event's text is never cut below this many characters. Run, session and agent ids

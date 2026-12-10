@@ -27,11 +27,21 @@ class CheckpointTransfer(Protocol):
     store: CheckpointStore
 
     async def acapture(
-        self, handle: SandboxHandle, *, state: Mapping[str, Any], exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS
+        self,
+        handle: SandboxHandle,
+        *,
+        state: Mapping[str, Any],
+        exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS,
+        secrets: Sequence[str] = (),
     ) -> CheckpointRef: ...
 
     def capture(
-        self, handle: SandboxHandle, *, state: Mapping[str, Any], exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS
+        self,
+        handle: SandboxHandle,
+        *,
+        state: Mapping[str, Any],
+        exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS,
+        secrets: Sequence[str] = (),
     ) -> CheckpointRef: ...
 
     async def arestore(self, handle: SandboxHandle, reference: CheckpointRef) -> Mapping[str, Any]: ...

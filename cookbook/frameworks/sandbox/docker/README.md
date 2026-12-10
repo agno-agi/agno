@@ -2,6 +2,19 @@
 
 `DockerSandbox` gives each session its own container on a Docker daemon you operate, for trusted teams. The concepts shared with other providers, the checkpoint archive, how a turn completes and the session coordinator, are in the [parent README](../README.md); this folder shows the Docker provider end to end.
 
+## Review and improve a PR
+
+[review_and_improve_pr.py](review_and_improve_pr.py) runs Claude Code and Codex as parallel reviewers, then gives a separate Claude Code conversation both reports. It repeats this three times. Running the script can push commits to the PR branch. Use a trusted same-repository PR, the local sandbox image, PostgreSQL and both harness sign-ins. Give the review token read access and restrict the write token to the intended repository. Code and tests running in each sandbox can read that session’s credentials.
+
+The Python provider runs once per turn. Return a credential for each variable you want to set and None for each variable you want to remove. Agno treats every nonempty value as a secret. It redacts literal matches in runtime output and rejects checkpoints containing them, so use distinct tokens and keep ordinary flags in the sandbox configuration. The framework checks the effective environment on every turn, including a cold restore. Start a new session after rotating credentials. Each role keeps one conversation per agent and workflow session. Direct Python calls can pass the same provider object with an explicit session ID.
+
+```python
+reader = SandboxEnv("review", lambda: github_env("GITHUB_READ_TOKEN"))
+await claude.arun("Review this PR", session_id=review_session_id, sandbox_env=reader)
+```
+
+Register the workflow in Python on each worker. Saved step definitions carry only a requirement for the provider. Loading them from JSON fails closed. Direct background submissions cannot carry a provider. Use a current sandbox image for full variable removal. Older images see an empty value for removed keys.
+
 ## Warm reuse between turns
 
 ```bash

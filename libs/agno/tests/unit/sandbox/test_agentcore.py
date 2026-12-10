@@ -929,3 +929,20 @@ async def test_files_too_big_to_save_are_reported_as_the_files_and_not_as_a_fail
     # Other refusals are not turned into this one.
     (computer.workspace / "big.bin").unlink()
     assert await transfer.acapture(handle, state={})
+
+
+@pytest.mark.asyncio
+async def test_scoped_claim_masks_platform_credentials_before_runtime_and_commands(monkeypatch):
+    from agno.sandbox import SandboxEnv
+
+    provider = sandbox()
+    monkeypatch.setenv("GITHUB_TOKEN", "platform-write")
+    env = SandboxEnv("reader", lambda: {"GH_TOKEN": "read-secret", "GITHUB_TOKEN": None})._resolve({})
+    handle = await provider.acreate("review", env=env)
+    claim = json.loads(provider._data.invokes[0]["payload"])
+    environment = server._environment(claim)
+    assert environment["GH_TOKEN"] == "read-secret"
+    assert "GITHUB_TOKEN" not in environment
+    assert "AGNO_SANDBOX_UNSET" not in environment
+    assert "read-secret" not in repr(handle) + str(claim["metadata"])
+    assert await provider.afind("review", env=env) == handle
