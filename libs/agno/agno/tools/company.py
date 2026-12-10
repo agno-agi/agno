@@ -98,6 +98,7 @@ _OptionalInt = Annotated[Optional[int], BeforeValidator(_empty_to_none)]
 _OptionalBool = Annotated[Optional[bool], BeforeValidator(_empty_to_none)]
 _OptionalSourceConfig = Annotated[Optional[Dict[str, Union[str, int, List[str]]]], BeforeValidator(_empty_to_none)]
 _OptionalContext = Annotated[Optional[List[ContextRef]], BeforeValidator(_empty_to_none)]
+_OptionalRoutineSkills = Annotated[Optional[List[RoutineSkill]], BeforeValidator(_empty_to_none)]
 
 # What each kind of context reference brings into a Task run. The tools that take references share it.
 _CONTEXT_KINDS = """\
@@ -804,7 +805,7 @@ class CompanyTools(Toolkit):
         leave_auto_accept_off: _OptionalBool = False,
         _agno_run_context: Optional[Any] = None,
         cron_expr: _OptionalString = None,
-        skills: Optional[List[RoutineSkill]] = None,
+        skills: _OptionalRoutineSkills = None,
     ) -> str:
         """Create a Routine for the calling human; automated runs cannot create Routines.
 
@@ -962,7 +963,7 @@ class CompanyTools(Toolkit):
         leave_auto_accept_off: _OptionalBool = False,
         _agno_run_context: Optional[Any] = None,
         cron_expr: _OptionalString = None,
-        skills: Optional[List[RoutineSkill]] = None,
+        skills: _OptionalRoutineSkills = None,
     ) -> str:
         """Create a Routine for the calling human; automated runs cannot create Routines.
 

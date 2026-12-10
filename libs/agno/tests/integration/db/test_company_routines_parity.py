@@ -1137,3 +1137,37 @@ async def test_conflicted_template_migration_keeps_intake_and_human_edit(system)
         assert "skills" not in saved["payload"]["metadata"]
         assert saved["payload"]["message"] == edited.json()["payload"]["message"]
         assert saved["cron_expr"] == "0 9 * * *"
+
+
+@pytest.mark.asyncio
+async def test_instructions_only_adoption_preserves_installed_skills_and_template(system):
+    from agno.company import Goal, Routine
+    from agno.company.routines import load_routine_skills
+
+    client, db, _, os, _ = system
+    goal = Goal(id="triage", name="Triage")
+
+    async def deploy(instructions, **selection):
+        goal.routines = [
+            Routine(name="daily", executor_type="agent", executor_id="writer", instructions=instructions, **selection)
+        ]
+        row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        (sid,) = row["metadata"]["routine_ids"]
+        return await _call(db, "get_schedule", sid)
+
+    await deploy("Original.", template="summary", skills=["scan-sources"])
+    goal.sync_on_deploy = True
+    skill = load_routine_skills().get_skill("scan-sources").instructions
+    for instructions in ("Adopt.", "Update.", "Update."):
+        saved = await deploy(instructions)
+        metadata = saved["payload"]["metadata"]
+        assert (metadata["template"], metadata["skills"], metadata["instructions"]) == (
+            "summary",
+            ["scan-sources"],
+            instructions,
+        )
+        assert saved["payload"]["message"] == f'Operate only on Goal "triage".\n\n{skill}\n\n{instructions}'
+
+    edited = await client.patch("/company/routines/" + saved["id"], json={"instructions": "Human edit."})
+    assert edited.status_code == 200
+    assert (await deploy("New declaration."))["payload"]["message"] == edited.json()["payload"]["message"]
