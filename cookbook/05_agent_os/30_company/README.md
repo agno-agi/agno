@@ -2079,3 +2079,9 @@ Other decisions open the record for review.
 
 A Goal's Tasks come from `GET /company/tasks?goal_id=release`, including Tasks in the Default
 Project. Load its board with `GET /company/tasks?project_id=default`.
+
+### Findings from a Routine
+
+[23_routine_findings.py](23_routine_findings.py) starts a local AgentOS. Mini Agent connects Sales and Engineering updates, cites both Markdown files and reports what might unblock a pilot. Alex acknowledges it and the next run leaves Attention quiet. A second Routine connects three webhook reports and proposes one Task for a person to approve.
+
+Set `OPENAI_API_KEY` and run `.venv/bin/python cookbook/05_agent_os/30_company/23_routine_findings.py`. The example uses temporary local files and SQLite.
