@@ -756,11 +756,15 @@ def test_a_person_sets_up_a_github_monitor_from_chat(tmp_path, github, async_too
         "create_goal_routine",
         goal_id,
         "reviews",
-        template="intake",
+        skills=["scan-sources", "propose-task"],
+        instructions="Review linked pull requests.",
         cron_expr="0 * * * *",
         **{"_agno_run_context": caller["_agno_run_context"]},
     )
     assert routine["runs"] == "It runs on the cron schedule 0 * * * * (UTC)." and "note" not in routine
+    saved = system.db.get_schedule_by_name(f"{goal_id}.reviews", user_id="alice")
+    assert saved["payload"]["metadata"]["skills"] == ["scan-sources", "propose-task"]
+    assert saved["payload"]["message"].endswith("Review linked pull requests.")
     assert routine["auto_accept"].startswith(held) and waits in routine["auto_accept"]
 
     # A Source that reads this machine's files is still a person's to add, and no Goal is left behind.

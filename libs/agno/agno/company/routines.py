@@ -3,11 +3,11 @@
 import asyncio
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from agno.company.declarations import Routine
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
-from agno.company.intake import _finding_notices, _object, intake_report, legacy_read_skip
+from agno.company.intake import _finding_notices, _object, intake_report, legacy_read_skip, scans_sources
 from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FINDING_HASH_NOT_OBSERVED
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
@@ -17,12 +17,12 @@ from agno.skills import LocalSkills, Skills
 
 
 def load_routine_skills() -> Skills:
-    """Load the editable, packaged Routine templates through the standard loader."""
+    """Load the packaged Routine skills and templates through the standard loader."""
     return Skills(loaders=[LocalSkills(str(Path(__file__).parent / "skills"))])
 
 
 async def aload_routine_skills() -> Skills:
-    """Load templates without blocking the event loop."""
+    """Load Routine skills without blocking the event loop."""
     return await asyncio.to_thread(load_routine_skills)
 
 
@@ -37,11 +37,30 @@ async def _link_created_routine(db: Any, schedule_db: Any, goal_id: str, schedul
         raise
 
 
-def _routine_message(goal_id: str, instructions: str) -> str:
+def _routine_message(
+    goal_id: str, instructions: Optional[str], skills: Sequence[str] = (), template: Optional[str] = None
+) -> str:
     # Run metadata is not automatically visible in the model's messages.
     import json
 
-    return "Operate only on Goal " + json.dumps(goal_id) + ".\n\n" + instructions
+    names = list(skills)
+    if template and instructions is None:
+        names.append(template)
+    sections = ["Operate only on Goal " + json.dumps(goal_id) + "."]
+    if names:
+        library = load_routine_skills()
+        for name in names:
+            skill = library.get_skill(name)
+            if skill is None:
+                raise ValueError(f"Routine skill {name!r} is unavailable")
+            sections.append(skill.instructions)
+    if instructions is not None:
+        if not instructions.strip():
+            raise ValueError("Routine instructions must be nonempty")
+        sections.append(instructions)
+    if len(sections) == 1:
+        raise ValueError("Routine instructions are required")
+    return "\n\n".join(sections)
 
 
 def _recovered_status_conflict(tool: Dict[str, Any], later_tools: List[Dict[str, Any]]) -> bool:
@@ -238,7 +257,7 @@ def _routine_result(output, *, child_run=False):
         output = output.to_dict()
     # A Team member or Workflow step can list Sources for another component to read.
     # Its guardrail checks refusals. The enclosing run checks coverage.
-    if child_run and isinstance(output, dict) and (output.get("metadata") or {}).get("template") == "intake":
+    if child_run and isinstance(output, dict) and scans_sources(output.get("metadata") or {}):
         return _operation_failure(output, intake=True), None
     report = intake_report(output) if isinstance(output, dict) else None
     error = _operation_failure(output, intake=report is not None)
@@ -249,6 +268,9 @@ def _routine_result(output, *, child_run=False):
                 report["content"] = error + "\n\n" + report["content"]
         if report["outcome"] == "failed":
             error = report["content"]
+        elif (output.get("metadata") or {}).get("template") != "intake":
+            # Only the Intake template replaces the executor's answer with its formatted report.
+            del report["content"]
     notes = _finding_notices(output) if isinstance(output, dict) else {}
     if notes:
         if report is None:
@@ -256,7 +278,7 @@ def _routine_result(output, *, child_run=False):
         report.update(notes)
         if "finding_limit_note" in notes:
             report["finding_limit_reached"] = True
-        content = report["content"]
+        content = report.get("content", output.get("content"))
         if content is None or isinstance(content, str):
             body, heading, disclosure = (content or "").partition("## Ignored instructions")
             additions = [note for note in notes.values() if note not in body]
@@ -286,7 +308,7 @@ class _RoutineResultGuardrail(BaseGuardrail):
             if error:
                 run_output.content = error
                 raise OutputCheckError(error)
-            if report:
+            if report and "content" in report:
                 run_output.content = report["content"]
 
     async def async_check(self, run_input: Any = None, run_output: Any = None, run_context: Any = None) -> None:
@@ -399,24 +421,17 @@ def _schedule_fields(
     goal_id: str, routine: Routine, registry: Any, *, agent_os: Any = None, trusted: bool = False
 ) -> Dict[str, Any]:
     endpoint = _routine_executor_endpoint(routine.executor_type, routine.executor_id, registry, agent_os=agent_os)
-    instructions = routine.instructions
-    if instructions is None and routine.template is not None:
-        skill = load_routine_skills().get_skill(routine.template)
-        if skill is None:
-            raise ValueError("Routine template is unavailable")
-        instructions = skill.instructions
-    if not instructions or not instructions.strip():
-        raise ValueError("Routine instructions are required")
     fields: Dict[str, Any] = dict(
         name=goal_id + "." + routine.name,
         cron_expr=routine.cron or "",
         endpoint=endpoint,
         timezone=routine.timezone,
         payload={
-            "message": _routine_message(goal_id, instructions),
+            "message": _routine_message(goal_id, routine.instructions, routine.skills, routine.template),
             "metadata": {
                 "goal_id": goal_id,
                 "template": routine.template,
+                **({"skills": routine.skills, "instructions": routine.instructions or ""} if routine.skills else {}),
                 "auto_accept": False,
                 "routine_origin": "deployment" if trusted else "caller",
             },

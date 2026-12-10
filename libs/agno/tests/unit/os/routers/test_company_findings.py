@@ -327,6 +327,12 @@ async def test_fourth_finding_is_reported_as_a_limit(system):
     custom = terminal_run_result(data, company_routine=True)
     assert custom["status"] == "success" and saved["finding_limit_note"] in custom["output"]["content"]
 
+    data["metadata"]["skills"] = ["scan-sources"]
+    composed = terminal_run_result(data, company_routine=True)
+    assert composed["status"] == "success"
+    assert composed["output"]["content"] == "Review finished\n\n" + saved["finding_limit_note"]
+    assert composed["output"]["findings"] == saved["findings"]
+
 
 @pytest.mark.asyncio
 async def test_corrected_hash_recovers_without_another_read(system):
