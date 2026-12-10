@@ -595,3 +595,43 @@ async def test_reclaim_of_a_run_that_already_paused_parks_the_ticket(component_t
     run = await harness.stored_run()
     assert run.status == RunStatus.paused
     assert [t.tool_name for t in run.tools or []] == ["send_email"]
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_resume_endpoint_of_a_replica_that_saw_only_the_resumed_attempt_replays_the_whole_run(
+    component_type: str, event_stream: Any
+):
+    import httpx
+
+    from agno.os import AgentOS
+    from agno.os.event_streams import InMemoryEventStream, set_event_stream
+    from agno.os.managers import EventsBuffer, SSESubscriberManager
+
+    harness = _Harness(component_type, component_options={"store_events": True})
+    await harness.enqueue(stream=True)
+    await harness.lose_first_worker_mid_run()
+    # The second attempt runs on a replica whose stream has never seen the run.
+    replica_stream = InMemoryEventStream(events_buffer=EventsBuffer(), subscriber_manager=SSESubscriberManager())
+    set_event_stream(replica_stream)
+    await harness.run_second_attempt()
+    buffered = [index for index, _ in await replica_stream.replay(RUN_ID)]
+    assert buffered[0] > 0
+
+    components = {f"{component_type}s": [harness.component]}
+    app = AgentOS(telemetry=False, **components).get_app()
+    set_event_stream(replica_stream)
+    app.state.queue_worker = harness.second_worker
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            f"/{component_type}s/component-1/runs/{RUN_ID}/resume", data={"session_id": SESSION_ID}
+        )
+
+    assert response.status_code == 200
+    frames = [json.loads(line[len("data: ") :]) for line in response.text.splitlines() if line.startswith("data: ")]
+    meta, events = frames[0], frames[1:]
+    indices = [event["event_index"] for event in events]
+    assert events[0]["event"].endswith("RunStarted")
+    assert indices == sorted(set(indices))
+    assert indices[-len(buffered) :] == buffered
+    assert meta["total_events"] == len(events)

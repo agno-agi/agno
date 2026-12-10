@@ -80,6 +80,7 @@ from agno.os.utils import (
     afinalize_continue_stream,
     allow_draft_preview,
     amark_continue_stream_running,
+    astored_head_frames,
     classify_upload_file,
     factory_row_handle,
     find_factory_by_id,
@@ -325,6 +326,7 @@ async def _resume_stream_generator(
         # PATH 2: Run finished -- replay missed events from the event stream
         total_buffered = await event_stream.get_event_count(run_id)
         missed_events = await event_stream.replay(run_id, last_event_index=last_event_index)
+        head_frames = await astored_head_frames(team, run_id, session_id, user_id, last_event_index, missed_events)
         log_debug(
             f"Resume PATH 2: run_id={run_id}, status={buffer_status.value}, "
             f"last_event_index={last_event_index}, total_buffered={total_buffered}, "
@@ -335,13 +337,15 @@ async def _resume_stream_generator(
             "event": "replay",
             "run_id": run_id,
             "status": buffer_status.value,
-            "total_events": len(missed_events),
+            "total_events": len(head_frames) + len(missed_events),
             "total_buffered": total_buffered,
             "last_event_index_requested": last_event_index if last_event_index is not None else -1,
             "message": f"Run {buffer_status.value}. Replaying {len(missed_events)} missed events (of {total_buffered} total).",
         }
         yield f"event: replay\ndata: {json.dumps(meta)}\n\n"
 
+        for frame in head_frames:
+            yield frame
         for ev_index, payload in missed_events:
             yield replayed_payload_to_sse(payload, ev_index, run_id)
         return
@@ -352,6 +356,7 @@ async def _resume_stream_generator(
     # event_index, and terminal detection (including a producer that died
     # without writing a sentinel).
     missed_events = await event_stream.replay(run_id, last_event_index=last_event_index)
+    head_frames = await astored_head_frames(team, run_id, session_id, user_id, last_event_index, missed_events)
     current_count = await event_stream.get_event_count(run_id)
 
     last_replayed_index = last_event_index if last_event_index is not None else -1
@@ -361,12 +366,14 @@ async def _resume_stream_generator(
             "event": "catch_up",
             "run_id": run_id,
             "status": "running",
-            "missed_events": len(missed_events),
+            "missed_events": len(head_frames) + len(missed_events),
             "current_event_count": current_count,
             "message": f"Catching up on {len(missed_events)} missed events.",
         }
         yield f"event: catch_up\ndata: {json.dumps(meta)}\n\n"
 
+        for frame in head_frames:
+            yield frame
         for ev_index, payload in missed_events:
             yield replayed_payload_to_sse(payload, ev_index, run_id)
             last_replayed_index = max(last_replayed_index, ev_index)
