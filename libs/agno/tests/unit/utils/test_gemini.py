@@ -881,6 +881,10 @@ def test_processed_company_tools_preserve_gemini_nullability(tmp_path, use_async
             for argument, parameter in signature.parameters.items():
                 if parameter.default is inspect.Parameter.empty or argument.startswith("_agno_"):
                     continue
+                if argument in getattr(function.entrypoint, "_agno_hidden_params", ()):
+                    # An earlier name is still taken from a caller and is not shown to the model.
+                    assert argument not in properties, (name, argument)
+                    continue
                 schema = properties[argument]
                 assert schema.nullable is True, (name, argument)
                 assert not schema.any_of, (name, argument)
@@ -889,7 +893,7 @@ def test_processed_company_tools_preserve_gemini_nullability(tmp_path, use_async
                     "INTEGER"
                     if argument in ("limit", "page", "days", "offset", "content_offset", "max_chars")
                     else "ARRAY"
-                    if argument in ("sources", "routines", "add", "remove")
+                    if argument in ("sources", "routines", "skills", "add", "remove")
                     # A decision's context is text; a Task's context is a list of references.
                     or (argument == "context" and name != "log_company_decision")
                     else "BOOLEAN"

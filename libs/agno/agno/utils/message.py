@@ -1,10 +1,39 @@
+import json
 from copy import deepcopy
-from typing import Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from pydantic import BaseModel
 
 from agno.models.message import Message
 from agno.utils.log import log_debug
+
+
+def is_message_dict(data: Any) -> bool:
+    """True when a dict validates as a chat Message. Any other dict is a payload of data."""
+    if not isinstance(data, dict):
+        return False
+    try:
+        Message.model_validate(data)
+        return True
+    except Exception:
+        return False
+
+
+def dict_to_json_content(data: Dict[str, Any]) -> str:
+    """Serialize a dict of data to the JSON text a model reads as message content."""
+    return json.dumps(data, indent=2, ensure_ascii=False, default=str)
+
+
+def message_from_dict(data: Dict[str, Any], role: str = "user") -> Message:
+    """Build the input Message for a dict.
+
+    A dict that validates as a Message is used as one. A dict that does not is
+    data, and is sent as JSON content under `role` so it still reaches the model.
+    """
+    try:
+        return Message.model_validate(data)
+    except Exception:
+        return Message(role=role, content=dict_to_json_content(data))
 
 
 def copy_history_message(msg: Message) -> Message:
@@ -67,18 +96,6 @@ def first_unanswered_tool_call_index(messages: Sequence[Message]) -> Optional[in
                 open_calls.setdefault(call_id, []).append(idx)
     unanswered = [idx for indices in open_calls.values() for idx in indices]
     return min(unanswered) if unanswered else None
-
-
-def tool_call_limit_left(limit: Optional[int], messages: Sequence[Message]) -> Optional[int]:
-    """What is left of a run's tool call limit after the tool results the run already has."""
-    if limit is None:
-        return None
-    from agno.offload.types import NEVER_OFFLOADED_TOOLS
-
-    used = sum(
-        1 for m in messages if m.tool_call_id and not m.from_history and m.tool_name not in NEVER_OFFLOADED_TOOLS
-    )
-    return max(limit - used, 0)
 
 
 def normalize_tool_messages(messages: List[Message]) -> List[Message]:

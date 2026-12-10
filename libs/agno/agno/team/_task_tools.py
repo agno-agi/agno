@@ -542,7 +542,7 @@ def _get_task_management_tools(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 for event in member_stream:
@@ -591,7 +591,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 check_if_run_cancelled(member_run_response)
                 if run_response.run_id is not None:
@@ -725,7 +725,7 @@ def _get_task_management_tools(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 async for event in member_stream:
@@ -774,7 +774,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 check_if_run_cancelled(member_run_response)
                 if run_response.run_id is not None:
@@ -928,7 +928,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 return (task_obj.id, member_run_response, member_session_state_copy, member_task_description, None)
             except RunCancelledException:
@@ -1134,7 +1134,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 return (task_obj.id, member_run_response, member_session_state_copy, member_task_description, None)
             except RunCancelledException:

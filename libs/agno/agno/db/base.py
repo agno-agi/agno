@@ -1,5 +1,6 @@
 import asyncio
 import threading
+import time
 from abc import ABC, abstractmethod
 from datetime import date, datetime
 from enum import Enum
@@ -397,6 +398,9 @@ class BaseDb(ABC):
         self.schedules_table_name = schedules_table or "agno_schedules"
         self.goals_table_name = goals_table or "agno_company_goals"
         self.company_table_name = self.goals_table_name + "_details"
+        self.goal_declarations_table_name = bound_index_name(
+            type(self).__name__, self.goals_table_name, "_declarations"
+        )
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -430,6 +434,23 @@ class BaseDb(ABC):
         # metadata can expose a half-built Table to other threads. Reentrant
         # because resolving a table may resolve its FK parents.
         self._resolve_lock = threading.RLock()
+
+    def _table_if_created(self, table_type: str, recheck_after: float = 60.0) -> Optional[Any]:
+        """A table that may not exist yet, checked at most once per ``recheck_after`` seconds while missing.
+
+        A table this process creates is cached, so it shows at once; one another process creates shows
+        within ``recheck_after``.
+        """
+        cached = self._table_cache.get(table_type, getattr(self, table_type + "_table_name"))
+        if cached is not None:
+            return cached
+        missing = self.__dict__.setdefault("_missing_table_rechecks", {})
+        if time.monotonic() < missing.get(table_type, 0.0):
+            return None
+        table = self._get_table(table_type=table_type)  # type: ignore[attr-defined]
+        if table is None:
+            missing[table_type] = time.monotonic() + recheck_after
+        return table
 
     def _get_or_create_table(
         self, table_name: str, table_type: str, create_table_if_not_found: Optional[bool] = False
@@ -2020,6 +2041,12 @@ class BaseDb(ABC):
         """List Sources and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company sources not supported by the configured database")
 
+    def edit_source(
+        self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
+    ) -> Dict[str, Any]:
+        """Edit a Source only while its original configuration still holds."""
+        raise NotImplementedError("Company Sources are not supported by the configured database")
+
     def update_source(self, source_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
         """Update descriptive fields on an active Source within the owner scope."""
         raise NotImplementedError("Company sources not supported by the configured database")
@@ -2045,6 +2072,23 @@ class BaseDb(ABC):
     def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
         """Compare-and-swap name/description; None means the record changed or is absent."""
         raise NotImplementedError("Company details not supported by the configured database")
+
+    def sync_goal_declaration(
+        self,
+        seed: Dict[str, Any],
+        declared_fields: set[str],
+        sources: Optional[Dict[str, Any]] = None,
+        *,
+        routine_names: Optional[List[str]] = None,
+    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        """Seed or reconcile a trusted Goal declaration atomically. Return the Goal, conflicting fields and Routine names eligible for initial adoption."""
+        raise NotImplementedError("Goal deployment sync not supported by the configured database")
+
+    def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        """Reconcile the work and cadence of matched Routines in their schedule database."""
+        if not routines:
+            return []  # This adapter has no Routine baselines to release.
+        raise NotImplementedError("Routine deployment sync not supported by the configured database")
 
     def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a Goal; goal_data carries its owner and timestamps."""
@@ -2088,8 +2132,8 @@ class BaseDb(ABC):
         """Count visible children for a page in one grouped query, including zero statuses."""
         raise NotImplementedError("Company goal counts not supported by the configured database")
 
-    def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and its children atomically; raise ValueError with active Task ids and titles."""
+    def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
+        """Archive the Goal, Projects and Tasks, and its Routines in the configured schedule database."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
     def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -2107,6 +2151,12 @@ class BaseDb(ABC):
     ) -> Optional[Dict[str, Any]]:
         """Read a Project. None user_id is unscoped; a string filters by owner."""
         raise NotImplementedError("Company projects not supported by the configured database")
+
+    def get_attention_candidates(
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Read pending Company records and their parent status without initializing Company tables."""
+        raise NotImplementedError("Company Attention is not supported by the configured database")
 
     def get_projects(
         self,
@@ -2164,7 +2214,9 @@ class BaseDb(ABC):
 
     # --- Tasks (Optional) ---
 
-    def create_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
+    def create_task(
+        self, task_data: Dict[str, Any], *, proposal_source: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """Create a Task; task_data carries its owner and timestamps."""
         raise NotImplementedError("Company tasks not supported by the configured database")
 
@@ -2188,6 +2240,7 @@ class BaseDb(ABC):
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Tasks and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -2239,6 +2292,7 @@ class BaseDb(ABC):
         session_user_id: Optional[str] = None,
         requested_from: Optional[Dict[str, Any]] = None,
         context_sent: Optional[List[Dict[str, Any]]] = None,
+        automatic_dispatch: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         """Reserve a Task attempt conditionally; user_id records the starting caller."""
         raise NotImplementedError("Company execution not supported by this database")
@@ -2273,6 +2327,7 @@ class BaseDb(ABC):
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -2280,7 +2335,7 @@ class BaseDb(ABC):
         SQL NULL; omission leaves manual transitions without a timestamp guard.
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
-        the transition applies only while the Task still holds them.
+        the transition applies only while the Task still holds them. expected_transitions also guards its history.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -2330,13 +2385,21 @@ class BaseDb(ABC):
         raise NotImplementedError
 
     def update_schedule(
-        self, schedule_id: str, user_id: Optional[str] = None, *, preserve_updated_at: bool = False, **kwargs: Any
+        self,
+        schedule_id: str,
+        user_id: Optional[str] = None,
+        *,
+        preserve_updated_at: bool = False,
+        expected_routine: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
         """Update a schedule by ID.
 
         ``preserve_updated_at`` leaves ``updated_at`` as stored; the executor sets it when it disables a
         Company routine, so only a user edit moves that timestamp. An adapter that does not name the
         parameter still disables the row, and the executor logs that the timestamp will advance.
+        When supplied, ``expected_routine`` compares the inspected Routine fields in the same
+        write. A concurrent change returns None without updating the row.
         """
         raise NotImplementedError
 
@@ -2982,6 +3045,9 @@ class AsyncBaseDb(ABC):
         self.schedules_table_name = schedules_table or "agno_schedules"
         self.goals_table_name = goals_table or "agno_company_goals"
         self.company_table_name = self.goals_table_name + "_details"
+        self.goal_declarations_table_name = bound_index_name(
+            type(self).__name__, self.goals_table_name, "_declarations"
+        )
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -3080,6 +3146,19 @@ class AsyncBaseDb(ABC):
             auth_tokens_table=data.get("auth_tokens_table"),
             service_accounts_table=data.get("service_accounts_table"),
         )
+
+    async def _table_if_created(self, table_type: str, recheck_after: float = 60.0) -> Optional[Any]:
+        """Async twin of ``BaseDb._table_if_created``; same contract."""
+        cached = self._table_cache.get(table_type, getattr(self, table_type + "_table_name"))
+        if cached is not None:
+            return cached
+        missing = self.__dict__.setdefault("_missing_table_rechecks", {})
+        if time.monotonic() < missing.get(table_type, 0.0):
+            return None
+        table = await self._get_table(table_type=table_type)  # type: ignore[attr-defined]
+        if table is None:
+            missing[table_type] = time.monotonic() + recheck_after
+        return table
 
     async def _get_or_create_table(
         self, table_name: str, table_type: str, create_table_if_not_found: Optional[bool] = False
@@ -4232,6 +4311,12 @@ class AsyncBaseDb(ABC):
         """List Sources and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company sources not supported by the configured database")
 
+    async def edit_source(
+        self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
+    ) -> Dict[str, Any]:
+        """Edit a Source only while its original configuration still holds."""
+        raise NotImplementedError("Company Sources are not supported by the configured database")
+
     async def update_source(
         self, source_id: str, user_id: Optional[str] = None, **fields: Any
     ) -> Optional[Dict[str, Any]]:
@@ -4259,6 +4344,23 @@ class AsyncBaseDb(ABC):
     async def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
         """Compare-and-swap name/description; None means the record changed or is absent."""
         raise NotImplementedError("Company details not supported by the configured database")
+
+    async def sync_goal_declaration(
+        self,
+        seed: Dict[str, Any],
+        declared_fields: set[str],
+        sources: Optional[Dict[str, Any]] = None,
+        *,
+        routine_names: Optional[List[str]] = None,
+    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        """Seed or reconcile a trusted Goal declaration atomically. Return the Goal, conflicting fields and Routine names eligible for initial adoption."""
+        raise NotImplementedError("Goal deployment sync not supported by the configured database")
+
+    async def sync_routine_declarations(self, goal_id: str, routines: Dict[str, Any]) -> List[str]:
+        """Reconcile the work and cadence of matched Routines in their schedule database."""
+        if not routines:
+            return []  # This adapter has no Routine baselines to release.
+        raise NotImplementedError("Routine deployment sync not supported by the configured database")
 
     async def create_goal(self, goal_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a Goal; goal_data carries its owner and timestamps."""
@@ -4302,8 +4404,8 @@ class AsyncBaseDb(ABC):
         """Count visible children for a page in one grouped query, including zero statuses."""
         raise NotImplementedError("Company goal counts not supported by the configured database")
 
-    async def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and its children atomically; raise ValueError with active Task ids and titles."""
+    async def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
+        """Archive the Goal, Projects and Tasks, and its Routines in the configured schedule database."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
     async def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -4321,6 +4423,12 @@ class AsyncBaseDb(ABC):
     ) -> Optional[Dict[str, Any]]:
         """Read a Project. None user_id is unscoped; a string filters by owner."""
         raise NotImplementedError("Company projects not supported by the configured database")
+
+    async def get_attention_candidates(
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Read pending Company records and their parent status without initializing Company tables."""
+        raise NotImplementedError("Company Attention is not supported by the configured database")
 
     async def get_projects(
         self,
@@ -4378,7 +4486,9 @@ class AsyncBaseDb(ABC):
 
     # --- Tasks (Optional) ---
 
-    async def create_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
+    async def create_task(
+        self, task_data: Dict[str, Any], *, proposal_source: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """Create a Task; task_data carries its owner and timestamps."""
         raise NotImplementedError("Company tasks not supported by the configured database")
 
@@ -4402,6 +4512,7 @@ class AsyncBaseDb(ABC):
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Tasks and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -4455,6 +4566,7 @@ class AsyncBaseDb(ABC):
         session_user_id: Optional[str] = None,
         requested_from: Optional[Dict[str, Any]] = None,
         context_sent: Optional[List[Dict[str, Any]]] = None,
+        automatic_dispatch: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         """Reserve a Task attempt conditionally; user_id records the starting caller."""
         raise NotImplementedError("Company execution not supported by this database")
@@ -4489,6 +4601,7 @@ class AsyncBaseDb(ABC):
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -4496,7 +4609,7 @@ class AsyncBaseDb(ABC):
         SQL NULL; omission leaves manual transitions without a timestamp guard.
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
-        the transition applies only while the Task still holds them.
+        the transition applies only while the Task still holds them. expected_transitions also guards its history.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -4545,13 +4658,21 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError
 
     async def update_schedule(
-        self, schedule_id: str, user_id: Optional[str] = None, *, preserve_updated_at: bool = False, **kwargs: Any
+        self,
+        schedule_id: str,
+        user_id: Optional[str] = None,
+        *,
+        preserve_updated_at: bool = False,
+        expected_routine: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
         """Update a schedule by ID.
 
         ``preserve_updated_at`` leaves ``updated_at`` as stored; the executor sets it when it disables a
         Company routine, so only a user edit moves that timestamp. An adapter that does not name the
         parameter still disables the row, and the executor logs that the timestamp will advance.
+        When supplied, ``expected_routine`` compares the inspected Routine fields in the same
+        write. A concurrent change returns None without updating the row.
         """
         raise NotImplementedError
 

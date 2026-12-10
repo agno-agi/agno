@@ -1412,6 +1412,26 @@ def resumes_stopped_run(status: Optional[RunStatus], fork: bool) -> bool:
     return not fork and status in (RunStatus.running, RunStatus.error)
 
 
+def tool_call_limit_left(
+    limit: Optional[int], messages: Sequence[Message], run: Union[RunOutput, TeamRunOutput]
+) -> Optional[int]:
+    """What is left of a run's tool call limit after the tool results the run already has.
+
+    The messages a fork copied from the run it was forked from are not its own, so they are not counted.
+    """
+    if limit is None:
+        return None
+    from agno.offload.types import NEVER_OFFLOADED_TOOLS
+
+    copied = {id(m) for m in (run.messages or [])[: run.forked_from_message_index or 0]}
+    used = sum(
+        1
+        for m in messages
+        if m.tool_call_id and not m.from_history and id(m) not in copied and m.tool_name not in NEVER_OFFLOADED_TOOLS
+    )
+    return max(limit - used, 0)
+
+
 def continue_field_conflict(
     regenerate: bool, replace_original: Optional[bool], additional_instructions: Optional[str], input: Any
 ) -> Optional[str]:

@@ -113,6 +113,7 @@ from agno.utils.agent import (
     continue_field_conflict,
     resumes_stopped_run,
     store_media_util,
+    tool_call_limit_left,
     validate_input,
     validate_media_object_id,
     wait_for_open_threads,
@@ -142,7 +143,6 @@ from agno.utils.log import (
     log_info,
     log_warning,
 )
-from agno.utils.message import tool_call_limit_left
 
 # Cancel raises immediately on every event. Only terminal events bypass so the
 # member's own cancel handler can yield them to the stream. RunError is excluded —
@@ -2101,6 +2101,7 @@ def run_dispatch(
         # Create a new run_response for this attempt
         run_response = TeamRunOutput(
             run_id=run_id,
+            parent_run_id=kwargs.pop("_parent_run_id", None),
             session_id=session_id,
             user_id=user_id,
             team_id=team.id,
@@ -4322,6 +4323,7 @@ def arun_dispatch(  # type: ignore
     # Create a new run_response for this attempt
     run_response = TeamRunOutput(
         run_id=run_id,
+        parent_run_id=kwargs.pop("_parent_run_id", None),
         user_id=user_id,
         session_id=session_id,
         team_id=team.id,
@@ -7051,7 +7053,7 @@ async def _ahandle_model_response_for_continue(
         response_format=response_format,
         tools=tools,
         tool_choice=team.tool_choice,
-        tool_call_limit=tool_call_limit_left(team.tool_call_limit, run_messages.messages),
+        tool_call_limit=tool_call_limit_left(team.tool_call_limit, run_messages.messages, run_response),
         run_response=run_response,
         send_media_to_model=team.send_media_to_model,
         compression_manager=team.compression_manager if team.compress_tool_results else None,
@@ -8479,7 +8481,7 @@ def _continue_run(
                     response_format=response_format,
                     tools=tools,
                     tool_choice=team.tool_choice,
-                    tool_call_limit=tool_call_limit_left(team.tool_call_limit, run_messages.messages),
+                    tool_call_limit=tool_call_limit_left(team.tool_call_limit, run_messages.messages, run_response),
                     run_response=run_response,
                     send_media_to_model=team.send_media_to_model,
                     compression_manager=team.compression_manager if team.compress_tool_results else None,

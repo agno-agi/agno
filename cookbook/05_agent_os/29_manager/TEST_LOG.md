@@ -932,3 +932,13 @@ provider calls were made.
 **Result:** Diagnostics returned overall WARN: 5 checks PASS, 2 SKIP, and authorization disabled WARN. Discovery listed the components. All seven permission checks passed. `manager_with_resources.py` had duplicate `list_files`, `read_file` and `search_content` tools from the notebook and `root`; Super Agent keeps the first, so source reads went to the notebook. The example now sets no `root`, and the construction check found no duplicate tool names. Conversations in the serving examples need a live model and were not run. No model calls were made.
 
 ---
+
+### manager_proactive.py (2026-12-05)
+
+**Status:** PASS, with a local stand-in for Slack
+
+**Description:** `OSManager(proactive=True)` with `AGENTOS_PROACTIVE_CHANNEL=#agentos`, Company, the scheduler and a Slack interface on Super Agent. The example adds one proposed Task, "Upgrade to Agno 3.3.2", whose brief says the upstream template pins 3.3.2 and this AgentOS runs 3.3.1. Ran it with `gpt-5.6-luna` and started two checks with `POST /schedules/agno-super-agent-proactive/trigger`. The Slack Web API was a local stand-in that records each call, because no working Slack credentials were on this machine. Ran with `.venv/bin/python`: `.venvs/demo` on this machine has no `slack_bolt`.
+
+**Result:** At startup the channel name was resolved with `auth.test` and `conversations.list`. The first check returned `waiting: 1, new: 1, posted: 1, model_runs: 1, raised: "Upgrade to Agno 3.3.2"` and made one `chat.postMessage` call to the channel's ID: two sentences that say the installation is behind upstream, then "Reply in this thread: <@U0BOT> **start it**". The second check returned `new: 0, posted: 0, model_runs: 0` and made no Slack call. No warning in the log. Not run against a real Slack workspace.
+
+---
