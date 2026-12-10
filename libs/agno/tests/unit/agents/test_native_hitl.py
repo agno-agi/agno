@@ -962,7 +962,6 @@ async def test_codex_reader_does_not_wait_for_a_permission_decision(monkeypatch,
     )
     incoming.put({"method": "thread/status/changed", "params": {}})
     event, ready = await asyncio.wait_for(bridge.queue.get(), SETTLE)
-    ready.set()
     for _ in range(100):
         if notifications:
             break
@@ -988,6 +987,7 @@ async def test_codex_reader_does_not_wait_for_a_permission_decision(monkeypatch,
         return decided
 
     monkeypatch.setattr(_hitl, "read_run", read)
+    ready.set()
     continued, acknowledged = await asyncio.wait_for(bridge.queue.get(), SETTLE)
     assert continued.event == "RunContinued"
     assert not sent, "The native execution must wait for the continuation to be recorded"
