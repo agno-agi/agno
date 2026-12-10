@@ -54,6 +54,19 @@ class CompanyBridge:
 
         return await _aproactive_thread(agent_os, channel, thread_ts)
 
+    async def proposal_thread(self, task: Dict[str, Any], token: str) -> Optional[Tuple[str, str]]:
+        """The channel and post of Super Agent's proposal of a Task, when this bot may post its result there now."""
+        agent_os = self.agent_os
+        if agent_os is None:
+            return None
+        from agno.os.manager.proactive import _aproposal_thread
+
+        found = await _aproposal_thread(agent_os, task)
+        # Only the bot that wrote the post answers under it
+        if found is None or getattr(found[0].interface.ctx, "token", None) != token:
+            return None
+        return str(found[0].channel_id), found[1]
+
     @property
     def db(self) -> Any:
         return getattr(self.agent_os, "_company_db", None)
@@ -68,7 +81,11 @@ class CompanyBridge:
 
 
 class TaskDelivery(ThreadDelivery):
-    """Posts the result of each Task started from this Slack interface into its thread, once per attempt.
+    """Posts the result of each Task attempt in one Slack thread, once per attempt.
+
+    An attempt started from this Slack interface reports to the thread that started it. An attempt no
+    Slack thread started reports under Super Agent's own post proposing the Task, when there is one in
+    the proactive channel. Any other result is left to the proactive check.
 
     After a restart the sweep starts a day back, so held results and results refused for lack of access
     are checked again.
@@ -101,8 +118,11 @@ class TaskDelivery(ThreadDelivery):
         return f"Task {key[0]} attempt {key[1]}"
 
     async def _post(self, row: Dict[str, Any], key: Key, updated: int) -> bool:
-        app = self.company.app
         latest = [entry for entry in row.get("transitions") or [] if entry.get("attempt")][-1]
+        started_from = (latest.get("requested_from") or {}).get("session_id")
+        if thread_of_session(self.ctx.entity_id, started_from) is None:
+            return await self._post_under_proposal(row, key, latest)
+        app = self.company.app
         accepted = await self._accept(latest)
         if accepted is None:
             return True
@@ -134,7 +154,27 @@ class TaskDelivery(ThreadDelivery):
             channel=channel,
             thread_ts=thread_ts,
             metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
-            **self._body(self._message(row, latest, channel)),
+            **self._body(await self._message(row, latest, channel)),
+        )
+        return True
+
+    async def _post_under_proposal(self, row: Dict[str, Any], key: Key, attempt: Dict[str, Any]) -> bool:
+        """Post the result of an attempt no Slack thread started under Super Agent's post proposing the Task."""
+        # No person asked there, so the place is checked: the proactive channel as it is now, and a Task it may show
+        thread = await self.company.proposal_thread(row, self.ctx.token)
+        if thread is None:
+            return True
+        channel, thread_ts = thread
+        client = self.ctx.web()
+        mark = _mark(key[0], key[1])
+        if await self._marked(client, channel, thread_ts, mark, attempt.get("created_at")):
+            return True
+        await client.chat_postMessage(
+            channel=channel,
+            thread_ts=thread_ts,
+            metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
+            # The channel did not ask for this work, so nothing its worker wrote notifies anyone there
+            **self._body(await self._message(row, attempt, channel, calm=True)),
         )
         return True
 
@@ -197,25 +237,34 @@ class TaskDelivery(ThreadDelivery):
             return resolved_id
         return user or bot_id or None
 
-    def _message(self, row: Dict[str, Any], attempt: Dict[str, Any], channel: str) -> str:
-        """The result as a person reads it: what became of the Task, the worker's reply, how to respond, which attempt."""
+    async def _message(self, row: Dict[str, Any], attempt: Dict[str, Any], channel: str, calm: bool = False) -> str:
+        """The result as a person reads it: what became of the Task, the worker's reply, how to respond, which attempt.
+
+        calm takes out of the title and the worker's words what Slack turns into a notification.
+        """
+        from agno.os.routers.company.runs import _TaskStarter
+
         result = row.get("result") or {}
         # A result an earlier run saved says nothing about this attempt
         if result.get("run_id") != row.get("job_id"):
             result = {}
         outcome = _outcome({**row, "result": result})
         became, reply = _OUTCOMES[outcome]
+        said = _calm if calm else str
         bold = "**" if self.ctx.markdown else ""
-        parts = [f"{bold}{row.get('title')}{bold} {became}."]
+        parts = [f"{bold}{said(row.get('title'))}{bold} {became}."]
         content = result.get("content")
         if isinstance(content, str) and content.strip():
-            parts.append(content.strip()[:_RESULT_CHARS])
+            parts.append(said(content.strip()[:_RESULT_CHARS]))
             if len(content.strip()) > _RESULT_CHARS:
                 parts.append("(Shortened. The full reply is on the Task in AgentOS.)")
         question = result.get(NEEDS_INPUT_KEY) if outcome == "needs_input" else None
         # The question is the worker's reply more often than not, and is shown once
         if isinstance(question, str) and question.strip() and question.strip() not in str(content or ""):
-            parts.append(question.strip()[:_RESULT_CHARS])
+            parts.append(said(question.strip()[:_RESULT_CHARS]))
+        # A run that was read and recorded nothing says so; a run that recorded work, or was not read, adds no line
+        if result and (await _TaskStarter(self.company.agent_os).run_evidence(row)).get("evidence") == []:
+            parts.append("The run recorded no commands, tool calls or files.")
         if reply is not None:
             # A direct message reaches Super Agent as it is; in a channel the mention always does
             mention = self.ctx.bot_user_id if not channel.startswith("D") else None
@@ -223,6 +272,17 @@ class TaskDelivery(ThreadDelivery):
         small = "_" if self.ctx.markdown else ""
         parts.append(f"{small}Task {row['id']}, attempt {attempt['attempt']}{small}")
         return "\n\n".join(parts)
+
+
+def _calm(text: Any) -> str:
+    """The text without what Slack turns into a notification, as a proactive post is sent."""
+    from agno.os.manager.proactive import _PING_TOKEN, _PING_WORD
+
+    calm, before = str(text), ""
+    while calm != before:
+        # Again until nothing changes: removing one token can leave another behind
+        before, calm = calm, _PING_WORD.sub("", _PING_TOKEN.sub("", calm))
+    return calm
 
 
 async def result_posted(client: Any, channel: str, thread_ts: str, task_id: str, attempt: Any, since: Any) -> bool:

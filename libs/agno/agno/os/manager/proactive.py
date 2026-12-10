@@ -10,7 +10,8 @@
   reply in the thread is given what was posted and whether its action still applies. A receipt is
   dropped only after its own item was read.
 - A Task attempt whose result is posted in a thread of the proactive channel was asked there: the check
-  keeps a receipt for it and raises no post, and a reply in that thread acts on that result.
+  keeps a receipt for it and raises no post, and a reply in that thread acts on that result. The thread
+  is the one that started the attempt, else the one under the post that proposed the Task.
 """
 
 import asyncio
@@ -669,6 +670,48 @@ async def _aconfirmed_here(
     return None
 
 
+def _proposal_post(receipts: List[Dict[str, Any]], destination: _Destination, task_id: str) -> Optional[str]:
+    """The post in the proactive channel, as it is now, in which Super Agent proposed this Task, or None."""
+    for receipt in reversed(receipts):
+        if (
+            receipt.get("state") == "posted"
+            and not receipt.get("in_thread")
+            and (receipt.get("item_type"), receipt.get("item_id"), receipt.get("kind")) == ("task", task_id, "proposed")
+            and receipt.get("ts")
+            and receipt.get("channel_id") == destination.channel_id
+        ):
+            return str(receipt["ts"])
+    return None
+
+
+async def _aproposal_thread(agent_os: Any, task: Dict[str, Any]) -> Optional[Tuple[_Destination, str]]:
+    """Where the result of a Task attempt no Slack thread started is posted: under the post that proposed the Task.
+
+    No person asked there, so the place is checked, at every post: the proactive check can post now, the
+    proposal's post is in the channel the check posts to now, and the Task is one the check may show there:
+    not deleted, under an active Goal, and not stopped by its Project.
+    """
+    from agno.company.execution import _call
+
+    db = getattr(agent_os, "_company_db", None)
+    if _setting(agent_os) is None or db is None or getattr(agent_os, "_manager", None) is None:
+        return None
+    destination = await _aresolve_destination(agent_os)
+    if destination.problem is not None:
+        return None
+    receipts, _ = await _ProactiveReceipts(db).aload()
+    post = _proposal_post(receipts, destination, task["id"])
+    if post is None or task.get("deleted_at") is not None or not task.get("goal_id"):
+        return None
+    goal = await _call(db, "get_goal", task["goal_id"])
+    if goal is None or goal.get("deleted_at") is not None:
+        return None
+    kind = _kind(task)
+    if kind is not None and await _aproject_stops(db, task, kind) is not None:
+        return None
+    return destination, post
+
+
 async def _aresult_posted(
     interface: Any, channel_id: str, thread_ts: str, task_id: str, attempt: Any, since: Any
 ) -> bool:
@@ -682,13 +725,15 @@ async def _aresult_posted(
 
 
 async def _aresult_thread(
-    agent_os: Any, destination: _Destination, decision: Dict[str, Any]
+    agent_os: Any, destination: _Destination, receipts: List[Dict[str, Any]], decision: Dict[str, Any]
 ) -> Tuple[Optional[str], bool]:
     """The thread of the proactive channel that holds this attempt's result, and whether to wait for it.
 
-    A result goes to the thread its attempt was started from. In a direct message or another channel
-    the decision is still the check's to raise. In the proactive channel it was asked in that thread
-    once it is posted there, and while it may still be on its way the check raises nothing for it.
+    A result goes to the Slack thread its attempt was started from, else under the post that proposed
+    its Task. An attempt with neither has no thread: nothing is waited for, and the decision is the
+    check's to raise. So is one whose thread is a direct message or in another channel. In the
+    proactive channel the decision was asked in that thread once the result is posted there, and
+    while the result may still be on its way the check raises nothing for it.
     """
     from agno.company.execution import _call
     from agno.os.interfaces.slack.helpers import thread_of_session
@@ -699,6 +744,9 @@ async def _aresult_thread(
         return None, False
     started_from = (attempts[-1].get("requested_from") or {}).get("session_id")
     thread = thread_of_session(agent_os._manager.config.id, started_from)
+    if thread is None:
+        post = _proposal_post(receipts, destination, task["id"])
+        thread = (str(destination.channel_id), post) if post is not None else None
     if thread is None or thread[0] != destination.channel_id:
         return None, False
     try:
@@ -1433,7 +1481,7 @@ async def _acheck(
         if _considered(decision, known.get(decision["key"])):
             continue
         if decision["kind"] in _ATTEMPT_KINDS:
-            thread_ts, coming = await _aresult_thread(agent_os, destination, decision)
+            thread_ts, coming = await _aresult_thread(agent_os, destination, receipts, decision)
             if thread_ts is not None:
                 # The result is in a thread of this channel, where a reply acts on it: that is its one place.
                 fields = {name: value for name, value in decision.items() if name not in _SHOWN_ONLY}

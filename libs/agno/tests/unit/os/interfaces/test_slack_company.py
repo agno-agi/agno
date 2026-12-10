@@ -20,9 +20,12 @@ from agno.os.authz import Authorization
 from agno.os.interfaces.slack import delivery as delivery_module
 from agno.os.interfaces.slack.company import _RESULT_EVENT, CompanyBridge, TaskDelivery
 from agno.os.interfaces.slack.helpers import LookupCache
+from agno.models.response import ToolExecution
 from agno.registry import Registry
+from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunOutput
+from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
 from agno.team import Team
 
@@ -188,6 +191,7 @@ def _delivery(
         entity=Team(id=ENTITY_ID, members=[], db=db),
         entity_id=ENTITY_ID,
         bot_user_id=BOT,
+        token="xoxb-company-tests",
         users=users,
         default_role=default_role,
         authorize_senders=authorize_senders,
@@ -259,7 +263,7 @@ def _result_text(db: SqliteDb, agent_os: AgentOS, task: Dict[str, Any], channel:
     """The result as the sweep would post it for the Task as it is stored now."""
     row = db.get_task(task["id"])
     attempt = [entry for entry in row["transitions"] if entry.get("attempt")][-1]
-    return _delivery(agent_os, db, FakeSlack(), **ctx)._message(row, attempt, channel)
+    return asyncio.run(_delivery(agent_os, db, FakeSlack(), **ctx)._message(row, attempt, channel))
 
 
 def _set_task(db: SqliteDb, task: Dict[str, Any], **fields: Any) -> None:
@@ -344,6 +348,29 @@ def test_a_long_reply_is_cut_and_says_where_the_rest_is(company):
     _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "x" * 2000})
     lines = _result_text(db, agent_os, task).split("\n\n")
     assert lines[1] == "x" * 1500 and lines[2] == "(Shortened. The full reply is on the Task in AgentOS.)"
+
+
+def _save_task_run(db: SqliteDb, task: Dict[str, Any], tools: Optional[List[ToolExecution]] = None) -> None:
+    """The run of the Task's attempt as the worker's session stores it."""
+    row = db.get_task(task["id"])
+    run = RunOutput(
+        run_id=row["job_id"], session_id=row["session_id"], agent_id="writer", status=RunStatus.completed, tools=tools
+    )
+    db.upsert_session(AgentSession(session_id=row["session_id"], agent_id="writer", session_data={}))
+    db.upsert_run(run, session_id=row["session_id"], user_id=None)
+
+
+def test_a_run_that_recorded_nothing_says_so_and_one_that_recorded_work_adds_no_line(company):
+    db, agent_os, task = company
+    nothing = "The run recorded no commands, tool calls or files."
+    # The run is not stored yet: nothing is known about what it recorded, so nothing is said.
+    assert nothing not in _result_text(db, agent_os, task)
+    _save_task_run(db, task)
+    lines = _result_text(db, agent_os, task).split("\n\n")
+    assert lines[1:3] == ["Found it: the old IAM role.", nothing] and lines[3].startswith("Reply in this thread")
+    _save_task_run(db, task, tools=[ToolExecution(tool_name="run_shell_command", tool_args={"command": "ls"})])
+    text = _result_text(db, agent_os, task)
+    assert nothing not in text and "evidence" not in text.lower()
 
 
 def test_a_result_of_an_earlier_run_is_not_shown_for_this_attempt(company):
