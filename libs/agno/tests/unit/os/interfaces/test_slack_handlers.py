@@ -247,6 +247,20 @@ async def test_failed_thread_lookup_is_asked_again():
 
 
 @pytest.mark.asyncio
+async def test_failed_thread_lookup_warns_once_not_per_reply():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    client.conversations_replies.side_effect = slack_error("missing_scope")
+    with (
+        patch("agno.os.interfaces.slack.handlers.log_warning") as warning,
+        patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run,
+    ):
+        for ts in ("100.1", "100.2", "100.3"):
+            await handle_message(_thread_reply(ts), client, ctx)
+    run.assert_not_awaited()
+    assert warning.call_count == 1
+
+
+@pytest.mark.asyncio
 async def test_mention_opens_a_thread_an_earlier_lookup_found_closed():
     ctx, client = _thread_ctx(), make_async_client_mock()
     client.conversations_replies.return_value = {"messages": [{"ts": "100.0", "user": "U1", "text": "anyone?"}]}

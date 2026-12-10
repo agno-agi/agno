@@ -140,9 +140,12 @@ async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: Sla
             if not cursor:
                 break
     except Exception as exc:
-        # A failed lookup is not cached, so the next reply asks again
-        log_warning(f"Slack thread lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")
+        # A failed lookup is not cached, so the next reply asks again; warned once, not per reply
+        if "thread_lookup" not in ctx.failing:
+            log_warning(f"Slack thread lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")
+        ctx.failing.add("thread_lookup")
         return False
+    ctx.failing.discard("thread_lookup")
     # A mention accepted during the lookup has already opened the thread
     if engaged or ctx.lookup_cache.get(key) is not True:
         ctx.lookup_cache.set(key, True if engaged else time.monotonic() + _THREAD_CLOSED_SECONDS)
