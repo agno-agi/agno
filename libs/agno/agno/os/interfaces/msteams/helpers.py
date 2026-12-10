@@ -5,6 +5,7 @@ import random
 import re
 import sys
 import time
+from base64 import b64encode
 from collections import OrderedDict
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -14,16 +15,21 @@ from email.utils import parsedate_to_datetime
 from functools import partial
 from json import JSONDecodeError
 from mimetypes import guess_type
-from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from pathlib import Path
+from struct import unpack_from
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import urlparse
+from zlib import crc32
 
 import httpx
+from pydantic import ValidationError
 
 try:
     import httpx2
     from microsoft_teams.api import Account, ApiClient
     from microsoft_teams.api.activities import MessageActivityInput, TypingActivityInput
-    from microsoft_teams.api.models import MentionEntity
+    from microsoft_teams.api.clients.conversation import CreateConversationParams
+    from microsoft_teams.api.models import Attachment, MentionEntity, TeamsChannelAccount
     from microsoft_teams.common import Client, ClientOptions
     from microsoft_teams.common.http import MiddlewareContext, MiddlewareNext
 except ImportError as e:
@@ -31,6 +37,7 @@ except ImportError as e:
         raise ImportError("The Microsoft Teams interface requires Python 3.11 or newer.") from e
     raise ImportError("`microsoft-teams-apps` not installed. Please install using `pip install 'agno[msteams]'`") from e
 
+from agno.media import Image
 from agno.utils.log import log_error, log_info, log_warning
 from agno.utils.media import get_image_type
 
@@ -127,6 +134,35 @@ class _ActivityDeduplicator:
         while len(self._seen) > self.DEDUP_MAX_ENTRIES:
             self._seen.popitem(last=False)
         return False
+
+
+_MemberKey = Tuple[str, str, str]  # service URL, conversation id, sender id
+
+
+class _MemberCache:
+    """Bounded roster cache per mount; each hit is bound to the current activity again."""
+
+    TTL_SECONDS = 600.0
+    MAX_ENTRIES = 4096
+
+    def __init__(self) -> None:
+        self._entries: OrderedDict[_MemberKey, Tuple[float, TeamsChannelAccount]] = OrderedDict()
+
+    def get(self, key: _MemberKey) -> Optional[TeamsChannelAccount]:
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        expires_at, member = entry
+        if time.monotonic() >= expires_at:
+            del self._entries[key]
+            return None
+        return member
+
+    def set(self, key: _MemberKey, member: TeamsChannelAccount) -> None:
+        self._entries[key] = (time.monotonic() + self.TTL_SECONDS, member)
+        self._entries.move_to_end(key)
+        while len(self._entries) > self.MAX_ENTRIES:
+            self._entries.popitem(last=False)
 
 
 @dataclass
@@ -288,6 +324,24 @@ def _clean_mention_text(
             start += 1
     parts.append(text[start:])
     return _MENTION_TAG_RE.sub(r"@\1", " ".join(parts)).strip()
+
+
+def _mentions_bot(activity: dict) -> bool:
+    recipient = activity.get("recipient")
+    bot_id = recipient.get("id") if isinstance(recipient, dict) else None
+    entities = activity.get("entities")
+    return (
+        isinstance(bot_id, str)
+        and bool(bot_id)
+        and isinstance(entities, list)
+        and any(
+            isinstance(entity, dict)
+            and entity.get("type") == "mention"
+            and isinstance(entity.get("mentioned"), dict)
+            and entity["mentioned"].get("id") == bot_id
+            for entity in entities
+        )
+    )
 
 
 def _mention_ids(activity: dict) -> Dict[str, str]:
@@ -590,6 +644,53 @@ def merge_conversation_ref(session_data: Optional[dict], ref: dict) -> dict:
     return merged
 
 
+_ADDRESS_KEY = "msteams_address"
+
+
+def build_address(user_id: str, service_url: str, bot_identity: dict, tenant_id: str, aad_object_id: str) -> dict:
+    """Where a checked sender can be reached in a new personal chat; stored only in a session the sender owns."""
+    return {
+        "user_id": user_id,
+        "tenant_id": tenant_id,
+        "aad_object_id": aad_object_id,
+        "service_url": service_url,
+        "bot_identity": bot_identity,
+    }
+
+
+def extract_address(session_data: Optional[dict]) -> Optional[dict]:
+    address = session_data.get(_ADDRESS_KEY) if session_data else None
+    if not isinstance(address, dict):
+        return None
+    if not all(isinstance(address.get(key), str) and address[key] for key in ("user_id", "tenant_id", "aad_object_id")):
+        return None
+    return address
+
+
+def _connector_host(url: object) -> Optional[str]:
+    """The host of an https URL with no credentials, query or fragment; None for anything else."""
+    if not isinstance(url, str):
+        return None
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        return None
+    if parsed.scheme == "https" and parsed.host and not (parsed.userinfo or parsed.query or parsed.fragment):
+        return parsed.host
+    return None
+
+
+def is_trusted_destination(record: dict, config: MSTeamsConfig) -> bool:
+    """Whether a stored reference or address is this bot's, at an https Bot Connector URL."""
+    bot = record.get("bot_identity")
+    return bool(
+        config.app_id
+        and isinstance(bot, dict)
+        and bot.get("id") == f"28:{config.app_id}"
+        and _connector_host(record.get("service_url"))
+    )
+
+
 def _retry_delay(response: httpx2.Response, attempt: int) -> Optional[float]:
     """Seconds to wait before retrying a throttled request; None when Teams asks for more than 30."""
     retry_after = response.headers.get("Retry-After", "").strip()
@@ -673,13 +774,81 @@ async def _post_activity(
     *,
     retry: bool = True,
     proactive: bool = False,
+    recipient: Optional[dict] = None,
 ) -> None:
     try:
         async with _connector(service_url, config, retry=retry, proactive=proactive) as api:
-            await api.conversations.create_activity(conversation_id, activity)
+            if recipient is None:
+                await api.conversations.create_activity(conversation_id, activity)
+            else:
+                # A targeted message is shown only to the recipient, in the conversation
+                targeted = activity.with_recipient(Account.model_validate(recipient), is_targeted=True)
+                await api.conversations.create_targeted_activity(conversation_id, targeted)
     except Exception as e:
         log_error(f"Bot Connector activity post failed: {_format_exception(e)}", exc_info=False)
         raise
+
+
+async def get_member(
+    service_url: str, conversation_id: str, member_id: str, config: MSTeamsConfig
+) -> Optional[TeamsChannelAccount]:
+    """The sender's roster account from the Bot Connector; None when Teams cannot say."""
+    try:
+        async with _connector(service_url, config, retry=True) as api:
+            return await api.conversations.get_member_by_id(conversation_id, member_id)
+    except Exception as e:
+        log_warning(f"Teams member lookup failed: {_format_exception(e)}", exc_info=False)
+        return None
+
+
+def validate_member(
+    member: Optional[TeamsChannelAccount], from_id: str, activity_oid: object
+) -> Optional[Tuple[str, str, TeamsChannelAccount]]:
+    """Bind a roster account to the activity's sender: (tenant id, object id, account), or None."""
+    if member is None or member.id != from_id:
+        return None
+    tenant_id = member.tenant_id
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        return None
+    # The SDK reads aadObjectId, else objectId; a second, disagreeing one stays in the model's extra fields
+    object_ids = [oid for oid in (member.aad_object_id, (member.model_extra or {}).get("objectId")) if oid is not None]
+    if any(not isinstance(oid, str) or not oid.strip() for oid in object_ids) or len(set(object_ids)) > 1:
+        return None
+    roster_oid = object_ids[0] if object_ids else None
+    if activity_oid is not None:
+        if not isinstance(activity_oid, str) or not activity_oid.strip() or roster_oid not in (None, activity_oid):
+            return None
+        return tenant_id, activity_oid, member
+    return (tenant_id, roster_oid, member) if roster_oid else None
+
+
+async def create_conversation(address: dict, config: MSTeamsConfig) -> Optional[Tuple[str, str]]:
+    """Open (or find) the personal chat with the address's user: its id and service URL; None when Teams refuses."""
+    service_url = address["service_url"]
+    # isGroup and bot are not SDK fields; the model keeps them as extras on the wire
+    params = CreateConversationParams.model_validate(
+        {
+            "isGroup": False,
+            "bot": address["bot_identity"],
+            "members": [{"id": address["aad_object_id"]}],
+            "channelData": {"tenant": {"id": address["tenant_id"]}},
+        }
+    )
+    try:
+        async with _connector(service_url, config, retry=True, proactive=True) as api:
+            created = await api.conversations.create(params)
+    except httpx2.HTTPStatusError as e:
+        if e.response.status_code != 403:
+            raise
+        log_warning(f"Teams could not open a personal chat: {_format_exception(e)}", exc_info=False)
+        return None
+    except ValidationError:
+        log_warning("Teams opened a personal chat without its id")
+        return None
+    # A different service URL is used only on the same Bot Connector host
+    if created.service_url and _connector_host(created.service_url) == _connector_host(service_url):
+        service_url = created.service_url
+    return created.id, service_url
 
 
 async def typing_indicator_async(
@@ -887,6 +1056,226 @@ def _split_message(
     return parts
 
 
+# Teams shows inline images up to 1 MB and 1024 px a side (PNG, JPEG, static GIF), ten attachments to a message
+_MAX_ACTIVITY_ATTACHMENTS = 10
+_MAX_IMAGE_BYTES = 1024 * 1024
+_MAX_IMAGE_DIMENSION = 1024
+_IMAGE_SKIP_NOTE = "[Some images could not be shown]"
+
+
+def _fits_image(width: int, height: int) -> bool:
+    return 0 < width <= _MAX_IMAGE_DIMENSION and 0 < height <= _MAX_IMAGE_DIMENSION
+
+
+_PNG_BIT_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+
+
+def _valid_png(data: bytes) -> bool:
+    if len(data) < 33 or data[8:16] != b"\x00\x00\x00\x0dIHDR":
+        return False
+    width, height, depth, color_type, compression, filter_method, interlace = unpack_from(">IIBBBBB", data, 16)
+    if (
+        not _fits_image(width, height)
+        or depth not in _PNG_BIT_DEPTHS.get(color_type, ())
+        or compression != 0
+        or filter_method != 0
+        or interlace not in (0, 1)
+    ):
+        return False
+    pos = 8
+    pixels = False
+    while pos + 12 <= len(data):
+        size, kind = unpack_from(">I4s", data, pos)
+        end = pos + 8 + size
+        if end + 4 > len(data) or crc32(data[pos + 4 : end]) != unpack_from(">I", data, end)[0]:
+            return False
+        if kind == b"IDAT" and size:
+            pixels = True
+        if kind == b"IEND":
+            return pixels and size == 0 and end + 4 == len(data)
+        pos = end + 4
+    return False
+
+
+_JPEG_SOF = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+
+
+def _valid_jpeg(data: bytes) -> bool:
+    pos = 2
+    frame = False
+    scan = False
+    in_scan = False
+    while pos < len(data):
+        marker = data.find(b"\xff", pos) if in_scan else pos
+        if marker < 0 or data[marker] != 0xFF:
+            return False
+        scan = scan or (in_scan and marker > pos)
+        pos = marker + 1
+        while pos < len(data) and data[pos] == 0xFF:
+            pos += 1
+        if pos == len(data):
+            return False
+        code = data[pos]
+        pos += 1
+        # Entropy-coded data can contain stuffed FF bytes and restart markers.
+        if in_scan and (code == 0 or 0xD0 <= code <= 0xD7):
+            scan = scan or code == 0
+            continue
+        if code == 0xD9:
+            return frame and scan and pos == len(data)
+        if code in (0, 0xD8) or 0xD0 <= code <= 0xD7 or pos + 2 > len(data):
+            return False
+        size = unpack_from(">H", data, pos)[0]
+        if size < 2 or pos + size > len(data):
+            return False
+        if code in _JPEG_SOF:
+            if size < 11 or size != 8 + 3 * data[pos + 7] or not _fits_image(*unpack_from(">HH", data, pos + 3)):
+                return False
+            frame = True
+        in_scan = code == 0xDA
+        if in_scan and (not frame or size < 8 or size != 6 + 2 * data[pos + 2]):
+            return False
+        pos += size
+    return False
+
+
+def _valid_gif(data: bytes) -> bool:
+    """A complete GIF with one frame: Teams shows only static GIFs."""
+    if len(data) < 14 or not _fits_image(*unpack_from("<HH", data, 6)):
+        return False
+
+    def palette_size(flags: int) -> int:
+        return 3 * (2 << (flags & 7)) if flags & 0x80 else 0
+
+    pos = 13 + palette_size(data[10])
+    frame = False
+    while pos < len(data):
+        kind = data[pos]
+        if kind == 0x3B:
+            return frame and pos == len(data) - 1
+        if kind == 0x2C:
+            if frame or pos + 10 > len(data) or not _fits_image(*unpack_from("<HH", data, pos + 5)):
+                return False
+            pos += 10 + palette_size(data[pos + 9])
+            if pos + 1 >= len(data) or not 2 <= data[pos] <= 8 or data[pos + 1] == 0:
+                return False
+            pos += 1  # LZW minimum code size, then length-prefixed data blocks.
+            frame = True
+        elif kind == 0x21:
+            pos += 2  # Extension introducer and label.
+        else:
+            return False
+        while pos < len(data) and data[pos]:
+            pos += 1 + data[pos]
+        pos += 1  # Sub-block terminator.
+    return False
+
+
+_INLINE_IMAGE_CHECKS = {"png": _valid_png, "jpeg": _valid_jpeg, "gif": _valid_gif}
+
+
+def _inline_image_type(data: bytes) -> Optional[str]:
+    """The MIME type of an image Teams can show inline, None for any other bytes."""
+    if len(data) > _MAX_IMAGE_BYTES:
+        return None
+    image_type = get_image_type(data)
+    check = _INLINE_IMAGE_CHECKS.get(image_type or "")
+    return f"image/{image_type}" if check is not None and check(data) else None
+
+
+def _read_image_file(filepath: Union[str, Path]) -> bytes:
+    # One byte past the limit is enough to know an image is too large
+    with Path(filepath).open("rb") as stream:
+        return stream.read(_MAX_IMAGE_BYTES + 1)
+
+
+def _link_size(url: Optional[str]) -> int:
+    """UTF-16 bytes a link adds to a message; inline data URIs do not count against the text limit."""
+    if not url or url.startswith("data:"):
+        return 0
+    return len(url.encode("utf-16-le", errors="surrogatepass"))
+
+
+async def images_to_attachments(
+    images: Optional[Sequence[Image]], exclude_ids: Set[str], *, allow_filepath: bool
+) -> Tuple[List[Attachment], int]:
+    """Teams attachments for the images a run produced, and how many of them cannot be sent."""
+    attachments: List[Attachment] = []
+    skipped = 0
+    for image in images or ():
+        # A workflow's output also lists the images it was given
+        if image.id in exclude_ids:
+            continue
+        if image.url:
+            try:
+                parsed_url = urlparse(image.url)
+            except ValueError:
+                skipped += 1
+                continue
+            if parsed_url.scheme != "https" or not parsed_url.hostname or _link_size(image.url) > _MESSAGE_LIMIT_BYTES:
+                skipped += 1
+                continue
+            mime = image.mime_type or guess_type(parsed_url.path)[0]
+            content_type = mime if mime and mime.startswith("image/") else "image/png"
+            attachments.append(Attachment(content_type=content_type, content_url=image.url, name="image"))
+            continue
+
+        data = image.content
+        # Only when the caller knows the path names a file on this machine, not on a remote AgentOS
+        if data is None and allow_filepath and image.filepath:
+            try:
+                data = await asyncio.to_thread(_read_image_file, image.filepath)
+            except (OSError, ValueError):
+                skipped += 1
+                continue
+        inline_type = _inline_image_type(data) if data else None
+        if inline_type is None or data is None:
+            skipped += 1
+            continue
+        encoded = b64encode(data).decode("ascii")
+        attachments.append(
+            Attachment(content_type=inline_type, content_url=f"data:{inline_type};base64,{encoded}", name="image")
+        )
+    return attachments, skipped
+
+
+def _message_text(message: Any) -> str:
+    if message is None or isinstance(message, str):
+        return message or ""
+    from pydantic import BaseModel
+
+    return message.model_dump_json(indent=2) if isinstance(message, BaseModel) else str(message)
+
+
+def with_image_skip_note(message: Any) -> str:
+    text = _message_text(message)
+    return f"{text}\n\n{_IMAGE_SKIP_NOTE}" if text.strip() else _IMAGE_SKIP_NOTE
+
+
+def plan_activities(text_parts: List[str], attachments: List[Attachment]) -> List[Tuple[str, List[Attachment]]]:
+    """Pair message parts with attachments in order: ten per activity, links within the text budget."""
+    sized = [(attachment, _link_size(attachment.content_url)) for attachment in attachments]
+    if any(size > _MESSAGE_LIMIT_BYTES for _, size in sized):
+        last_text = text_parts[-1] if text_parts else ""
+        text_parts = text_parts[:-1] + _split_message(with_image_skip_note(last_text))
+
+    activities: List[Tuple[str, List[Attachment]]] = [(part, []) for part in text_parts[:-1]]
+    text = text_parts[-1] if text_parts else ""
+    text_bytes = len(text.encode("utf-16-le", errors="surrogatepass"))
+    batch: List[Attachment] = []
+    for attachment, size in sized:
+        if size > _MESSAGE_LIMIT_BYTES:
+            continue
+        if len(batch) == _MAX_ACTIVITY_ATTACHMENTS or text_bytes + size > _MESSAGE_LIMIT_BYTES:
+            activities.append((text, batch))
+            text, batch, text_bytes = "", [], 0
+        batch.append(attachment)
+        text_bytes += size
+    if text or batch:
+        activities.append((text, batch))
+    return activities
+
+
 async def send_teams_message_async(
     service_url: str,
     conversation_id: str,
@@ -899,8 +1288,11 @@ async def send_teams_message_async(
     retry: bool = True,
     proactive: bool = False,
     mention_ids: Optional[Dict[str, str]] = None,
+    recipient: Optional[dict] = None,
+    attachments: Optional[List[Attachment]] = None,
 ) -> None:
-    """Post a markdown message, serialising a pydantic model if given one.
+    """Post a markdown message and its attachments, serialising a pydantic model if given one; with ``recipient``,
+    only they see it.
 
     Empty payloads are skipped: the Bot Connector rejects them. ``bot_identity``
     becomes the outbound ``from``, and omitting it is not a safe degradation --
@@ -908,16 +1300,13 @@ async def send_teams_message_async(
     ``400 MissingProperty: The 'Activity.From' field is required`` (measured
     against Web Chat). This is why the conversation reference persists it.
     """
-    if message is not None and not isinstance(message, str):
-        from pydantic import BaseModel
-
-        message = message.model_dump_json(indent=2) if isinstance(message, BaseModel) else str(message)
-    if not message or not message.strip():
-        return
-
-    message = _format_markdown(message, reasoning=italics)
+    message = _message_text(message)
+    if message.strip():
+        message = _format_markdown(message, reasoning=italics)
     if not message.strip():
-        return
+        if not attachments:
+            return
+        message = ""
     mentions: List[Tuple[int, int, dict]] = []
     if mention_ids and not italics:
         message, mentions = _render_mentions(message, mention_ids)
@@ -926,7 +1315,8 @@ async def send_teams_message_async(
     pending = iter(mentions)
     mention = next(pending, None)
     end = 0
-    for part in _split_message(message, protected=[(start, stop) for start, stop, _ in mentions]):
+    parts = _split_message(message, protected=[(start, stop) for start, stop, _ in mentions])
+    for part, batch in plan_activities(parts, attachments or []):
         end += len(part)
         entities = []
         while mention is not None and mention[1] <= end:
@@ -934,10 +1324,13 @@ async def send_teams_message_async(
                 entities.append(mention[2])
             mention = next(pending, None)
         activity = MessageActivityInput(
-            text=part,
-            text_format="markdown",
+            text=part or None,
+            text_format="markdown" if part else None,
             reply_to_id=reply_to_activity_id or None,
             from_=sender,
             entities=[MentionEntity.model_validate(entity) for entity in entities] or None,
+            attachments=batch or None,
         )
-        await _post_activity(service_url, conversation_id, activity, config, retry=retry, proactive=proactive)
+        await _post_activity(
+            service_url, conversation_id, activity, config, retry=retry, proactive=proactive, recipient=recipient
+        )

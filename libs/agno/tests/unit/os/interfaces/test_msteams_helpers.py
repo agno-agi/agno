@@ -25,22 +25,24 @@ from agno.os.interfaces.msteams.helpers import (
 class TeamsHttp:
     """The Bot Connector at the Teams SDK's HTTP boundary: records each request and answers from a script.
 
-    A script entry is a status code, an ``httpx2.Response``, or a callable taking the request.
+    A script entry is a status code, an ``httpx2.Response``, or a callable taking the request; ``fallback``
+    answers every request after the script.
     """
 
-    def __init__(self, responses: List[Any]) -> None:
+    def __init__(self, responses: List[Any], fallback: Any = 201) -> None:
         self.requests: List[httpx2.Request] = []
         self.token = AsyncMock(return_value="bot-token")
         # Set a clock to record when each request reaches the transport
         self.clock: Optional[Callable[[], float]] = None
         self.times: List[float] = []
         self._responses = list(responses)
+        self._fallback = fallback
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
         if self.clock is not None:
             self.times.append(self.clock())
-        reply = self._responses.pop(0) if self._responses else 201
+        reply = self._responses.pop(0) if self._responses else self._fallback
         if callable(reply):
             return reply(request)
         if isinstance(reply, int):
@@ -53,9 +55,9 @@ class TeamsHttp:
 
 
 @contextmanager
-def teams_http(*responses: Any, real_token: bool = False) -> Iterator[TeamsHttp]:
+def teams_http(*responses: Any, real_token: bool = False, fallback: Any = 201) -> Iterator[TeamsHttp]:
     """Patch the SDK's HTTP client; the bot token is stubbed unless ``real_token`` keeps Agno's cached fetch."""
-    http = TeamsHttp(list(responses))
+    http = TeamsHttp(list(responses), fallback)
     factory = httpx2.AsyncClient
     with (
         patch(
@@ -1164,3 +1166,231 @@ async def test_reply_with_an_unreadable_success_body_counts_as_delivered(body):
 
 
 # === MSTeamsConfig tenant env override ===
+
+
+# === Sender roster lookup ===
+
+_ROSTER = {
+    "id": "29:sender",
+    "aadObjectId": "object-1",
+    "tenantId": "tenant-123",
+    "userRole": "user",
+    "userPrincipalName": "sentinel-upn@example.com",
+    "name": "Sender",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["ok", "429-then-ok", "404", "bad-json", "timeout"])
+async def test_get_member(mode, caplog):
+    from agno.os.interfaces.msteams.helpers import get_member
+
+    from .test_msteams_security import _debug_logs
+
+    def timeout(request):
+        raise httpx2.ReadTimeout("timed out at https://svc/private-path", request=request)
+
+    script = {
+        "ok": [httpx2.Response(200, json=_ROSTER)],
+        "429-then-ok": [httpx2.Response(429, headers={"Retry-After": "0"}), httpx2.Response(200, json=_ROSTER)],
+        "404": [httpx2.Response(404, json={"error": {"message": "sentinel-upn@example.com"}})],
+        "bad-json": [httpx2.Response(200, content=b"{not json")],
+        "timeout": [timeout],
+    }[mode]
+    with _debug_logs(caplog), teams_http(*script) as http:
+        member = await get_member("https://svc", "conv-1", "29:sender", _make_config())
+    assert (member is not None) == (mode in {"ok", "429-then-ok"})
+    if member is not None:
+        assert member.id == "29:sender" and member.aad_object_id == "object-1"
+    assert len(http.requests) == (2 if mode == "429-then-ok" else 1)
+    for request in http.requests:
+        assert request.method == "GET"
+        assert request.url.path == "/v3/conversations/conv-1/members/29:sender"
+        assert request.headers["Authorization"] == "Bearer bot-token"
+    if member is None:
+        assert "Teams member lookup failed" in caplog.text
+    for private in ("29:sender", "conv-1", "object-1", "sentinel-upn", "private-path", "https://svc"):
+        assert private not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "roster,activity_oid,expected",
+    [
+        ({}, None, ("tenant-123", "object-1")),
+        ({"aadObjectId": None, "objectId": "object-1"}, None, ("tenant-123", "object-1")),
+        ({"objectId": "object-1"}, None, ("tenant-123", "object-1")),
+        ({"objectId": "object-2"}, None, None),
+        ({}, "object-1", ("tenant-123", "object-1")),
+        ({}, "object-2", None),
+        ({}, " ", None),
+        ({"aadObjectId": None}, "object-9", ("tenant-123", "object-9")),
+        ({"aadObjectId": None}, None, None),
+        ({"aadObjectId": " "}, None, None),
+        ({"id": "29:someone-else"}, None, None),
+        ({"tenantId": " "}, None, None),
+        ({"tenantId": None}, None, None),
+    ],
+    ids=[
+        "aad",
+        "object-only",
+        "both-agree",
+        "both-disagree",
+        "activity-oid-matches",
+        "activity-oid-differs",
+        "activity-oid-blank",
+        "activity-oid-without-roster-oid",
+        "no-oid",
+        "blank-oid",
+        "other-account",
+        "blank-tenant",
+        "no-tenant",
+    ],
+)
+def test_validate_member(roster, activity_oid, expected):
+    from microsoft_teams.api.models import TeamsChannelAccount
+
+    from agno.os.interfaces.msteams.helpers import validate_member
+
+    member = TeamsChannelAccount.model_validate({**_ROSTER, **roster})
+    validated = validate_member(member, "29:sender", activity_oid)
+    assert (validated[:2] if validated else None) == expected
+    if validated:
+        assert validated[2] is member
+    assert validate_member(None, "29:sender", activity_oid) is None
+
+
+def test_member_cache_expires_and_evicts_oldest():
+    from microsoft_teams.api.models import TeamsChannelAccount
+
+    from agno.os.interfaces.msteams import helpers
+
+    member = TeamsChannelAccount.model_validate(_ROSTER)
+    cache = helpers._MemberCache()
+    key = ("https://svc", "conv", "29:sender")
+    with patch("agno.os.interfaces.msteams.helpers.time.monotonic", side_effect=[0, 599, 600]):
+        cache.set(key, member)
+        assert cache.get(key) is member
+        assert cache.get(key) is None
+    with patch("agno.os.interfaces.msteams.helpers.time.monotonic", return_value=0):
+        for i in range(4097):
+            cache.set(("https://svc", "conv", str(i)), member)
+        assert cache.get(("https://svc", "conv", "0")) is None
+        assert cache.get(("https://svc", "conv", "4096")) is member
+
+
+# === Images the run produced ===
+
+
+def _png(width: int = 2, height: int = 2) -> bytes:
+    from struct import pack
+    from zlib import compress, crc32
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return pack(">I", len(data)) + kind + data + pack(">I", crc32(kind + data))
+
+    header = pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", compress(b"\x00" * 7)) + chunk(b"IEND", b"")
+
+
+def _jpeg(width: int = 2, height: int = 2) -> bytes:
+    from struct import pack
+
+    frame = b"\xff\xc0" + pack(">HBHHB", 11, 8, height, width, 1) + b"\x01\x11\x00"
+    scan = b"\xff\xda" + pack(">HB", 8, 1) + b"\x01\x00\x00\x3f\x00"
+    return b"\xff\xd8" + frame + scan + b"\x12\x34\xff\xd9"
+
+
+def _gif(frames: int = 1) -> bytes:
+    from struct import pack
+
+    frame = b"\x2c" + pack("<HHHHB", 0, 0, 2, 2, 0) + b"\x02\x02\x4c\x01\x00"
+    return b"GIF89a" + pack("<HHBBB", 2, 2, 0, 0, 0) + frame * frames + b"\x3b"
+
+
+def _data_uri(mime: str, data: bytes) -> str:
+    from base64 import b64encode
+
+    return f"data:{mime};base64,{b64encode(data).decode('ascii')}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "png",
+        "jpeg",
+        "gif",
+        "https-link",
+        "too-wide",
+        "animated-gif",
+        "truncated",
+        "file-over-1mb",
+        "http-link",
+    ],
+)
+async def test_images_to_attachments(case, tmp_path):
+    from agno.media import Image
+    from agno.os.interfaces.msteams import helpers
+
+    path = tmp_path / "image.png"
+    path.write_bytes(_png() if case != "file-over-1mb" else _png() + b"\x00" * 2_000_000)
+    image = {
+        "png": Image(content=_png()),
+        "jpeg": Image(content=_jpeg()),
+        "gif": Image(content=_gif()),
+        "https-link": Image(url="https://example.com/chart.jpg"),
+        "too-wide": Image(content=_png(1500, 10)),
+        "animated-gif": Image(content=_gif(frames=2)),
+        "truncated": Image(content=_png()[:-6]),
+        "file-over-1mb": Image(filepath=str(path)),
+        "http-link": Image(url="http://example.com/chart.png"),
+    }[case]
+    expected = {
+        "png": _data_uri("image/png", _png()),
+        "jpeg": _data_uri("image/jpeg", _jpeg()),
+        "gif": _data_uri("image/gif", _gif()),
+        "https-link": "https://example.com/chart.jpg",
+    }.get(case)
+    reads: list = []
+    real_read = helpers._read_image_file
+
+    def read(filepath):
+        data = real_read(filepath)
+        reads.append(len(data))
+        return data
+
+    with patch.object(helpers, "_read_image_file", side_effect=read):
+        attachments, skipped = await helpers.images_to_attachments([image], set(), allow_filepath=True)
+    assert [attachment.content_url for attachment in attachments] == ([expected] if expected else [])
+    assert skipped == int(expected is None)
+    if expected:
+        content_type = {"jpeg": "image/jpeg", "https-link": "image/jpeg", "gif": "image/gif"}.get(case, "image/png")
+        assert (attachments[0].content_type, attachments[0].name) == (content_type, "image")
+    # A large file is read only up to the limit
+    assert reads == {"file-over-1mb": [1024 * 1024 + 1]}.get(case, [])
+
+
+def test_plan_activities():
+    from microsoft_teams.api import Attachment
+
+    from agno.os.interfaces.msteams.helpers import plan_activities
+
+    def link(size: int) -> Attachment:
+        # A URL of `size` UTF-16 bytes
+        return Attachment(content_type="image/png", content_url="https://e/" + "a" * (size // 2 - 10), name="image")
+
+    def inline(n: int) -> Attachment:
+        return Attachment(
+            content_type="image/png", content_url=_data_uri("image/png", bytes([n]) * 50_000), name="image"
+        )
+
+    near_limit = "x" * 39_990
+    # Links fit the 80,000-byte text budget with the text, or move to an attachment-only message after it
+    assert plan_activities([near_limit], [link(100)]) == [(near_limit, []), ("", [link(100)])]
+    assert plan_activities(["hi"], [link(100)]) == [("hi", [link(100)])]
+    # Inline images do not count against the text budget, ten to a message
+    images = [inline(n) for n in range(12)]
+    assert plan_activities(["hi"], images) == [("hi", images[:10]), ("", images[10:])]
+    assert plan_activities([], images[:3]) == [("", images[:3])]
+    # A link too long for any message is dropped, and the text says so
+    assert plan_activities(["hi"], [link(90_000)]) == [("hi\n\n[Some images could not be shown]", [])]

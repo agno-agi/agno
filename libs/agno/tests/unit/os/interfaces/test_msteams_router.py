@@ -1,6 +1,9 @@
+import json
+from contextlib import ExitStack, nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import httpx2
 import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
@@ -15,6 +18,7 @@ from agno.os.interfaces.msteams.router import (
 from agno.session.agent import AgentSession
 
 from .test_msteams_helpers import teams_http
+from .test_msteams_security import APP_ID, SERVICE_URL
 from .test_msteams_stream import sent
 from .test_msteams_stream import streaming as streaming_http
 
@@ -65,6 +69,9 @@ def test_sync_session_db_calls_run_off_event_loop(text, kind):
                     "text": text,
                     "serviceUrl": "https://svc",
                     "from": {"id": "u"},
+                    "recipient": {"id": "bot"},
+                    # Group chats and channels answer only messages that @mention the bot
+                    "entities": [{"type": "mention", "text": "<at>Bot</at>", "mentioned": {"id": "bot"}}],
                     "conversation": {"id": "c", "conversationType": kind},
                 },
             )
@@ -121,6 +128,9 @@ def test_group_chat_base_session_read_failure_falls_back_to_the_base_session(tex
                         "text": text,
                         "serviceUrl": "https://svc",
                         "from": {"id": "u"},
+                        "recipient": {"id": "bot"},
+                        # Group chats and channels answer only messages that @mention the bot
+                        "entities": [{"type": "mention", "text": "<at>Bot</at>", "mentioned": {"id": "bot"}}],
                         "conversation": {"id": "c", "conversationType": "groupChat"},
                     },
                 )
@@ -1556,6 +1566,9 @@ def test_media_notices_are_separate_from_prompt_and_answer(scope, text, attachme
                         "text": text,
                         "serviceUrl": "https://svc",
                         "from": {"id": "u"},
+                        "recipient": {"id": "bot"},
+                        # Group chats and channels answer only messages that @mention the bot
+                        "entities": [{"type": "mention", "text": "<at>Bot</at>", "mentioned": {"id": "bot"}}],
                         "conversation": {"id": "c", "conversationType": scope},
                         "attachments": [attachment],
                     },
@@ -2040,3 +2053,634 @@ def test_conversation_scoped_reset_and_reference(tmp_path, kind, reset_text):
             assert session.session_data["msteams_active_session"] == active_scope
     finally:
         env_patch.stop()
+
+
+# === Sender authorization: credentials configured, so the check runs ===
+
+_TEAMS_ENV = {"MICROSOFT_APP_ID": APP_ID, "MICROSOFT_APP_PASSWORD": "secret", "MICROSOFT_APP_TENANT_ID": "tenant"}
+_BOT_ACCOUNT = {"id": f"28:{APP_ID}", "name": "Bot"}
+_SENDER_ID = "29:sentinel-sender"
+_UPN = "sentinel-upn@example.com"
+_ACCOUNT = {
+    "id": _SENDER_ID,
+    "aadObjectId": "sentinel-oid",
+    "tenantId": "tenant",
+    "userRole": "user",
+    "userPrincipalName": _UPN,
+    "name": "Sentinel Name",
+}
+_ROSTER_UNAVAILABLE = "Teams could not be reached to check your account. Please try again."
+_DIRECTORY_UNAVAILABLE = "The user directory is unavailable. Please try again later."
+_OUTSIDER = "Your Teams account needs approval. Ask your admin to enable it on this AgentOS."
+_DISABLED = "Your account on this AgentOS is disabled. Ask your admin to enable it."
+_NO_ACCESS = "You don't have access to run this on AgentOS. Ask your admin for access."
+_GENERIC_REFUSAL = "I can't run this for you. Ask your admin for access."
+
+
+def _checked_app(entity, kind="agent", **options) -> FastAPI:
+    with patch.dict("os.environ", _TEAMS_ENV, clear=True):
+        router = attach_routes(APIRouter(), **{kind: entity}, **options)
+    app = FastAPI()
+    app.include_router(router)
+    return app
+
+
+def _teams_activity(activity_id="m1", text="hello", chat="personal", **overrides) -> dict:
+    conversation_id = {"personal": "a:personal", "groupChat": "19:group", "channel": "19:channel;messageid=root"}[chat]
+    return {
+        "type": "message",
+        "id": activity_id,
+        "text": text,
+        "channelId": "msteams",
+        "serviceUrl": SERVICE_URL,
+        "channelData": {"tenant": {"id": "tenant"}},
+        "from": {"id": _SENDER_ID, "aadObjectId": "sentinel-oid"},
+        "recipient": dict(_BOT_ACCOUNT),
+        "conversation": {"id": conversation_id, "conversationType": chat},
+        **overrides,
+    }
+
+
+def _roster(*accounts: dict):
+    """Bot Connector answers: member lookups from ``accounts`` by id, 404 when absent; every post succeeds."""
+    by_id = {account["id"]: account for account in accounts}
+
+    def route(request):
+        if request.method == "GET":
+            account = by_id.get(request.url.path.rsplit("/", 1)[-1])
+            return httpx2.Response(200, json=account) if account else httpx2.Response(404, json={})
+        return httpx2.Response(201, json={"id": "sent"})
+
+    return route
+
+
+def _posts(http) -> list:
+    return [(request, json.loads(request.content)) for request in http.requests if request.method == "POST"]
+
+
+def _replies(http) -> list:
+    return [body.get("text") for _, body in _posts(http) if body.get("type") == "message"]
+
+
+def _lookups(http) -> list:
+    return [request.url.path for request in http.requests if request.method == "GET"]
+
+
+_ADMISSION = {
+    # mode: (options, state, roster change, first outcome, transition, second outcome)
+    "revoked": ({}, {"authorization": True, "roles": ["operator"]}, {}, "tenant:sentinel-oid", "revoke", _NO_ACCESS),
+    "revoked-with-default": (
+        {"default_role": "member"},
+        {"authorization": True, "roles": ["operator"]},
+        {},
+        "tenant:sentinel-oid",
+        "revoke",
+        "tenant:sentinel-oid",
+    ),
+    "no-role": ({}, {"authorization": True}, {}, _NO_ACCESS, None, None),
+    "member-default-role": ({"default_role": "member"}, {"authorization": True}, {}, "tenant:sentinel-oid", None, None),
+    "directory-only": ({}, {"directory": True}, {}, "tenant:sentinel-oid", None, None),
+    "directory-and-authorization": (
+        {"default_role": "member"},
+        {"directory": True, "authorization": True},
+        {},
+        "tenant:sentinel-oid",
+        None,
+        None,
+    ),
+    "neither": ({}, {}, {}, "tenant:sentinel-oid", None, None),
+    "resolved-identity": ({"resolve_user_identity": True}, {}, {}, _UPN, None, None),
+    "lookup-fails": ({}, {"directory": True}, None, _ROSTER_UNAVAILABLE, None, None),
+    "mapped": (
+        {"users": {"tenant:sentinel-oid": "sentinel-owner"}},
+        {"directory": True},
+        {},
+        "sentinel-owner",
+        "disable",
+        _DISABLED,
+    ),
+    "reserved": ({"users": {"tenant:sentinel-oid": "__scheduler__"}}, {"directory": True}, {}, None, None, None),
+    "guest": (
+        {"resolve_user_identity": True},
+        {"directory": True},
+        {"userRole": "guest"},
+        _OUTSIDER,
+        "enable",
+        "tenant:sentinel-oid",
+    ),
+    "other-tenant": ({}, {"directory": True}, {"tenantId": "other"}, _OUTSIDER, "enable", "other:sentinel-oid"),
+    "guest-without-directory": ({}, {}, {"userRole": "guest"}, _OUTSIDER, None, None),
+    "guest-directory-down": ({}, {"directory": "down"}, {"userRole": "guest"}, _DIRECTORY_UNAVAILABLE, None, None),
+    "member-directory-down": ({}, {"directory": "down"}, {}, "tenant:sentinel-oid", None, None),
+    "directory-down-fail-closed": (
+        {},
+        {"directory": "down", "fail_closed": True},
+        {},
+        _DIRECTORY_UNAVAILABLE,
+        None,
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize("mode", list(_ADMISSION))
+def test_sender_admission(mode, caplog):
+    """A personal-chat sender runs as their own AgentOS user, or is told why not; policy is read on every message."""
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+    from agno.run.authorization import current_authorization
+
+    from .test_msteams_security import _debug_logs, signed_headers
+
+    options, state, roster_change, first, transition, second = _ADMISSION[mode]
+    held = list(state.get("roles", []))
+    disabled = {"value": False}
+    users = SimpleNamespace(
+        aget=AsyncMock(return_value=None),
+        aset_disabled=AsyncMock(),
+        aupsert=AsyncMock(return_value={"disabled": True}),
+        aprovision_from_claims=AsyncMock(return_value=({"disabled": False}, True)),
+        ais_disabled=AsyncMock(side_effect=lambda _: disabled["value"]),
+    )
+    if state.get("directory") == "down":
+        users.aget.side_effect = RuntimeError("private-error")
+    roles = SimpleNamespace(
+        aroles_of=AsyncMock(side_effect=lambda _: list(held)),
+        alist_roles=AsyncMock(return_value=["operator", "member"]),
+        adefault_role=AsyncMock(return_value=None),
+    )
+
+    async def decide(ctx, scopes):
+        assert scopes == ["agents:run"] and ctx.resource_id == "agent-1"
+        return bool(ctx.roles or held)
+
+    runs = []
+
+    async def run(text, **kwargs):
+        authority = current_authorization()
+        runs.append((kwargs["user_id"], authority.context.principal_id if authority else None))
+        return RunOutput(content="ok")
+
+    agent = SimpleNamespace(id="agent-1", name="Agent", db=None, arun=AsyncMock(side_effect=run))
+    app = _checked_app(agent, **options)
+    app.state.authorization_enabled = bool(state.get("authorization"))
+    app.state.authorization_provider = SimpleNamespace(aauthorize_route=decide)
+    app.state.role_store = roles
+    app.state.user_directory_fail_closed = bool(state.get("fail_closed"))
+    if state.get("directory"):
+        app.state.user_store = users
+        app.state.user_auto_provision = True
+    account = None if roster_change is None else {**_ACCOUNT, **roster_change}
+
+    with (
+        _debug_logs(caplog),
+        signed_headers() as headers,
+        TestClient(app) as client,
+        teams_http(fallback=_roster(*([account] if account else []))) as http,
+    ):
+
+        def send(activity_id: str):
+            """The principal the message ran as, or the reply it got; None when nothing was sent."""
+            ran, replied = len(runs), len(_replies(http))
+            assert client.post("/messages", json=_teams_activity(activity_id), headers=headers).status_code == 200
+            if len(runs) > ran:
+                return runs[-1][0]
+            replies = _replies(http)
+            return replies[-1] if len(replies) > replied else None
+
+        assert send("m1") == first
+        if transition is not None:
+            if transition == "revoke":
+                held.clear()
+            elif transition == "disable":
+                disabled["value"] = True
+            else:
+                users.aget.return_value = {"disabled": False}
+            assert send("m2") == second
+            # A validated roster account is looked up once for both messages
+            assert len(_lookups(http)) == 1
+    assert _lookups(http)[0] == f"/v3/conversations/a:personal/members/{_SENDER_ID}"
+    for user_id, authority_principal in runs:
+        assert authority_principal == (user_id if state.get("authorization") else None)
+    if mode == "reserved":
+        assert _replies(http) == [] and runs == []
+    if mode in {"mapped", "reserved", "lookup-fails"}:
+        users.aget.assert_not_awaited()
+        users.aprovision_from_claims.assert_not_awaited()
+    if mode in {"directory-only", "directory-and-authorization"}:
+        users.aprovision_from_claims.assert_awaited_once_with(
+            "tenant:sentinel-oid", {"email": _UPN, "name": "Sentinel Name"}
+        )
+    if mode in {"guest", "other-tenant"}:
+        users.aprovision_from_claims.assert_not_awaited()
+        users.aupsert.assert_awaited_once()
+        assert users.aupsert.await_args.kwargs["email"] is None
+    assert current_authorization() is None
+    assert "sentinel" not in caplog.text and "private-error" not in caplog.text
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_sender_identity_across_reset_and_ref(checked, tmp_path):
+    """One principal names the run, the /new session and the saved personal-chat reference."""
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    from .test_msteams_security import signed_headers
+
+    db = SqliteDb(db_file=str(tmp_path / "identity.db"))
+
+    async def run(text, *, session_id, user_id, stream):
+        db.upsert_session(AgentSession(session_id=session_id, user_id=user_id, agent_id="agent-1"))
+        return RunOutput(session_id=session_id, content="ok")
+
+    agent = SimpleNamespace(
+        id="agent-1",
+        name="Agent",
+        db=db,
+        arun=AsyncMock(side_effect=run),
+        aget_session=AsyncMock(side_effect=lambda session_id: db.get_session(session_id, SessionType.AGENT)),
+        asave_session=AsyncMock(side_effect=db.upsert_session),
+    )
+    app = _checked_app(agent, authorize_senders=checked)
+    with signed_headers() as headers, TestClient(app) as client, teams_http(fallback=_roster(_ACCOUNT)) as http:
+        for index, text in enumerate(["before", "/new", "after"]):
+            activity = _teams_activity(f"m{index}", text=text)
+            assert client.post("/messages", json=activity, headers=headers).status_code == 200
+    assert len(_lookups(http)) == int(checked)
+    principal = "tenant:sentinel-oid" if checked else "sentinel-oid"
+    before, after = (call.kwargs for call in agent.arun.await_args_list)
+    assert before["user_id"] == after["user_id"] == principal
+    assert before["session_id"] == "msteams:agent-1:a:personal"
+    assert after["session_id"].startswith(before["session_id"] + ":")
+    stored = db.get_session(after["session_id"], SessionType.AGENT, user_id=principal)
+    assert stored.session_data["msteams_conversation_ref"]["conversation_id"] == "a:personal"
+    # Only a checked run stores the address a create_chat alert needs
+    assert stored.session_data.get("msteams_address") == (
+        {
+            "user_id": principal,
+            "tenant_id": "tenant",
+            "aad_object_id": "sentinel-oid",
+            "service_url": SERVICE_URL,
+            "bot_identity": _BOT_ACCOUNT,
+        }
+        if checked
+        else None
+    )
+
+
+def test_refused_sender_typing_stops():
+    import asyncio
+    import time
+
+    from agno.os.interfaces.msteams import router as router_module
+
+    from .test_msteams_security import signed_headers
+
+    real_sleep = asyncio.sleep
+
+    async def quick_sleep(seconds):
+        await real_sleep(0.01)
+
+    async def slow_roster(request):
+        # Teams answers the lookup after the typing indicator has started
+        if request.method == "GET":
+            await real_sleep(0.05)
+        return _roster()(request)
+
+    agent = SimpleNamespace(id="agent-1", name="Agent", db=None, arun=MagicMock())
+    app = _checked_app(agent)
+    with (
+        signed_headers() as headers,
+        TestClient(app) as client,
+        teams_http(fallback=slow_roster) as http,
+        patch.object(
+            router_module,
+            "asyncio",
+            SimpleNamespace(
+                sleep=quick_sleep,
+                create_task=asyncio.create_task,
+                to_thread=asyncio.to_thread,
+                CancelledError=asyncio.CancelledError,
+            ),
+        ),
+    ):
+        assert client.post("/messages", json=_teams_activity(), headers=headers).status_code == 200
+        typing = sum(body.get("type") == "typing" for _, body in _posts(http))
+        time.sleep(0.2)
+        assert sum(body.get("type") == "typing" for _, body in _posts(http)) == typing
+    assert typing >= 1
+    assert _replies(http) == [_ROSTER_UNAVAILABLE]
+    agent.arun.assert_not_called()
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_run_uses_sender_authority(streamed):
+    """The sender's authority is active for the whole run, streamed or not, and not for reply delivery."""
+    from unittest.mock import AsyncMock
+
+    from agno.agent import Agent
+    from agno.run.agent import RunContentEvent, RunOutput
+    from agno.run.authorization import current_authorization
+
+    from .test_msteams_security import signed_headers
+
+    seen = []
+
+    def principal():
+        authority = current_authorization()
+        return authority.context.principal_id if authority else None
+
+    async def events(*args, **kwargs):
+        seen.append(principal())
+        yield RunContentEvent(content="answer")
+        seen.append(principal())
+        yield RunOutput(content="answer")
+
+    async def respond(*args, **kwargs):
+        seen.append(principal())
+        return RunOutput(content="answer")
+
+    if streamed:
+        agent = Agent(id="agent-1", telemetry=False)
+        run_patch = patch.object(agent, "arun", new=events)
+    else:
+        agent = SimpleNamespace(id="agent-1", name="Agent", db=None, arun=AsyncMock(side_effect=respond))
+        run_patch = nullcontext()
+    app = _checked_app(agent)
+    app.state.authorization_enabled = True
+    app.state.authorization_provider = SimpleNamespace(aauthorize_route=AsyncMock(return_value=True))
+    delivered = []
+
+    def route(request):
+        if request.method == "POST":
+            delivered.append(principal())
+        return _roster(_ACCOUNT)(request)
+
+    with (
+        signed_headers() as headers,
+        TestClient(app) as client,
+        teams_http(fallback=route) as http,
+        run_patch,
+    ):
+        assert client.post("/messages", json=_teams_activity(), headers=headers).status_code == 200
+    assert seen == ["tenant:sentinel-oid"] * (2 if streamed else 1)
+    assert "answer" in json.dumps([body for _, body in _posts(http)])
+    if not streamed:
+        # The reply is the last post: it is sent after the run, outside the sender's authority
+        assert delivered[-1] is None
+    assert current_authorization() is None
+
+
+def test_sender_check_skipped_only_without_credentials(caplog):
+    """Dev mode (no credentials) runs without a roster lookup and warns once per mount."""
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    from .test_msteams_security import _debug_logs
+
+    agent = SimpleNamespace(id="agent-1", name="Agent", db=None, arun=AsyncMock(return_value=RunOutput(content="ok")))
+    with _debug_logs(caplog):
+        client, env = _build_test_client(agent=agent)
+        _build_test_client(agent=agent)[1].stop()
+    try:
+        with teams_http(fallback=_roster(_ACCOUNT)) as http:
+            assert client.post("/messages", json=_teams_activity()).status_code == 200
+    finally:
+        env.stop()
+    assert caplog.text.count("sender check is off") == 2
+    assert _lookups(http) == []
+    assert agent.arun.await_args.kwargs["user_id"] == "sentinel-oid"
+
+
+@pytest.mark.parametrize(
+    "option,via_interface", [({"users": {"tenant:oid": "owner"}}, False), ({"default_role": "member"}, True)]
+)
+def test_users_require_sender_check(option, via_interface):
+    from agno.os.interfaces.msteams import MSTeams
+
+    agent = SimpleNamespace(id="agent-1", name="Agent", db=None)
+    with patch.dict("os.environ", _TEAMS_ENV, clear=True), pytest.raises(ValueError, match="authorize_senders"):
+        if via_interface:
+            MSTeams(agent=agent, authorize_senders=False, **option).get_router()
+        else:
+            attach_routes(APIRouter(), agent=agent, authorize_senders=False, **option)
+
+
+def _mention(bot_id=_BOT_ACCOUNT["id"]) -> list:
+    return [{"type": "mention", "text": "<at>Bot</at>", "mentioned": {"id": bot_id, "name": "Bot"}}]
+
+
+@pytest.mark.parametrize("chat,targeted_fails", [("channel", False), ("groupChat", True)])
+def test_group_refusal_private(chat, targeted_fails, caplog):
+    """Outside a personal chat the reason goes only to the sender; if Teams refuses that, a generic note in place."""
+    from unittest.mock import AsyncMock
+
+    from .test_msteams_security import _debug_logs, signed_headers
+
+    def route(request):
+        if request.method == "POST" and "isTargetedActivity=true" in str(request.url) and targeted_fails:
+            return httpx2.Response(403, json={"error": {"message": "sentinel-error"}})
+        return _roster()(request)
+
+    agent = SimpleNamespace(id="agent-1", name="Agent", db=None, arun=AsyncMock())
+    app = _checked_app(agent)
+    activity = _teams_activity(chat=chat, text="<at>Bot</at> hello", entities=_mention())
+    with (
+        _debug_logs(caplog),
+        signed_headers() as headers,
+        TestClient(app) as client,
+        teams_http(fallback=route) as http,
+    ):
+        assert client.post("/messages", json=activity, headers=headers).json() == {"status": "processing"}
+        assert client.post("/messages", json=activity, headers=headers).json() == {"status": "duplicate"}
+    messages = [(request, body) for request, body in _posts(http) if body.get("type") == "message"]
+    targeted = [(request, body) for request, body in messages if "isTargetedActivity=true" in str(request.url)]
+    assert len(targeted) == 1
+    request, body = targeted[0]
+    conversation_id = activity["conversation"]["id"]
+    assert request.url.path == f"/v3/conversations/{conversation_id}/activities"
+    assert body["text"] == _ROSTER_UNAVAILABLE
+    assert body["recipient"] == {"id": _SENDER_ID, "isTargeted": True}
+    assert body["replyToId"] == "m1"
+    in_place = [body["text"] for request, body in messages if "isTargetedActivity" not in str(request.url)]
+    assert in_place == ([_GENERIC_REFUSAL] if targeted_fails else [])
+    agent.arun.assert_not_awaited()
+    assert "sentinel" not in caplog.text
+
+
+_GATE = {
+    # mode: (options, [(conversation id, conversation type, sender, mentions bot, runs)])
+    "unmentioned-group": (
+        {},
+        [("19:group", "groupChat", None, False, False), ("19:group", "groupChat", None, True, True)],
+    ),
+    "bot-sender": ({}, [("19:group", "groupChat", {"id": "28:other-bot", "role": "bot"}, True, False)]),
+    "own-message": ({}, [("a:personal", "personal", {"id": _BOT_ACCOUNT["id"]}, False, False)]),
+    "followups-off": (
+        {},
+        [
+            ("19:channel;messageid=root", "channel", None, True, True),
+            ("19:channel;messageid=root", "channel", None, False, False),
+        ],
+    ),
+    "followups-on": (
+        {"reply_to_thread_after_mention": True},
+        [
+            ("19:channel;messageid=root", "channel", None, True, True),
+            ("19:channel;messageid=root", "channel", None, False, True),
+            ("19:channel;messageid=root", "channel", None, False, True),
+            ("19:channel;messageid=other", "channel", None, False, False),
+            ("19:channel", "channel", None, False, False),
+        ],
+    ),
+    "followups-on-group-chat": (
+        {"reply_to_thread_after_mention": True},
+        [("19:group", "groupChat", None, True, True), ("19:group", "groupChat", None, False, False)],
+    ),
+}
+
+
+@pytest.mark.parametrize("mode", list(_GATE))
+def test_mention_gate(mode, caplog):
+    """Group chats and channels answer @mentions; channel threads answer follow-ups only when opted in."""
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    from .test_msteams_security import _debug_logs, signed_headers
+
+    options, messages = _GATE[mode]
+    agent = SimpleNamespace(id="agent-1", name="Agent", db=None, arun=AsyncMock(return_value=RunOutput(content="ok")))
+    app = _checked_app(agent, **options)
+    with (
+        _debug_logs(caplog),
+        signed_headers() as headers,
+        TestClient(app) as client,
+        teams_http(fallback=_roster(_ACCOUNT)) as http,
+    ):
+        for index, (conversation_id, chat, sender, mentioned, runs) in enumerate(messages):
+            activity = _teams_activity(
+                f"m{index}",
+                text="<at>Bot</at> hello" if mentioned else "sentinel-text",
+                conversation={"id": conversation_id, "conversationType": chat},
+                entities=_mention() if mentioned else [],
+            )
+            if sender is not None:
+                activity["from"] = sender
+            sent, ran = len(http.requests), agent.arun.await_count
+            assert client.post("/messages", json=activity, headers=headers).status_code == 200
+            assert agent.arun.await_count == ran + int(runs)
+            if not runs:
+                # An ignored message shows nothing: no lookup, typing or reply
+                assert len(http.requests) == sent
+    for call in agent.arun.await_args_list:
+        assert call.args[0] in ("hello", "sentinel-text")
+    assert "sentinel" not in caplog.text
+
+
+def test_engaged_threads_expire_and_evict_oldest():
+    from agno.os.interfaces.msteams.router import _EngagedThreads
+
+    threads = _EngagedThreads()
+    with patch("agno.os.interfaces.msteams.router.monotonic", side_effect=[0, 86_399, 86_399, 172_798]):
+        threads.engage(("svc", "thread"))
+        assert threads.contains(("svc", "thread"))
+        # Each mention keeps the thread engaged for another day
+        threads.engage(("svc", "thread"))
+        assert threads.contains(("svc", "thread"))
+    with patch("agno.os.interfaces.msteams.router.monotonic", return_value=172_799 + 86_399):
+        assert not threads.contains(("svc", "thread"))
+    with patch("agno.os.interfaces.msteams.router.monotonic", return_value=0):
+        for index in range(4097):
+            threads.engage(("svc", str(index)))
+        assert not threads.contains(("svc", "0"))
+        assert threads.contains(("svc", "4096"))
+
+
+@pytest.mark.parametrize("mode", ["workflow", "remote", "workflow-file", "streamed"])
+def test_image_reply(mode, tmp_path):
+    """Images the run produced reach Teams within its limits; inputs, unsendable images and file paths not
+    produced by a local Agent do not."""
+    from unittest.mock import AsyncMock, PropertyMock
+
+    from agno.agent import Agent, RemoteAgent
+    from agno.media import Image
+    from agno.os.interfaces.msteams import helpers
+    from agno.run.agent import RunContentEvent, RunOutput
+    from agno.run.workflow import WorkflowRunOutput
+
+    from .test_msteams_helpers import _data_uri, _png
+    from .test_msteams_security import signed_headers
+
+    path = tmp_path / "chart.png"
+    path.write_bytes(_png())
+    linked = Image(url="https://example.com/generated.png")
+
+    async def workflow_run(text, **kwargs):
+        # A workflow's output also lists the images it was given
+        inbound = kwargs["images"][0]
+        webp = Image(content=b"RIFF\x04\x00\x00\x00WEBPVP8 " + b"\x00" * 20)
+        return WorkflowRunOutput(content="Here you go", images=[inbound, Image(content=_png(4, 4)), webp])
+
+    async def events(*args, **kwargs):
+        yield RunContentEvent(content="answer")
+        yield RunOutput(content="answer", images=[Image(filepath=str(path)), linked])
+
+    activity = _teams_activity()
+    patches = [patch.object(helpers, "_read_image_file", wraps=helpers._read_image_file)]
+    if mode == "workflow":
+        entity = SimpleNamespace(id="workflow-1", name="Flow", db=None, arun=AsyncMock(side_effect=workflow_run))
+        activity["attachments"] = [{"contentType": "image/png", "contentUrl": "https://svc/inbound"}]
+        patches.append(patch.object(helpers, "_download_attachment", AsyncMock(return_value=(_png(), "image/png"))))
+    elif mode == "remote":
+        entity = RemoteAgent(base_url="https://remote.example", agent_id="remote-agent")
+        output = RunOutput(content="remote", images=[Image(filepath=str(path))])
+        patches += [
+            patch.object(RemoteAgent, "name", new_callable=PropertyMock, return_value="Remote"),
+            patch.object(RemoteAgent, "db", new_callable=PropertyMock, return_value=None),
+            patch.object(entity, "arun", new_callable=AsyncMock, return_value=output),
+        ]
+    elif mode == "workflow-file":
+        # A local Team or Workflow can carry a remote member's or step's image, whose path names a remote file
+        output = WorkflowRunOutput(content="local", images=[Image(filepath=str(path))])
+        entity = SimpleNamespace(id="entity-1", name="Local", db=None, arun=AsyncMock(return_value=output))
+    else:
+        entity = Agent(id="agent-1", telemetry=False)
+        patches.append(patch.object(entity, "arun", new=events))
+
+    with ExitStack() as stack:
+        for active in patches:
+            stack.enter_context(active)
+        kind = {"workflow": "workflow", "workflow-file": "workflow"}.get(mode, "agent")
+        app = _checked_app(entity, kind=kind)
+        headers = stack.enter_context(signed_headers())
+        client = stack.enter_context(TestClient(app))
+        http = stack.enter_context(teams_http(fallback=_roster(_ACCOUNT)))
+        assert client.post("/messages", json=activity, headers=headers).status_code == 200
+        reads = helpers._read_image_file.call_count
+    messages = [body for _, body in _posts(http) if body.get("type") == "message"]
+    with_images = [body for body in messages if body.get("attachments")]
+    if mode == "workflow":
+        assert [body.get("text") for body in messages] == ["Here you go\n\n[Some images could not be shown]"]
+        assert with_images[0]["attachments"] == [
+            {"contentType": "image/png", "contentUrl": _data_uri("image/png", _png(4, 4)), "name": "image"}
+        ]
+    elif mode != "streamed":
+        # Only a local Agent's file paths are opened here
+        assert reads == 0
+        text = "remote" if mode == "remote" else "local"
+        assert [body.get("text") for body in messages] == [f"{text}\n\n[Some images could not be shown]"]
+        assert with_images == []
+    else:
+        # The streamed reply ends first; its images follow as one message in the same thread
+        assert reads == 1
+        assert messages[-1] is with_images[0] and len(with_images) == 1
+        assert messages[-1]["attachments"] == [
+            {"contentType": "image/png", "contentUrl": _data_uri("image/png", _png()), "name": "image"},
+            {"contentType": "image/png", "contentUrl": linked.url, "name": "image"},
+        ]
+        assert messages[-1]["replyToId"] == "m1" and not messages[-1].get("text")
+        assert any(body.get("text") == "answer" for body in messages[:-1])

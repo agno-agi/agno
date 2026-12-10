@@ -121,7 +121,7 @@ def _make_session_with_ref(service_url="https://svc", conv_id="conv-1"):
             "msteams_conversation_ref": {
                 "service_url": service_url,
                 "conversation_id": conv_id,
-                "bot_identity": {"id": "28:bot", "name": "Bot"},
+                "bot_identity": {"id": "28:app-id", "name": "Bot"},
             }
         },
     }
@@ -155,7 +155,7 @@ async def test_send_alert_delivers_to_the_saved_personal_chat(kind, async_db):
     assert kwargs["service_url"] == "https://svc"
     assert kwargs["conversation_id"] == "conv-1"
     assert kwargs["message"] == "Regulatory update: ..."
-    assert kwargs["bot_identity"] == {"id": "28:bot", "name": "Bot"}
+    assert kwargs["bot_identity"] == {"id": "28:app-id", "name": "Bot"}
     assert kwargs["proactive"] is True
     # No reply_to_activity_id — proactive messages must not be thread replies
     assert kwargs.get("reply_to_activity_id") is None
@@ -187,7 +187,7 @@ async def test_send_alert_bounds_lookup_and_explains_missing_reference(total, pa
 
 
 def _conv_ref(conv_id):
-    return {"service_url": "https://svc", "conversation_id": conv_id, "bot_identity": {"id": "28:bot"}}
+    return {"service_url": "https://svc", "conversation_id": conv_id, "bot_identity": {"id": "28:app-id"}}
 
 
 def _write_session(db, session_id, created_at, conv_id=None, updated_at=None):
@@ -424,8 +424,205 @@ async def test_alert_finds_personal_ref_beyond_sixty_newer_sessions_off_the_even
         patch("agno.os.interfaces.msteams.msteams.send_teams_message_async", new_callable=AsyncMock) as send,
     ):
         interface = MSTeams(agent=SimpleNamespace(id="agent-1", db=db))
-        interface._config = SimpleNamespace()
+        interface._config = SimpleNamespace(app_id="app-id")
         assert await interface.asend_alert("user-1", "hello") is True
         assert [call.kwargs["page"] for call in lookup.call_args_list] == [1, 2]
         assert send.call_args.kwargs["conversation_id"] == "personal"
     assert threading.get_ident() not in db_threads
+
+
+# === create_chat: open a personal chat for a checked sender ===
+
+_TEAMS_ENV = {"MICROSOFT_APP_ID": "app-id", "MICROSOFT_APP_PASSWORD": "secret", "MICROSOFT_APP_TENANT_ID": "tenant"}
+_ADDRESS = {
+    "user_id": "user-1",
+    "tenant_id": "tenant",
+    "aad_object_id": "sentinel-oid",
+    "service_url": "https://svc",
+    "bot_identity": {"id": "28:app-id", "name": "Bot"},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "off",
+        "success",
+        "save-fails",
+        "first-403",
+        "first-404",
+        "create-403",
+        "create-without-id",
+        "other-bot",
+        "http",
+        "userinfo",
+        "other-user",
+        "other-host",
+        "same-host",
+    ],
+)
+async def test_create_chat_alert(mode, tmp_path, caplog):
+    """An alert opens a personal chat only for the address's own user and this bot, and saves it once delivered."""
+    import json
+    from contextlib import nullcontext
+
+    import httpx2
+
+    from agno.db.base import SessionType
+    from agno.db.sqlite import SqliteDb
+    from agno.os.interfaces.msteams import MSTeams
+    from agno.session.agent import AgentSession
+
+    from .test_msteams_security import _debug_logs
+
+    changes = {
+        "other-bot": {"bot_identity": {"id": "28:other-app"}},
+        "http": {"service_url": "http://svc"},
+        "userinfo": {"service_url": "https://user@svc"},
+        "other-user": {"user_id": "someone-else"},
+    }.get(mode, {})
+    db = SqliteDb(db_file=str(tmp_path / "alerts.db"))
+    db.upsert_session(
+        AgentSession(
+            session_id="group",
+            user_id="user-1",
+            agent_id="agent-1",
+            session_data={"kept": True, "msteams_address": {**_ADDRESS, **changes}},
+        )
+    )
+    created_url = {"other-host": "https://other.example/", "same-host": "https://svc/amer/"}.get(mode)
+
+    def route(request):
+        if request.url.path.endswith("/v3/conversations"):
+            if mode == "create-403":
+                return httpx2.Response(403, json={})
+            if mode == "create-without-id":
+                return httpx2.Response(201, content=b"")
+            return httpx2.Response(
+                201, json={"id": "a:new-chat", **({"serviceUrl": created_url} if created_url else {})}
+            )
+        status = {"first-403": 403, "first-404": 404}.get(mode, 201)
+        return httpx2.Response(status, json={"id": "sent"} if status < 300 else {})
+
+    saving = patch.object(db, "upsert_session", side_effect=RuntimeError("sentinel-error"))
+    with _debug_logs(caplog), patch.dict("os.environ", _TEAMS_ENV, clear=True), teams_http(fallback=route) as http:
+        teams = MSTeams(agent=SimpleNamespace(id="agent-1", db=db))
+        with saving if mode == "save-fails" else nullcontext():
+            first = await teams.asend_alert("user-1", "alert one", create_chat=mode != "off")
+        second = await teams.asend_alert("user-1", "alert two", create_chat=mode != "off")
+
+    creates = [request for request in http.requests if request.url.path.endswith("/v3/conversations")]
+    messages = [request for request in http.requests if request.url.path.endswith("/activities")]
+    delivered = mode in {"success", "save-fails", "other-host", "same-host"}
+    assert (first, second) == (delivered, delivered)
+    if mode in {"off", "other-bot", "http", "userinfo", "other-user"}:
+        assert http.requests == []
+    else:
+        assert json.loads(creates[0].content) == {
+            "isGroup": False,
+            "bot": {"id": "28:app-id", "name": "Bot"},
+            "members": [{"id": "sentinel-oid"}],
+            "channelData": {"tenant": {"id": "tenant"}},
+        }
+        assert all(request.headers["Authorization"] == "Bearer bot-token" for request in http.requests)
+        # A saved chat is reused; a failed first send or save leaves nothing behind, so the next alert creates again
+        assert len(creates) == (1 if mode in {"success", "other-host", "same-host"} else 2)
+    if delivered:
+        assert [json.loads(request.content)["text"] for request in messages] == ["alert one", "alert two"]
+        expected_url = "https://svc/amer/" if mode == "same-host" else "https://svc"
+        assert str(messages[0].url).startswith(expected_url.rstrip("/") + "/v3/conversations/a:new-chat/activities")
+    session = db.get_session("group", SessionType.AGENT)
+    assert session.session_data["kept"] is True
+    ref = session.session_data.get("msteams_conversation_ref")
+    # After a failed save the second alert opens the chat again and saves it
+    if delivered:
+        assert ref == {
+            "service_url": "https://svc/amer/" if mode == "same-host" else "https://svc",
+            "conversation_id": "a:new-chat",
+            "bot_identity": {"id": "28:app-id", "name": "Bot"},
+        }
+    else:
+        assert ref is None
+    if mode == "save-fails":
+        assert "RuntimeError" in caplog.text
+    assert "sentinel" not in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["unchecked", "two-senders"])
+def test_create_chat_after_runs_reaches_only_the_session_owner(mode, tmp_path):
+    """A shared group-chat session keeps its first owner: only that owner's address is stored, and only for checked runs."""
+    import json
+    from unittest.mock import AsyncMock
+
+    import httpx2
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agno.db.base import SessionType
+    from agno.db.sqlite import SqliteDb
+    from agno.os.interfaces.msteams import MSTeams
+    from agno.run.agent import RunOutput
+    from agno.session.agent import AgentSession
+
+    from .test_msteams_router import _BOT_ACCOUNT, _TEAMS_ENV, _mention, _roster, _teams_activity
+    from .test_msteams_security import signed_headers
+
+    db = SqliteDb(db_file=str(tmp_path / "group.db"))
+
+    async def run(text, *, session_id, user_id, stream):
+        if db.get_session(session_id, SessionType.AGENT) is None:
+            db.upsert_session(AgentSession(session_id=session_id, user_id=user_id, agent_id="agent-1"))
+        return RunOutput(session_id=session_id, content="ok")
+
+    agent = SimpleNamespace(
+        id="agent-1",
+        name="Agent",
+        db=db,
+        arun=AsyncMock(side_effect=run),
+        aget_session=AsyncMock(side_effect=lambda session_id: db.get_session(session_id, SessionType.AGENT)),
+        asave_session=AsyncMock(side_effect=db.upsert_session),
+    )
+    senders = [("29:sender-a", "oid-a"), ("29:sender-b", "oid-b")]
+    accounts = [
+        {"id": sender_id, "aadObjectId": oid, "tenantId": "tenant", "userRole": "user", "name": "Member"}
+        for sender_id, oid in senders
+    ]
+    with patch.dict("os.environ", _TEAMS_ENV, clear=True):
+        teams = MSTeams(agent=agent, authorize_senders=mode != "unchecked")
+        app = FastAPI()
+        app.include_router(teams.get_router())
+
+    def route(request):
+        if request.url.path.endswith("/v3/conversations"):
+            return httpx2.Response(201, json={"id": "a:new-chat"})
+        return _roster(*accounts)(request)
+
+    with signed_headers() as headers, TestClient(app) as client, teams_http(fallback=route) as http:
+        for index, (sender_id, oid) in enumerate(senders):
+            activity = _teams_activity(f"m{index}", chat="groupChat", text="<at>Bot</at> hello", entities=_mention())
+            activity["from"] = {"id": sender_id, "aadObjectId": oid}
+            assert client.post("/msteams/messages", json=activity, headers=headers).status_code == 200
+        assert agent.arun.await_count == 2
+        owner = "oid-a" if mode == "unchecked" else "tenant:oid-a"
+        other = "oid-b" if mode == "unchecked" else "tenant:oid-b"
+        assert teams.send_alert(owner, "for a", create_chat=True) is (mode == "two-senders")
+        assert teams.send_alert(other, "for b", create_chat=True) is False
+    creates = [
+        json.loads(request.content) for request in http.requests if request.url.path.endswith("/v3/conversations")
+    ]
+    assert [body["members"] for body in creates] == ([[{"id": "oid-a"}]] if mode == "two-senders" else [])
+    (session,) = db.get_sessions(session_type=SessionType.AGENT, deserialize=False)[0]
+    address = (session["session_data"] or {}).get("msteams_address")
+    assert session["user_id"] == owner
+    assert address == (
+        None
+        if mode == "unchecked"
+        else {
+            "user_id": "tenant:oid-a",
+            "tenant_id": "tenant",
+            "aad_object_id": "oid-a",
+            "service_url": "https://svc/",
+            "bot_identity": _BOT_ACCOUNT,
+        }
+    )

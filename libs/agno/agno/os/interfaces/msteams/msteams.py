@@ -1,7 +1,8 @@
 import asyncio
 import json
-from typing import List, Optional, Union, cast
+from typing import Dict, List, Optional, Tuple, Union, cast
 
+import httpx2
 from fastapi.routing import APIRouter
 
 from agno.agent import Agent, RemoteAgent
@@ -10,7 +11,12 @@ from agno.os.interfaces.base import BaseInterface
 from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
     _format_exception,
+    build_conversation_ref,
+    create_conversation,
+    extract_address,
     extract_conversation_ref,
+    is_trusted_destination,
+    merge_conversation_ref,
     send_teams_message_async,
 )
 from agno.os.interfaces.msteams.router import _SESSION_DISPATCH, attach_routes
@@ -49,6 +55,11 @@ class MSTeams(BaseInterface):
         tenant_id: Optional[str] = None,
         request_timeout: int = 30,
         max_file_size: int = 1_073_741_824,
+        authorize_senders: bool = True,
+        default_role: Optional[str] = None,
+        users: Optional[Dict[str, str]] = None,
+        resolve_user_identity: bool = False,
+        reply_to_thread_after_mention: bool = False,
     ):
         self.agent = agent
         self.team = team
@@ -63,6 +74,11 @@ class MSTeams(BaseInterface):
         self.tenant_id = tenant_id
         self.request_timeout = request_timeout
         self.max_file_size = max_file_size
+        self.authorize_senders = authorize_senders
+        self.default_role = default_role
+        self.users = users
+        self.resolve_user_identity = resolve_user_identity
+        self.reply_to_thread_after_mention = reply_to_thread_after_mention
         # Built once and shared with the router: the cached bot access token
         # lives on it, so a per-call config would re-authenticate every time.
         self._config: Optional[MSTeamsConfig] = None
@@ -93,14 +109,21 @@ class MSTeams(BaseInterface):
             streaming=self.streaming,
             config=self._get_config(),
             max_file_size=self.max_file_size,
+            authorize_senders=self.authorize_senders,
+            default_role=self.default_role,
+            users=self.users,
+            resolve_user_identity=self.resolve_user_identity,
+            reply_to_thread_after_mention=self.reply_to_thread_after_mention,
         )
 
         return self.router
 
-    async def asend_alert(self, user_id: str, text: str) -> bool:
+    async def asend_alert(self, user_id: str, text: str, create_chat: bool = False) -> bool:
         """Send to a saved personal chat among the 250 newest sessions; reject blank text.
 
-        A missing chat returns False. Logs distinguish no sessions (wrong ID or no history) from no reference found.
+        With ``create_chat``, a user with no saved chat whose messages this bot checked gets a new one, opened from
+        the address their own session keeps. A missing chat returns False. Logs distinguish no sessions (wrong ID or
+        no history) from no reference found.
         """
         if not text.strip():
             raise ValueError("text must not be blank")
@@ -111,9 +134,12 @@ class MSTeams(BaseInterface):
             return False
 
         entity_id = getattr(entity, "id", None) or getattr(entity, "name", None) or entity_type
+        session_type = _SESSION_DISPATCH[entity_type][0]
+        # Only this bot's saved chats and addresses are used, at an https Bot Connector URL
+        config = self._get_config()
 
         session_filter = dict(
-            session_type=_SESSION_DISPATCH[entity_type][0],
+            session_type=session_type,
             user_id=user_id,
             component_id=entity_id,
             limit=_ALERT_PAGE_SIZE,
@@ -124,6 +150,7 @@ class MSTeams(BaseInterface):
             sort_order="desc",
         )
         ref = None
+        address: Optional[Tuple[dict, str]] = None
         saw_sessions = False
         try:
             for page in range(1, _ALERT_MAX_PAGES + 1):
@@ -137,15 +164,34 @@ class MSTeams(BaseInterface):
                     data = session.get("session_data")
                     if isinstance(data, str):
                         data = json.loads(data)
-                    ref = extract_conversation_ref(data)
-                    if ref:
+                    found = extract_conversation_ref(data)
+                    if found and is_trusted_destination(found, config):
+                        ref = found
                         break
+                    found = extract_address(data)
+                    if (
+                        address is None
+                        and found
+                        and found["user_id"] == user_id
+                        and is_trusted_destination(found, config)
+                    ):
+                        address = found, session["session_id"]
                 if ref or not sessions or page * _ALERT_PAGE_SIZE >= total:
                     break
         except Exception as e:
             log_warning(f"MSTeams.asend_alert: session lookup failed: {_format_exception(e)}", exc_info=False)
             return False
-        if not ref:
+        if ref:
+            await send_teams_message_async(
+                service_url=ref["service_url"],
+                conversation_id=ref["conversation_id"],
+                message=text,
+                config=config,
+                bot_identity=ref.get("bot_identity"),
+                proactive=True,
+            )
+            return True
+        if not create_chat or address is None:
             log_info(
                 "MSTeams.asend_alert: Sessions found but no personal-chat reference in lookup"
                 if saw_sessions
@@ -153,24 +199,48 @@ class MSTeams(BaseInterface):
             )
             return False
 
-        config = self._get_config()
-
-        await send_teams_message_async(
-            service_url=ref["service_url"],
-            conversation_id=ref["conversation_id"],
-            message=text,
-            config=config,
-            bot_identity=ref.get("bot_identity"),
-            proactive=True,
-        )
+        found_address, session_id = address
+        created = await create_conversation(found_address, config)
+        if created is None:
+            return False
+        conversation_id, service_url = created
+        bot_identity = found_address["bot_identity"]
+        try:
+            await send_teams_message_async(
+                service_url=service_url,
+                conversation_id=conversation_id,
+                message=text,
+                config=config,
+                bot_identity=bot_identity,
+                proactive=True,
+            )
+        except httpx2.HTTPStatusError as e:
+            # Teams refused delivery to the new chat: nothing is saved, so the next alert opens it again
+            if e.response.status_code in (403, 404):
+                return False
+            raise
+        try:
+            if isinstance(db, AsyncBaseDb):
+                owned = await db.get_session(session_id, session_type=session_type, user_id=user_id)
+            else:
+                owned = await asyncio.to_thread(db.get_session, session_id, session_type=session_type, user_id=user_id)
+            if owned is not None and not isinstance(owned, dict):
+                ref = build_conversation_ref(service_url, conversation_id, bot_identity)
+                owned.session_data = merge_conversation_ref(owned.session_data, ref)
+                if isinstance(db, AsyncBaseDb):
+                    await db.upsert_session(owned)
+                else:
+                    await asyncio.to_thread(db.upsert_session, owned)
+        except Exception as e:
+            log_warning(f"MSTeams.asend_alert: could not save the new chat: {_format_exception(e)}", exc_info=False)
         return True
 
-    def send_alert(self, user_id: str, text: str) -> bool:
+    def send_alert(self, user_id: str, text: str, create_chat: bool = False) -> bool:
         """Blocking twin of :meth:`asend_alert`, for scripts and schedulers."""
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(self.asend_alert(user_id, text))
+            return asyncio.run(self.asend_alert(user_id, text, create_chat=create_chat))
         raise RuntimeError("send_alert cannot be called from a running event loop; await asend_alert instead")
 
     def _resolve_entity(self):
