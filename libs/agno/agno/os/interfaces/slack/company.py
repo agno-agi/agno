@@ -3,17 +3,30 @@
 from typing import Any, Dict, List, Optional, Tuple
 from weakref import ReferenceType, ref
 
-from agno.db.schemas.tasks import NEEDS_INPUT_MEANING, TASK_STATUS_MEANING, task_needs_input
+from agno.company.attention import decision_kind
+from agno.db.schemas.tasks import NEEDS_INPUT_KEY
 from agno.os.interfaces.slack.context import SlackContext
-from agno.os.interfaces.slack.delivery import Key, ThreadDelivery
-from agno.os.interfaces.slack.helpers import slack_delivery_kwargs
+from agno.os.interfaces.slack.delivery import Key, ThreadDelivery, thread_marked
+from agno.os.interfaces.slack.helpers import slack_delivery_kwargs, thread_of_session
 from agno.os.interfaces.slack.security import resolve_principal_authorization, sender_roles
 from agno.utils.log import log_debug
 
 # Slack message metadata event type that marks a Task attempt's result as posted
 _RESULT_EVENT = "agno_task_result"
 _RESULT_STATUSES = ("in_review", "done", "cancelled")
+# Characters of the worker's reply a result shows
 _RESULT_CHARS = 1500
+# Slack's limit for a message sent as markdown
+_MARKDOWN_LIMIT = 12000
+# What became of the attempt, and what a reply in the thread can ask for; no reply line once the Task is closed
+_OUTCOMES: Dict[str, Tuple[str, Optional[str]]] = {
+    "in_review": ("is finished and ready for review", "accept the result, ask what changed, or ask for another change"),
+    "needs_input": ("stopped with a question", "answer it"),
+    "failed": ("failed", "retry it or ask what went wrong"),
+    "stopped": ("was stopped before it finished", "start it again"),
+    "done": ("is done", None),
+    "cancelled": ("was cancelled", None),
+}
 
 
 class CompanyBridge:
@@ -99,7 +112,7 @@ class TaskDelivery(ThreadDelivery):
         if await self._message_author(client, channel, thread_ts, message_ts) != user_id:
             log_debug(f"Task {key[0]} was not started by a Slack message from its run's user; not posted")
             return True
-        mark = {"task_id": key[0], "attempt": key[1]}
+        mark = _mark(key[0], key[1])
         # Never post without a completed check: a failed read is retried, not skipped past
         if await self._marked(client, channel, thread_ts, mark, latest.get("created_at")):
             return True
@@ -120,11 +133,17 @@ class TaskDelivery(ThreadDelivery):
         await client.chat_postMessage(
             channel=channel,
             thread_ts=thread_ts,
-            text=await self._message(row, latest),
             metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
-            **slack_delivery_kwargs(self.ctx.unfurl_links, self.ctx.unfurl_media, self.ctx.markdown),
+            **self._body(self._message(row, latest, channel)),
         )
         return True
+
+    def _body(self, text: str) -> Dict[str, Any]:
+        """The message as Slack takes it: as markdown where the interface sends markdown, else as plain text."""
+        ctx = self.ctx
+        if ctx.markdown and len(text) <= _MARKDOWN_LIMIT:
+            return {"markdown_text": text, "unfurl_links": ctx.unfurl_links, "unfurl_media": ctx.unfurl_media}
+        return {"text": text, **slack_delivery_kwargs(ctx.unfurl_links, ctx.unfurl_media, ctx.markdown)}
 
     async def _accept(self, attempt: Dict[str, Any]) -> Optional[Tuple[str, str, str, str]]:
         """The thread, principal and starting message of a Task attempt this Slack interface started, or None."""
@@ -133,10 +152,8 @@ class TaskDelivery(ThreadDelivery):
         session_id, run_id = requested.get("session_id"), requested.get("run_id")
         if not isinstance(session_id, str) or not isinstance(run_id, str):
             return None
-        prefix = f"{self.ctx.entity_id}:"
-        # Legacy "{entity_id}:{thread_ts}" sessions name no channel, so there is nowhere to post
-        coordinates = session_id[len(prefix) :].split(":") if session_id.startswith(prefix) else []
-        if len(coordinates) != 2 or not all(coordinates):
+        thread = thread_of_session(self.ctx.entity_id, session_id)
+        if thread is None:
             return None
         session = await self.ctx.entity.aget_session(session_id=session_id)
         run = session.get_run(run_id) if session is not None else None
@@ -146,7 +163,7 @@ class TaskDelivery(ThreadDelivery):
         message_ts = (run.metadata or {}).get("slack_message_ts")
         if not isinstance(message_ts, str) or not message_ts:
             return None
-        return coordinates[0], coordinates[1], run.user_id, message_ts
+        return thread[0], thread[1], run.user_id, message_ts
 
     async def _message_author(self, client: Any, channel: str, thread_ts: str, message_ts: str) -> Optional[str]:
         """The agno user id of the message's author, derived as for the event context; None outside the thread."""
@@ -180,28 +197,50 @@ class TaskDelivery(ThreadDelivery):
             return resolved_id
         return user or bot_id or None
 
-    async def _message(self, row: Dict[str, Any], attempt: Dict[str, Any]) -> str:
-        from agno.os.routers.company.runs import _TaskStarter
-
-        meaning = TASK_STATUS_MEANING.get(row["status"], row["status"])
-        if task_needs_input(row) is not None:
-            meaning = NEEDS_INPUT_MEANING
-        heading = f"'{row.get('title')}' (Task {row['id']}, attempt {attempt['attempt']}): {meaning}"
+    def _message(self, row: Dict[str, Any], attempt: Dict[str, Any], channel: str) -> str:
+        """The result as a person reads it: what became of the Task, the worker's reply, how to respond, which attempt."""
         result = row.get("result") or {}
-        if not result or result.get("run_id") != row.get("job_id"):
-            return heading + "."
-        lines = [f"{heading}; run {result.get('status')}."]
+        # A result an earlier run saved says nothing about this attempt
+        if result.get("run_id") != row.get("job_id"):
+            result = {}
+        outcome = _outcome({**row, "result": result})
+        became, reply = _OUTCOMES[outcome]
+        bold = "**" if self.ctx.markdown else ""
+        parts = [f"{bold}{row.get('title')}{bold} {became}."]
         content = result.get("content")
         if isinstance(content, str) and content.strip():
-            lines.append(content[:_RESULT_CHARS])
-            if len(content) > _RESULT_CHARS:
-                lines.append("(Result shortened. The full result is on the Task in AgentOS.)")
-        evidence = await _TaskStarter(self.company.agent_os).run_evidence(row)
-        if evidence.get("evidence"):
-            lines.append(f"Recorded evidence items: {len(evidence['evidence'])}.")
-        if evidence.get("evidence_note"):
-            lines.append(evidence["evidence_note"])
-        return "\n".join(lines)
+            parts.append(content.strip()[:_RESULT_CHARS])
+            if len(content.strip()) > _RESULT_CHARS:
+                parts.append("(Shortened. The full reply is on the Task in AgentOS.)")
+        question = result.get(NEEDS_INPUT_KEY) if outcome == "needs_input" else None
+        # The question is the worker's reply more often than not, and is shown once
+        if isinstance(question, str) and question.strip() and question.strip() not in str(content or ""):
+            parts.append(question.strip()[:_RESULT_CHARS])
+        if reply is not None:
+            # A direct message reaches Super Agent as it is; in a channel the mention always does
+            mention = self.ctx.bot_user_id if not channel.startswith("D") else None
+            parts.append(f"Reply in this thread{f' with <@{mention}>' if mention else ''} to {reply}.")
+        small = "_" if self.ctx.markdown else ""
+        parts.append(f"{small}Task {row['id']}, attempt {attempt['attempt']}{small}")
+        return "\n\n".join(parts)
+
+
+async def result_posted(client: Any, channel: str, thread_ts: str, task_id: str, attempt: Any, since: Any) -> bool:
+    """Whether the thread holds the posted result of this Task attempt, among its messages since a time when given."""
+    return await thread_marked(client, channel, thread_ts, _RESULT_EVENT, _mark(task_id, attempt), since)
+
+
+def _mark(task_id: str, attempt: Any) -> Dict[str, Any]:
+    return {"task_id": task_id, "attempt": attempt}
+
+
+def _outcome(row: Dict[str, Any]) -> str:
+    """What became of the Task's latest attempt, as a key of _OUTCOMES."""
+    if row["status"] in ("done", "cancelled"):
+        return row["status"]
+    if (row.get("result") or {}).get("status") == "CANCELLED":
+        return "stopped"
+    return decision_kind(row) or "in_review"
 
 
 def _has_outcome(row: Dict[str, Any]) -> bool:

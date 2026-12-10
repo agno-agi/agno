@@ -45,6 +45,31 @@ _STORED_OUTCOMES = (RunStatus.completed, RunStatus.paused, RunStatus.error, RunS
 Key = Tuple[str, int]
 
 
+async def thread_marked(
+    client: Any, channel: str, thread_ts: str, event_type: str, mark: Dict[str, Any], since: Any
+) -> bool:
+    """Whether a message in the thread, since a time when one is given, carries this marker."""
+    cursor: Optional[str] = None
+    while True:
+        kwargs: Dict[str, Any] = {"channel": channel, "ts": thread_ts, "include_all_metadata": True}
+        # Only replies after the work started can hold its marker
+        if since:
+            kwargs["oldest"] = str(since)
+        if cursor:
+            kwargs["cursor"] = cursor
+        response = await client.conversations_replies(**kwargs)
+        for message in response.get("messages") or []:
+            metadata = message.get("metadata") or {}
+            payload = metadata.get("event_payload") or {}
+            if metadata.get("event_type") == event_type and all(
+                payload.get(name) == value for name, value in mark.items()
+            ):
+                return True
+        cursor = (response.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            return False
+
+
 class ThreadDelivery:
     """Posts each outcome of some work into the Slack thread that asked for it, once per attempt.
 
@@ -162,25 +187,7 @@ class ThreadDelivery:
 
     async def _marked(self, client: Any, channel: str, thread_ts: str, mark: Dict[str, Any], since: Any) -> bool:
         """Whether a message in the thread since the work started already carries this outcome's marker."""
-        cursor: Optional[str] = None
-        while True:
-            kwargs: Dict[str, Any] = {"channel": channel, "ts": thread_ts, "include_all_metadata": True}
-            # Only replies after the work started can hold its marker
-            if since:
-                kwargs["oldest"] = str(since)
-            if cursor:
-                kwargs["cursor"] = cursor
-            response = await client.conversations_replies(**kwargs)
-            for message in response.get("messages") or []:
-                metadata = message.get("metadata") or {}
-                payload = metadata.get("event_payload") or {}
-                if metadata.get("event_type") == self.event_type and all(
-                    payload.get(name) == value for name, value in mark.items()
-                ):
-                    return True
-            cursor = (response.get("response_metadata") or {}).get("next_cursor")
-            if not cursor:
-                return False
+        return await thread_marked(client, channel, thread_ts, self.event_type, mark, since)
 
     async def _rows(self, limit: int) -> Optional[List[Dict[str, Any]]]:
         """The ``limit`` most recently updated rows, newest first; None when there is nothing to read from."""

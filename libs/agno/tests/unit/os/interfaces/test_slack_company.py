@@ -32,6 +32,7 @@ SECRET = "slack-company-tests-secret-at-least-32-bytes"
 ENTITY_ID = "superagent"
 THREAD = "1708123456.000100"
 SESSION_ID = f"{ENTITY_ID}:C123:{THREAD}"
+BOT = "U0SUPERAGENT"
 
 
 class FakeSlack:
@@ -46,7 +47,8 @@ class FakeSlack:
         self.users_info = AsyncMock(side_effect=self._users_info)
 
     async def _post(self, **kwargs: Any) -> Dict[str, Any]:
-        self.thread.append({"bot_id": "B1", "text": kwargs["text"], "metadata": kwargs.get("metadata")})
+        text = kwargs.get("markdown_text") or kwargs.get("text")
+        self.thread.append({"bot_id": "B1", "text": text, "metadata": kwargs.get("metadata")})
         return {"ok": True}
 
     async def _replies(self, channel: str, ts: str, cursor: Optional[str] = None, **kwargs: Any):
@@ -179,11 +181,13 @@ def _delivery(
     resolve_user_identity: bool = False,
     default_role: Optional[str] = None,
     authorize_senders: bool = False,
+    markdown: bool = True,
 ):
     ctx = SimpleNamespace(
         company=CompanyBridge(agent_os),
         entity=Team(id=ENTITY_ID, members=[], db=db),
         entity_id=ENTITY_ID,
+        bot_user_id=BOT,
         users=users,
         default_role=default_role,
         authorize_senders=authorize_senders,
@@ -192,7 +196,7 @@ def _delivery(
         lookup_cache=LookupCache(),
         runs=SimpleNamespace(spawn=asyncio.ensure_future),
         failing=set(),
-        markdown=True,
+        markdown=markdown,
         unfurl_links=True,
         unfurl_media=True,
     )
@@ -237,12 +241,115 @@ async def test_sweep_posts_result_once_to_thread(company):
     [post] = slack.posted()
     assert post["channel"] == "C123" and post["thread_ts"] == THREAD
     assert post["metadata"] == {"event_type": _RESULT_EVENT, "event_payload": {"task_id": task["id"], "attempt": 1}}
-    assert post["text"].startswith(f"'Investigate' (Task {task['id']}, attempt 1): finished, waiting for review")
-    assert "Found it: the old IAM role." in post["text"]
+    # The title, the worker's reply, how to respond, and the attempt last. No status line and no evidence count.
+    assert post["markdown_text"] == (
+        "**Investigate** is finished and ready for review.\n\n"
+        "Found it: the old IAM role.\n\n"
+        f"Reply in this thread with <@{BOT}> to accept the result, ask what changed, or ask for another change.\n\n"
+        f"_Task {task['id']}, attempt 1_"
+    )
+    assert "text" not in post and (post["unfurl_links"], post["unfurl_media"]) == (True, True)
     # The marker read starts at the attempt, so a long thread does not hide it.
     attempt_start = [t for t in db.get_task(task["id"])["transitions"] if t.get("attempt")][-1]["created_at"]
     assert slack.marker_reads()[0]["oldest"] == str(attempt_start)
     assert db.get_session(SESSION_ID, None, deserialize=False)["session_data"] == before
+
+
+def _result_text(db: SqliteDb, agent_os: AgentOS, task: Dict[str, Any], channel: str = "C123", **ctx: Any) -> str:
+    """The result as the sweep would post it for the Task as it is stored now."""
+    row = db.get_task(task["id"])
+    attempt = [entry for entry in row["transitions"] if entry.get("attempt")][-1]
+    return _delivery(agent_os, db, FakeSlack(), **ctx)._message(row, attempt, channel)
+
+
+def _set_task(db: SqliteDb, task: Dict[str, Any], **fields: Any) -> None:
+    """Write a Task's stored fields as a run or a move leaves them."""
+    table = db._get_table(table_type="tasks")
+    with db.Session() as session, session.begin():
+        session.execute(table.update().where(table.c.id == task["id"]).values(**fields))
+
+
+@pytest.mark.parametrize(
+    "status, result, became, reply",
+    [
+        (
+            "in_review",
+            {"status": "COMPLETED", "content": "Which region?", "needs_input": "Which region?"},
+            "stopped with a question",
+            "answer it",
+        ),
+        (
+            "in_review",
+            {"status": "ERROR", "content": "The sandbox could not start."},
+            "failed",
+            "retry it or ask what went wrong",
+        ),
+        (
+            "in_progress",
+            {"status": "ERROR", "content": "The sandbox could not start."},
+            "failed",
+            "retry it or ask what went wrong",
+        ),
+        (
+            "in_progress",
+            {"status": "CANCELLED", "content": "Stopped."},
+            "was stopped before it finished",
+            "start it again",
+        ),
+        ("done", {"status": "COMPLETED", "content": "Found it."}, "is done", None),
+        ("cancelled", {"status": "COMPLETED", "content": "Found it."}, "was cancelled", None),
+    ],
+    ids=["question", "failed-in-review", "failed-in-progress", "stopped", "done", "cancelled"],
+)
+def test_the_result_says_what_became_of_the_task_and_what_a_reply_can_ask_for(company, status, result, became, reply):
+    db, agent_os, task = company
+    _set_task(db, task, status=status, result={"run_id": task_run_id(task["id"], 1), **result})
+    text = _result_text(db, agent_os, task)
+    lines = text.split("\n\n")
+    assert lines[0] == f"**Investigate** {became}." and lines[1] == result["content"]
+    assert lines[-1] == f"_Task {task['id']}, attempt 1_"
+    # A closed Task asks for no reply, and a question the worker's reply already holds is shown once.
+    asked = [f"Reply in this thread with <@{BOT}> to {reply}."] if reply else []
+    assert lines[2:-1] == asked
+
+
+def test_a_question_the_reply_leaves_out_is_shown_after_it(company):
+    db, agent_os, task = company
+    result = {"status": "COMPLETED", "content": "I need one thing first.", "needs_input": "Which region?"}
+    _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), **result})
+    assert _result_text(db, agent_os, task).split("\n\n")[1:3] == ["I need one thing first.", "Which region?"]
+
+
+def test_a_direct_message_needs_no_mention_and_plain_text_has_no_markup(company):
+    db, agent_os, task = company
+    said = "Reply in this thread to accept the result, ask what changed, or ask for another change."
+    assert said in _result_text(db, agent_os, task, channel="D123")
+    plain = _result_text(db, agent_os, task, markdown=False)
+    assert plain.startswith("Investigate is finished and ready for review.\n\n")
+    assert plain.endswith(f"\n\nTask {task['id']}, attempt 1")
+
+
+@pytest.mark.asyncio
+async def test_a_plain_text_interface_posts_the_result_as_text(company):
+    db, agent_os, task = company
+    slack = FakeSlack()
+    await _delivery(agent_os, db, slack, markdown=False).sweep()
+    [post] = slack.posted()
+    assert post["text"].startswith("Investigate is finished") and "markdown_text" not in post
+    assert (post["mrkdwn"], post["parse"]) == (False, "none")
+
+
+def test_a_long_reply_is_cut_and_says_where_the_rest_is(company):
+    db, agent_os, task = company
+    _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "x" * 2000})
+    lines = _result_text(db, agent_os, task).split("\n\n")
+    assert lines[1] == "x" * 1500 and lines[2] == "(Shortened. The full reply is on the Task in AgentOS.)"
+
+
+def test_a_result_of_an_earlier_run_is_not_shown_for_this_attempt(company):
+    db, agent_os, task = company
+    _set_task(db, task, result={"run_id": "an-earlier-run", "status": "COMPLETED", "content": "Old words."})
+    assert "Old words." not in _result_text(db, agent_os, task)
 
 
 @pytest.mark.parametrize(
