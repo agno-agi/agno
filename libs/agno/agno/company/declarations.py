@@ -149,10 +149,16 @@ class AutoAccept(BaseModel):
         return policy
 
 
+RoutineSkill = Literal["scan-sources", "propose-task"]
+
+
 class Routine(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=255)
     template: Optional[Literal["refresh", "intake", "summary"]] = None
+    skills: List[RoutineSkill] = Field(
+        default_factory=list, description="Built-in skills applied in order alongside the Routine instructions."
+    )
     executor_type: Literal["agent", "team", "workflow"] = "agent"
     executor_id: str = Field(default=MINI_AGENT_ID, min_length=1)
     cron: Optional[str] = Field(default=None, description="Cron expression; omit or null for an on-demand Routine.")
@@ -198,6 +204,7 @@ class Routine(BaseModel):
             *,
             name: Any,
             template: Any = None,
+            skills: List[RoutineSkill] = ...,
             executor_type: Any = "agent",
             executor_id: Any = MINI_AGENT_ID,
             cron: Any = None,
@@ -234,8 +241,10 @@ class Routine(BaseModel):
 
         if self.instructions is not None and not self.instructions.strip():
             raise ValueError("Routine instructions must be nonempty")
-        if self.template is None and not self.instructions:
-            raise ValueError("Routine instructions are required without a template")
+        if len(self.skills) != len(set(self.skills)):
+            raise ValueError("Routine skills must be unique")
+        if self.template is None and not self.instructions and not self.skills:
+            raise ValueError("Routine instructions are required without a template or skills")
         if self.cron and not validate_cron_expr(self.cron):
             raise ValueError("Invalid cron expression")
         if not validate_timezone(self.timezone):

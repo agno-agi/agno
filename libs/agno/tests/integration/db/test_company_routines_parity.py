@@ -1080,3 +1080,128 @@ async def test_render_issue_triage_adopts_daily_cadence_once(system, recorded_ba
     await _start_company(os)
     assert (await _call(db, "get_goal", goal.id))["objective"] == "Only billing issues."
     assert await _call(db, "get_schedule", sid) == edited
+
+
+@pytest.mark.asyncio
+async def test_deploy_syncs_skills_with_their_instructions(system):
+    from agno.company import Goal, Routine
+
+    client, db, _, os, _ = system
+    routine = Routine(
+        name="scan", template="intake", instructions="Review.", executor_type="agent", executor_id="writer"
+    )
+    goal = Goal(id="triage", name="Triage", routines=[routine], sync_on_deploy=True)
+
+    async def deploy(**changes):
+        goal.routines = [routine.model_copy(update=changes)]
+        row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        (sid,) = row["metadata"]["routine_ids"]
+        return await _call(db, "get_schedule", sid)
+
+    original = await deploy()
+    assert "skills" not in original["payload"]["metadata"]
+    selected = await deploy(template=None, skills=["scan-sources"])
+    assert selected["id"] == original["id"]
+    assert selected["payload"]["metadata"]["skills"] == ["scan-sources"]
+    assert selected["payload"]["metadata"]["template"] is None
+    assert "list_goal_sources" in selected["payload"]["message"]
+    assert (await deploy())["payload"] == original["payload"]
+
+    selected = await deploy(template=None, skills=["propose-task"])
+    edited = await client.patch("/company/routines/" + selected["id"], json={"instructions": "Check releases."})
+    assert edited.status_code == 200, edited.text
+    redeployed = await deploy(template=None, skills=["scan-sources"])
+    assert redeployed["payload"]["message"] == edited.json()["payload"]["message"]
+    assert redeployed["payload"]["metadata"]["skills"] == ["propose-task"]
+
+
+@pytest.mark.asyncio
+async def test_conflicted_template_migration_keeps_intake_and_human_edit(system):
+    from agno.company import Goal, Routine
+
+    client, db, _, os, _ = system
+    routine = Routine(name="daily", template="intake", executor_type="agent", executor_id="writer")
+    goal = Goal(id="triage", name="Triage", routines=[routine], sync_on_deploy=True)
+    row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+    (sid,) = row["metadata"]["routine_ids"]
+    edited = await client.patch("/company/routines/" + sid, json={"instructions": "Track release blockers."})
+    assert edited.status_code == 200, edited.text
+
+    goal.routines = [
+        routine.model_copy(update={"template": None, "skills": ["scan-sources", "propose-task"], "cron": "0 9 * * *"})
+    ]
+    for _ in range(2):
+        await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        saved = await _call(db, "get_schedule", sid)
+        assert saved["payload"]["metadata"]["template"] == "intake"
+        assert "skills" not in saved["payload"]["metadata"]
+        assert saved["payload"]["message"] == edited.json()["payload"]["message"]
+        assert saved["cron_expr"] == "0 9 * * *"
+
+
+@pytest.mark.asyncio
+async def test_instructions_only_adoption_preserves_installed_skills_and_template(system):
+    from agno.company import Goal, Routine
+    from agno.company.routines import load_routine_skills
+
+    client, db, _, os, _ = system
+    goal = Goal(id="triage", name="Triage")
+
+    async def deploy(instructions, **selection):
+        goal.routines = [
+            Routine(name="daily", executor_type="agent", executor_id="writer", instructions=instructions, **selection)
+        ]
+        row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        (sid,) = row["metadata"]["routine_ids"]
+        return await _call(db, "get_schedule", sid)
+
+    await deploy("Original.", template="summary", skills=["scan-sources"])
+    goal.sync_on_deploy = True
+    skill = load_routine_skills().get_skill("scan-sources").instructions
+    for instructions in ("Adopt.", "Update.", "Update."):
+        saved = await deploy(instructions)
+        metadata = saved["payload"]["metadata"]
+        assert (metadata["template"], metadata["skills"], metadata["instructions"]) == (
+            "summary",
+            ["scan-sources"],
+            instructions,
+        )
+        assert saved["payload"]["message"] == f'Operate only on Goal "triage".\n\n{skill}\n\n{instructions}'
+
+    edited = await client.patch("/company/routines/" + saved["id"], json={"instructions": "Human edit."})
+    assert edited.status_code == 200
+    assert (await deploy("New declaration."))["payload"]["message"] == edited.json()["payload"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_adopted_legacy_template_can_migrate_to_skills(system):
+    from agno.company import Goal, Routine
+    from agno.company.routines import load_routine_skills
+
+    _, db, _, os, _ = system
+    goal = Goal(id="triage", name="Triage")
+
+    async def deploy(**definition):
+        goal.routines = [Routine(name="daily", executor_type="agent", executor_id="writer", **definition)]
+        row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        (sid,) = row["metadata"]["routine_ids"]
+        return await _call(db, "get_schedule", sid)
+
+    original = await deploy(template="intake")
+    goal.sync_on_deploy = True
+    instructions = "Track releases."
+    adopted = await deploy(instructions=instructions)
+    assert adopted["id"] == original["id"]
+    assert adopted["payload"]["metadata"] == original["payload"]["metadata"]
+    preamble = 'Operate only on Goal "triage".'
+    assert adopted["payload"]["message"] == f"{preamble}\n\n{instructions}"
+
+    skill = load_routine_skills().get_skill("propose-task").instructions
+    for _ in range(2):
+        migrated = await deploy(instructions=instructions, skills=["propose-task"])
+        assert migrated["id"] == original["id"]
+        metadata = migrated["payload"]["metadata"]
+        assert metadata["template"] is None
+        assert metadata["skills"] == ["propose-task"]
+        assert metadata["instructions"] == instructions
+        assert migrated["payload"]["message"] == f"{preamble}\n\n{skill}\n\n{instructions}"
