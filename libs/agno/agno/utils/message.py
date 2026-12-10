@@ -54,14 +54,19 @@ def safe_truncation_index(messages: Sequence[Message], requested_index: int) -> 
 
 
 def first_unanswered_tool_call_index(messages: Sequence[Message]) -> Optional[int]:
-    """Index of the first message with a tool call that no message in the list answers, or None."""
-    answered = {getattr(message, "tool_call_id", None) for message in messages}
+    """Index of the first message with a tool call that no later message in the list answers, or None."""
+    # An id can be used again within a run: a result answers the nearest earlier open call with its id.
+    open_calls: Dict[str, List[int]] = {}
     for idx, message in enumerate(messages):
+        result_id = getattr(message, "tool_call_id", None)
+        if result_id and open_calls.get(result_id):
+            open_calls[result_id].pop()
         for tool_call in getattr(message, "tool_calls", None) or []:
             call_id = tool_call.get("id") if isinstance(tool_call, dict) else getattr(tool_call, "id", None)
-            if call_id and call_id not in answered:
-                return idx
-    return None
+            if call_id:
+                open_calls.setdefault(call_id, []).append(idx)
+    unanswered = [idx for indices in open_calls.values() for idx in indices]
+    return min(unanswered) if unanswered else None
 
 
 def normalize_tool_messages(messages: List[Message]) -> List[Message]:
