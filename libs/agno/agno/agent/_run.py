@@ -6,6 +6,8 @@ import asyncio
 import contextlib
 import time
 from collections import deque
+from copy import deepcopy
+from dataclasses import fields
 from time import time as unix_time
 from typing import (
     TYPE_CHECKING,
@@ -3283,13 +3285,24 @@ def _sync_requirements_with_tools(run_response: RunOutput, updated_tools: List[A
                 req.tool_execution = updated_tools_map[req.tool_execution.tool_call_id]
 
 
+# The only ToolExecution fields a /continue submission owns. Everything else on
+# a recorded call (name, arguments, routing flags, approval metadata, result)
+# stays the run's decision.
+_CONTINUATION_USER_OWNED_FIELDS = frozenset(
+    {"confirmed", "confirmation_note", "user_input_schema", "user_feedback_schema"}
+)
+
+
 def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -> None:
     """Set the continue requirements on the run and merge their tool executions into run_response.tools.
 
     A call that already ran, was rejected or was answered keeps the run's own copy. A
     requirement can carry an out-of-date copy of that call (confirmed, no result), for
     example after an earlier pause was resolved from the approvals table; swapping it in
-    would execute or answer the call a second time.
+    would execute or answer the call a second time. A submission therefore only
+    contributes the user-owned fields (see _restore_authoritative_continuation_tool).
+    Requirements are re-pointed at the merged tools so the approval gate,
+    resolution sync and execution all observe one authoritative state.
     """
     run_response.requirements = requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
@@ -3303,11 +3316,96 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
             if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
                 updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
         run_response.tools = [
-            updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None and tool.is_paused else tool
+            _restore_authoritative_continuation_tool(tool, updated_tools_map.get(tool.tool_call_id))
+            if tool.result is None and tool.is_paused
+            else tool
             for tool in run_response.tools
         ]
+        _sync_requirements_with_tools(run_response, run_response.tools)
     else:
         run_response.tools = updated_tools
+
+
+def _reject_unmatched_continuation_tools(run_response: RunOutput, updated_tools: List[Any]) -> None:
+    """Reject client-supplied tool executions for tool calls the run never issued.
+
+    The continue path with `requirements` overwrites the run's tool list with
+    client-provided ToolExecutions. Without this check a caller can fabricate a
+    tool call (any tool_call_id the model never produced) and have it executed —
+    including on a COMPLETED run that never paused. Every submitted execution
+    must therefore match a tool_call_id the run itself recorded.
+    """
+    if not updated_tools:
+        return
+    known_tool_call_ids = {t.tool_call_id for t in (run_response.tools or []) if t.tool_call_id}
+    for tool in updated_tools:
+        if tool.tool_call_id not in known_tool_call_ids:
+            raise ValueError(
+                f"Tool call '{tool.tool_call_id}' does not match any pending requirement for this run. "
+                "Only tool calls issued by the run can be continued."
+            )
+
+
+def _restore_authoritative_continuation_tool(recorded: Any, submitted: Any) -> Any:
+    """Make a client submission carry the run's own recorded tool state.
+
+    The run's record is authoritative: a submission must never choose the tool
+    name, arguments or approval metadata that gets executed, nor strip the flags
+    that route the resume (confirmation / user-input / external execution /
+    approval stamps). The submitted instance is the one the requirements hold,
+    so it becomes the merged tool — but every field is overwritten from the
+    record first, leaving only the user-owned ones from the caller: the
+    confirmation decision and its note, values for the user-input and
+    user-feedback fields the run itself defined, and the result a paused tool
+    resumes with. On an approval-gated call the user-input values are further
+    limited to the fields the run left open, because the approval covers the
+    arguments it recorded. Approval-gated tools get ``confirmed`` re-stamped
+    from the approval record by the gate that runs right after.
+    """
+    if submitted is None or submitted is recorded:
+        return recorded
+
+    # Snapshot the caller-owned fields before the record is copied over them
+    confirmed = submitted.confirmed
+    confirmation_note = submitted.confirmation_note
+    submitted_values = {f.name: f.value for f in (submitted.user_input_schema or []) if f.name}
+    submitted_selections = {
+        q.question: q.selected_options for q in (submitted.user_feedback_schema or []) if q.question
+    }
+    resume_result = submitted.result
+
+    for recorded_field in fields(submitted):
+        if recorded_field.name not in _CONTINUATION_USER_OWNED_FIELDS:
+            setattr(submitted, recorded_field.name, getattr(recorded, recorded_field.name))
+
+    # The run defines which questions exist; the caller only answers them
+    submitted.confirmed = confirmed
+    submitted.confirmation_note = confirmation_note
+    # The schema carries every parameter, with the model's values already filled
+    # in, so it is a second route to the arguments: a submission that leaves the
+    # tool_args alone can still rewrite an approved argument here. For an
+    # approval-gated call the approval covers the values the run holds, so only
+    # the fields the run left open can take a submitted value. Tools that pause
+    # for user input without approval keep the older overlay, where the caller
+    # may answer a parameter the model already guessed.
+    approval_locked = recorded.approval_type == "required"
+    submitted.user_input_schema = deepcopy(recorded.user_input_schema)
+    for input_field in submitted.user_input_schema or []:
+        if approval_locked and input_field.value is not None:
+            continue
+        if input_field.name in submitted_values:
+            input_field.value = submitted_values[input_field.name]
+    submitted.user_feedback_schema = deepcopy(recorded.user_feedback_schema)
+    for question in submitted.user_feedback_schema or []:
+        if question.question in submitted_selections:
+            question.selected_options = submitted_selections[question.question]
+    if recorded.is_paused and resume_result is not None:
+        # The result a paused tool resumes with is caller-owned: an externally
+        # executed tool consumes it verbatim, and elsewhere execution either
+        # overwrites it or a client-supplied result routes the tool to the
+        # reject lane.
+        submitted.result = resume_result
+    return submitted
 
 
 def continue_run_dispatch(
@@ -3553,7 +3651,21 @@ def continue_run_dispatch(
 
         # If we have requirements, get the updated tools and set them in the run_response
         if requirements is not None:
+            updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
+            # Reject client-supplied executions for calls this run never issued before merging them in
+            _reject_unmatched_continuation_tools(run_response, updated_tools)
             _apply_requirement_tools(run_response, requirements)
+
+            # Approval gate: the tools-supplied path must honor the same
+            # server-side approval state as the no-tools path below, so a
+            # client-set `confirmed` on an approval_type="required" tool cannot
+            # bypass a pending admin approval.
+            from agno.run.approval import check_and_apply_approval_resolution
+
+            try:
+                check_and_apply_approval_resolution(agent.db, run_id, run_response)
+            except RuntimeError as e:
+                raise ValueError(str(e))
 
         else:
             # No tools / requirements in the body. Two cases:
@@ -4902,7 +5014,21 @@ async def _acontinue_run(
 
                     # If we have requirements, get the updated tools and set them in the run_response
                     if requirements is not None:
+                        updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
+                        # Reject client-supplied executions for calls this run never issued before merging them in
+                        _reject_unmatched_continuation_tools(run_response, updated_tools)
                         _apply_requirement_tools(run_response, requirements)
+
+                        # Approval gate: the tools-supplied path must honor the same
+                        # server-side approval state as the no-tools path below, so a
+                        # client-set `confirmed` on an approval_type="required" tool cannot
+                        # bypass a pending admin approval.
+                        from agno.run.approval import acheck_and_apply_approval_resolution
+
+                        try:
+                            await acheck_and_apply_approval_resolution(agent.db, run_id, run_response)
+                        except RuntimeError as e:
+                            raise ValueError(str(e))
 
                     else:
                         # No tools / requirements in the body. Two cases:
@@ -5429,7 +5555,21 @@ async def _acontinue_run_stream(
 
                     # If we have requirements, get the updated tools and set them in the run_response
                     if requirements is not None:
+                        updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
+                        # Reject client-supplied executions for calls this run never issued before merging them in
+                        _reject_unmatched_continuation_tools(run_response, updated_tools)
                         _apply_requirement_tools(run_response, requirements)
+
+                        # Approval gate: the tools-supplied path must honor the same
+                        # server-side approval state as the no-tools path below, so a
+                        # client-set `confirmed` on an approval_type="required" tool cannot
+                        # bypass a pending admin approval.
+                        from agno.run.approval import acheck_and_apply_approval_resolution
+
+                        try:
+                            await acheck_and_apply_approval_resolution(agent.db, run_id, run_response)
+                        except RuntimeError as e:
+                            raise ValueError(str(e))
 
                     else:
                         # No tools / requirements in the body. Two cases:
