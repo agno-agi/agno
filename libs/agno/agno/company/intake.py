@@ -212,6 +212,7 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     findings: Dict[str, dict] = {}
     task_links: Dict[str, str] = {}
     tasks: Dict[str, dict] = {}
+    intake_proposals = []
     counts: Counter = Counter()
     projects = {}
     index_read_at = {}
@@ -331,22 +332,29 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if task_id and result.get("evidence"):
             # Intake rereads the evidence before the database returns the new or existing Task.
             read.add(source_id)
-            created = task_id not in task_links and any(
-                item.get("run_id") in evidence_run_ids for item in result["evidence"]
-            )
-            counts[(source_id, created)] += 1
-            project_id = result.get("project_id")
-            task_links[task_id] = _task_link(task_id, project_id)
-            tasks.setdefault(
-                task_id,
-                {
-                    "task_id": task_id,
-                    "title": result.get("title"),
-                    "project_id": project_id,
-                    "source_id": source_id,
-                    "created": created,
-                },
-            )
+            intake_proposals.append((task_id, source_id, evidence_run_ids, result))
+
+    # The Finding receipt identifies the creator even if Intake returned the shared Task first.
+    for task_id, source_id, evidence_run_ids, result in intake_proposals:
+        created = task_id not in task_links and any(
+            item.get("run_id") in evidence_run_ids for item in result["evidence"]
+        )
+        counts[(source_id, created)] += 1
+        project_id = result.get("project_id")
+        task_links[task_id] = _task_link(task_id, project_id)
+        tasks.setdefault(
+            task_id,
+            {
+                "task_id": task_id,
+                "title": result.get("title"),
+                "project_id": project_id,
+                "source_id": source_id,
+                "created": created,
+            },
+        )
+    for finding in findings.values():
+        if finding.get("task_reused") and finding["task_id"] in tasks:
+            tasks[finding["task_id"]].setdefault("finding_id", finding["finding_id"])
 
     # An unknown index has no document to identify its Source. A full catalog and
     # the same successful index selection on every readable Source cover every possibility.

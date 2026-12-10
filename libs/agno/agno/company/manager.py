@@ -18,6 +18,16 @@ from agno.db.utils import is_unique_violation
 from agno.utils.log import log_error
 
 
+def _transition_options(expected_transitions, acknowledge_finding_id) -> Dict[str, Any]:
+    # Adapters supporting ordinary Task transitions need only receive the options a caller uses.
+    options: Dict[str, Any] = {}
+    if expected_transitions is not None:
+        options["expected_transitions"] = expected_transitions
+    if acknowledge_finding_id:
+        options["acknowledge_finding_id"] = acknowledge_finding_id
+    return options
+
+
 def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[str], run_id: Optional[str]) -> None:
     """An identified agent or team may add website, GitHub and Slack channel Sources only."""
     if type not in {"website", "github", "slack"}:
@@ -910,6 +920,7 @@ class CompanyManager:
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        acknowledge_finding_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -937,7 +948,7 @@ class CompanyManager:
             expected_status=expected_status,
             expected_job_id=expected_job_id,
             start_on_request=start_on_request,
-            **({"expected_transitions": expected_transitions} if expected_transitions is not None else {}),
+            **_transition_options(expected_transitions, acknowledge_finding_id),
         )
 
     def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -2191,6 +2202,7 @@ class AsyncCompanyManager:
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        acknowledge_finding_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -2218,7 +2230,7 @@ class AsyncCompanyManager:
             expected_status=expected_status,
             expected_job_id=expected_job_id,
             start_on_request=start_on_request,
-            **({"expected_transitions": expected_transitions} if expected_transitions is not None else {}),
+            **_transition_options(expected_transitions, acknowledge_finding_id),
         )
 
     async def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:

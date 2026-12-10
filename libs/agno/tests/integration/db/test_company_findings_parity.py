@@ -153,9 +153,7 @@ async def test_same_goal_id_in_two_company_tables_is_isolated(system):  # noqa: 
         await _call(other, "close")
 
 
-@pytest.mark.asyncio
-async def test_intake_and_finding_race_to_propose_one_task(system):  # noqa: F811
-    client, db, _, _, _ = system
+async def proposal_records(client):
     goal = (await client.post("/company/goals", json={"name": "Bugs"})).json()["id"]
     project = (await client.post("/company/projects", json={"goal_id": goal, "name": "Triage"})).json()["id"]
     evidence = [{"source_id": "issues", "link": "https://github.com/acme/sdk/issues/12", "content_hash": "read"}]
@@ -186,11 +184,78 @@ async def test_intake_and_finding_race_to_propose_one_task(system):  # noqa: F81
         dedupe_key="canonical-issue",
         session_id="session",
     )
+    return finding, common
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_acknowledged", [False, True])
+async def test_intake_and_finding_race_to_propose_one_task(system, already_acknowledged):  # noqa: F811
+    client, db, _, _, _ = system
+    finding, common = await proposal_records(client)
     intake, saved = await asyncio.gather(
         _call(db, "create_task", {**common, "id": "from-intake"}),
         _call(db, "create_finding", finding, [], {**common, "id": "from-report", "metadata": {"finding_id": "report"}}),
     )
-    (task,), total = await _call(db, "get_tasks", goal_id=goal)
+    (task,), total = await _call(db, "get_tasks", goal_id=finding["goal_id"])
     assert total == 1
     assert saved["task_id"] == intake["id"] == task["id"]
     assert task["metadata"]["finding_id"] == saved["id"]
+
+    project = common["project_id"]
+    await client.post(f"/company/projects/{project}/transitions", json={"target": "active", "reason": "Triage"})
+    accept = dict(executor_type="agent", executor_id="writer", accepted_by="alex", acknowledge_finding_id=saved["id"])
+    if already_acknowledged:
+        await _call(db, "acknowledge_finding", saved["id"], "sam")
+    prior = await _call(db, "get_finding", saved["id"])
+    assert (
+        await _call(db, "transition_task", task["id"], "ready", "Stale", expected_status="cancelled", **accept) is None
+    )
+    assert await _call(db, "get_finding", saved["id"]) == prior
+    ready = await _call(db, "transition_task", task["id"], "ready", "Approved", **accept)
+    assert ready["accepted_by"] == "alex"
+    settled = await _call(db, "get_finding", saved["id"])
+    if already_acknowledged:
+        assert settled == prior
+    else:
+        assert settled["acknowledged_by"] == "alex" and settled["acknowledged_at"] == ready["accepted_at"]
+        assert settled["acknowledgement_interface"] == "api"
+
+
+@pytest.mark.asyncio
+async def test_transition_observes_finding_linked_before_parent_lock(system, monkeypatch):  # noqa: F811
+    from agno.db.postgres import PostgresDb
+    from agno.db.sql import company
+    from agno.db.sqlite import AsyncSqliteDb, SqliteDb
+
+    client, db, _, _, _ = system
+    finding, common = await proposal_records(client)
+    await _call(db, "create_task", {**common, "id": "from-intake"})
+    lock_parent = company.lock_parent
+    peer = (
+        SqliteDb(db_file=db.db_file)
+        if isinstance(db, (AsyncSqliteDb, SqliteDb))
+        else PostgresDb(db_url=db.db_url, db_schema=db.db_schema)
+    )
+
+    # Commit a real report from a second connection in the gap between observing the parent and locking it.
+    def link_then_lock(*args):
+        peer.create_finding(finding, [], {**common, "id": "from-report", "metadata": {"finding_id": finding["id"]}})
+        lock_parent(*args)
+
+    monkeypatch.setattr(company, "lock_parent", link_then_lock)
+    try:
+        with pytest.raises(PermissionError, match="human approval"):
+            await _call(
+                db,
+                "transition_task",
+                "from-intake",
+                "ready",
+                "Triage",
+                executor_type="agent",
+                executor_id="writer",
+                accepted_by="sa:worker",
+            )
+        pending = await _call(db, "get_task", "from-intake")
+        assert pending["status"] == "backlog" and pending["metadata"]["finding_id"] == finding["id"]
+    finally:
+        peer.close()

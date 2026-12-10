@@ -44,6 +44,7 @@ from agno.db.schemas.tasks import (
 from agno.os.auth import get_authentication_dependency
 from agno.os.job_queue import ticket_status_to_api, validate_seam_input
 from agno.os.middleware.user_scope import get_scoped_user_id, resolve_run_user_id
+from agno.os.routers.company.findings import _proposal_acknowledgement
 from agno.os.routers.company.schema import MIGRATION_REQUIRED_RESPONSE, TaskRunCreate, refuse_product_id
 from agno.os.routers.run_permissions import _require_endpoint_permission
 from agno.os.schema import PaginatedResponse, PaginationInfo
@@ -774,6 +775,7 @@ def get_company_runs_router(os: Any) -> APIRouter:
                     executor_type=body.executor_type,
                     executor_id=body.executor_id,
                     expected_updated_at=value["updated_at"],
+                    **await _proposal_acknowledgement(request, value),
                 )
             except PermissionError as exc:
                 raise HTTPException(403, str(exc)) from exc

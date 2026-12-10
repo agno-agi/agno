@@ -11425,6 +11425,7 @@ class PostgresDb(BaseDb):
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        acknowledge_finding_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
@@ -11435,10 +11436,12 @@ class PostgresDb(BaseDb):
             require_open_room,
             require_project,
         )
+        from agno.db.sql.findings import acknowledge_proposal
 
         table = self._get_table(table_type="tasks")
         if table is None:
             return None
+        findings = self._get_table(table_type="findings") if acknowledge_finding_id else None
         stmt = select(table).where(table.c.id == task_id, table.c.deleted_at.is_(None))
         if user_id is not None:
             stmt = stmt.where(table.c.user_id == user_id)
@@ -11488,7 +11491,14 @@ class PostgresDb(BaseDb):
             if expected_transitions is not None and existing["transitions"] != expected_transitions:
                 return None
             fields = task_transition_fields(
-                existing, target, reason, accepted_by, executor_type, executor_id, start_on_request=start_on_request
+                existing,
+                target,
+                reason,
+                accepted_by,
+                executor_type,
+                executor_id,
+                start_on_request=start_on_request,
+                automatic=auto_accept is not None,
             )
             if auto_accept is not None:
                 fields["transitions"][-1]["auto_accept"] = auto_accept
@@ -11512,4 +11522,6 @@ class PostgresDb(BaseDb):
             if user_id is not None:
                 update = update.where(table.c.user_id == user_id)
             result = sess.execute(update.values(**fields).returning(table)).fetchone()
+            if result is not None and findings is not None:
+                acknowledge_proposal(sess, findings, existing, fields, acknowledge_finding_id)
             return dict(result._mapping) if result else None

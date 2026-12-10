@@ -128,6 +128,22 @@ def task_transition_blocker(task: Dict[str, Any], target: str, run_holding: bool
     return None
 
 
+def _finding_needs_approval(task: Dict[str, Any]) -> bool:
+    if not (task.get("metadata") or {}).get("finding_id"):
+        return False
+    if task["status"] == "backlog" or _cancelled_proposal(task):
+        return True
+    from agno.os.middleware.jwt import is_reserved_principal
+
+    return not any(
+        entry.get("target") == "ready"
+        and entry.get("user_id")
+        and not is_reserved_principal(entry["user_id"])
+        and "auto_accept" not in entry
+        for entry in task.get("transitions") or []
+    )
+
+
 def task_transition_fields(
     existing: Dict[str, Any],
     target: str,
@@ -136,6 +152,7 @@ def task_transition_fields(
     executor_type: Optional[str] = None,
     executor_id: Optional[str] = None,
     start_on_request: bool = False,
+    automatic: bool = False,
 ) -> Dict[str, Any]:
     """Build lifecycle fields after validating a transition; callers persist atomically.
 
@@ -159,17 +176,21 @@ def task_transition_fields(
     blocker = None if target == "in_progress" or regiven else task_transition_blocker(existing, target)
     if blocker is not None:
         raise ValueError(blocker)
-    if existing["status"] == "backlog" and target == "ready" and (existing.get("metadata") or {}).get("finding_id"):
+    if target == "ready" and _finding_needs_approval(existing):
         from agno.os.middleware.jwt import is_reserved_principal
         from agno.run.authorization import current_authorization
 
         authority = current_authorization()
-        if is_reserved_principal(accepted_by) or (
-            authority is not None
-            and (
-                authority.service_account
-                or authority.scheduled
-                or is_reserved_principal(authority.context.principal_id)
+        if (
+            automatic
+            or is_reserved_principal(accepted_by)
+            or (
+                authority is not None
+                and (
+                    authority.service_account
+                    or authority.scheduled
+                    or is_reserved_principal(authority.context.principal_id)
+                )
             )
         ):
             raise PermissionError("A Task proposed with a Finding needs human approval")

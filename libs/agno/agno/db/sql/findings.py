@@ -86,3 +86,26 @@ def acknowledge_finding(sess, goals, findings, finding_id, acknowledged_by):
         stmt.values(acknowledged_at=int(time.time()), acknowledged_by=acknowledged_by, acknowledgement_interface="api")
     )
     return get_finding(sess, goals, findings, finding_id)
+
+
+def acknowledge_proposal(sess, findings, task, fields, finding_id):
+    from agno.db.schemas.tasks import _finding_needs_approval
+
+    if fields["status"] != "ready" or not fields.get("accepted_by") or not _finding_needs_approval(task):
+        return
+    if (task.get("metadata") or {}).get("finding_id") != finding_id:
+        return
+    sess.execute(
+        findings.update()
+        .where(
+            findings.c.id == finding_id,
+            findings.c.task_id == task["id"],
+            findings.c.goal_id == task["goal_id"],
+            findings.c.acknowledged_at.is_(None),
+        )
+        .values(
+            acknowledged_at=fields["accepted_at"],
+            acknowledged_by=fields["accepted_by"],
+            acknowledgement_interface="api",
+        )
+    )

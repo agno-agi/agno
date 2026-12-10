@@ -2350,6 +2350,7 @@ class BaseDb(ABC):
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        acknowledge_finding_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -2358,6 +2359,7 @@ class BaseDb(ABC):
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
         the transition applies only while the Task still holds them. expected_transitions also guards its history.
+        acknowledge_finding_id settles the linked proposal with its named approver in the same transaction.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -4646,6 +4648,7 @@ class AsyncBaseDb(ABC):
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        acknowledge_finding_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -4654,6 +4657,7 @@ class AsyncBaseDb(ABC):
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
         the transition applies only while the Task still holds them. expected_transitions also guards its history.
+        acknowledge_finding_id settles the linked proposal with its named approver in the same transaction.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")

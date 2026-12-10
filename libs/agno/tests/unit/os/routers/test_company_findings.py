@@ -201,8 +201,24 @@ async def test_pilot_and_webhook(system, tmp_path, monkeypatch):
     assert client.get("/company/attention/counts", headers=task_reader).json()["by_kind"]["finding"] == 1
     assert client.post(task_path + "/restore", headers=auth).status_code == 200
     assert [row["kind"] for row in client.get(attention, headers=auth).json()["data"]] == ["proposed"]
-    assert client.post(task_path + "/transitions", headers=auth, json=accept).status_code == 200
-    assert client.get(attention, headers=auth).json()["data"][0]["record_id"] == linked["id"]
+    cancel = {"target": "cancelled", "reason": "Pause triage"}
+    assert client.post(task_path + "/transitions", headers=token, json=cancel).status_code == 200
+    refused = client.post(task_path + "/transitions", headers=token, json=accept)
+    assert refused.status_code == 403 and "human approval" in refused.text
+    assert client.get(task_path, headers=auth).json()["status"] == "cancelled"
+    assert client.get("/company/findings/" + linked["id"], headers=auth).json()["acknowledged_at"] is None
+    task_approver = _auth("task-approver", scopes)
+    assert client.post(task_path + "/transitions", headers=task_approver, json=accept).status_code == 200
+    assert client.get("/company/findings/" + linked["id"], headers=auth).json()["acknowledged_at"] is None
+    returned = client.post(task_path + "/transitions", headers=auth, json={"target": "backlog", "reason": "Revisit"})
+    assert returned.status_code == 200
+    accepted = client.post(task_path + "/transitions", headers=auth, json=accept)
+    assert accepted.status_code == 200, accepted.text
+    assert client.get(attention, headers=auth).json()["data"] == []
+    settled = client.get("/company/findings/" + linked["id"], headers=auth).json()
+    assert settled["acknowledged_by"] == accepted.json()["accepted_by"] == "admin@example.com"
+    assert settled["acknowledged_at"] == accepted.json()["accepted_at"]
+    assert settled["acknowledgement_interface"] == "api"
 
 
 def test_chat_cannot_report(tmp_path):
@@ -506,3 +522,43 @@ async def test_team_shares_one_finding_budget_between_member_and_leader(tmp_path
     assert total == 3 and {row["schedule_run_id"] for row in rows} == {result["id"]}
     assert len({row["reported_by_run_id"] for row in rows}) == 2
     assert all(row["evidence"][0]["run_id"] == row["reported_by_run_id"] for row in rows)
+
+
+@pytest.mark.parametrize("creator", ["finding", "intake"])
+def test_shared_task_report_is_independent_of_completion_order(creator):
+    from agno.company.intake import intake_report
+
+    receipt = {
+        "id": "finding",
+        "goal_id": "goal",
+        "created": True,
+        "task_id": "task",
+        "project_id": "project",
+        "task_created": creator == "finding",
+    }
+    evidence = [{"source_id": "issues", "run_id": "scan"}]
+    finding = {
+        "tool_name": "report_goal_finding",
+        "tool_args": {"proposed_task": {"title": "Finding proposal"}, "evidence": evidence},
+        "result": receipt,
+    }
+    intake = {
+        "tool_name": "intake_goal_source",
+        "tool_args": {"source_id": "issues"},
+        "result": {"id": "task", "project_id": "project", "title": "Intake proposal", "evidence": evidence},
+    }
+
+    def report(order):
+        return intake_report({"metadata": {"template": "intake", "goal_id": "goal"}, "run_id": "scan", "tools": order})
+
+    result = report([finding, intake])
+    assert result == report([intake, finding])
+    (task,) = result["tasks"]
+    assert task["created"] and task["finding_id"] == "finding"
+    assert task["title"] == ("Finding proposal" if creator == "finding" else "Intake proposal")
+    if creator == "finding":
+        assert "1 proposal matched an existing Task" in result["content"]
+        assert "One Task proposed with the Finding." in result["content"]
+    else:
+        assert "1 Task proposed from issues." in result["content"]
+        assert "The Finding matched an existing Task." in result["content"]

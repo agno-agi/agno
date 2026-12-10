@@ -10,6 +10,7 @@ from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import get_scoped_user_id, resolve_run_user_id
+from agno.os.routers.company.findings import _proposal_acknowledgement
 from agno.os.routers.company.schema import (
     MIGRATION_REQUIRED_RESPONSE,
     TaskCreate,
@@ -452,6 +453,7 @@ def get_tasks_router(
                     ),
                 )
             await _require_accept(request, body.executor_type, body.executor_id)
+            bound.update(await _proposal_acknowledgement(request, existing))
         record = await _call(
             "transition_task",
             task_id=task_id,
