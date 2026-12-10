@@ -9,7 +9,7 @@ def decision_kind(row: Dict[str, Any], project: bool = False) -> Optional[Decisi
     """What the item waits on a person for, or None when it waits on nobody."""
     from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, task_attempt_answered
 
-    if "finding_key" in row:
+    if "acknowledged_at" in row:
         return "finding" if row.get("acknowledged_at") is None else None
     status = row.get("status")
     if project:

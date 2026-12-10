@@ -259,7 +259,9 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if name == "report_goal_finding":
             if result.get("id") and result.get("goal_id") == metadata.get("goal_id"):
                 # Older run records only carry the saved Finding.
-                created = result.get("created", result.get("run_id") in evidence_run_ids)
+                created = result.get(
+                    "created", result.get("reported_by_run_id", result.get("run_id")) in evidence_run_ids
+                )
                 if created or result["id"] not in findings:
                     findings[result["id"]] = {
                         "finding_id": result["id"],

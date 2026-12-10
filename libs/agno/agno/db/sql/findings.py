@@ -15,7 +15,7 @@ def create_finding(sess, goals, findings, sources, tasks, projects, finding, sou
         require_proposal_source(sess, sources, goal_id, source, changed_message=FINDING_EVIDENCE_CHANGED)
 
     on_goal = select(findings).where(findings.c.goal_id == goal_id)
-    existing = sess.execute(on_goal.where(findings.c.finding_key == finding["finding_key"])).mappings().first()
+    existing = sess.execute(on_goal.where(findings.c.dedupe_key == finding["dedupe_key"])).mappings().first()
     if existing is not None:
         return dict(existing)
 
@@ -30,7 +30,7 @@ def create_finding(sess, goals, findings, sources, tasks, projects, finding, sou
     same_run = (
         findings.c.schedule_run_id == schedule_run_id
         if schedule_run_id is not None
-        else findings.c.run_id == finding["run_id"]
+        else findings.c.reported_by_run_id == finding["reported_by_run_id"]
     )
     count = sess.scalar(select(func.count()).select_from(findings).where(same_run))
     if count >= 3:

@@ -116,7 +116,7 @@ def _recovered_finding(tool, later_tools):
         return False
     original = tool.get("tool_args") or {}
     hashes = _finding_hashes(original)
-    if not original.get("finding_key") or not hashes:
+    if not original.get("dedupe_key") or not hashes:
         return False
     reads = set()
     for later in later_tools:
@@ -130,7 +130,7 @@ def _recovered_finding(tool, later_tools):
         elif name == "report_goal_finding":
             args = later.get("tool_args") or {}
             result = _object(later.get("result"))
-            if args.get("finding_key") != original["finding_key"]:
+            if args.get("dedupe_key") != original["dedupe_key"]:
                 continue
             if not result.get("id") and result.get("status") != "finding_limit_reached":
                 continue

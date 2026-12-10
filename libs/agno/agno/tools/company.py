@@ -2052,12 +2052,12 @@ class CompanyTools(Toolkit):
     @requires_permission()
     def report_goal_finding(
         self,
-        finding_key: str,
+        dedupe_key: str,
         title: str,
-        found: str,
+        summary: str,
         why_it_matters: str,
-        uncertainty: str,
         evidence: List[FindingEvidence],
+        uncertainty: _OptionalString = None,
         proposed_task: _OptionalFindingTask = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
@@ -2068,6 +2068,7 @@ class CompanyTools(Toolkit):
         this call created the Finding (created) and the Task (task_created).
 
         Args:
+            uncertainty: Include an open question only when it qualifies the Finding.
             proposed_task: A suggested Task with title and brief. Use null to report only the Finding.
         """
         authority = _authority(_agno_run_context)
@@ -2079,9 +2080,9 @@ class CompanyTools(Toolkit):
         if proposed_task is not None:
             _permission("tasks", "write", _agno_run_context)
         report = FindingReport(
-            finding_key=finding_key,
+            dedupe_key=dedupe_key,
             title=title,
-            found=found,
+            summary=summary,
             why_it_matters=why_it_matters,
             uncertainty=uncertainty,
             evidence=evidence,
@@ -2405,12 +2406,12 @@ class CompanyTools(Toolkit):
     @requires_permission()
     async def areport_goal_finding(
         self,
-        finding_key: str,
+        dedupe_key: str,
         title: str,
-        found: str,
+        summary: str,
         why_it_matters: str,
-        uncertainty: str,
         evidence: List[FindingEvidence],
+        uncertainty: _OptionalString = None,
         proposed_task: _OptionalFindingTask = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
@@ -2421,6 +2422,7 @@ class CompanyTools(Toolkit):
         this call created the Finding (created) and the Task (task_created).
 
         Args:
+            uncertainty: Include an open question only when it qualifies the Finding.
             proposed_task: A suggested Task with title and brief. Use null to report only the Finding.
         """
         authority = _authority(_agno_run_context)
@@ -2432,9 +2434,9 @@ class CompanyTools(Toolkit):
         if proposed_task is not None:
             await _apermission("tasks", "write", _agno_run_context)
         report = FindingReport(
-            finding_key=finding_key,
+            dedupe_key=dedupe_key,
             title=title,
-            found=found,
+            summary=summary,
             why_it_matters=why_it_matters,
             uncertainty=uncertainty,
             evidence=evidence,

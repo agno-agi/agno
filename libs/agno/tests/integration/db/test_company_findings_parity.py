@@ -53,9 +53,8 @@ async def test_report_and_acknowledgement_parity(system, tmp_path):  # noqa: F81
             "Issue",
             "What happened",
             "Why it matters",
-            "Still unknown",
             [evidence[i] for i in indices],
-            {"title": "Investigate", "brief": "Check the cause"} if task else None,
+            proposed_task={"title": "Investigate", "brief": "Check the cause"} if task else None,
         )
 
     first = await report("first", 0, 1, task=True)
@@ -66,6 +65,8 @@ async def test_report_and_acknowledgement_parity(system, tmp_path):  # noqa: F81
     third, replay = await asyncio.gather(report("third", 1, 2), report("third-retry", 1, 2))
     assert third["id"] == replay["id"] and third["created"] != replay["created"]
     assert len({first["id"], second["id"], third["id"]}) == 3
+    assert first["summary"] == "What happened" and first["dedupe_key"] == "first"
+    assert first["reported_by_run_id"] == context.run_id and first["uncertainty"] is None
     assert first["task_created"] and not second["task_created"]
     # A different reporting member reads its own evidence under the enclosing schedule run.
     context.run_id = "another-member"
@@ -128,12 +129,11 @@ async def test_same_goal_id_in_two_company_tables_is_isolated(system):  # noqa: 
             id="other-finding",
             goal_id=goal,
             routine_id="routine",
-            run_id="scan",
-            finding_key="same-matter",
+            reported_by_run_id="scan",
+            dedupe_key="same-matter",
             title="Other company",
-            found="found",
+            summary="found",
             why_it_matters="why",
-            uncertainty="",
             evidence=[{"link": "https://example.org/support"}],
             created_at=1,
         )

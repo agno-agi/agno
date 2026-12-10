@@ -90,7 +90,7 @@ def get_findings_router(agent_os: Any) -> APIRouter:
         ):
             raise HTTPException(404, "Local citation not available")
         try:
-            docs = await aread_source(source, finding["run_id"], links=[item["link"]], fresh=True)
+            docs = await aread_source(source, finding["reported_by_run_id"], links=[item["link"]], fresh=True)
         except (ValueError, OSError) as exc:
             raise HTTPException(409, "The cited document is no longer available") from exc
         if len(docs) != 1 or docs[0]["link"] != item["link"] or docs[0]["content_hash"] != item["content_hash"]:

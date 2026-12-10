@@ -11,8 +11,9 @@ Tasks can be accepted or run.
 Use read_goal_source to inspect evidence, then decide whether it supports
 actionable work. Reading or changing a file alone is not a reason for a Task.
 When report_goal_finding is available and evidence reveals something the team should know, use it.
-Explain what you found, why it matters and what is still unsure. Cite each document with its source_id, link and content_hash.
-Evidence may span Sources of this Goal. Use a stable finding_key for the underlying matter. Include
+Summarize what you found and why it matters. Include uncertainty only when there is a specific open question.
+Cite each document with its source_id, link and content_hash.
+Evidence may span Sources of this Goal. Use a stable dedupe_key for the underlying matter. Include
 one proposed_task (title and brief) only if there is work to approve. Never propose that Task again
 through Intake. The receipt says whether this call created the Finding and Task.
 Report at most three Findings per run. A quiet scan reports none.

@@ -376,13 +376,13 @@ FINDINGS_TABLE_SCHEMA = {
     "id": {"type": String, "primary_key": True},
     "goal_id": {"type": String, "nullable": False, "index": True},
     "routine_id": {"type": String, "nullable": False},
-    "run_id": {"type": String, "nullable": False, "index": True},
+    "reported_by_run_id": {"type": String, "nullable": False, "index": True},
     "schedule_run_id": {"type": String, "nullable": True, "index": True},
-    "finding_key": {"type": String, "nullable": False},
+    "dedupe_key": {"type": String, "nullable": False},
     "title": {"type": Text, "nullable": False},
-    "found": {"type": Text, "nullable": False},
+    "summary": {"type": Text, "nullable": False},
     "why_it_matters": {"type": Text, "nullable": False},
-    "uncertainty": {"type": Text, "nullable": False},
+    "uncertainty": {"type": Text, "nullable": True},
     "evidence": {"type": JSONB, "nullable": False},
     "task_id": {"type": String, "nullable": True, "index": True},
     "created_at": {"type": BigInteger, "nullable": False},
@@ -390,7 +390,7 @@ FINDINGS_TABLE_SCHEMA = {
     "acknowledged_by": {"type": String, "nullable": True},
     "acknowledged_via": {"type": String, "nullable": True},
     "acknowledgement_location": {"type": JSONB, "nullable": True},
-    "_unique_constraints": [{"name": "uq_company_finding_key", "columns": ["goal_id", "finding_key"]}],
+    "_unique_constraints": [{"name": "uq_company_finding_key", "columns": ["goal_id", "dedupe_key"]}],
 }
 
 SOURCES_TABLE_SCHEMA = {

@@ -14,11 +14,11 @@ from tests.unit.os.test_company_declared_routine_auth import authorized_system, 
 def report(results, key="sandbox-pilot", task=False):
     docs = [json.loads(result.content) for result in results if result.tool_name == "read_goal_source"]
     return {
-        "finding_key": key,
+        "dedupe_key": key,
         "title": "Pilot can test in a sandbox" if not task else "Webhook timeouts",
-        "found": "The Sources report a common issue.",
+        "summary": "The Sources report a common issue.",
         "why_it_matters": "The team can take a next step.",
-        "uncertainty": "The cause needs confirmation.",
+        **({"uncertainty": "The cause needs confirmation."} if task else {}),
         "evidence": [{k: doc[k] for k in ("source_id", "link", "content_hash")} for doc in docs if "content" in doc],
         **(
             {
@@ -81,7 +81,9 @@ async def test_pilot_and_webhook(system, tmp_path):
     await scan(system, [*pilot, ("report_goal_finding", report)], "complete")
     (finding,) = client.get(collection, headers=auth).json()["data"]
     assert {e["source_id"] for e in finding["evidence"]} == {"sales", "eng"}
-    assert finding["run_id"] and finding["routine_id"] and finding["task_id"] is None
+    assert finding["uncertainty"] is None and finding["dedupe_key"] == "sandbox-pilot"
+    assert finding["summary"] == "The Sources report a common issue."
+    assert finding["reported_by_run_id"] and finding["routine_id"] and finding["task_id"] is None
     path = "/company/findings/" + finding["id"]
     assert client.get(path, headers=auth).json() == finding
     for citation in finding["evidence"]:
@@ -157,6 +159,7 @@ async def test_pilot_and_webhook(system, tmp_path):
     assert reported_task["task_id"] == task["id"] and reported_task["finding_id"] == linked["id"]
     assert item["proposal_brief"] == task["brief"]
     assert task["finding_id"] == task["metadata"]["finding_id"] == linked["id"]
+    assert linked["uncertainty"] == "The cause needs confirmation."
     assert linked["task_id"] == task["id"] and task["status"] == "backlog"
     assert item["reason"] == linked["why_it_matters"] and len(linked["evidence"]) == 3
     (tmp_path / "support/case-0.md").write_text("Later report from another customer")
@@ -172,7 +175,7 @@ def test_chat_cannot_report(tmp_path):
 
     tools = CompanyTools(SqliteDb(db_file=str(tmp_path / "chat.db")))
     with pytest.raises(PermissionError, match="Only a Goal's Routine"):
-        tools.report_goal_finding("matter", "title", "found", "why", "", [])
+        tools.report_goal_finding("matter", "title", "summary", "why", [])
 
 
 @pytest.mark.asyncio
@@ -213,7 +216,7 @@ async def test_changed_evidence_recovers_only_after_same_finding_is_saved(system
         if case == "no read":
             del tools[-2]
         elif case == "other key":
-            tools[-1]["tool_args"]["finding_key"] = "another matter"
+            tools[-1]["tool_args"]["dedupe_key"] = "another matter"
         elif case == "other links":
             tools[-1]["tool_args"]["evidence"].pop()
         else:
@@ -229,7 +232,7 @@ async def test_fourth_finding_is_reported_as_a_limit(system):
     def latest(results):
         args = report(results, task=True)
         args["evidence"] = args["evidence"][-1:]
-        args["finding_key"] = args["evidence"][0]["link"]
+        args["dedupe_key"] = args["evidence"][0]["link"]
         return args
 
     steps = [read(s) for s in ("eng", "sales", "support")]
@@ -395,7 +398,7 @@ async def test_team_shares_one_finding_budget_between_member_and_leader(tmp_path
     def latest(results):
         args = report(results)
         args["evidence"] = args["evidence"][-1:]
-        args["finding_key"] = args["evidence"][0]["link"]
+        args["dedupe_key"] = args["evidence"][0]["link"]
         return args
 
     def review(n):
@@ -418,5 +421,5 @@ async def test_team_shares_one_finding_budget_between_member_and_leader(tmp_path
     assert result["output"]["finding_limit_reached"]
     rows, total = system.db.get_findings("triage")
     assert total == 3 and {row["schedule_run_id"] for row in rows} == {result["id"]}
-    assert len({row["run_id"] for row in rows}) == 2
-    assert all(row["evidence"][0]["run_id"] == row["run_id"] for row in rows)
+    assert len({row["reported_by_run_id"] for row in rows}) == 2
+    assert all(row["evidence"][0]["run_id"] == row["reported_by_run_id"] for row in rows)

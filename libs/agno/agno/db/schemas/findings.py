@@ -33,11 +33,11 @@ class FindingTask(BaseModel):
 class FindingReport(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    finding_key: str = Field(min_length=1, max_length=256)
+    dedupe_key: str = Field(min_length=1, max_length=256)
     title: str = Field(min_length=1)
-    found: str = Field(min_length=1)
+    summary: str = Field(min_length=1)
     why_it_matters: str = Field(min_length=1)
-    uncertainty: str
+    uncertainty: Optional[str] = None
     evidence: List[FindingEvidence] = Field(min_length=1)
     proposed_task: Optional[FindingTask] = None
 
@@ -69,14 +69,14 @@ class Finding(BaseModel):
         return row
 
     id: str
-    finding_key: str
+    dedupe_key: str
     goal_id: str
     routine_id: str
-    run_id: str
+    reported_by_run_id: str
     title: str
-    found: str
+    summary: str
     why_it_matters: str
-    uncertainty: str
+    uncertainty: Optional[str] = None
     evidence: List[FindingCitation]
     created_at: int
     task_id: Optional[str] = None
