@@ -8,6 +8,7 @@ from agno.os.scopes import (
     get_default_scope_mappings,
     has_required_scopes,
 )
+from agno.registry._reserved import MANAGER_RESOURCES
 
 
 class TestNoDenies:
@@ -59,6 +60,37 @@ class TestPerIdDenies:
     def test_listing_no_longer_returns_wildcard(self):
         scopes = apply_scope_denies(["agents:*:read", "agents:y:read"], ["agents:x:read"])
         assert get_accessible_resource_ids(scopes, "agents", action="read") == {"y"}
+
+
+_BUILT_INS = [tuple(resource.split("/")) for resource in MANAGER_RESOURCES.values()]
+
+
+class TestBuiltInComponents:
+    @pytest.mark.parametrize("resource_type,resource_id", _BUILT_INS)
+    @pytest.mark.parametrize("action", ["read", "run", "write", "delete"])
+    @pytest.mark.parametrize("deny_form", ["{type}:{action}", "{type}:*:{action}"])
+    def test_type_wide_deny_removes_a_built_in_own_scope(self, resource_type, resource_id, action, deny_form):
+        # A type-wide grant never reaches a built-in, but a type-wide deny must.
+        own_scope = f"{resource_type}:{resource_id}:{action}"
+        deny = deny_form.format(type=resource_type, action=action)
+        effective = apply_scope_denies([own_scope], [deny])
+        assert effective == []
+        assert not has_required_scopes(
+            effective, [f"{resource_type}:{action}"], resource_type=resource_type, resource_id=resource_id
+        )
+        assert resource_id not in get_accessible_resource_ids(effective, resource_type, action=action)
+
+    def test_type_wide_deny_keeps_a_built_in_scope_for_another_action(self):
+        assert apply_scope_denies(["teams:superagent:read", "teams:superagent:run"], ["teams:run"]) == [
+            "teams:superagent:read"
+        ]
+
+    def test_built_in_deny_keeps_the_type_wide_allow(self):
+        # teams:run never reaches Super Agent, so denying Super Agent takes nothing from it.
+        effective = apply_scope_denies(["teams:run", "teams:superagent:run"], ["teams:superagent:run"])
+        assert effective == ["teams:run"]
+        assert has_required_scopes(effective, ["teams:run"], resource_type="teams", resource_id="other")
+        assert not has_required_scopes(effective, ["teams:run"], resource_type="teams", resource_id="superagent")
 
 
 class TestAdmin:

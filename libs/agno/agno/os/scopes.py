@@ -1008,9 +1008,12 @@ def apply_scope_denies(
             # against the denies. Drop it rather than let it through.
             log_debug(f"Dropping unparseable scope {scope[:100]!r} from a token with denies")
             continue
+        # grant=False: a type-wide deny also covers a built-in component's own scope.
         overlaps = any(
             action == denied_action
-            and (resource_matches(denied_resource, resource) or resource_matches(resource, denied_resource))
+            and (
+                resource_matches(denied_resource, resource, grant=False) or resource_matches(resource, denied_resource)
+            )
             for denied_resource, denied_action in denied_pairs
         )
         if overlaps:
