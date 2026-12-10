@@ -4,6 +4,7 @@ import html
 import os
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -317,7 +318,12 @@ def _link(label: Any, url: Any) -> str:
 
 
 # What a rich text element stands for, written as Slack writes it in a message's text.
-_RICH_MARKS = {"user": "<@{user_id}>", "channel": "<#{channel_id}>", "emoji": ":{name}:", "broadcast": "<!{range}>"}
+_RICH_MARKS = {
+    "user": "<@{user_id}>",
+    "usergroup": "<!subteam^{usergroup_id}>",
+    "channel": "<#{channel_id}>",
+    "broadcast": "<!{range}>",
+}
 
 
 def _rich_text(elements: Any, links: bool = True) -> str:
@@ -335,10 +341,20 @@ def _rich_text(elements: Any, links: bool = True) -> str:
         elif kind == "link":
             label, url = element.get("text") or "", element.get("url") or ""
             parts.append((_link(label, url) if links else label) or url)
+        elif kind == "emoji":
+            name = element.get("name") or ""
+            if element.get("skin_tone") and "::skin-tone-" not in name:
+                name = f"{name}::skin-tone-{element['skin_tone']}"
+            parts.append(f":{name}:")
+        elif kind == "date":
+            timestamp = element.get("timestamp", "")
+            url = f"^{element['url']}" if element.get("url") else ""
+            fallback = element.get("fallback") or str(timestamp)
+            parts.append(f"<!date^{timestamp}^{element.get('format', '')}{url}|{fallback}>")
         elif kind in _RICH_MARKS:
             parts.append(
                 _RICH_MARKS[kind].format_map(
-                    {key: element.get(key, "") for key in ("user_id", "channel_id", "name", "range")}
+                    {key: element.get(key, "") for key in ("user_id", "usergroup_id", "channel_id", "range")}
                 )
             )
         else:
@@ -348,15 +364,17 @@ def _rich_text(elements: Any, links: bool = True) -> str:
 
 def _key(text: str) -> str:
     """A text reduced to its letters and digits, so the same words written two ways compare equal."""
-    text = re.sub(r"<#(\w+)\|[^<>]*>", r"\1", text)
+    # A date block may omit the display fallback that Slack adds to the typed text.
+    text = re.sub(r"(<!date\^[^<>|]+)\|[^<>]*>", r"\1>", text)
+    text = re.sub(r"<(#\w+|!subteam\^\w+)\|[^<>]*>", r"\1", text)
     text = re.sub(r"<[^<>|]+\|([^<>]*)>", r"\1", text)
     return "".join(character for character in text.lower() if character.isalnum())
 
 
-def _block_lines(blocks: Any, typed: str) -> List[Tuple[str, str]]:
+def _block_groups(blocks: Any, typed: str) -> List[List[Tuple[str, str]]]:
     """What a person sees in a message's blocks, each line as shown and as compared with the message's text."""
-    lines: List[str] = []
-    rich: List[Tuple[str, str]] = []
+    plain: List[List[Tuple[str, str]]] = []
+    rich: List[List[Tuple[str, str]]] = []
     for block in blocks or []:
         if not isinstance(block, dict):
             continue
@@ -365,9 +383,9 @@ def _block_lines(blocks: Any, typed: str) -> List[Tuple[str, str]]:
             compared = _rich_text(block.get("elements"), links=False)
             # A message a person typed carries its text again as this block; an app can put its report here.
             if not (typed and _key(compared) in _key(typed)):
-                rich.extend(zip(_rich_text(block.get("elements")).splitlines(), compared.splitlines()))
+                rich.append(list(zip(_rich_text(block.get("elements")).splitlines(), compared.splitlines())))
             continue
-        lines.append(_plain(block.get("text")))
+        lines = [_plain(block.get("text"))]
         lines.extend(_plain(field) for field in block.get("fields") or [])
         elements = [block.get("accessory"), *(block.get("elements") or [])]
         for element in elements:
@@ -377,10 +395,11 @@ def _block_lines(blocks: Any, typed: str) -> List[Tuple[str, str]]:
                 lines.append(_link(element.get("text"), element.get("url")))
             elif kind == "context":
                 lines.append(_plain(element))
-    return [*rich, *((line, line) for line in lines)]
+        plain.append([(line, line) for line in lines])
+    return [*rich, *plain]
 
 
-def _attachment_lines(attachment: Dict[str, Any]) -> List[str]:
+def _attachment_groups(attachment: Dict[str, Any]) -> List[List[Tuple[str, str]]]:
     """What a person sees in one attachment; its fallback only when it shows nothing else."""
     lines = [_plain(attachment.get("pretext"))]
     lines.append(_link(attachment.get("title"), attachment.get("title_link")) or _plain(attachment.get("title")))
@@ -388,32 +407,43 @@ def _attachment_lines(attachment: Dict[str, Any]) -> List[str]:
     for field in attachment.get("fields") or []:
         if isinstance(field, dict):
             lines.append(": ".join(part for part in (_plain(field.get("title")), _plain(field.get("value"))) if part))
-    lines.extend(shown for shown, _ in _block_lines(attachment.get("blocks"), ""))
+    groups = [[(line, line)] for line in lines if line]
+    groups.extend(_block_groups(attachment.get("blocks"), ""))
     for action in attachment.get("actions") or []:
         if isinstance(action, dict):
-            lines.append(_link(action.get("text"), action.get("url")))
-    return lines if any(lines) else [_plain(attachment.get("fallback"))]
+            link = _link(action.get("text"), action.get("url"))
+            if link:
+                groups.append([(link, link)])
+    if any(shown for group in groups for shown, _ in group):
+        return groups
+    fallback = _plain(attachment.get("fallback"))
+    return [[(fallback, fallback)]]
 
 
-def _text(message: Dict[str, Any]) -> str:
+def slack_message_text(message: Dict[str, Any]) -> str:
     """What a person sees in a message: its text, its blocks and attachments, and the names of its files."""
     typed = _plain(message.get("text"))
-    lines = _block_lines(message.get("blocks"), typed)
+    groups = _block_groups(message.get("blocks"), typed)
     for attachment in message.get("attachments") or []:
         if isinstance(attachment, dict):
-            lines.extend((line, line) for line in _attachment_lines(attachment))
+            groups.extend(_attachment_groups(attachment))
     whole = _key(typed)
     # A numbered line of the text is the same line without its number in a block.
-    seen = {key.lstrip(strip) for key in map(_key, typed.splitlines()) for strip in ("", "0123456789")}
+    seen = Counter(alias for key in map(_key, typed.splitlines()) for alias in {key, key.lstrip("0123456789")})
     kept = [typed] if typed else []
-    for shown, compared in lines:
-        key = _key(compared)
-        # An app repeats its text in its blocks; a short value, as a state or a label, is not such a repeat.
-        if not shown.strip() or key in seen or (len(key) >= 20 and key in whole):
-            continue
-        kept.append(shown)
-        if key:
-            seen.add(key)
+    for group in groups:
+        # Only discard as many copies as appeared in the text or an earlier block.
+        occurrences: Counter[str] = Counter()
+        for shown, compared in group:
+            if not shown.strip():
+                continue
+            key = _key(compared)
+            if key:
+                occurrences[key] += 1
+                if occurrences[key] <= seen[key] or (len(key) >= 20 and occurrences[key] <= whole.count(key)):
+                    continue
+            kept.append(shown)
+        seen |= occurrences
     files = [item.get("name") or item.get("title") or "file" for item in message.get("files") or []]
     return "\n".join([*kept, *(f"[file: {name}]" for name in files)]).strip()
 
@@ -432,7 +462,7 @@ def _recent_parents(workspace: _Workspace, channel_id: str, hours: int) -> List[
             if not _readable(workspace, message) or message.get("thread_ts") not in (None, message.get("ts")):
                 continue
             # A post that shows no text and has no replies has nothing to read.
-            if _text(message) or message.get("reply_count"):
+            if slack_message_text(message) or message.get("reply_count"):
                 parents.append(message)
         cursor = (page.get("response_metadata") or {}).get("next_cursor")
         if not page.get("has_more") or not cursor:
@@ -457,7 +487,7 @@ def _thread(
         return None
     lines = []
     for message in messages:
-        text = _text(message)
+        text = slack_message_text(message)
         if text and _readable(workspace, message):
             posted = datetime.fromtimestamp(float(message["ts"]), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
             lines.append(f"[{posted}] {workspace.sender(message)}: {text}")
@@ -577,7 +607,7 @@ def slack_index(source: Dict[str, Any], access: Optional[SlackAccess]) -> List[D
             "path": message["ts"],
             "link": workspace.link(channel_id, message["ts"]),
             # Enough to tell a report from chatter without reading the thread.
-            "preview": " ".join(_text(message).split())[:_PREVIEW_CHARS],
+            "preview": " ".join(slack_message_text(message).split())[:_PREVIEW_CHARS],
             "replies": int(message.get("reply_count") or 0),
         }
         for message in _recent_parents(workspace, channel_id, _lookback_hours(source))
