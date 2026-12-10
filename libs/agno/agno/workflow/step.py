@@ -300,6 +300,8 @@ def _unresolvable_ref_placeholder(config: Dict[str, Any], kind: str, ref: Any) -
     """
 
     def _unresolvable(step_input: StepInput) -> StepOutput:
+        if config.get("requires_sandbox_env"):
+            raise UnresolvableCallableError("This step requires sandbox_env configured in trusted Python code")
         raise UnresolvableCallableError(
             f"Step {kind} '{ref}' is not resolvable from the registry or db, so this step "
             "cannot execute. Restore the reference and reload."
@@ -310,7 +312,7 @@ def _unresolvable_ref_placeholder(config: Dict[str, Any], kind: str, ref: Any) -
     _unresolvable.__name__ = str(ref)
     _unresolvable.__qualname__ = str(ref)
     _unresolvable.__agno_unresolved__ = {  # type: ignore[attr-defined]
-        key: config[key] for key in ("agent_id", "team_id", "executor_ref") if config.get(key)
+        key: config[key] for key in ("agent_id", "team_id", "executor_ref", "requires_sandbox_env") if config.get(key)
     }
     return _unresolvable
 
@@ -493,9 +495,15 @@ class Step:
         """
         from agno.exceptions import ComponentPinError, ComponentRehydrationError
 
-        if "sandbox_env" in data or data.get("requires_sandbox_env"):
+        if "sandbox_env" in data or (strict and data.get("requires_sandbox_env")):
             raise ComponentRehydrationError("This step requires sandbox_env configured in trusted Python code")
         config = data.copy()
+        scoped_placeholder = None
+        if config.get("requires_sandbox_env"):
+            scoped_placeholder = _unresolvable_ref_placeholder(config, "sandbox environment", config.get("agent_id"))
+            # A lenient read must never resolve an executable fallback.
+            for key in ("agent_id", "team_id", "workflow_id", "executor_ref"):
+                config.pop(key, None)
 
         agent: Optional[Union[Agent, "BaseExternalAgent"]] = None
         team = None
@@ -931,7 +939,7 @@ class Step:
             human_review=human_review,
             agent=agent,
             team=team,
-            executor=executor,
+            executor=scoped_placeholder or executor,
             workflow=workflow,
         )
 

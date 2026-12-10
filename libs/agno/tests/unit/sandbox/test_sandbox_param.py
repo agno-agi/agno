@@ -743,7 +743,7 @@ async def test_same_agent_concurrent_scoped_and_default_runs(coordinator, monkey
     }
 
 
-def test_sandbox_env_is_python_only_and_cannot_disappear_on_load(coordinator, sandbox):
+def test_sandbox_env_is_python_only_and_cannot_disappear_on_load(coordinator, sandbox, tmp_path):
     import json
 
     from agno.exceptions import ComponentRehydrationError
@@ -757,8 +757,24 @@ def test_sandbox_env_is_python_only_and_cannot_disappear_on_load(coordinator, sa
     assert data["requires_sandbox_env"] is True
     assert "never-serialize" not in json.dumps(Workflow(name="PR", steps=[step]).to_dict()) + repr(step)
     provider.assert_not_called()
+    from agno.workflow.step import UnresolvableCallableError
+
+    placeholder = Step.from_dict(data)
+    assert placeholder.to_dict() == data
+    with pytest.raises(UnresolvableCallableError):
+        placeholder.executor(None)
     with pytest.raises(ComponentRehydrationError):
-        Step.from_dict(data)
+        Step.from_dict(placeholder.to_dict(), strict=True)
+
+    from agno.db.sqlite import SqliteDb
+    from agno.workflow.workflow import get_workflows
+
+    sandbox.id = "sandbox"
+    db = SqliteDb(db_file=str(tmp_path / "listing.db"))
+    Workflow(id="scoped", name="Scoped", steps=[step]).save(db=db)
+    listed = get_workflows(db)
+    assert [workflow.id for workflow in listed] == ["scoped"]
+    assert listed[0].to_dict()["steps"][0] == data
     raw = {"GH_TOKEN": "untrusted"}
     with pytest.raises(ComponentRehydrationError):
         Step.from_dict({"agent_id": "coder", "sandbox_env": raw})

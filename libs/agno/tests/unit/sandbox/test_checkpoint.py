@@ -1785,10 +1785,11 @@ async def test_a_cancelled_async_access_keeps_the_verification_failure_reachable
 
 @pytest.mark.parametrize("compress", [True, False])
 def test_checkpoint_rejects_credentials_copied_into_native_history(tmp_path, roots, compress):
-    (roots["native"] / "transcript.jsonl").write_text("echoed-credential")
+    credential = 'quoted-"café"-credential'
+    (roots["native"] / "transcript.jsonl").write_text(json.dumps({"answer": credential}))
     source = capture(tmp_path, roots, compress=compress)
     archive = CheckpointArchive()
     archive._check_secrets(source, ["other-credential"])
     with pytest.raises(CheckpointContentError, match="refusing to save") as error:
-        archive._check_secrets(source, ["echoed-credential"])
-    assert "echoed-credential" not in str(error.value)
+        archive._check_secrets(source, [credential])
+    assert credential not in str(error.value)

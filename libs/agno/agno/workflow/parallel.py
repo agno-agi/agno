@@ -1070,8 +1070,10 @@ def _refuse_shared_harness_agents(branches: List[Any]) -> None:
     for branch in branches:
         for conversation in _harness_agent_ids(branch):
             if conversation in seen:
+                guidance = "Use distinct agents for these branches."
+                if conversation[1] is not None:
+                    guidance = "Use distinct agents or distinct SandboxEnv session names."
                 raise ValueError(
-                    f"Harness agent '{conversation[0]}' shares a conversation across Parallel branches. "
-                    "Use distinct agents or distinct SandboxEnv session names."
+                    f"Harness agent '{conversation[0]}' is used in more than one Parallel branch. {guidance}"
                 )
             seen.add(conversation)

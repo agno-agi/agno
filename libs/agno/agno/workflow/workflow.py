@@ -10676,6 +10676,21 @@ class Workflow:
         """Execute the workflow synchronously with optional streaming"""
         if "sandbox_env" in kwargs:
             raise ValueError("Configure sandbox_env on a Step in Python")
+        self._check_sandbox_submission(
+            input,
+            additional_data,
+            user_id,
+            run_id,
+            session_id,
+            session_state,
+            metadata,
+            dependencies,
+            audio,
+            images,
+            videos,
+            files,
+            kwargs,
+        )
         if self._has_async_db():
             raise Exception("`run()` is not supported with an async DB. Please use `arun()`.")
         # Reported here rather than at the offload: the persist is guarded and would downgrade
@@ -10908,6 +10923,21 @@ class Workflow:
 
         if "sandbox_env" in kwargs:
             raise ValueError("Configure sandbox_env on a Step in Python")
+        self._check_sandbox_submission(
+            input,
+            additional_data,
+            user_id,
+            run_id,
+            session_id,
+            session_state,
+            metadata,
+            dependencies,
+            audio,
+            images,
+            videos,
+            files,
+            kwargs,
+        )
         if input is None and self.input_schema is not None:
             raise ValueError("Input is required when input_schema is provided")
         if input is not None and self.input_schema is not None:
@@ -11113,6 +11143,34 @@ class Workflow:
                 add_session_state_to_context=resolved["add_session_state_to_context"],
                 **kwargs,
             )
+
+    def _check_sandbox_submission(self, *values: Any) -> None:
+        """Reject scoped credentials before the parent workflow stores its input or queue ticket."""
+        from agno.sandbox.environment import _has_secret
+
+        pending: List[Any] = [self]
+        visited: Set[int] = set()
+        checked: Set[int] = set()
+        while pending:
+            item = pending.pop()
+            if id(item) in visited:
+                continue
+            visited.add(id(item))
+            if isinstance(item, list):
+                pending.extend(item)
+            elif isinstance(item, Workflow):
+                pending.append(item.steps)
+            elif isinstance(item, Step):
+                env = item.sandbox_env
+                if env is not None and id(env) not in checked:
+                    checked.add(id(env))
+                    if _has_secret(values, env._resolve({}).secrets):
+                        raise ValueError("Workflow submission contains an environment credential")
+                if item.workflow is not None:
+                    pending.append(item.workflow)
+            elif children := _step_link_children(item):
+                pending.extend(children[0])
+                pending.extend(children[1])
 
     def _prepare_steps(self):
         """Prepare the steps for execution"""

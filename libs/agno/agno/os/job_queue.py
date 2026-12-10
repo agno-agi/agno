@@ -3624,6 +3624,12 @@ async def aaccept_queued_run(
     """
     from agno.db.schemas.jobs import QueuedJob
 
+    if component_type == "workflow":
+        from agno.workflow.workflow import Workflow
+
+        if isinstance(component, Workflow):
+            component._check_sandbox_submission(payload, run_id, session_id, user_id, media)
+
     job = QueuedJob(
         id=run_id,
         component_type=component_type,

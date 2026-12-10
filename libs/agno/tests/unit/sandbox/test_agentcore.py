@@ -946,3 +946,6 @@ async def test_scoped_claim_masks_platform_credentials_before_runtime_and_comman
     assert "AGNO_SANDBOX_UNSET" not in environment
     assert "read-secret" not in repr(handle) + str(claim["metadata"])
     assert await provider.afind("review", env=env) == handle
+    with pytest.raises(SandboxError, match="different compute configuration"):
+        await provider.afind("review")
+    assert await provider._afind_for_cleanup("review", agent_id=handle.agent_id, generation=handle.generation) == handle

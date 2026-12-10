@@ -21,7 +21,8 @@ class CheckpointTransfer(Protocol):
 
     Capture returns a reference to the uploaded archive. Restore fills an empty, unused
     generation and returns the manifest state. The archive format, exclusions and store
-    are shared through ``checkpoint``.
+    are shared through ``checkpoint``. To accept credential-scoped runs, acapture must declare
+    the secrets keyword and check the archive before uploading it to the store.
     """
 
     store: CheckpointStore

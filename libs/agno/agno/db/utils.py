@@ -1,6 +1,7 @@
 """Logic shared across different database implementations"""
 
 import json
+import re
 import time
 from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
@@ -1822,7 +1823,10 @@ def calculate_date_component_metrics(
             session.get("session_type") == "agent"
             and isinstance(metadata, dict)
             and metadata.keys() & {"team_id", "workflow_id"}
-            and (session.get("session_id") or "").endswith(f":{session.get('agent_id')}")
+            and (
+                (session.get("session_id") or "").endswith(f":{session.get('agent_id')}")
+                or re.fullmatch(r"sandbox-[0-9a-f]{64}", session.get("session_id") or "")
+            )
         ):
             continue
         component = _metrics_component(session)

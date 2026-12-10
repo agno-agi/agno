@@ -434,6 +434,9 @@ class DockerSandbox(Sandbox):
             raise SandboxError("Sandbox identity changed; refusing the operation")
         return current
 
+    async def _afind_for_cleanup(self, session_id: str, *, agent_id: str, generation: int) -> Optional[SandboxHandle]:
+        return await self.aget(self._name(session_id, agent_id, generation))
+
     async def afind(
         self,
         session_id: str,

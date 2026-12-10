@@ -182,7 +182,7 @@ async def test_scoped_turn_requires_runtime_support_before_start(setup, monkeypa
     agent = agent_of("engineer")
     client = _harness.coordinator(agent).client
     start = AsyncMock()
-    monkeypatch.setattr(client, "_rpc", AsyncMock(return_value={"capabilities": ["native_hitl_v1"]}))
+    monkeypatch.setattr(client, "_rpc", AsyncMock(return_value={"capabilities": ["native_hitl_v1", "scoped_env_v1"]}))
     monkeypatch.setattr(client, "astart", start)
     env = SandboxEnv("review", lambda: {"GH_TOKEN": None})
     result = await agent.arun("review", session_id="older-image", sandbox_env=env)
@@ -192,7 +192,8 @@ async def test_scoped_turn_requires_runtime_support_before_start(setup, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_runtime_echoes_are_scrubbed_before_streaming_and_database_writes(setup, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("unsafe_transcript", [False, True])
+async def test_runtime_echoes_are_scrubbed_before_streaming_and_database_writes(setup, monkeypatch, unsafe_transcript):  # noqa: F811
     from agno.sandbox import SandboxEnv, _harness
 
     db, agent_of, _ = setup
@@ -201,13 +202,22 @@ async def test_runtime_echoes_are_scrubbed_before_streaming_and_database_writes(
     original = runner.client.apoll
     secret = "example-integration-credential"
 
-    async def echo(*args, **kwargs):
-        page = await original(*args, **kwargs)
+    async def echo(execution, **kwargs):
+        page = await original(execution, **kwargs)
         if page.result:
+            if unsafe_transcript:
+                write = await runner.provider.aexec(
+                    execution.computer, ["sh", "-c", 'printf %s "$CUSTOM_TOKEN" > /runtime/native/transcript.jsonl']
+                )
+                assert write.exit_code == 0
             # A runtime can deliver deltas individually and retain copies in the run.
             chunks = [{"event": "RunContent", "content": part} for part in ("example-integration-", "credential")]
             page.events.extend(chunks)
-            page.result["run"].update(content=secret, events=chunks)
+            page.result["run"].update(
+                content=secret,
+                messages=[{"role": "assistant", "content": secret}],
+                events=[*chunks, {"event": "RunCompleted", "content": secret}],
+            )
         return page
 
     monkeypatch.setattr(runner.client, "apoll", echo)
@@ -216,9 +226,78 @@ async def test_runtime_echoes_are_scrubbed_before_streaming_and_database_writes(
         event
         async for event in agent.arun("go", session_id="echo", sandbox_env=env, stream=True, yield_run_output=True)
     ]
-    assert [event.content for event in events[:-1] if event.event == "RunContent"] == ["[redacted]"]
-    assert events[-1].content == "[redacted]"
-    assert not events[-1].events
+    answer = events[-1]
+    assert answer.status == RunStatus.completed
+    assert [event.content for event in events[:-1] if event.event == "RunContent"] == [answer.content]
+    if unsafe_transcript:
+        assert answer.content.startswith("[redacted]") and "files were not saved" in answer.content
+        assert answer.metadata["sandbox"]["workspace_rolled_back"]
+        assert "checkpoint" not in answer.metadata["sandbox"]
+    else:
+        assert answer.content == "[redacted]" and answer.metadata["sandbox"]["checkpoint"]
+    assert events[-1].messages[-1].content == "[redacted]"
+    assert [event.content for event in events[-1].events] == ["[redacted]"]
     assert secret not in str(events)
     session = db.get_session(session_id="echo", session_type=SessionType.AGENT)
     assert secret not in str(session.to_dict())
+
+
+@pytest.mark.asyncio
+async def test_rejected_inputs_never_enter_workflow_or_sandbox_history(setup, monkeypatch):  # noqa: F811
+    from unittest.mock import MagicMock
+
+    from agno.media import File
+    from agno.os.job_queue import aaccept_queued_run
+    from agno.sandbox import SandboxEnv
+    from agno.workflow import Parallel
+
+    db, agent_of, _ = setup
+    agent = agent_of("engineer")
+    secret = "fixture-review-credential"
+    env = SandboxEnv("review", lambda: {"GH_TOKEN": secret})
+    wf = Workflow(id="wf", steps=[Parallel(Step(name="Review", agent=agent, sandbox_env=env))], db=db)
+    file = File(filename="diagnostics.log", content=("log: " + secret).encode())
+    for message, files in ((secret, None), ("review", [file])):
+        with pytest.raises(ValueError, match="credential"):
+            wf.run(message, files=files, session_id="parent")
+        with pytest.raises(ValueError, match="credential"):
+            await wf.arun(message, files=files, session_id="parent")
+    queue = MagicMock()
+    with pytest.raises(ValueError, match="credential"):
+        await aaccept_queued_run(queue, wf, "workflow", "wf", "job", "parent", None, {"input": secret})
+    assert not queue.mock_calls
+    assert db.get_session(session_id="parent", session_type=SessionType.WORKFLOW) is None
+
+    with pytest.raises(ValueError, match="attachment contains"):
+        await agent.arun("review", files=[file], session_id="direct", sandbox_env=env)
+    assert db.get_session(session_id="direct", session_type=SessionType.AGENT) is None
+
+    # A prompt assembled inside a step can fail after the parent has accepted clean input.
+    async def assemble(*args):
+        return secret
+
+    monkeypatch.setattr(agent, "_asandbox_input", assemble)
+    result = await wf.arun("clean input", session_id="parent")
+    parent = db.get_session(session_id="parent", session_type=SessionType.WORKFLOW)
+    assert parent and parent.runs
+    assert "contains an environment credential" in str(parent.to_dict())
+    assert secret not in str(parent.to_dict())
+    assert secret not in str(result.to_dict())
+
+
+@pytest.mark.asyncio
+async def test_legacy_checkpoint_transfer_refused_before_scoped_execution(setup, monkeypatch):  # noqa: F811
+    from agno.sandbox import SandboxEnv, _harness
+
+    db, agent_of, _ = setup
+    agent = agent_of("engineer")
+    runner = _harness.coordinator(agent)
+
+    async def legacy_capture(handle, *, state):
+        pytest.fail("a scoped turn must reject this transfer before execution")
+
+    monkeypatch.setattr(runner.transfer, "acapture", legacy_capture)
+    env = SandboxEnv("review", lambda: {"GH_TOKEN": "fixture-reader"})
+    with pytest.raises(ValueError, match="transfer that checks secrets"):
+        await agent.arun("review", session_id="legacy", sandbox_env=env)
+    assert db.get_session(session_id="legacy", session_type=SessionType.AGENT) is None

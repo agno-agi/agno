@@ -570,7 +570,9 @@ class CheckpointArchive:
 
     def _check_secrets(self, source: Path, secrets: Sequence[str]) -> None:
         """Reject a literal credential copied into a workspace, filename or native transcript."""
-        needles = [value.encode() for value in secrets if value]
+        from agno.sandbox.environment import _secret_spellings
+
+        needles = [value.encode() for value in _secret_spellings(secrets)]
         if not needles:
             return
         overlap = max(map(len, needles)) - 1

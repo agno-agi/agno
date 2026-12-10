@@ -157,6 +157,11 @@ class Sandbox(ABC):
         """
         raise NotImplementedError("This provider does not support generation reconciliation")
 
+    async def _afind_for_cleanup(self, session_id: str, *, agent_id: str, generation: int) -> Optional[SandboxHandle]:
+        """Locate an orphan for destruction under the coordinator's fenced stop lease."""
+        # Providers which match on environment as well as generation override this lookup.
+        return await self.afind(session_id, agent_id=agent_id, generation=generation)
+
     def find(
         self,
         session_id: str,

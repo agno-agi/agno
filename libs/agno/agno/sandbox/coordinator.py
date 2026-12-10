@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import math
 import threading
@@ -31,7 +32,14 @@ from agno.run.base import RunStatus
 from agno.sandbox.base import Sandbox, SandboxError, SandboxHandle, _retention, _sync
 from agno.sandbox.checkpoint import CheckpointContentError, CheckpointObjectNotFound, CheckpointRef
 from agno.sandbox.client import RuntimeExecution, SandboxRuntimeClient
-from agno.sandbox.environment import _has_secret, _redact, _safe_event, _safe_result, _SensitiveOutput, _SessionEnv
+from agno.sandbox.environment import (
+    _has_secret,
+    _redact,
+    _safe_event,
+    _safe_result,
+    _SensitiveOutput,
+    _SessionEnv,
+)
 from agno.sandbox.media import decode_media, encode_media
 from agno.sandbox.postgres import (
     SandboxLease,
@@ -236,8 +244,19 @@ class SandboxCoordinator:
 
         async def find_orphan(record: Dict[str, Any]) -> Dict[str, Any]:
             if record.get("computer") is None and not record.get("stopped_ref"):
-                orphan = await self.provider.afind(session_id, **allocation)
+                if record.get("environment_digest") is not None:
+                    orphan = await self.provider._afind_for_cleanup(
+                        session_id, agent_id=agent_id, generation=record["generation"]
+                    )
+                else:
+                    orphan = await self.provider.afind(session_id, **allocation)
                 if orphan is not None:
+                    if (orphan.session_id, orphan.agent_id, orphan.generation) != (
+                        session_id,
+                        agent_id,
+                        record["generation"],
+                    ):
+                        raise SandboxError("Orphan identity changed; refusing to retire the computer")
                     record.update(computer=asdict(orphan), computer_stopped=False)
             return record
 
@@ -467,11 +486,13 @@ class SandboxCoordinator:
         )
         if metadata is not None:
             request["metadata"] = metadata
-        media = encode_media(images=images, files=files)
-        if media:
-            request["media"] = media
         scoped = env if isinstance(env, _SessionEnv) else None
         secrets = scoped.secrets if scoped is not None else ()
+        if secrets and "secrets" not in inspect.signature(self.transfer.acapture).parameters:
+            raise ValueError("Scoped sandbox credentials require a checkpoint transfer that checks secrets")
+        media = encode_media(images=images, files=files, secrets=secrets)
+        if media:
+            request["media"] = media
         if secrets and _has_secret((request, agent_name, session_metadata), secrets):
             raise ValueError("Sandbox submission contains an environment credential")
         # Validate what the client will actually send, not this fingerprint form: the start request
@@ -677,7 +698,7 @@ class SandboxCoordinator:
                             capabilities = await self.client._rpc(
                                 handle, "capabilities", {"execution_id": execution.execution_id}
                             )
-                            if "scoped_env_v1" not in capabilities.get("capabilities", []):
+                            if "scoped_env_v2" not in capabilities.get("capabilities", []):
                                 raise ValueError("Rebuild the sandbox image to use SandboxEnv")
                         login = self.logins.get(agent_id)
                         if login is not None:

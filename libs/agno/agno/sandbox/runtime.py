@@ -22,7 +22,14 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
 
 from agno.sandbox.base import SandboxError
-from agno.sandbox.environment import _has_secret, _redact, _safe_event, _safe_result, _SensitiveOutput
+from agno.sandbox.environment import (
+    _has_secret,
+    _redact,
+    _safe_event,
+    _safe_result,
+    _secret_spellings,
+    _SensitiveOutput,
+)
 from agno.sandbox.protocol import NATIVE_SESSION_KEYS
 from agno.sandbox.protocol import validate_request as _validate
 
@@ -355,7 +362,7 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
 
         # The harness writes SQLite before returning its final answer to the worker.
         # Check the bound values, including SQLite's JSON encoding, before that write.
-        needles = (*_worker_secrets, *(json.dumps(value)[1:-1] for value in _worker_secrets))
+        needles = tuple(_secret_spellings(_worker_secrets))
 
         @event.listens_for(db.db_engine, "before_cursor_execute")
         def protect_history(connection, cursor, statement, parameters, context, executemany):
@@ -427,6 +434,7 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
         if prompt_copy is not None:
             Path(prompt_copy).unlink(missing_ok=True)
         raise
+    agent._sandbox_output_secrets = _worker_secrets
     agent._nested_native_hitl = nested_hitl
     agent._sandbox_prompt_copy = prompt_copy
     return agent
@@ -681,7 +689,7 @@ def _worker(directory: Path) -> None:
 def _capabilities(request: Dict[str, Any]) -> Dict[str, Any]:
     capabilities = ["native_hitl_v1"]
     if "AGNO_SANDBOX_SECRET_KEYS" in os.environ:
-        capabilities.append("scoped_env_v1")
+        capabilities.append("scoped_env_v2")
     return {
         "version": _VERSION,
         "execution_id": request.get("execution_id"),

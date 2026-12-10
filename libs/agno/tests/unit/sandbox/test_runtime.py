@@ -1413,3 +1413,42 @@ def test_scoped_runtime_journal_omits_text_fragments_and_refuses_sensitive_appro
     assert not (tmp_path / "events.jsonl").exists()
     runtime._append(tmp_path, {"event": "RunStarted"})
     assert "RunStarted" in (tmp_path / "events.jsonl").read_text()
+
+
+@pytest.mark.asyncio
+async def test_scoped_harness_saves_a_redacted_answer_and_assistant_message(tmp_path, monkeypatch):
+    from agno.run.agent import RunContentEvent
+
+    secret = "example-echoed-credential"
+    monkeypatch.setattr(runtime, "_worker_secrets", (secret,))
+    agent = runtime._agent({"sdk": "claude", "agent_id": "reviewer"}, tmp_path)
+
+    async def reply(*args, **kwargs):
+        yield RunContentEvent(content=secret)
+
+    monkeypatch.setattr(agent, "_arun_adapter_stream", reply)
+    try:
+        events = [item async for item in agent.arun("review", session_id="review", stream=True, yield_run_output=True)]
+        run = events[-1]
+        persisted = agent.db.get_run(run.run_id)
+        assert run.status.value == "COMPLETED"
+        assert persisted.content == persisted.messages[-1].content == "[redacted]"
+        assert secret not in str(persisted.to_dict())
+    finally:
+        runtime._release(agent)
+
+
+def test_worker_error_redacts_longest_overlapping_secret_first(dispatch, monkeypatch):
+    root, _, request = dispatch
+    monkeypatch.setenv("AGNO_SANDBOX_SECRET_KEYS", '["AAA", "BBB"]')
+    monkeypatch.setenv("AAA", "fixture-value")
+    monkeypatch.setenv("BBB", "fixture-value-private-tail")
+
+    async def fail(*args):
+        raise ValueError("received fixture-value-private-tail")
+
+    monkeypatch.setattr(runtime, "_execute", fail)
+    monkeypatch.setattr(runtime, "_worker_secrets", ())
+    runtime._start(root, request)
+    runtime._worker(runtime._job(root, request["execution_id"]))
+    assert runtime._poll(root, request["execution_id"], 0)["result"]["error"] == "received [redacted]"

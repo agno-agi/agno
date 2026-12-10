@@ -1174,16 +1174,19 @@ class BaseExternalAgent:
 
         The team stores it like any member run, and the leader reads its content instead of an exception."""
         cancelled = isinstance(error, RunCancelledException)
+        # A failure can precede credential validation (for example, an invalid attachment).
+        # The parent can record the error, but must not copy that unchecked prompt or media.
+        scoped = kwargs.get("sandbox_env") is not None
         if not cancelled:
             log_warning(f"Sandboxed agent '{self.get_id()}' failed as a team member or workflow step: {error}")
         run = self._build_run_output(
             member_run_id,
             team_session_id,
             kwargs.get("user_id"),
-            input,
+            None if scoped else input,
             "Run cancelled" if cancelled else str(error),
             RunStatus.cancelled if cancelled else RunStatus.error,
-            media=kwargs.get("media"),
+            media=None if scoped else kwargs.get("media"),
         )
         if not cancelled:
             run.metadata = self._failure_metadata(error)
@@ -2212,6 +2215,15 @@ class BaseExternalAgent:
             run.forked_from_run_id = continuation.forked_from_run_id
             run.forked_from_message_index = continuation.forked_from_message_index
         self._annotate_run_output(run, run_state)
+        # Only the dedicated sandbox worker sets this on its local harness.
+        if secrets := getattr(self, "_sandbox_output_secrets", ()):
+            from agno.sandbox.environment import _redact
+
+            if isinstance(run.content, str):
+                run.content = _redact(run.content, secrets)
+            for message in run.messages or []:
+                if message.role == "assistant" and isinstance(message.content, str):
+                    message.content = _redact(message.content, secrets)
 
     def _annotate_run_output(self, run: RunOutput, run_state: Dict[str, Any]) -> None:
         """Attach adapter-specific per-message data recorded in run_state during the run."""
