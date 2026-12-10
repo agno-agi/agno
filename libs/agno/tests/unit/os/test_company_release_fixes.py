@@ -1230,11 +1230,9 @@ def test_a_whole_tree_search_opens_a_bounded_number_of_goals_and_says_so(system,
 
     monkeypatch.setattr(company_files, "SEARCH_FOLDERS", 3, raising=False)
     manager = CompanyManager(system.db, system.os.registry)
-    # Each Goal is created a second after the one before, so the newest three are the last three.
-    clock = iter(range(1_794_000_000, 1_794_000_100))
-    with monkeypatch.context() as patch:
-        patch.setattr("agno.company.manager.time.time", lambda: next(clock))
-        created = [manager.create(name=f"Goal {index}")["id"] for index in range(6)]
+    created = [f"goal-{index}" for index in range(6)]
+    for index, goal_id in enumerate(created):
+        system.db.create_goal({"id": goal_id, "name": f"Goal {index}", "created_at": 1_794_000_000 + index})
     manager.write_wiki(goal_id=created[-1], path="needle.md", content="recentneedle", expected_version=0)
     manager.write_wiki(goal_id=created[0], path="needle.md", content="oldneedle", expected_version=0)
     from tests.unit.os.test_company_file_tree import tree
