@@ -109,10 +109,10 @@ _ACTIONS: Dict[str, Dict[str, str]] = {
         "effect": "accepts the proposed Task and starts the work",
     },
     "in_review": {
-        "name": "complete",
-        "label": "Complete it",
-        "reply": "Reply in this thread: {mention} **complete it**",
-        "effect": "marks the reviewed Task as done",
+        "name": "review",
+        "label": "Review the result",
+        "reply": "Reply in this thread with {mention} and your decision.",
+        "effect": "accepts the result or requests changes with feedback",
     },
     "failed": {
         "name": "retry",
@@ -685,7 +685,8 @@ async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> 
     if receipt is None:
         return None
     kind = "Project" if receipt["item_type"] == "project" else "Task"
-    action = receipt["action"]
+    # Older review posts suggested completion even when their question offered several choices.
+    action = _ACTIONS["in_review"] if receipt["kind"] == "in_review" else receipt["action"]
     told: Dict[str, Any] = {
         "original post": receipt.get("text"),
         "posted": _when(receipt.get("at"), config.timezone),
@@ -743,12 +744,21 @@ async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> 
     else:
         told["state now"] = "still waiting, as in the original post"
         told["act on version"] = receipt.get("version")
-        told["to act"] = (
-            "When the reply asks for the requested action, do it with the tool for it and pass this version: "
-            "as updated_at to accept a proposal or approve a Project, as attempt with an answer, as "
-            "failed_attempt with a retry. A review names the run it reviewed. An item that changed in the "
-            "meantime is then refused."
-        )
+        if receipt["kind"] == "in_review":
+            told["to act"] = (
+                "Read the reviewed result. If the post offers a choice and the reply leaves it open, "
+                "ask which option they mean and leave the Task in review. Use their choice in their own "
+                "words as the review reason. Complete the reviewed run when they accept its result, or "
+                "send it back when they request a change. If their choice answers the question but leaves "
+                "the review outcome unclear, ask whether they accept the result or want further work."
+            )
+        else:
+            told["to act"] = (
+                "When the reply asks for the requested action, do it with the tool for it and pass this version: "
+                "as updated_at to accept a proposal or approve a Project, as attempt with an answer, as "
+                "failed_attempt with a retry. A review names the run it reviewed. An item that changed in the "
+                "meantime is then refused."
+            )
     return told
 
 
@@ -826,7 +836,10 @@ check}. An item you neither raise nor list under later is not shown to you again
 Only a Task's question comes back at the next check. "later" counts only when you raise an item: when \
 "item" is null, everything else shown is passed over.
 The message is at most three sentences: what you found, the decision and what it would change. Use \
-only what you were given. Leave out IDs, greetings and how to reply: AgentOS adds the reply line.\
+only what you were given. For a Task in review, ask the decision its result leaves to the reviewer. \
+When it gives alternatives, name them in the question so the person can reply with a choice. If \
+the only decision is whether to accept the result, ask that directly. Leave out IDs, greetings and \
+how to reply: AgentOS adds the reply line.\
 """
 
 
