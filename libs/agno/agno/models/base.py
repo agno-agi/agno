@@ -1103,11 +1103,12 @@ class Model(ABC):
 
                 # Check if we should stop after tool calls
                 if any(m.stop_after_tool_call for m in function_call_results):
-                    # A steer that stopped this batch is answered before a finished tool ends the run:
-                    # the person replaced the request the tool was finishing.
+                    # A steer that asks the run to stop is answered before a finished tool ends the run:
+                    # the person replaced the request the tool was finishing. It may have stopped this
+                    # batch, or have waited for a batch that could not be stopped.
                     if (
                         interrupt is not None
-                        and interrupt.fired
+                        and await interrupt.acheck()
                         and await self._atake_interrupt(interrupt, after_tool_results, model_response, messages)
                     ):
                         continue
@@ -1961,11 +1962,12 @@ class Model(ABC):
 
                 # Check if we should stop after tool calls
                 if any(m.stop_after_tool_call for m in function_call_results):
-                    # A steer that stopped this batch is answered before a finished tool ends the run:
-                    # the person replaced the request the tool was finishing.
+                    # A steer that asks the run to stop is answered before a finished tool ends the run:
+                    # the person replaced the request the tool was finishing. It may have stopped this
+                    # batch, or have waited for a batch that could not be stopped.
                     if (
                         interrupt is not None
-                        and interrupt.fired
+                        and await interrupt.acheck()
                         and await self._atake_interrupt(interrupt, after_tool_results, model_response, messages)
                     ):
                         continue

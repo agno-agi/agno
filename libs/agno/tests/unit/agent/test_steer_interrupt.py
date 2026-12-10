@@ -309,6 +309,34 @@ async def test_interrupt_is_answered_before_a_finished_tool_ends_the_run(
     assert manager.get_pending_steers(RUN_ID) == []
 
 
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_interrupt_is_answered_after_a_protected_batch_that_would_end_the_run(
+    component_type: str, stream: bool, manager: InMemoryRunSteeringManager
+):
+    # The batch cannot be stopped, and one of its tools ends the run. The steer waits for the batch; it is not lost.
+    signals = _Signals()
+    model = _Model(signals, tools=[("finish", {}), ("payment", {})])
+    component = _component(signals, model, component_type)
+
+    async def _release_later() -> None:
+        await signals.waiting.wait()
+        await asyncio.sleep(0.1)
+        signals.release.set()
+
+    releaser = asyncio.create_task(_release_later())
+    run, steer, _ = await _steer_while_waiting(component, signals, stream=stream)
+    await releaser
+
+    assert _tool_results(run)["payment"].content == "payment done"
+    assert _tool_results(run)["finish"].content == "finished"
+    assert len(model.calls) == 2 and model.calls[1][-1] == ("user", STEER)
+    # A tool that ends the run shows its result, which is content as any shown result is. The answer follows it.
+    assert run.content.startswith("finished") and run.content.endswith("answer to the steer")
+    assert manager.get_pending_steers(RUN_ID) == []
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
 async def test_a_finished_tool_still_ends_a_run_that_nothing_interrupted(stream: bool):
