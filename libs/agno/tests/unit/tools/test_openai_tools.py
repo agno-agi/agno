@@ -96,8 +96,8 @@ def test_transcribe_audio_does_not_leak_descriptors_in_a_loop(audio_file):
 
 
 def test_default_image_model_is_current():
-    """dall-e-3 was shut down on May 12, 2026; the default must be a GPT Image model."""
-    assert OpenAITools(api_key="test-key").image_model == "gpt-image-2"
+    """Use a supported successor to the retiring gpt-image-2 model."""
+    assert OpenAITools(api_key="test-key").image_model == "gpt-image-2.6-flare"
 
 
 def test_generate_image_with_default_model_uses_base64_output():
@@ -110,7 +110,7 @@ def test_generate_image_with_default_model_uses_base64_output():
     with patch("agno.tools.openai.OpenAIClient", return_value=fake_client):
         result = OpenAITools(api_key="test-key").generate_image(prompt="a yak")
     kwargs = fake_client.images.generate.call_args.kwargs
-    assert kwargs["model"] == "gpt-image-2"
+    assert kwargs["model"] == "gpt-image-2.6-flare"
     assert "response_format" not in kwargs
     assert result is not None
 
@@ -154,7 +154,8 @@ def test_generate_image_single_image_message_and_png_default():
 @pytest.mark.parametrize(
     "kwargs, message",
     [
-        ({"image_quality": "standard"}, "Invalid quality for gpt-image-2"),
+        ({"image_quality": "standard"}, r"Invalid quality for gpt-image-2\.6-flare"),
+        ({"image_model": "gpt-image-2", "image_quality": "max"}, "Invalid quality for gpt-image-2"),
         ({"image_model": "gpt-image-1.5", "image_size": "1792x1024"}, "Invalid size for gpt-image-1.5"),
         ({"image_model": "gpt-image-1-mini", "image_quality": "hd"}, "Invalid quality for gpt-image-1-mini"),
         ({"image_n": 0}, "Invalid number of images"),
@@ -171,12 +172,13 @@ def test_valid_gpt_image_options_are_accepted():
 
 
 @pytest.mark.parametrize("size", ["1792x1024", "2048x1152", "2048x2048"])
-def test_gpt_image_2_custom_resolution_is_sent_unchanged(size):
+def test_default_image_model_sends_custom_resolution_and_quality(size):
     fake_client = _fake_image_client([_b64_item(b"one")])
     with patch("agno.tools.openai.OpenAIClient", return_value=fake_client):
-        OpenAITools(api_key="test-key", image_size=size).generate_image(prompt="a yak")
+        OpenAITools(api_key="test-key", image_size=size, image_quality="max").generate_image(prompt="a yak")
 
     assert fake_client.images.generate.call_args.kwargs["size"] == size
+    assert fake_client.images.generate.call_args.kwargs["quality"] == "max"
 
 
 @pytest.mark.parametrize("model", ["gpt-image-2", "chatgpt-image-latest"])

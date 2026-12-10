@@ -23,6 +23,10 @@ The routes are `GET` and `POST /company/goals`, `GET`, `PATCH` and
 `DELETE /company/goals/{id}`, and `POST /company/goals/{id}/restore`.
 Lists return `{data, meta}` with `limit` and `page`; reads accept
 `include_deleted=true`. Restore requires `goals:delete`, like deletion.
+Deleting a Goal archives its Routines with it and keeps their run history. It returns 409 while one
+of them is running. Restoring the Goal brings back its Projects, Tasks and those Routines. A Routine
+that was already archived stays archived. A scheduled Routine that was enabled comes back paused;
+resume it with `POST /company/routines/{id}/resume`.
 Read and create/update require `goals:read` and `goals:write` respectively.
 
 `CompanyManager` takes a sync database; `AsyncCompanyManager` takes an async
@@ -31,6 +35,167 @@ a total. `user_id=None` is unscoped; a string filters by owner before paging.
 The HTTP layer records the authenticated caller as the creator. Company records
 are shared: reads need the read scope and writes need the write or delete scope,
 whoever created the Goal. User isolation does not restrict Company records.
+
+### Sync a declared Goal on deploy
+
+By default, AgentOS seeds a Goal once. Enable sync to update its name, objective,
+and the Sources and Routines declared on it when the deployment starts. Sync requires a stable ID.
+For an existing Goal, copy its ID from the UI or `GET /company/goals`. For example, add
+this Goal to `CompanyConfig.goals` on an AgentOS with Slack and Mini Agent configured.
+
+```python
+from agno.company import Goal, Routine, Source
+
+triage = Goal(
+    id="issue-triage",
+    name="Issue triage",
+    objective="Triage SDK bugs.",
+    sources=[Source(type="slack", reference="#issues")],
+    routines=[Routine(name="triage", cron="0 * * * *", instructions="Review new issues.")],
+    sync_on_deploy=True,
+)
+```
+
+Ask Super Agent to “also track #customer-escalations.” If you later change the
+Routine instructions in Git to “Group new issues by SDK,” the same hourly Routine
+picks up the new instructions. Both Slack channels stay attached. Removing
+`#issues` from code leaves its saved Source in place. Declaring it again starts
+with a fresh baseline. Give a Source an explicit `id` to keep managing the same
+row when you change its reference. Routine names identify Routines within a Goal.
+
+For a Slack Source, the channel and its workspace (`config.team_id`) move together.
+If someone points the Source at a different channel in chat or the API, a conflicting
+deploy keeps that destination. Other settings, such as the lookback window, can still
+sync. An archived Source or Routine picks up pending changes on the first deploy
+after restoration, using the same conflict rules.
+
+Routine work, cron and timezone sync independently of pause state and run history.
+Auto-accept and service-account selection keep their existing authorization rules.
+If an operator authorized a Routine's work, an administrator can approve a change
+to that work through the Routine API. Deployment-owned service accounts continue
+to run matching work updated in code.
+
+For example, after deploying this declaration, change the objective in Git to
+“Triage SDK regressions.” On restart, a Goal that still says “Triage SDK bugs.”
+picks up the change. A team that edited the objective to “Triage billing bugs.”
+keeps its wording. The name syncs independently. Omitting the objective leaves it
+alone. You can add an objective later to a Goal seeded without one. An explicit
+`objective=None` declares an empty objective. YAML’s final newline and an editor’s
+line endings are ignored when comparing objectives. Internal Markdown layout is preserved.
+
+When several declarations share a Goal ID and any one enables sync, their
+explicit names and objectives must agree wherever they overlap. AgentOS reconciles that Goal once per startup.
+A field supplied only by a seed-once declaration can initialize a new Goal and
+keeps its saved value on later deploys.
+
+On the first deploy with `sync_on_deploy=True`, the explicit Goal name and
+objective and the declared Routine work, cron and timezone take effect on existing
+records. For example, changing the issue-triage Routine from hourly to
+`cron="0 8 * * *", timezone="UTC"` schedules its next run for 08:00 UTC. A paused
+Routine stays paused. Existing authorization checks still apply. Review those
+declarations before enabling the flag, since they can overwrite earlier customizations.
+A Source with different saved settings retains them on first adoption.
+
+Later deploys protect operator edits. When a field conflicts, the startup log names the Goal ID and field. To
+resume syncing it, set the saved field to the current declaration through Super
+Agent, the UI or the API, or change the declaration to match the saved value
+and deploy it. The next change in Git then applies normally.
+
+Each replica applies the declaration it starts with. Finish a rolling deploy with
+the intended version. Restarting an older image against the same database can
+reapply its declaration, just as a deliberate rollback would.
+
+### Editing a Goal's Sources
+
+Load `GET /company/sources?goal_id=release` with `sources:read`. Use each row's
+`id` to edit it with `sources:write`. For example, to correct GitHub Source
+`issues` and read issues updated in a 14-day window, send
+
+```http
+PATCH /company/sources/issues
+Content-Type: application/json
+
+{"reference":"acme/sdk","config":{"days":14,"kinds":["issues"]}}
+```
+
+The response contains the saved Source, including its ID, Goal, reference and configuration.
+Omit either field to preserve it. An object replaces the editable configuration, and
+`"config":null` resets it to reader defaults. A reference must be a nonempty string.
+For Slack, edit the channel through `reference` and the read window through
+`config.lookback_hours`. AgentOS supplies the channel and workspace IDs. Other
+server-owned fields, including credentials and provenance, are outside the edit body.
+Multiple Sources can read the same repository or directory with different options.
+On 409, reload if another edit changed the Source. If another Slack Source already
+uses the requested channel, review that Source before retrying. Tasks keep their historical evidence.
+Intake must read the edited Source again before proposing work from it.
+
+If a Routine has auto-accept enabled for a GitHub repository or Slack channel and
+you change the Source to a different repository or channel, its proposals wait for
+a person. Review the new destination and save the Routine’s `auto_accept` policy
+again to approve it. Changing filters or the lookback window keeps the approval.
+
+### Running a Routine under sign-in
+
+Declare a workspace account and give it the role your Routine needs.
+
+```python
+from agno.company import Routine
+from agno.os.authz import ROUTINES, Authorization, Role, ServiceAccount
+
+routines = Role("routines", scopes=[*ROUTINES])
+routine_worker = ServiceAccount(name="routine-worker", role=routines)
+authorization = Authorization(roles=[routines], service_accounts=[routine_worker])
+
+intake = Routine(
+    name="issue-intake",
+    template="intake",
+    cron="0 * * * *",
+    auto_accept=False,
+    service_account=routine_worker,
+)
+```
+
+Pass `authorization` to AgentOS and include `intake` on your Goal. The `ROUTINES` scopes
+let the worker run ordinary agents, teams, workflows and Mini Agent, and poll its runs for
+completion. The worker can read Goals and Sources and read and write Projects, Tasks and the Wiki.
+The default role has no session browsing permission. The worker can read run results only for its own
+account, even when user isolation is disabled. Routines using the same account can read each other’s runs.
+
+AgentOS preserves stored role scopes on restart. To enable these executors for an existing
+role, add `agents:read`, `agents:run`, `teams:read`, `teams:run`, `workflows:read` and
+`workflows:run` with `PATCH /authz/roles/{slug}/scopes`.
+
+The packaged refresh Routine also needs `projects:delete` and `tasks:delete`
+to archive old work. Add those scopes to the refresh account's role. Task acceptance has its own policy.
+
+With authorization enabled, AgentOS provisions the account at startup. Scheduled and
+manually triggered runs record `sa:routine-worker` in their history. Changing the role
+or revoking the account takes effect on the next run. YAML and the Routine API use the
+account name as a string. An administrator can set `service_account` by name with `PATCH /company/routines/{id}`, or clear it with
+`{"service_account": null}`. Approving the account selected by the deployment keeps future rotations in code. Selecting a different account or clearing it creates an API override that survives restart. Updating the instructions or executor of a
+bound Routine requires an administrator. Pausing, archiving, restoring and changing acceptance preserve its account.
+
+| Operation | What the operator sees |
+| --- | --- |
+| Read a Routine | `service_account` gives the effective account, or null when the Routine has no approved account. `service_account_source` identifies deployment or API management. |
+| Upgrade an existing deployment | Matching work keeps its ID and history. If the stored work or owner differs from the declaration, or the Routine has a saved personal grant, `service_account_needs_adoption` is true. Review the work and explicitly bind the account through the API. |
+| Clear an account | When an administrator clears another owner's binding, the Routine needs a new grant for scheduled runs. To resume automatic runs, assign an account or have the owner save an authorized change to the work. An ownerless Routine needs an execution grant as well. |
+| Check account availability | `service_account_status` reports `active`, `revoked`, `expired` or `unavailable` for the assigned account. Only an administrator can revoke a declared account, regardless of user isolation. Revocation is permanent for that identity. Declare a fresh account name, then rotate the declaration or update the API override. An existing token account with the same name also requires a fresh name. |
+| Rotate a deployment-managed account | Set the new account on the declaration and restart. An API override keeps its selection until an administrator selects the account currently named in the declaration. That hands future rotations back to the deployment. |
+| Rename a Routine | A service-account declaration identifies its Routine by name. The API returns 409 for a rename, including while an API override is active. To keep the saved Routine under a new name, remove it from the Goal’s `routines` and restart with that Goal declared. Its ID, history, and saved account are preserved, and it can be renamed after restore if archived. If you plan to remove the whole Goal from code, restart with the Routine omitted first. |
+| Inspect a run | `user_id` identifies the account that executed the Routine, including manual runs. |
+
+Deployments already on 3.3.0 can use Routine service accounts with their existing database schema.
+Changing the Goal owner in code preserves existing records and their history. New Routines use the owner specified by the declaration, falling back to the stored Goal owner. When several entries declare the same Goal, startup considers the Routines from all its entries together. A caller-owned Routine already linked under the declaration's name also keeps its ID. When several linked Routines share that name and startup cannot identify the intended one, it logs the ambiguity and skips the declaration. Resolve the names before restarting.
+
+Removing a Routine from its declaration keeps the last account selection. Adding it back under the same name applies the current declared account. An explicit API override, including a clear, survives that round trip.
+
+An archived Routine previously adopted by a declaration still follows account rotations. An archived 3.3.0 Routine stays archived when the Goal owner changes, including when someone edited its instructions before archiving it. A personal Routine with a known origin can share the name under another owner. When 3.3.0 left no creation origin and the archived row has the same name, Goal and stored Goal owner, startup keeps that row and its history. To schedule separate work in this case, give the new declaration a different name.
+
+A saved Routine can need approval even if nobody edited it. For example, the packaged intake
+instructions have changed since 3.3.0. A Routine already authorized by a person's saved grant
+also needs explicit approval to switch identities, even if its work matches. If `service_account_needs_adoption` is true, review
+the stored instructions before assigning the account.
 
 ### Upgrading from agno 3.2.0
 
@@ -152,9 +317,9 @@ Omitting the opt-in flag creates no new Routine; it does not remove a previously
 saved schedule. Pause an existing Routine through its Company API/UI control.
 
 The example uses SQLite and no authentication for local development. For an
-authorized deployment, use PostgreSQL and configure the Routine through the
-existing authenticated Routine API, setup API or human Company chat so the
-caller's grant is saved.
+authorized deployment, use PostgreSQL. Declare a service account as shown above, or
+configure a caller-owned Routine through the authenticated Routine API, setup API
+or human Company chat to save the caller's grant.
 A code/YAML declaration's `user_id` is attribution, not a grant. An authorized
 execution-changing PATCH (for example, updating `instructions`) can authorize an
 existing declared Routine. A timing-only edit does not replace its authority.
@@ -170,9 +335,10 @@ retains those grants and Routine restrictions. Company-wide collaborative reads
 keep their existing visibility; Source contents and mutations retain Goal
 checks, and private sessions retain the deployment's ownership isolation.
 
-Any caller with `routines:write`, `schedules:write` and the executor's run
-permission can manually trigger, edit, pause or resume a Routine, including one
-created by another user or seeded without an owner. Manual runs use the caller's
+A caller with `routines:write`, `schedules:write` and the executor's run
+permission can trigger, pause or resume a Routine, including one created by another
+user or seeded without an owner. Changing the work of a service-account Routine
+also requires an administrator. For a Routine without a service account, manual runs use the caller's
 authority and record that caller in the run's `user_id`. The scheduler follows
 the run with that authority, so the caller also needs the executor's read
 permission for the run to be recorded as successful. The saved Routine creator
@@ -1692,9 +1858,7 @@ agent-added website Sources; local files remain human-configured Sources.
 Team executors record the team's injected id in `config.metadata.agent_id`.
 Routine authority is bound to its Goal even with isolation disabled. Ordinary
 schedule mutation routes refuse Company-managed rows; use `/company/routines`.
-An archived Goal cannot dispatch its Routine: the scheduler records the refusal
-and disables the schedule. Owners can still pause it; restore the Goal before
-explicitly resuming the Routine.
+The scheduler also checks the Goal before dispatching a Routine left enabled on an archived Goal by an older deployment.
 
 Repeated Routine Project proposals reuse an identity derived from Goal,
 Routine and proposal name, preserving human edits and archives. Intake's Task
@@ -1757,7 +1921,7 @@ execution history.
 Create, read, update, pause, and resume responses include `schedule_type`
 (`scheduled` or `on_demand`) and `last_run`. The latter is null before the first
 run, then contains `status`, `triggered_at`, `completed_at`, `run_id`,
-`session_id`, and `error`. List pages fetch the latest runs together in one
+`session_id`, `error` and the execution principal (`user_id`). List pages fetch the latest runs together in one
 query. Run history remains at `GET /company/routines/{id}/runs`.
 
 Omit `cron` (or use null) to create an on-demand Routine in code, YAML,
@@ -1875,3 +2039,43 @@ Deployment requirements:
 Set `SANDBOX_IMAGE`, `SANDBOX_CHECKPOINTS`, `DATABASE_URL`, and `REDIS_URL` for your
 deployment, plus the selected harness's model API key. Running the example
 without `--config-only` makes a real model call and leaves its Task for review.
+
+### Attention page
+
+Use `GET /company/attention/items?view=all&page=1&limit=20` to show every pending decision
+the caller can read. Use `view=me` for **For you** and `view=shared` for **Shared**.
+A proposal waits in Shared. When someone starts or retries a Task, questions, failures
+and reviews from that attempt appear in For you for that person. Automatic Routine outcomes stay shared.
+
+Each row includes `created_by` with a `type` and nullable `id`, and `waiting_on_user_id`
+(null for shared decisions). For example, if Intake proposes a Task and Alice retries it,
+the creator stays `{"type": "routine", "id": "intake"}` and the retry waits on Alice.
+Filter the full list with `?view=all&creator_type=routine&creator_id=intake`.
+Creator types are `user`, `routine`, `schedule`, `service_account` and `unknown`.
+New scheduled work carries its schedule ID, including when authorization is off. When an older
+record contains only a principal, Attention returns that principal. If neither is recorded it returns `unknown`.
+
+Use the same view, creator filters and optional `goal_id` on `GET /company/attention/counts`.
+Omit `kind` for badges covering every category. Apply the selected `kind` to the items request
+and use its `meta.total_count` for pagination.
+
+Omitting `view` keeps the original `team` behavior. For signed-in users this matches Shared.
+On deployments without personal identities, legacy Team shows all readable decisions.
+Rows are ordered by oldest wait, record type, then ID.
+
+Use the row's `record_type` and `record_id` to open `/company/tasks/{id}` or `/company/projects/{id}`.
+Render the returned actions. For an `answer` action on attempt 2, send:
+
+```http
+POST /company/tasks/{id}/transitions
+Content-Type: application/json
+
+{"target":"ready","reason":"Use the main branch.","attempt":2}
+```
+
+The response contains the saved Task in Ready. Its last transition holds the answer and the
+question it answered. Starting the next attempt is separate. On 409, refresh the list and Task.
+Other decisions open the record for review.
+
+A Goal's Tasks come from `GET /company/tasks?goal_id=release`, including Tasks in the Default
+Project. Load its board with `GET /company/tasks?project_id=default`.

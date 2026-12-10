@@ -86,6 +86,14 @@ def supports_authz(db: Any) -> bool:
     return type(db).authz_name_is_role is not BaseDb.authz_name_is_role
 
 
+def supports_service_accounts(db: Any) -> bool:
+    from agno.db.base import AsyncBaseDb, BaseDb
+
+    if isinstance(db, AsyncBaseDb):
+        return type(db).get_service_account is not AsyncBaseDb.get_service_account
+    return isinstance(db, BaseDb) and type(db).get_service_account is not BaseDb.get_service_account
+
+
 def is_async_authz_db(db: Any) -> bool:
     """Whether ``db`` is an async backend (its authz contract is awaited, not called)."""
     if db is None:

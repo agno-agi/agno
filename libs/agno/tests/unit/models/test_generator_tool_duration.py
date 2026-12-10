@@ -102,3 +102,26 @@ async def test_async_generator_tool_duration_excludes_rest_of_batch(tool):
     assert _completed_duration(responses, call_id="call_slow") >= _SLOW_SECONDS
     generator_duration = _completed_duration(responses, call_id="call_generator")
     assert _WORK_SECONDS <= generator_duration < _SLOW_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_batch_records_when_each_call_finished():
+    finished = asyncio.Event()
+
+    async def first_requested():
+        await finished.wait()
+        return "finished last"
+
+    async def second_requested():
+        finished.set()
+        return "finished first"
+
+    calls = [_function_call(first_requested, "first"), _function_call(second_requested, "second")]
+    results: List[Message] = []
+    finished_at = {}
+    async for response in _StubModel().arun_function_calls(calls, function_call_results=results):
+        if response.event == ModelResponseEvent.tool_call_completed.value:
+            tool = response.tool_executions[0]
+            finished_at[tool.tool_call_id] = tool.metrics.end_time
+    assert [message.tool_call_id for message in results] == ["first", "second"]
+    assert finished_at["second"] < finished_at["first"]

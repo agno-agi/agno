@@ -3,11 +3,13 @@
 With OSManager(proactive=True), AgentOS looks every 15 minutes at what waits on a person under every
 active Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
 question. Items it has not considered go together to one model run with no tools, which raises at
-most one, and only when something is blocked and it matters now. AgentOS posts it to the channel
+most one decision that would move work forward today. AgentOS posts it to the channel
 with the one reply that acts on it, and keeps a receipt: a decision is asked once, however long it
 waits. When nothing is new, no model runs.
 
-A person who replies in the thread and mentions the bot talks to Super Agent about that post.
+To start the proposed Task, reply to the post and tag the bot, e.g. "@Super Agent start it".
+If you enable Slack(reply_to_thread_after_mention=True) and subscribe to message events for the
+channel, "start it" works on the first reply too, since Super Agent wrote the opening post.
 
 The channel comes from AGENTOS_PROACTIVE_CHANNEL: a channel name or ID the bot is a member of.
 Proactive(channel="#platform", cron="0 9 * * 1-5", timezone="Europe/London") names the channel

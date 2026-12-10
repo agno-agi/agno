@@ -402,6 +402,11 @@ def get_tasks_router(
                     detail=f"This answers attempt {body.attempt} of the Task, which {now}. Read the Task again.",
                 )
             bound = {"expected_status": existing["status"], "expected_job_id": task_run_id(task_id, body.attempt)}
+            if body.target == "ready" and (existing.get("result") or {}).get("needs_input"):
+                if task_needs_input(existing) is None:
+                    raise HTTPException(409, "This Task is no longer waiting for an answer. Read the Task again.")
+                # An answer and a board move can return the same run to review while this request waits.
+                bound["expected_transitions"] = existing["transitions"]
         elif body.target == "ready":
             # A return to Ready is written only while the Task holds the status and the run this request read.
             bound = {"expected_status": existing["status"], "expected_job_id": existing.get("job_id")}

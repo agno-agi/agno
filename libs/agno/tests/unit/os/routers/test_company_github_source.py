@@ -430,6 +430,78 @@ async def test_one_issue_is_one_task_whatever_key_or_title_the_proposal_carries(
 
 
 @pytest.mark.asyncio
+async def test_fresh_intake_revalidates_the_original_backlog_task_after_a_filter_edit(chat, github):
+    from datetime import datetime, timezone
+
+    from agno.company.routines import _has_source_evidence
+
+    github.pages[0][0]["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    manager = CompanyManager(chat.db)
+    source_id = (await chat.add())["id"]
+    first = await chat.propose(source_id)
+    original = first["evidence"]
+    assert first["status"] == "backlog" and await _has_source_evidence(first, manager)
+
+    manager.edit_source(source_id, config={"labels": ["bug"]})
+    assert not await _has_source_evidence(first, manager)
+    link = original[0]["link"]
+    with pytest.raises(ValueError, match="Proposal evidence changed"):
+        await chat.call(
+            "intake_goal_source",
+            source_id=source_id,
+            title=first["title"],
+            brief=first["brief"],
+            proposal_key="issues/1",
+            evidence_links=[link],
+            evidence_hashes={link: original[0]["content_hash"]},
+        )
+    github.items[1] = {**github.pages[0][0], "body": "Different instructions."}
+    await chat.propose(source_id)
+    assert not await _has_source_evidence(manager.get_task(first["id"]), manager)
+
+    del github.items[1]
+    manager.edit_source(source_id, config={"labels": ["documentation"]})
+    await chat.propose(source_id)
+    assert not await _has_source_evidence(manager.get_task(first["id"]), manager)
+    for config in ({"labels": ["bug"]}, {"kinds": ["issues"], "labels": ["bug"]}):
+        manager.edit_source(source_id, config=config)
+        again = await chat.propose(source_id)
+        (saved,) = chat.tasks()
+        assert saved["id"] == again["id"] == first["id"]
+        assert saved["evidence"] == original and saved["status"] == "backlog"
+        assert await _has_source_evidence(saved, manager)
+
+    github.items[1] = {**github.pages[0][0], "body": "Changed after intake."}
+    assert not await _has_source_evidence(saved, manager)
+
+
+@pytest.mark.asyncio
+async def test_wider_lookback_revalidates_an_issue_first_read_by_link(chat, github):
+    from datetime import datetime, timedelta, timezone
+
+    from agno.company.routines import _has_source_evidence
+
+    updated = datetime.now(timezone.utc) - timedelta(days=10)
+    github.pages[0][0]["updated_at"] = updated.strftime("%Y-%m-%dT%H:%M:%SZ")
+    manager = CompanyManager(chat.db)
+    source_id = (await chat.add())["id"]
+    manager.edit_source(source_id, config={"days": 3})
+    original = await chat.propose(source_id)
+
+    manager.edit_source(source_id, config={"days": 7})
+    still_outside = await chat.propose(source_id)
+    assert not await _has_source_evidence(still_outside, manager)
+
+    manager.edit_source(source_id, config={"days": 14})
+    assert not await _has_source_evidence(still_outside, manager)
+    renewed = await chat.propose(source_id)
+    (saved,) = chat.tasks()
+    assert saved["id"] == renewed["id"] == original["id"]
+    assert saved["status"] == "backlog" and saved["evidence"] == original["evidence"]
+    assert await _has_source_evidence(saved, manager)
+
+
+@pytest.mark.asyncio
 async def test_an_issue_cited_twice_in_one_proposal_is_still_one_task(chat, github):
     added = await chat.add()
     first = await chat.propose(added["id"])
@@ -660,12 +732,12 @@ def _monitor(tmp_path, added):
     return system, goal, routine_id, source_id, scopes
 
 
-def _proposals(system, goal, routine_id, source_id):
+def _proposals(system, goal, routine_id, source_id, repository=REPOSITORY):
     """What a Routine run leaves: a Task from issue 1, and a Task in the same Goal that cites no issue."""
     from agno.company.routines import _RoutineAuthorization
     from agno.run.authorization import authorization_scope
 
-    link = f"https://github.com/{REPOSITORY}/issues/1"
+    link = f"https://github.com/{repository}/issues/1"
     project, plain = system.proposes(goal["id"], routine_id)
     with authorization_scope(lambda: _RoutineAuthorization(None, routine_id=routine_id, goal_id=goal["id"])):
         (read,) = system.manager.read_source(source_id, "routine-run", links=[link])
@@ -738,6 +810,28 @@ def test_a_goal_with_a_github_source_waits_unless_the_policy_names_sources(tmp_p
     assert (stored["status"], stored["executor_id"]) == ("in_progress", "miniagent")
     assert stored["job_id"] is not None and job(task) is not None
     assert system.db.get_task(plain["id"])["status"] == "backlog" and job(plain) is None
+    system.db.close()
+
+
+@pytest.mark.usefixtures("unavailable_manager_docs")
+def test_changing_repository_requires_approval_for_the_new_repository(tmp_path, github):
+    from tests.unit.os.test_mini_agent_tasks import headers
+
+    system, goal, routine_id, source_id, scopes = _monitor(tmp_path, "with the Goal")
+    url = f"/company/routines/{routine_id}"
+    policy = {"auto_accept": {"source_ids": [source_id]}}
+    auth = headers(scopes)
+    assert system.client.patch(url, json=policy, headers=auth).status_code == 200
+    repository = "acme/replacement"
+    system.manager.edit_source(source_id, reference=repository)
+    github.items[1] = {**item(1), "html_url": f"https://github.com/{repository}/issues/1"}
+    task, _ = _proposals(system, goal, routine_id, source_id, repository)
+    held = system.outcome(system.tick(), task["id"])
+    assert held["status"] == "skipped" and repository in held["reason"]
+    assert system.db.get_task(task["id"])["job_id"] is None
+
+    assert system.client.patch(url, json=policy, headers=auth).status_code == 200
+    assert system.outcome(system.tick(), task["id"])["status"] == "accepted"
     system.db.close()
 
 

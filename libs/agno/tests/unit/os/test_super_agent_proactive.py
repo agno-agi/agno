@@ -148,8 +148,9 @@ class FakeSlack:
         self._call("chat.postMessage")
         # Whether the client would send the post again on its own after a dropped connection.
         self.resends = getattr(self, "retry_handlers", ["the client's default"]) != []
-        ts = f"1796492745.{len(self.messages) + 1:06d}"
-        self.messages.append({"ts": ts, "sent": message, "landed": time.time()})
+        landed = time.time()
+        ts = f"{int(landed)}.{len(self.messages) + 1:06d}"
+        self.messages.append({"ts": ts, "sent": message, "landed": landed})
         if self.fails_after_taking is not None:
             raise self.fails_after_taking
         return {"ok": True, "channel": CHANNEL_ID, "ts": ts}
@@ -717,7 +718,11 @@ def test_a_check_raises_one_decision_and_says_the_one_reply_that_acts_on_it(syst
     ]
     # The receipt says which proposal was asked, where, and what the reply is checked against.
     assert (receipt["state"], receipt["item_id"], receipt["title"]) == ("posted", task["id"], UPGRADE)
-    assert (receipt["channel"], receipt["channel_id"], receipt["ts"]) == (CHANNEL, CHANNEL_ID, "1796492745.000001")
+    assert (receipt["channel"], receipt["channel_id"], receipt["ts"]) == (
+        CHANNEL,
+        CHANNEL_ID,
+        system.slack.messages[0]["ts"],
+    )
     assert receipt["action"]["name"] == "accept_and_start" and receipt["version"] == {"updated_at": None}
     assert receipt["run_id"] == result["run_id"] and not {"detail", "question", "source"} & set(receipt)
     run = system.model.runs[0]
@@ -725,7 +730,7 @@ def test_a_check_raises_one_decision_and_says_the_one_reply_that_acts_on_it(syst
     assert f'1. Task "{UPGRADE}" under Goal "AgentOS maintenance": it is proposed and waits' in run["sent"]
     assert '   Its brief: "Open a pull request."' in run["sent"]
     assert "   One reply can: start it, which accepts the proposed Task and starts the work." in run["sent"]
-    assert "What is blocked?" in run["system"] and "you have no tools" in run["system"]
+    assert "Would a decision today unblock work" in run["system"] and "you have no tools" in run["system"]
     assert system.db.get_task(task["id"])["status"] == "backlog"
 
 
@@ -839,7 +844,7 @@ def test_an_ignored_post_is_never_posted_again_and_a_new_decision_is_posted_once
     upgrades = [post for post in system.slack.posts if UPGRADE in post["markdown_text"]]
     assert len(upgrades) == 1 and len(system.slack.posts) == 26 and system.model.runs == []
     # Its thread still finds its post.
-    assert system.thread("1796492745.000001")["item"].startswith(f'Task "{UPGRADE}"')
+    assert system.thread(system.slack.messages[0]["ts"])["item"].startswith(f'Task "{UPGRADE}"')
 
     # A newer target version is another decision: it is shown once, beside what was already asked.
     newer = system.propose("Upgrade to Agno 3.3.3")
@@ -902,7 +907,8 @@ def test_an_open_question_is_asked_once_whatever_attempt_asks_it_and_in_whatever
         assert tally(system.check(item=1, message="x"), waiting=1)
     assert len(system.slack.posts) == 1 and len(system.model.runs) == 1
     # A reply in the old thread answers the attempt the person saw, never the one that asks now.
-    told = system.thread("1796492745.000001")
+    ts = system.slack.messages[0]["ts"]
+    told = system.thread(ts)
     assert told["state now"] == (
         'the Task is on attempt 2, which asks: "Can you link the staging guide?". The original post was about attempt 1'
     )
@@ -913,7 +919,7 @@ def test_an_open_question_is_asked_once_whatever_attempt_asks_it_and_in_whatever
     system.finish(task["id"], 3, answered=1, needs_input="Which region should it cover?")
     fresh = system.check(item=1, message="The checklist has a new question.")
     assert tally(fresh, waiting=1, new=1, posted=1, model_runs=1) and len(system.slack.posts) == 2
-    assert system.thread("1796492745.000001")["state now"] == (
+    assert system.thread(ts)["state now"] == (
         'changed since the original post: its question was answered, and the Task now asks: "Which region should it cover?"'
     )
     assert tally(system.check(item=1, message="x"), waiting=1)
@@ -1011,7 +1017,7 @@ def test_a_worker_that_stops_after_slack_accepted_the_post_does_not_post_it_agai
     assert after["status"] == "success" and tally(after, waiting=1)
     assert len(system.slack.posts) == 1 and "conversations.history" in system.slack.calls
     receipt = system.receipts()[0]
-    assert (receipt["state"], receipt["ts"]) == ("posted", "1796492745.000001")
+    assert (receipt["state"], receipt["ts"]) == ("posted", system.slack.messages[0]["ts"])
     assert system.thread(receipt["ts"])["state now"] == "still waiting, as in the original post"
     assert tally(system.check(item=1, message=FOUND), waiting=1)
     system.close()
@@ -1049,7 +1055,10 @@ def test_a_search_that_runs_out_of_pages_leaves_the_post_pending_and_goes_on_lat
     second = system.check(item=1, message=FOUND)
     assert tally(second, waiting=1) and system.slack.cursors[5:] == ["5"]
     receipt = system.receipts()[0]
-    assert (receipt["state"], receipt["ts"]) == ("posted", "1796492745.000001") and "search_cursor" not in receipt
+    assert (receipt["state"], receipt["ts"]) == (
+        "posted",
+        system.slack.messages[0]["ts"],
+    ) and "search_cursor" not in receipt
     assert len(system.slack.posts) == 1 and len(system.model.runs) == 1
 
 
@@ -1198,7 +1207,8 @@ def test_a_check_reads_the_whole_company_where_users_are_isolated_and_permission
 def test_a_reply_is_given_its_proactive_thread_and_the_version_to_act_on(system):
     task = system.propose()
     system.check(item=1, message=FOUND)
-    told = system.thread("1796492745.000001")
+    ts = system.slack.messages[0]["ts"]
+    told = system.thread(ts)
     assert told["original post"] == f"{FOUND}\n\n{REPLY_LINE}"
     assert told["item"] == f'Task "{UPGRADE}" (ID {task["id"]}) under Goal "AgentOS maintenance"'
     assert (
@@ -1209,7 +1219,7 @@ def test_a_reply_is_given_its_proactive_thread_and_the_version_to_act_on(system)
     }
     assert "as failed_attempt with a retry" in told["to act"] and told["item id"] == task["id"]
     # Another thread, another channel and a thread from before the posts are no proactive thread.
-    assert system.thread("1796400000.000001") is None and system.thread("1796492745.000001", channel="C0OTHER") is None
+    assert system.thread(f"{int(time.time()) - DAY}.000001") is None and system.thread(ts, channel="C0OTHER") is None
 
 
 def test_a_stale_reply_is_told_to_change_nothing(system):
@@ -1217,7 +1227,8 @@ def test_a_stale_reply_is_told_to_change_nothing(system):
     system.check(item=1, message=FOUND)
     # Someone edited the Task after the post: the person replying saw other words.
     system.put(task["id"], brief="Upgrade and also move to Python 3.13.", updated_at=1796500000)
-    edited = system.thread("1796492745.000001")
+    ts = system.slack.messages[0]["ts"]
+    edited = system.thread(ts)
     assert edited["state now"] == "edited since the original post; its updated_at is now 1796500000"
     # The first reply is shown the new words. A confirmation after that acts on the version it was shown.
     assert "When it has not, show it and ask them to confirm." in edited["to act"]
@@ -1225,14 +1236,14 @@ def test_a_stale_reply_is_told_to_change_nothing(system):
     assert edited["current version"] == {"updated_at": 1796500000} and "act on version" not in edited
     # The requested action was done, here or elsewhere: it is not done twice, and the thread stays a conversation.
     system.put(task["id"], status="ready")
-    taken = system.thread("1796492745.000001")
+    taken = system.thread(ts)
     assert taken["state now"] == "changed since the original post: its status is now ready"
     assert taken["to act"].startswith(
         "The requested action no longer applies. Do not do it because of the original post"
     )
     assert "Anything else the person asks about this item is an ordinary request" in taken["to act"]
     system.put(task["id"], deleted_at=1796500100)
-    assert system.thread("1796492745.000001")["state now"] == (
+    assert system.thread(ts)["state now"] == (
         "changed since the original post: it no longer exists, or it was archived"
     )
 
@@ -1283,7 +1294,9 @@ def test_an_error_slack_gives_after_taking_the_message_is_settled_in_the_channel
     # The next check finds the post in the channel and sends nothing.
     assert tally(system.check(item=1, message=FOUND), waiting=1)
     receipt = system.receipts()[0]
-    assert (receipt["state"], receipt["ts"]) == ("posted", "1796492745.000001") and len(system.slack.posts) == 1
+    assert (receipt["state"], receipt["ts"]) == ("posted", system.slack.messages[0]["ts"]) and len(
+        system.slack.posts
+    ) == 1
 
 
 def test_a_post_with_no_answer_and_no_words_still_names_its_cause(system):
@@ -1487,7 +1500,7 @@ def test_no_retry_and_no_answer_is_asked_for_under_a_cancelled_project(system):
     assert decisions(system) == []
     assert tally(system.check(item=1, message="x")) and len(system.slack.posts) == 1
     # A reply under the post made before is told why its action no longer applies.
-    told = system.thread("1796492745.000001")
+    told = system.thread(system.slack.messages[0]["ts"])
     assert told["state now"] == (
         "changed since the original post: its Project stops it: Cannot start Task work in a cancelled Project"
     )
@@ -1536,7 +1549,7 @@ def test_a_reply_about_a_failure_is_given_the_failed_attempt_and_told_what_a_ret
     failed = system.propose("Sync the docs")
     system.finish(failed["id"], 1, status="ERROR", content="The sync timed out.")
     system.check(item=1, message="The docs sync failed.")
-    ts = "1796492745.000001"
+    ts = system.slack.messages[0]["ts"]
     told = system.thread(ts)
     # The retry tool is bound to the failure the person saw, by the Task and the attempt.
     assert (told["item id"], told["failed attempt"]) == (failed["id"], 1)
@@ -1642,7 +1655,9 @@ def test_a_post_slack_showed_minutes_after_the_send_is_found_and_not_sent_again(
     system.slack.messages[0]["landed"] += 300
     assert tally(system.check(item=1, message=FOUND), waiting=1)
     receipt = system.receipts()[0]
-    assert (receipt["state"], receipt["ts"]) == ("posted", "1796492745.000001") and len(system.slack.posts) == 1
+    assert (receipt["state"], receipt["ts"]) == ("posted", system.slack.messages[0]["ts"]) and len(
+        system.slack.posts
+    ) == 1
 
 
 def test_a_post_slack_shows_between_two_pages_of_the_search_is_not_sent_again(system):
@@ -1673,6 +1688,8 @@ def test_a_post_slack_shows_between_two_pages_of_the_search_is_not_sent_again(sy
 def test_a_reply_under_a_post_whose_delivery_is_unsure_is_given_that_post_and_other_threads_are_ordinary(
     system, monkeypatch
 ):
+    # The fake Slack thread timestamps start at this instant. Keep the receipt on the same clock.
+    monkeypatch.setattr(time, "time", lambda: 1796492745.0)
     task = system.propose()
     stop_after_the_post(system, monkeypatch)
     # The receipt was written before Slack showed the post, as it always is.
@@ -1684,7 +1701,7 @@ def test_a_reply_under_a_post_whose_delivery_is_unsure_is_given_that_post_and_ot
     assert told["original post"] == f"{FOUND}\n\n{REPLY_LINE}" and system.receipts()[0]["state"] == "sending"
     # Every other thread in the channel is an ordinary thread while the delivery stays unsure: one a
     # person started, one in another channel, and this one when Slack cannot be read.
-    assert system.thread(f"{time.time():.6f}") is None
+    assert system.thread(f"{int(time.time())}.000000") is None
     assert system.thread(ts, channel="C0OTHER") is None
     system.slack.refuses["conversations.replies"] = slack_refusal("missing_scope")
     assert system.thread(ts) is None
