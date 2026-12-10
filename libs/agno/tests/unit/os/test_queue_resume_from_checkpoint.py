@@ -12,10 +12,12 @@ import uuid
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 import pytest
+from pydantic import BaseModel
 
 from agno.agent.agent import Agent
 from agno.db.in_memory import InMemoryDb
 from agno.db.schemas.jobs import QueuedJob
+from agno.exceptions import RunNotContinuableError
 from agno.job_queue.config import QueueConfig
 from agno.job_queue.store import InMemoryQueueStore
 from agno.models.base import Model
@@ -38,6 +40,9 @@ class _TranscriptModel(Model):
         self._plan = plan
         self._fail_on_call = fail_on_call
         self.calls = 0
+        self.final_content = "done"
+        # What each call was given: its response format and how many messages came from earlier turns.
+        self.seen: List[Dict[str, Any]] = []
 
     def _next(self, args: tuple, kwargs: Dict[str, Any]) -> ModelResponse:
         from agno.metrics import MessageMetrics
@@ -46,6 +51,12 @@ class _TranscriptModel(Model):
         if self.calls == self._fail_on_call:
             raise RuntimeError("model unavailable")
         messages = kwargs.get("messages") or (args[0] if args else [])
+        self.seen.append(
+            {
+                "response_format": kwargs.get("response_format"),
+                "history": sum(1 for m in messages if m.from_history),
+            }
+        )
         done = [m.tool_name for m in messages if m.role == "tool" and not m.from_history]
         response = ModelResponse(role="assistant")
         for batch in self._plan:
@@ -60,7 +71,7 @@ class _TranscriptModel(Model):
                 ]
                 break
         else:
-            response.content = "done"
+            response.content = self.final_content
             response.event = ModelResponseEvent.assistant_response.value
         response.response_usage = MessageMetrics(input_tokens=1, output_tokens=1, total_tokens=2)
         return response
@@ -98,10 +109,12 @@ class _Harness:
         plan: Optional[List[List[tuple]]] = None,
         fail_on_call: Optional[int] = None,
         history: bool = False,
+        component_options: Optional[Dict[str, Any]] = None,
         **config: Any,
     ):
         self.component_type = component_type
         self.history = history
+        self.component_options = component_options or {}
         self.tool_calls: List[str] = []
         self.dependencies_seen: List[Any] = []
         self.second_batch_started = asyncio.Event()
@@ -155,6 +168,7 @@ class _Harness:
                 checkpoint=checkpoint,  # type: ignore[arg-type]
                 add_history_to_context=self.history,
                 telemetry=False,
+                **self.component_options,
             )
         return Agent(
             id="component-1",
@@ -164,6 +178,7 @@ class _Harness:
             checkpoint=checkpoint,  # type: ignore[arg-type]
             add_history_to_context=self.history,
             telemetry=False,
+            **self.component_options,
         )
 
     async def run_earlier_turn(self) -> None:
@@ -309,6 +324,54 @@ async def test_run_that_failed_by_itself_resumes_on_its_retry():
     assert ticket["status"] == "completed"
 
 
+@pytest.mark.parametrize("error", [RuntimeError("boom"), RunNotContinuableError("cannot continue")])
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_resume_that_raises_is_followed_by_a_run_from_the_input(component_type: str, error: Exception):
+    harness = _Harness(component_type)
+    await harness.enqueue(max_attempts=3)
+    await harness.lose_first_worker_mid_run()
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise error
+
+    harness.component.acontinue_run = refuse
+    assert (await harness.run_second_attempt())["status"] == "queued"
+    third = await harness.run_second_attempt()
+
+    assert (third["status"], third["attempt"]) == ("completed", 3)
+    assert harness.tool_calls == ["create_record", "slow_step", "create_record", "slow_step", "finish"]
+    assert (await harness.stored_run()).status == RunStatus.completed
+
+
+@pytest.mark.asyncio
+async def test_resumed_run_that_fails_where_it_resumed_is_followed_by_a_run_from_the_input():
+    # The model's third call is the first one of the resumed attempt.
+    harness = _Harness(fail_on_call=3)
+    await harness.enqueue(max_attempts=3)
+    await harness.lose_first_worker_mid_run()
+
+    assert (await harness.run_second_attempt())["status"] == "queued"
+    third = await harness.run_second_attempt()
+
+    assert (third["status"], third["attempt"]) == ("completed", 3)
+    assert harness.tool_calls == ["create_record", "slow_step", "create_record", "slow_step", "finish"]
+
+
+@pytest.mark.asyncio
+async def test_resumed_run_that_fails_after_another_batch_is_resumed_again():
+    # The model's fourth call comes after the resumed attempt finished the second tool batch.
+    harness = _Harness(fail_on_call=4)
+    await harness.enqueue(max_attempts=3)
+    await harness.lose_first_worker_mid_run()
+
+    assert (await harness.run_second_attempt())["status"] == "queued"
+    third = await harness.run_second_attempt()
+
+    assert (third["status"], third["attempt"]) == ("completed", 3)
+    assert harness.tool_calls == ["create_record", "slow_step", "slow_step", "finish"]
+
+
 @pytest.mark.asyncio
 async def test_resumed_attempt_is_marked_running_under_its_own_attempt(monkeypatch: pytest.MonkeyPatch):
     import agno.run.status_persist as status_persist
@@ -345,6 +408,135 @@ async def test_resumed_attempt_keeps_the_arguments_the_run_was_submitted_with():
     assert ticket["status"] == "completed"
     assert harness.tool_calls.count("create_record") == 1
     assert harness.dependencies_seen == [{"tenant": "acme"}]
+
+
+class _Summary(BaseModel):
+    company: str
+    processed: bool
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_resumed_attempt_keeps_the_options_the_run_was_submitted_with(component_type: str):
+    harness = _Harness(component_type)
+    harness.model.final_content = json.dumps({"answer": "ok"})
+    await harness.run_earlier_turn()
+    schema = {
+        "type": "json_schema",
+        "json_schema": {"name": "Out", "schema": {"type": "object", "properties": {"answer": {"type": "string"}}}},
+    }
+    # Both are off on the component: only the request asks for them.
+    await harness.enqueue(kwargs={"output_schema": schema, "add_history_to_context": True})
+    await harness.lose_first_worker_mid_run()
+    first_attempt = list(harness.model.seen[1:])
+
+    ticket = await harness.run_second_attempt()
+
+    assert ticket["status"] == "completed"
+    resumed = harness.model.seen[1 + len(first_attempt) :]
+    assert first_attempt and resumed
+    assert {str(call["response_format"]) for call in resumed} == {str(first_attempt[0]["response_format"])}
+    assert first_attempt[0]["response_format"] is not None
+    assert [call["history"] for call in resumed] == [2] * len(resumed)
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_resumed_attempt_keeps_the_output_schema_of_its_component(component_type: str):
+    harness = _Harness(component_type, component_options={"output_schema": _Summary})
+    harness.model.final_content = json.dumps({"company": "Acme Corp", "processed": True})
+    await harness.enqueue()
+    await harness.lose_first_worker_mid_run()
+    first_attempt = list(harness.model.seen)
+
+    ticket = await harness.run_second_attempt()
+
+    assert ticket["status"] == "completed"
+    resumed = harness.model.seen[len(first_attempt) :]
+    assert first_attempt[0]["response_format"] is not None
+    assert {str(call["response_format"]) for call in resumed} == {str(first_attempt[0]["response_format"])}
+    run = await harness.stored_run()
+    assert run.content_type == "_Summary"
+
+
+def _set_tenant(run_context: Any) -> None:
+    run_context.dependencies = {**(run_context.dependencies or {}), "tenant": "acme"}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_resumed_attempt_runs_the_pre_hooks_again(component_type: str, stream: bool, event_stream: Any):
+    harness = _Harness(component_type, component_options={"pre_hooks": [_set_tenant]})
+    await harness.enqueue(**({"stream": True} if stream else {}))
+    await harness.lose_first_worker_mid_run()
+
+    ticket = await harness.run_second_attempt()
+
+    assert ticket["status"] == "completed"
+    # The tool of the resumed attempt sees what the pre-hook put on the run context.
+    assert harness.dependencies_seen == [{"tenant": "acme"}]
+
+
+class _FollowupModel(_TranscriptModel):
+    """Answers the followups call with two suggestions."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.final_content = json.dumps({"suggestions": ["one", "two"]})
+
+
+@pytest.fixture
+def event_stream() -> Iterator[Any]:
+    """An event stream of this test's own."""
+    import agno.os.event_streams as event_streams
+    from agno.os.event_streams import InMemoryEventStream, set_event_stream
+    from agno.os.managers import EventsBuffer, SSESubscriberManager
+
+    original = event_streams._event_stream
+    stream = InMemoryEventStream(events_buffer=EventsBuffer(), subscriber_manager=SSESubscriberManager())
+    set_event_stream(stream)
+    try:
+        yield stream
+    finally:
+        event_streams._event_stream = original
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_resumed_attempt_suggests_followups(component_type: str, stream: bool, event_stream: Any):
+    followup_model = _FollowupModel()
+    harness = _Harness(component_type, component_options={"followups": True, "followup_model": followup_model})
+    await harness.enqueue(**({"stream": True} if stream else {}))
+    await harness.lose_first_worker_mid_run()
+
+    ticket = await harness.run_second_attempt()
+
+    assert ticket["status"] == "completed"
+    assert followup_model.calls == 1
+    run = await harness.stored_run()
+    assert run.followups == ["one", "two"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_resumed_attempt_counts_the_tool_calls_it_kept_toward_the_limit(
+    component_type: str, stream: bool, event_stream: Any
+):
+    harness = _Harness(component_type, component_options={"tool_call_limit": 2})
+    await harness.enqueue(**({"stream": True} if stream else {}))
+    await harness.lose_first_worker_mid_run()
+
+    ticket = await harness.run_second_attempt()
+
+    assert ticket["status"] == "completed"
+    # create_record was kept, so the resumed attempt has one call left: finish is refused.
+    assert harness.tool_calls == ["create_record", "slow_step", "slow_step"]
+    run = await harness.stored_run()
+    refused = [m for m in run.messages if m.role == "tool" and m.tool_name == "finish"]
+    assert len(refused) == 1 and refused[0].tool_call_error
 
 
 @pytest.mark.asyncio

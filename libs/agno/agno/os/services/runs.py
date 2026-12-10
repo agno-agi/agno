@@ -12,6 +12,7 @@ from agno.agent.agent import Agent
 from agno.agents.base import BaseExternalAgent
 from agno.remote.base import BaseRemote
 from agno.run.agent import RunOutput
+from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowRunOutput
@@ -93,11 +94,14 @@ async def continue_paused_run(
             {"continue_from": "end", "kwargs": {}},
         )
         if accepted is not None:
-            # A leg that has not finished is returned as it stands: RUNNING, to be polled.
-            await await_continued_leg(get_active_queue_worker(), component, run_id, session_id, user_id)
+            left_queue = await await_continued_leg(get_active_queue_worker(), component, run_id, session_id, user_id)
             continued = await component.aget_run_output(run_id, session_id=session_id, user_id=user_id)
             if continued is None:
                 raise ValueError(f"Run {run_id} not found")
+            if not left_queue:
+                # No worker has started the leg: the row still holds the failed attempt's words.
+                continued.status = RunStatus.pending
+                continued.content = "The continue of this run is queued and has not started. Read the run again later."
             return continued
     await araise_if_ticket_owns_continue(
         get_active_queue_worker(), run_id, component_type=component_type, component_id=getattr(component, "id", None)

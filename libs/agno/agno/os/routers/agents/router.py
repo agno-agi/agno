@@ -1698,6 +1698,8 @@ def get_agent_router(
                 user_id,
                 continue_payload,
                 stream_requested=stream,
+                replace_original=replace_original,
+                additional_instructions=additional_instructions,
             )
             if after_failure is not None:
                 if stream:
@@ -1710,11 +1712,12 @@ def get_agent_router(
                 ):
                     return JSONResponse(
                         status_code=202,
-                        content={"run_id": run_id, "session_id": session_id, "status": "RUNNING"},
+                        # Like a queued run that has not started, with the turn it waits behind.
+                        content=await aattach_waiting_on(
+                            queue_worker, run_id, {"run_id": run_id, "session_id": session_id, "status": "PENDING"}
+                        ),
                     )
-                continued = await cast(Agent, agent).aget_run_output(
-                    run_id, session_id=session_id, user_id=user_id
-                )
+                continued = await cast(Agent, agent).aget_run_output(run_id, session_id=session_id, user_id=user_id)
                 if continued is None:
                     raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
                 return continued.to_dict()
