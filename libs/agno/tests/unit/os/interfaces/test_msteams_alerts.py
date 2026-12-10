@@ -483,9 +483,9 @@ async def test_alert_finds_personal_ref_beyond_sixty_newer_sessions(tmp_path, js
     from agno.os.interfaces.msteams import MSTeams
 
     db = SqliteDb(db_file=str(tmp_path / "paged.db"))
-    _write_session(db, "msteams:agent-1:personal:user-1", 100, conv_id="personal")
+    _write_session(db, "msteams:agent-1:personal", 100, conv_id="personal")
     for i in range(60):
-        _write_session(db, f"msteams:agent-1:channel-{i}:user-1", 200 + i)
+        _write_session(db, f"msteams:agent-1:channel-{i}", 200 + i)
     original_get = db.get_sessions
 
     def get_sessions(**kwargs):

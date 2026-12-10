@@ -137,23 +137,34 @@ AgentOS also exposes `/health`, `/config`, and its normal REST surface.
 
 ## Sessions and Commands
 
-Each user in each conversation starts on
-`msteams:<entity_id>:<conversation.id>:<user_id>`, where `user_id` is the Entra
-`aadObjectId` when available and the channel-scoped id otherwise. Channel thread
-ids include `;messageid=<root>`, so threads are isolated too. Send `/new` to create
-`<scope>:<ms13><hex4>` in that conversation only; the previous session is preserved.
-The suffix begins with 13-digit, zero-padded milliseconds followed by four random
-hex characters. Resets within one second sort by that millisecond prefix; resets
-within the same millisecond still use the random suffix as their tie-break.
+Like Slack, Teams routes participants in a thread or chat to the same session
+key, `msteams:<entity_id>:<conversation.id>`. Each run still passes the sender's
+`user_id`: the Entra `aadObjectId` when available, or the channel-scoped ID
+otherwise. The session is owned by whoever spoke first (or started it with
+`/new`) until [agno-agi/agno#10952](https://github.com/agno-agi/agno/issues/10952)
+adds explicit session sharing. A common key does not grant access to another
+sender's stored history.
+
+- **Channel:** Each thread has a fixed session key. Teams includes
+  `;messageid=<root>` in the conversation ID. `/new` tells you to start a new
+  thread and creates no session.
+- **Personal chat:** `/new` creates a session for that sender. Each message
+  selects the newest session for the sender in that chat by creation time,
+  paging as needed, or uses the base key if no session is found.
+- **Group chat:** `/new` records the new session ID on the base session.
+  Participants use that ID on subsequent messages, or the base key when there
+  is no active session recorded. A later save from a run still on the base
+  session can overwrite the reset marker.
+
+Personal and group resets preserve the previous session. Reset IDs append
+13-digit milliseconds and four random hex characters to the base key.
 The bot's own mention is removed from the message; other mentions appear as
 `@Name`. In replies, Teams tags exact names of the sender and people mentioned
 in the incoming activity. Ambiguous names and mentions inside links, URLs,
 email addresses, or code stay plain.
-An addressed command such as `@bot /new` still resets the session. A bot-only
+An addressed command such as `@bot /new` follows the same chat rules. A bot-only
 mention gets a greeting without invoking the entity if there are no attachments
 other than a `text/html` copy of the message.
-Lookup pages through sessions for that user and entity until it finds the latest
-session in this conversation. If it finds none, it uses the base scope.
 
 ## Proactive Alerts
 
@@ -325,8 +336,8 @@ without retrying: “Sorry, I couldn't deliver my reply. Please ask again.” It
 parts already sent, and model errors still get the existing error reply.
 
 Accepted work runs in-process in a background task and can be lost at shutdown.
-Overlapping runs in a scope are allowed. An in-flight run finishes on its old
-session when `/new` is received; subsequent messages select the reset session.
+Overlapping runs in a scope are allowed. An in-flight run stays on its old
+session when `/new` is received in a personal or group chat.
 This is best-effort delivery, not durable or exactly-once execution.
 
 Each HTTP operation creates and closes its own `httpx.AsyncClient` with a context
@@ -339,8 +350,8 @@ Synchronous session DB operations are offloaded from the event loop.
 
 Remote agents, teams and workflows can provide ordinary replies. Their `RemoteDb`
 is not local session storage: the interface performs no local-session lookup or
-conversation-reference save for them, `/new` returns the storage-required
-message, and alerts return `False`.
+conversation-reference save for them. Personal and group `/new` require storage,
+and alerts return `False`.
 
 ## Multiple Bots
 

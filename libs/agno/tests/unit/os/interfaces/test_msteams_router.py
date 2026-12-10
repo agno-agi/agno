@@ -16,7 +16,8 @@ from agno.session.agent import AgentSession
 
 
 @pytest.mark.parametrize("text", ["hello", "/new"])
-def test_sync_session_db_calls_run_off_event_loop(text):
+@pytest.mark.parametrize("kind", ["personal", "groupChat"])
+def test_sync_session_db_calls_run_off_event_loop(text, kind):
     import threading
     from unittest.mock import AsyncMock
 
@@ -30,6 +31,10 @@ def test_sync_session_db_calls_run_off_event_loop(text):
         db_threads.append(threading.get_ident())
         return [], 0
 
+    def get_session(**kwargs):
+        db_threads.append(threading.get_ident())
+        return None
+
     def upsert_session(session):
         db_threads.append(threading.get_ident())
         return session
@@ -38,6 +43,7 @@ def test_sync_session_db_calls_run_off_event_loop(text):
         loop_threads.append(threading.get_ident())
 
     db.get_sessions.side_effect = get_sessions
+    db.get_session.side_effect = get_session
     db.upsert_session.side_effect = upsert_session
     agent = SimpleNamespace(
         id="agent", name="Agent", db=db, arun=AsyncMock(return_value=RunOutput(run_id="run", content="ok"))
@@ -55,19 +61,32 @@ def test_sync_session_db_calls_run_off_event_loop(text):
                     "text": text,
                     "serviceUrl": "https://svc",
                     "from": {"id": "u"},
-                    "conversation": {"id": "c", "conversationType": "groupChat"},
+                    "conversation": {"id": "c", "conversationType": kind},
                 },
             )
         assert response.status_code == 200
-        assert len(db_threads) == 1
         assert len(loop_threads) == 1
-        assert db_threads[0] != loop_threads[0]
+        assert db_threads and all(thread != loop_threads[0] for thread in db_threads)
         if text == "/new":
-            db.upsert_session.assert_called_once()
             agent.arun.assert_not_called()
+            saved = [call.args[0] for call in db.upsert_session.call_args_list]
+            if kind == "groupChat":
+                reset, base = saved
+                assert base.session_id == "msteams:agent:c"
+                assert base.session_data == {"msteams_active_session": reset.session_id}
+                db.get_session.assert_called_once_with(session_id=base.session_id, session_type=SessionType.AGENT)
+            else:
+                assert len(saved) == 1
+                db.get_session.assert_not_called()
+            db.get_sessions.assert_not_called()
         else:
-            db.get_sessions.assert_called_once()
             agent.arun.assert_awaited_once()
+            db.upsert_session.assert_not_called()
+            if kind == "groupChat":
+                db.get_sessions.assert_not_called()
+                db.get_session.assert_called_once_with(session_id="msteams:agent:c", session_type=SessionType.AGENT)
+            else:
+                db.get_sessions.assert_called_once()
     finally:
         env.stop()
 
@@ -388,7 +407,7 @@ def test_failed_reference_save_still_replies_and_next_personal_message_repairs_i
     from agno.run.agent import RunOutput
 
     db = SqliteDb(db_file=str(tmp_path / "repair.db"))
-    scope = "msteams:agent:personal:user"
+    scope = "msteams:agent:personal"
     saves = []
 
     async def arun(text, **kwargs):
@@ -827,13 +846,13 @@ def test_session_lookup_finds_an_older_reset_past_other_chats(tmp_path):
     from agno.run.agent import RunOutput
 
     db = SqliteDb(db_file=str(tmp_path / "paging.db"))
-    scope = "msteams:agent-1:chat:user"
+    scope = "msteams:agent-1:chat"
     reset_id = f"{scope}:00000000000020000"
     for sid, created_at in [
         (f"{scope}:00000000000010000", 1),
         (reset_id, 1),
         (f"{scope}suffix", 100),
-        *((f"msteams:agent-1:other-{index}:user", 2 + index) for index in range(61)),
+        *((f"msteams:agent-1:other-{index}", 2 + index) for index in range(61)),
     ]:
         db.upsert_session(AgentSession(session_id=sid, agent_id="agent-1", user_id="user", created_at=created_at))
     entity = SimpleNamespace(
@@ -852,7 +871,7 @@ def test_session_lookup_finds_an_older_reset_past_other_chats(tmp_path):
                     "text": "hello",
                     "serviceUrl": "https://svc",
                     "from": {"id": "user"},
-                    "conversation": {"id": "chat"},
+                    "conversation": {"id": "chat", "conversationType": "personal"},
                 },
             )
         assert response.status_code == 200
@@ -876,10 +895,10 @@ def test_two_same_second_resets_use_the_later_reset(tmp_path):
         "type": "message",
         "serviceUrl": "https://svc",
         "from": {"id": "user-1"},
-        "conversation": {"id": "channel;messageid=root", "conversationType": "channel"},
+        "conversation": {"id": "personal", "conversationType": "personal"},
         "text": "/new",
     }
-    scope = "msteams:agent-1:channel;messageid=root:user-1"
+    scope = "msteams:agent-1:personal"
     try:
         with (
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
@@ -914,8 +933,8 @@ def test_new_session_survives_a_same_second_save_on_the_old_one(tmp_path):
     """`/new` races the run that was in flight when it was typed: that run's save
     stamps the old session with the same whole second the new one was created in."""
     db = SqliteDb(db_file=str(tmp_path / "teams_sessions.db"))
-    old_id = "msteams:agent-1:conv-1:user-1"
-    new_id = "msteams:agent-1:conv-1:user-1:0a1b2c3d"
+    old_id = "msteams:agent-1:conv-1"
+    new_id = f"{old_id}:1700000060000abcd"
     first_message, reset = 1_700_000_000, 1_700_000_060
 
     old = AgentSession(
@@ -960,7 +979,7 @@ def test_new_session_survives_a_same_second_save_on_the_old_one(tmp_path):
                     "id": "act-1",
                     "serviceUrl": "https://svc/",
                     "from": {"id": "29:u", "aadObjectId": "user-1"},
-                    "conversation": {"id": "conv-1"},
+                    "conversation": {"id": "conv-1", "conversationType": "personal"},
                     "recipient": {"id": "28:bot"},
                     "text": "next message",
                 },
@@ -1592,14 +1611,16 @@ def test_conversation_scoped_reset_and_reference(tmp_path, kind, reset_text):
     db = SqliteDb(db_file=str(tmp_path / "scope.db"))
     seen = []
     seen_text = []
+    read_session = db.get_session
+    write_session = db.upsert_session
 
     async def arun(text, **kwargs):
-        sid = kwargs["session_id"]
-        seen.append(sid)
+        sid, sender = kwargs["session_id"], kwargs["user_id"]
+        seen.append((sid, sender))
         seen_text.append(text)
-        existing = db.get_session(session_id=sid, session_type=SessionType.AGENT)
+        existing = read_session(session_id=sid, session_type=SessionType.AGENT)
         if existing is None:
-            db.upsert_session(AgentSession(session_id=sid, agent_id="agent-1", user_id="user-1"))
+            write_session(AgentSession(session_id=sid, agent_id="agent-1", user_id=sender, session_data={"kept": True}))
         return SimpleNamespace(status="COMPLETED", content="ok", session_id=sid, reasoning_content=None)
 
     async def get_session(session_id):
@@ -1625,32 +1646,72 @@ def test_conversation_scoped_reset_and_reference(tmp_path, kind, reset_text):
         "text": "<at>Bot</at> hello <at>Other</at>",
     }
     own_conv = "thread;messageid=root" if kind == "channel" else kind
+    other_conv = "thread;messageid=other" if kind == "channel" else "other"
+    own_scope = f"msteams:agent-1:{own_conv}"
+    other_scope = f"msteams:agent-1:{other_conv}"
+    other_sender = "user-1" if kind == "personal" else "user-2"
     try:
         with (
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
-            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock),
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
+            patch.object(db, "get_session", wraps=read_session) as lookup,
+            patch.object(db, "get_sessions", wraps=db.get_sessions) as page,
+            patch.object(db, "upsert_session", wraps=write_session) as write,
         ):
-            for index, (conv, conv_type) in enumerate([(own_conv, kind), ("other", "groupChat"), (own_conv, kind)]):
-                activity["id"] = f"message-{index}"
-                activity["conversation"] = {"id": conv, "conversationType": conv_type}
+            for index, (conv, sender) in enumerate(
+                [(own_conv, "user-1"), (other_conv, "user-1"), (own_conv, other_sender)]
+            ):
+                activity.update(id=f"message-{index}", conversation={"id": conv, "conversationType": kind})
+                activity["from"] = {"id": sender}
                 assert client.post("/messages", json=activity).status_code == 200
-            own_scope = f"msteams:agent-1:{own_conv}:user-1"
-            assert seen == [own_scope, "msteams:agent-1:other:user-1", own_scope]
+            assert seen == [(own_scope, "user-1"), (other_scope, "user-1"), (own_scope, other_sender)]
             assert seen_text == ["hello @Other"] * 3
-            activity["id"] = "reset"
-            activity["text"] = reset_text
+            activity.update(id="reset", text=reset_text)
             assert client.post("/messages", json=activity).status_code == 200
             assert len(seen) == 3, "A reset command must not invoke the entity"
-            activity["id"] = "after-reset"
-            activity["text"] = "after reset"
+            assert send.await_args.args[2] == (
+                "Start a new thread to begin a fresh conversation."
+                if kind == "channel"
+                else "New conversation started!"
+            )
+            for index, sender in enumerate(["user-1", other_sender]):
+                activity.update(id=f"after-reset-{index}", text="after reset")
+                activity["from"] = {"id": sender}
+                assert client.post("/messages", json=activity).status_code == 200
+            active_scope = seen[-1][0]
+            assert seen[-2:] == [(active_scope, "user-1"), (active_scope, other_sender)]
+            if kind == "channel":
+                assert active_scope == own_scope
+                lookup.assert_not_called()
+                page.assert_not_called()
+                write.assert_not_called()
+            else:
+                assert active_scope.removeprefix(own_scope + ":").isalnum()
+                assert active_scope.startswith(own_scope + ":")
+                assert len(active_scope.removeprefix(own_scope + ":")) == 17
+                if kind == "groupChat":
+                    page.assert_not_called()
+                    assert [call.kwargs["session_id"] for call in lookup.call_args_list] == [
+                        own_scope,
+                        other_scope,
+                        own_scope,
+                        own_scope,
+                        own_scope,
+                        own_scope,
+                    ]
+                    assert all("user_id" not in call.kwargs for call in lookup.call_args_list)
+                else:
+                    assert all(call.kwargs["user_id"] == "user-1" for call in page.call_args_list)
+            activity.update(id="other-conversation", conversation={"id": other_conv, "conversationType": kind})
             assert client.post("/messages", json=activity).status_code == 200
-            assert seen[-1].startswith(own_scope + ":")
-            assert len(seen[-1].removeprefix(own_scope + ":")) == 17
-            activity["id"] = "other-conversation"
-            activity["conversation"] = {"id": "other", "conversationType": "groupChat"}
-            assert client.post("/messages", json=activity).status_code == 200
-            assert seen[-1] == "msteams:agent-1:other:user-1"
-        session = db.get_session(session_id=own_scope, session_type=SessionType.AGENT)
-        assert ("msteams_conversation_ref" in (session.session_data or {})) == (kind == "personal")
+            assert seen[-1] == (other_scope, other_sender)
+        rows, _ = db.get_sessions(session_type=SessionType.AGENT, deserialize=False)
+        assert {row["session_id"] for row in rows} == {own_scope, other_scope, active_scope}
+        session = read_session(session_id=own_scope, session_type=SessionType.AGENT)
+        assert session.user_id == "user-1"
+        assert session.session_data["kept"] is True
+        assert ("msteams_conversation_ref" in session.session_data) == (kind == "personal")
+        if kind == "groupChat":
+            assert session.session_data["msteams_active_session"] == active_scope
     finally:
         env_patch.stop()

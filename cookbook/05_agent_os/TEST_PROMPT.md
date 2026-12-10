@@ -292,8 +292,10 @@ halves and record both observations.
   reset selection, personal-only alerts past 60 newer sessions, attachment
   token/size/type rules, safe failure logs, mentions, paused runs and Connector retries.
 - With owner-provided Azure/Teams credentials and a public HTTPS callback, test
-  personal, group and channel-thread isolation, then `/new` in each. Send a
-  personal message before testing alerts after a newer channel message.
+  session routing for two senders in a group chat and a channel thread. Check
+  that `/new` resets personal and group chats and directs channel users to start
+  a new thread. Send a personal message before testing alerts after a newer
+  channel message.
 - Use `basic.py` to test pasted/paperclip images, PDF, zip, octet-stream and oversized attachments;
   confirm skipped files preserve text. Verify mention-only and other-user mentions,
   reasoning output, agent/team/workflow responses, two instances and paused-run notices.

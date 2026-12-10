@@ -37,6 +37,8 @@ from agno.workflow import RemoteWorkflow, Workflow
 _ERROR_MESSAGE = "Sorry, there was an error processing your message. Please try again later."
 _APPROVAL_MESSAGE = "This request needs an approval step, which isn't available in Microsoft Teams yet."
 _SESSION_RESET_MESSAGE = "New conversation started!"
+_NEW_THREAD_MESSAGE = "Start a new thread to begin a fresh conversation."
+_ACTIVE_SESSION_KEY = "msteams_active_session"
 _UNREADABLE_FILE_MESSAGE = "I couldn't read that file. Please attach a fresh copy from your device in this chat."
 _SHARED_FILE_MESSAGE = (
     "I can't read files attached in channels or group chats. "
@@ -189,6 +191,7 @@ def attach_routes(
         conversation = activity.get("conversation")
         conversation = conversation if isinstance(conversation, dict) else {}
         conversation_id = conversation.get("id")
+        conversation_type = conversation.get("conversationType")
         activity_id = activity.get("id")
         sender = activity.get("from")
         sender = sender if isinstance(sender, dict) else {}
@@ -233,13 +236,27 @@ def attach_routes(
                 )
                 return
 
-            session_scope = f"msteams:{entity_id}:{conversation_id}:{user_id}"
+            session_scope = f"msteams:{entity_id}:{conversation_id}"
+            is_group_chat = conversation_type == "groupChat"
+            group_base = None
+            if is_group_chat and session_config.has_db:
+                lookup = dict(session_id=session_scope, session_type=session_config.session_type)
+                if session_config.is_async_db:
+                    group_base = await session_config.db.get_session(**lookup)
+                else:
+                    group_base = await asyncio.to_thread(session_config.db.get_session, **lookup)
+
             if parsed.text.lower() == "/new":
-                if not session_config.has_db:
+                if conversation_type == "channel" or not session_config.has_db:
+                    notice = (
+                        _NEW_THREAD_MESSAGE
+                        if conversation_type == "channel"
+                        else "Session reset requires storage to be configured."
+                    )
                     await send_teams_message_async(
                         service_url,
                         conversation_id,
-                        "Session reset requires storage to be configured.",
+                        notice,
                         config,
                         reply_to_activity_id=activity_id,
                         bot_identity=bot_identity,
@@ -248,17 +265,23 @@ def attach_routes(
                 try:
                     new_session_id = f"{session_scope}:{time_ns() // 1_000_000:013d}{uuid4().hex[:4]}"
                     now = int(time())
-                    new_session = session_config.session_class(
-                        session_id=new_session_id,
-                        user_id=user_id,
-                        created_at=now,
-                        updated_at=now,
-                        **{session_config.id_field: entity_id},
-                    )
-                    if session_config.is_async_db:
-                        await session_config.db.upsert_session(new_session)
-                    else:
-                        await asyncio.to_thread(session_config.db.upsert_session, new_session)
+                    session_fields = dict(user_id=user_id, created_at=now, updated_at=now)
+                    session_fields[session_config.id_field] = entity_id
+                    sessions = [session_config.session_class(session_id=new_session_id, **session_fields)]
+                    if is_group_chat:
+                        if group_base is None:
+                            group_base = session_config.session_class(session_id=session_scope, **session_fields)
+                        # An in-flight base run's later full-row save can still overwrite this pointer.
+                        group_base.session_data = {
+                            **(group_base.session_data or {}),
+                            _ACTIVE_SESSION_KEY: new_session_id,
+                        }
+                        sessions.append(group_base)
+                    for session in sessions:
+                        if session_config.is_async_db:
+                            await session_config.db.upsert_session(session)
+                        else:
+                            await asyncio.to_thread(session_config.db.upsert_session, session)
                     await send_teams_message_async(
                         service_url,
                         conversation_id,
@@ -282,7 +305,11 @@ def attach_routes(
             log_info("Processing Teams message")
 
             session_id = session_scope
-            if session_config.has_db:
+            if is_group_chat:
+                active_session = (group_base.session_data or {}).get(_ACTIVE_SESSION_KEY) if group_base else None
+                if isinstance(active_session, str) and active_session.startswith(session_scope + ":"):
+                    session_id = active_session
+            elif conversation_type != "channel" and session_config.has_db:
                 try:
                     session_filter = dict(
                         session_type=session_config.session_type,
@@ -325,8 +352,7 @@ def attach_routes(
                 parsed, config, service_url=service_url, max_file_size=max_file_size
             )
             if parsed.has_html_attachment or skipped_media:
-                scope = conversation.get("conversationType")
-                if parsed.has_html_attachment or scope in ("channel", "groupChat"):
+                if parsed.has_html_attachment or conversation_type in ("channel", "groupChat"):
                     notice = _SHARED_FILE_MESSAGE
                 else:
                     notice = _UNREADABLE_FILE_MESSAGE
@@ -424,7 +450,7 @@ def attach_routes(
             finally:
                 typing_task.cancel()
 
-            if conversation.get("conversationType") == "personal":
+            if conversation_type == "personal":
                 if session_config.has_db:
                     get_session = getattr(entity, "aget_session", None)
                     save_session = getattr(entity, "asave_session", None)
