@@ -305,6 +305,22 @@ def test_get_thread_reads_a_message_with_only_blocks(slack_tools):
     assert json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]["text"] == "Build passed"
 
 
+def test_get_thread_includes_block_details_alongside_notification_text(slack_tools):
+    slack_tools.client.conversations_replies.return_value = {
+        "messages": [
+            {
+                "ts": "1",
+                "text": "Build report",
+                "blocks": [
+                    {"type": "header", "text": {"type": "plain_text", "text": "Build report"}},
+                    {"type": "section", "text": {"type": "mrkdwn", "text": "The build passed."}},
+                ],
+            }
+        ]
+    }
+    assert json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]["text"] == "Build report\nThe build passed."
+
+
 def test_get_thread_resolves_channel_name(slack_tools):
     slack_tools.client.conversations_list.return_value = {
         "channels": [{"id": "C1", "name": "agents"}],

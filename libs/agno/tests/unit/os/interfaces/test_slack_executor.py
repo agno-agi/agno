@@ -347,13 +347,21 @@ class TestStatus:
 
 class TestRunKwargs:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("reply", [False, True])
-    async def test_same_channel_permalink_reaches_run_as_quoted_text(self, reply):
+    @pytest.mark.parametrize(
+        ("host", "reply"),
+        [
+            ("example.slack.com", False),
+            ("example.slack.com", True),
+            ("example.enterprise.slack.com", False),
+            ("example.slack-gov.com", False),
+        ],
+    )
+    async def test_same_channel_permalink_reaches_run_as_quoted_text(self, host, reply):
         entity = make_streaming_entity([content("ok")])
         ctx = make_ctx(agent=entity, streaming=True)
         client = make_client()
         ts = "1700000000.000005"
-        link = "https://example.slack.com/archives/C123/p1700000000000005"
+        link = f"https://{host}/archives/C123/p1700000000000005"
         if reply:
             link += "?thread_ts=1700000000.000001&cid=C123"
         question = f"Reword <{link}|original message>"
@@ -407,26 +415,85 @@ class TestRunKwargs:
         client.conversations_replies.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_share_with_only_a_comment_reads_the_forwarded_message_blocks(self):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        ts = "1700000000.000005"
+        link = "https://example.slack.com/archives/C123/p1700000000000005"
+        rich_text = {
+            "type": "rich_text",
+            "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": "Build passed"}]}],
+        }
+        preview = {
+            "is_msg_unfurl": True,
+            "is_share": True,
+            "channel_id": "C123",
+            "ts": ts,
+            "from_url": link,
+            "message_blocks": [{"channel": "C123", "ts": ts, "message": {"blocks": [rich_text]}}],
+        }
+        event = make_message_event_context(ctx, text="Reword this", channel="C123", attachments=[preview])
+        await run_event(event, client, ctx)
+        prompt = entity.calls[0][0][0]
+        assert prompt.startswith("Reword this")
+        assert link in prompt
+        assert prompt.count("Build passed") == 1
+        client.conversations_history.assert_not_awaited()
+        client.conversations_replies.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_other_channel_link_is_not_read(self):
         entity = make_streaming_entity([content("ok")])
         ctx = make_ctx(agent=entity, streaming=True)
         client = make_client()
         question = "Reword https://example.slack.com/archives/C999/p1700000000000005"
-        await run_event(make_message_event_context(ctx, text=question, channel="C123"), client, ctx)
+        preview = {
+            "is_msg_unfurl": True,
+            "channel_id": "C999",
+            "ts": "1700000000.000005",
+            "from_url": "https://example.slack.com/archives/C999/p1700000000000005",
+            "text": "Other channel",
+        }
+        await run_event(
+            make_message_event_context(ctx, text=question, channel="C123", attachments=[preview]), client, ctx
+        )
         assert entity.calls[0][0][0] == question
         client.conversations_history.assert_not_awaited()
         client.conversations_replies.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_inaccessible_link_preserves_the_question(self):
+    @pytest.mark.parametrize("error", [slack_error("missing_scope"), slack_error("ratelimited"), TimeoutError()])
+    async def test_failed_lookups_preserve_links_and_count_toward_the_limit(self, error):
         entity = make_streaming_entity([content("ok")])
         ctx = make_ctx(agent=entity, streaming=True)
         client = make_client()
-        client.conversations_history.side_effect = slack_error("missing_scope")
+        client.conversations_history.side_effect = error
+        links = [f"https://example.slack.com/archives/C123/p170000000000000{i}" for i in (1, 1, 2, 3, 4)]
+        question = "Reword " + " ".join(links)
+        await run_event(make_message_event_context(ctx, text=question, channel="C123"), client, ctx)
+        assert entity.calls[0][0][0] == question
+        assert [call.kwargs["oldest"] for call in client.conversations_history.await_args_list] == [
+            "1700000000.000001",
+            "1700000000.000002",
+            "1700000000.000003",
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("state", [{"hidden": True}, {"subtype": "tombstone"}])
+    async def test_explicitly_hidden_or_deleted_message_is_marked_unavailable(self, state):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        client.conversations_history.return_value = {
+            "messages": [{"ts": "1700000000.000005", "text": "old text", **state}]
+        }
         question = "Reword https://example.slack.com/archives/C123/p1700000000000005"
         await run_event(make_message_event_context(ctx, text=question, channel="C123"), client, ctx)
         prompt = entity.calls[0][0][0]
-        assert prompt.startswith(question) and "[Message unavailable]" in prompt
+        assert prompt.startswith(question)
+        assert "[Message unavailable]" in prompt
+        assert "old text" not in prompt
 
     @pytest.mark.asyncio
     async def test_run_id_and_action_token_reach_arun(self):

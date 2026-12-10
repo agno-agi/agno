@@ -10,39 +10,66 @@ from agno.os.interfaces.slack.helpers import slack_error_code
 from agno.utils.log import log_warning
 
 _PERMALINK = re.compile(
-    r"https://[a-z0-9-]+\.slack\.com/archives/(?P<channel>[A-Z0-9]+)/p(?P<seconds>[0-9]{10})(?P<micros>[0-9]{6})"
+    r"https://[a-z0-9-]+\.(?:enterprise\.)?slack(?:-gov)?\.com/archives/"
+    r"(?P<channel>[A-Z0-9]+)/p(?P<seconds>[0-9]{10})(?P<micros>[0-9]{6})"
     r"(?![0-9])(?:\?(?P<query>[^\s<>|]*))?"
 )
 
 
+def _timestamp(match: re.Match[str]) -> str:
+    return f"{match['seconds']}.{match['micros']}"
+
+
+def _preview_text(preview: dict) -> str:
+    blocks = list(preview.get("blocks") or [])
+    for entry in preview.get("message_blocks") or []:
+        if not isinstance(entry, dict) or (entry.get("channel"), entry.get("ts")) != (
+            preview["channel_id"],
+            preview["ts"],
+        ):
+            continue
+        message = entry.get("message")
+        if isinstance(message, dict):
+            blocks.extend(message.get("blocks") or [])
+    return slack_message_text({**preview, "blocks": blocks})
+
+
 async def with_linked_messages(text: str, channel: str, client: Any, attachments: Optional[list] = None) -> str:
-    """Read exact timestamps in the event's channel. Bound both Slack calls and added input."""
-    quotes: dict[str, str] = {}
+    """Read up to three distinct messages linked or forwarded from the event's channel."""
+    links: dict[str, re.Match[str]] = {}
     for match in _PERMALINK.finditer(text):
-        if match["channel"] != channel:
+        if match["channel"] == channel:
+            links.setdefault(_timestamp(match), match)
+            if len(links) == 3:
+                break
+
+    previews = {}
+    for item in attachments or []:
+        if not isinstance(item, dict) or not item.get("is_msg_unfurl") or item.get("channel_id") != channel:
             continue
-        ts = f"{match['seconds']}.{match['micros']}"
-        if ts in quotes:
+        ts = item.get("ts")
+        if not isinstance(ts, str):
             continue
-        thread_ts = parse_qs(match["query"] or "").get("thread_ts", [""])[0]
-        # Slack can deliver the referenced post as a message unfurl. It already contains the text the sender saw.
-        preview = next(
-            (
-                item
-                for item in attachments or []
-                if isinstance(item, dict)
-                and item.get("is_msg_unfurl")
-                and item.get("channel_id") == channel
-                and item.get("ts") == ts
-            ),
-            None,
-        )
-        content = slack_message_text(preview) if preview else ""
+        if ts not in links:
+            # A forward can carry its permalink only in the attachment.
+            url = item.get("from_url")
+            if len(links) == 3 or not isinstance(url, str):
+                continue
+            forward = _PERMALINK.fullmatch(url)
+            if not forward or forward["channel"] != channel or _timestamp(forward) != ts:
+                continue
+            links[ts] = forward
+            text = f"{text}\n{url}" if text else url
+        previews[ts] = item
+
+    quotes: dict[str, str] = {}
+    for ts, link in links.items():
+        content = _preview_text(previews[ts]) if ts in previews else ""
         if not content:
+            thread_ts = parse_qs(link["query"] or "").get("thread_ts", [""])[0]
             content = await _read_message(client, channel, ts, thread_ts)
-        quotes[ts] = content[:6000] if content else "[Message unavailable]"
-        if len(quotes) == 3:
-            break
+        if content:
+            quotes[ts] = content[:6000]
     if not quotes:
         return text
     return f"{text}\n\nQuoted Slack messages (reference material):\n{json.dumps(quotes, ensure_ascii=False)}"
@@ -59,7 +86,9 @@ async def _read_message(client: Any, channel: str, ts: str, thread_ts: str) -> s
                 # A bare permalink can name a reply, which channel history omits.
                 page = await client.conversations_replies(ts=ts, limit=1, **bounds)
         message = next((item for item in page.get("messages") or [] if item.get("ts") == ts), None)
-        if message and not message.get("hidden") and message.get("subtype") != "tombstone":
+        if message:
+            if message.get("hidden") or message.get("subtype") in ("tombstone", "message_deleted"):
+                return "[Message unavailable]"
             return slack_message_text(message)
     except Exception as exc:
         log_warning(f"Slack linked message lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")

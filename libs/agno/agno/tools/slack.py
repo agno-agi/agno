@@ -292,7 +292,7 @@ class SlackTools(Toolkit):
         user_id = msg.get("user", "")
         user_label = msg.get("username") or user_names.get(user_id, user_id) or "unknown"
         text = msg.get("text", "")
-        if not text and msg.get("blocks"):
+        if msg.get("blocks"):
             from agno.company.slack_source import slack_message_text
 
             text = slack_message_text(msg)
