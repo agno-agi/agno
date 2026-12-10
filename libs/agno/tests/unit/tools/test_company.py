@@ -127,6 +127,8 @@ async def test_empty_optionals_equal_omission(tmp_path, use_async, processed, na
     manager.transition_project(project_id=project["id"], target="active", reason="Approved")
     manager.create_task(goal_id=goal["id"], title="Existing task", project_id=project["id"])
     manager.log_decision(decision="Review before shipping", agent_id="planner", session_id="prior")
+    # A wiki holds no page until one is written, and the listing must have a row to compare.
+    manager.write_wiki(goal_id=None, path="rules.md", content="# Rules\n", expected_version=0)
     tools = CompanyTools(db)
     context = RunContext(run_id="run", session_id="session", user_id="alice")
     raw = getattr(tools, ("a" if use_async else "") + name)

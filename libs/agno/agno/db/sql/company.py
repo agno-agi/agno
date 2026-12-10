@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import func, literal, or_, select, union_all
 
 from agno.db.schemas.company import validate_company_details
+from agno.db.schemas.goals import _UNSET_OBJECTIVE, ObjectiveChanged, same_text
 from agno.db.schemas.projects import is_default_project, refuse_default_project
 from agno.db.schemas.tasks import (
     MOVABLE_TASK_STATUSES,
@@ -559,12 +560,30 @@ def link_goal_routine(sess: Any, goals: Any, goal_id: str, schedule_id: str) -> 
 
 
 def update_goal_row(
-    sess: Any, goals: Any, goal_id: str, user_id: Optional[str], fields: Dict[str, Any]
+    sess: Any,
+    goals: Any,
+    goal_id: str,
+    user_id: Optional[str],
+    fields: Dict[str, Any],
+    expected_objective: Optional[str] = _UNSET_OBJECTIVE,
 ) -> Optional[Dict[str, Any]]:
-    """Update an active Goal; replacing metadata keeps the Routine ids linked to it."""
+    """Update an active Goal; replacing metadata keeps the Routine ids linked to it.
+
+    With expected_objective the Goal is written only while it still holds that text, spacing aside.
+    Two such updates of one Goal run one after the other, so the second compares with what the
+    first wrote. Raises ObjectiveChanged when the Goal holds another text.
+    """
     stmt = goals.update().where(goals.c.id == goal_id, goals.c.deleted_at.is_(None))
     if user_id is not None:
         stmt = stmt.where(goals.c.user_id == user_id)
+    if expected_objective is not _UNSET_OBJECTIVE:
+        # A no-op UPDATE takes the write lock, as lock_goal does, and returns the objective as it is
+        # under that lock. The lock is held until the transaction ends.
+        row = sess.execute(stmt.values(updated_at=goals.c.updated_at).returning(goals.c.objective)).first()
+        if row is None:
+            return None
+        if not same_text(expected_objective, row[0]):
+            raise ObjectiveChanged(row[0])
     if "metadata" in fields and "routine_ids" not in fields["metadata"]:
         # A no-op UPDATE takes the write lock link_goal_routine uses before reading the links.
         row = sess.execute(stmt.values(updated_at=goals.c.updated_at).returning(goals.c.metadata)).first()

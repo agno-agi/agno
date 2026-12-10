@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from agno.company.summary import _serialized_summary
 from agno.db.base import _UNSET_UPDATED_AT, AsyncBaseDb, BaseDb
-from agno.db.schemas.goals import validate_goal_fields
+from agno.db.schemas.goals import _UNSET_OBJECTIVE, same_text, validate_goal_fields
 from agno.db.schemas.projects import (
     DEFAULT_PROJECT_ID,
     default_project_row,
@@ -23,11 +23,6 @@ def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[
         raise PermissionError("Agents may add only website Sources; local repository and path Sources require a human")
     if executor_type not in {"agent", "team"} or not executor_id or not run_id:
         raise ValueError("Adding a Source requires the calling agent or team and run identity")
-
-
-def _same_text(sent: Optional[str], stored: Optional[str]) -> bool:
-    """Whether two texts have the same words. No text and empty text are the same, and spacing is not compared."""
-    return (sent or "").split() == (stored or "").split()
 
 
 # Why a Routine's schedule is off when its Goal is archived. The scheduler writes the same reason
@@ -377,10 +372,23 @@ class CompanyManager:
         counts = self.db.get_goal_counts([row["id"] for row in rows])
         return [{**row, "counts": counts[row["id"]]} for row in rows], total
 
-    def update(self, goal_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
-        """Update name, objective or metadata on an active Goal; linked Routine ids are kept."""
+    def update(
+        self,
+        goal_id: str,
+        user_id: Optional[str] = None,
+        expected_objective: Optional[str] = _UNSET_OBJECTIVE,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Update name, objective or metadata on an active Goal; linked Routine ids are kept.
+
+        expected_objective is the objective the caller read. With it the Goal is written only while it
+        still holds that text, spacing aside; otherwise ObjectiveChanged is raised with the text it
+        holds now. The database compares and writes in one transaction.
+        """
         validate_goal_fields(fields)
-        return self.db.update_goal(goal_id, user_id=user_id, **_without_routine_links(fields))
+        # Passed only when given: a database written before this argument still takes every other update.
+        expected = {} if expected_objective is _UNSET_OBJECTIVE else {"expected_objective": expected_objective}
+        return self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
     def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
         """Archive a Goal and its children atomically, then pause its Routines; active Tasks raise ValueError."""
@@ -756,7 +764,7 @@ class CompanyManager:
             return None
         if existing["status"] != "backlog":
             # An accepted Task runs under its accepter's permissions, so its brief is part of what was accepted.
-            if "brief" in fields and _same_text(fields["brief"], existing.get("brief")):
+            if "brief" in fields and same_text(fields["brief"], existing.get("brief")):
                 del fields["brief"]
             if set(fields) - {"title", "project_id"}:
                 raise ValueError("Accepted task scope requires a return to Backlog")
@@ -966,16 +974,14 @@ class CompanyManager:
     def get_wiki(self, goal_id: Optional[str] = None):
         """Return a Goal or company wiki; reads are company-wide.
 
-        Default pages are created atomically on first access and never reset.
+        Opening one creates no page: a folder holds what a person or an agent wrote in it.
         """
-        from agno.company.playbook import _seed, _wiki
+        from agno.company.playbook import _wiki
 
         goal = self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        provider = _wiki(self.db, goal)
-        _seed(provider, goal)
-        return provider
+        return _wiki(self.db, goal)
 
     def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
@@ -987,12 +993,12 @@ class CompanyManager:
 
     def read_wiki(self, goal_id: Optional[str], path: str):
         """Read a Markdown page and its filesystem version."""
-        from agno.company.playbook import _page_path
+        from agno.company.playbook import PageNotFound, _page_path
 
         provider = self.get_wiki(goal_id)
         result = provider.backend.filesystem.read_with_meta(_page_path(path))
         if result is None:
-            raise LookupError("Wiki page not found")
+            raise PageNotFound("Wiki page not found")
         return result
 
     def write_wiki(
@@ -1496,10 +1502,23 @@ class AsyncCompanyManager:
         counts = await self.db.get_goal_counts([row["id"] for row in rows])
         return [{**row, "counts": counts[row["id"]]} for row in rows], total
 
-    async def update(self, goal_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
-        """Update name, objective or metadata on an active Goal; linked Routine ids are kept."""
+    async def update(
+        self,
+        goal_id: str,
+        user_id: Optional[str] = None,
+        expected_objective: Optional[str] = _UNSET_OBJECTIVE,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Update name, objective or metadata on an active Goal; linked Routine ids are kept.
+
+        expected_objective is the objective the caller read. With it the Goal is written only while it
+        still holds that text, spacing aside; otherwise ObjectiveChanged is raised with the text it
+        holds now. The database compares and writes in one transaction.
+        """
         validate_goal_fields(fields)
-        return await self.db.update_goal(goal_id, user_id=user_id, **_without_routine_links(fields))
+        # Passed only when given: a database written before this argument still takes every other update.
+        expected = {} if expected_objective is _UNSET_OBJECTIVE else {"expected_objective": expected_objective}
+        return await self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
     async def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
         """Archive a Goal and its children atomically, then pause its Routines; active Tasks raise ValueError."""
@@ -1875,7 +1894,7 @@ class AsyncCompanyManager:
             return None
         if existing["status"] != "backlog":
             # An accepted Task runs under its accepter's permissions, so its brief is part of what was accepted.
-            if "brief" in fields and _same_text(fields["brief"], existing.get("brief")):
+            if "brief" in fields and same_text(fields["brief"], existing.get("brief")):
                 del fields["brief"]
             if set(fields) - {"title", "project_id"}:
                 raise ValueError("Accepted task scope requires a return to Backlog")
@@ -2093,16 +2112,14 @@ class AsyncCompanyManager:
     async def get_wiki(self, goal_id: Optional[str] = None):
         """Return a Goal or company wiki; reads are company-wide.
 
-        Default pages are created atomically on first access and never reset.
+        Opening one creates no page: a folder holds what a person or an agent wrote in it.
         """
-        from agno.company.playbook import _aseed, _wiki
+        from agno.company.playbook import _wiki
 
         goal = await self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        provider = _wiki(self.db, goal)
-        await _aseed(provider, goal)
-        return provider
+        return _wiki(self.db, goal)
 
     async def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
@@ -2114,12 +2131,12 @@ class AsyncCompanyManager:
 
     async def read_wiki(self, goal_id: Optional[str], path: str):
         """Read a Markdown page and its filesystem version."""
-        from agno.company.playbook import _page_path
+        from agno.company.playbook import PageNotFound, _page_path
 
         provider = await self.get_wiki(goal_id)
         result = await provider.backend.filesystem.aread_with_meta(_page_path(path))
         if result is None:
-            raise LookupError("Wiki page not found")
+            raise PageNotFound("Wiki page not found")
         return result
 
     async def write_wiki(

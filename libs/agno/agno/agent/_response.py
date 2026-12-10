@@ -61,6 +61,7 @@ from agno.utils.events import (
 )
 from agno.utils.log import log_debug, log_warning
 from agno.utils.merge_dict import merge_dictionaries
+from agno.utils.message import tool_call_limit_left
 from agno.utils.reasoning import (
     add_reasoning_metrics_to_metadata,
     add_reasoning_step_to_metadata,
@@ -1026,10 +1027,15 @@ def handle_model_response_stream(
     stream_events: bool = False,
     session_state: Optional[Dict[str, Any]] = None,
     run_context: Optional[RunContext] = None,
+    continued: bool = False,
 ) -> Iterator[RunOutputEvent]:
     from agno.agent._messages import _recompact_after_overflow
 
     agent.model = cast(Model, agent.model)
+    # A continued run has already spent part of its limit.
+    tool_call_limit = agent.tool_call_limit
+    if continued:
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages)
 
     reasoning_state = {
         "reasoning_started": False,
@@ -1057,7 +1063,7 @@ def handle_model_response_stream(
         response_format=response_format,
         tools=tools,
         tool_choice=agent.tool_choice,
-        tool_call_limit=agent.tool_call_limit,
+        tool_call_limit=tool_call_limit,
         stream_model_response=stream_model_response,
         run_response=run_response,
         send_media_to_model=agent.send_media_to_model,
@@ -1202,10 +1208,15 @@ async def ahandle_model_response_stream(
     stream_events: bool = False,
     session_state: Optional[Dict[str, Any]] = None,
     run_context: Optional[RunContext] = None,
+    continued: bool = False,
 ) -> AsyncIterator[RunOutputEvent]:
     from agno.agent._messages import _arecompact_after_overflow
 
     agent.model = cast(Model, agent.model)
+    # A continued run has already spent part of its limit.
+    tool_call_limit = agent.tool_call_limit
+    if continued:
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages)
 
     reasoning_state = {
         "reasoning_started": False,
@@ -1233,7 +1244,7 @@ async def ahandle_model_response_stream(
         response_format=response_format,
         tools=tools,
         tool_choice=agent.tool_choice,
-        tool_call_limit=agent.tool_call_limit,
+        tool_call_limit=tool_call_limit,
         stream_model_response=stream_model_response,
         run_response=run_response,
         send_media_to_model=agent.send_media_to_model,

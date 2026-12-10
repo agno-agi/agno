@@ -7,8 +7,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from agno.os.interfaces.slack.context import EventContext, SlackContext
 from agno.os.interfaces.slack.durable import REPLY_EVENT, SLACK_KEY, reply_mark
 from agno.os.interfaces.slack.executor import post_response
-from agno.os.interfaces.slack.helpers import clear_status, slack_error_code, slack_run_id
-from agno.os.job_queue import get_active_queue_worker
+from agno.os.interfaces.slack.helpers import (
+    clear_status,
+    slack_error_code,
+    slack_run_id,
+    stop_streams,
+    streaming_messages,
+)
+from agno.os.job_queue import get_active_queue_worker, store_serializes_sessions
 from agno.run.base import RunStatus
 from agno.utils.log import log_error, log_warning
 
@@ -197,7 +203,8 @@ class ReplyDelivery(ThreadDelivery):
 
     The process that accepts a turn follows its ticket and posts the reply. When that process shuts down
     or dies first, the ticket still runs, on this replica or another, and its outcome is read here from
-    the stored run: the answer, the error, or the approval card of a pause.
+    the stored run: the answer, the error, or the approval card of a pause. A message that process left
+    streaming is ended first.
     """
 
     title = "reply delivery"
@@ -245,6 +252,32 @@ class ReplyDelivery(ThreadDelivery):
             return True
         if run.status not in _STORED_OUTCOMES:
             raise RuntimeError(f"run {run_id} ended on the queue but its stored run is {run.status}")
+        # A process that died mid-reply left its message streaming; it ends as at a shutdown, with the outcome below
+        worker = get_active_queue_worker()
+        # Only a queue that runs one turn of a session at a time tells a left message from another turn's live one
+        if (
+            worker is not None
+            and row["payload"].get("serialize_session") is True
+            and store_serializes_sessions(worker.store)
+        ):
+            followed = {
+                ts
+                for event_context in self.ctx.runs.find(channel, thread_ts)
+                for ts in event_context.streaming_message_ts
+            }
+            # Closing a left message is cleanup, so a failure here does not hold the outcome
+            try:
+                left = await streaming_messages(client, channel, thread_ts, slack["message_ts"])
+                # A later turn of the session streams only after this one ended
+                await stop_streams(
+                    client,
+                    channel,
+                    [message for message in left if float(message["ts"]) < updated and message["ts"] not in followed],
+                    # Only an answer or an approval card below goes on from it; any other outcome ended it
+                    "continued below" if run.status in (RunStatus.completed, RunStatus.paused) else "stopped",
+                )
+            except Exception as exc:
+                log_warning(f"Could not close the messages left streaming before {self._label(key)}: {exc}")
         event_context = EventContext(
             run_id=run_id,
             session_id=row["session_id"],

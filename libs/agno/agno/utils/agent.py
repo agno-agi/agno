@@ -24,7 +24,7 @@ from agno.media import Audio, File, Image, Video
 from agno.metrics import RunMetrics, SessionMetrics
 from agno.models.message import Message
 from agno.models.response import ModelResponse
-from agno.run import RunContext
+from agno.run import RunContext, RunStatus
 from agno.run.agent import RunEvent, RunInput, RunOutput, RunOutputEvent
 from agno.run.team import RunOutputEvent as TeamRunOutputEvent
 from agno.run.team import TeamRunOutput
@@ -362,31 +362,19 @@ def collect_joint_files(
 
 
 def store_media_util(run_response: Union[RunOutput, TeamRunOutput], model_response: ModelResponse):
-    """Store media from model response in run_response for persistence"""
-    # Handle generated media fields from ModelResponse (generated media)
-    if model_response.images is not None:
-        for image in model_response.images:
-            if run_response.images is None:
-                run_response.images = []
-            run_response.images.append(image)  # Generated images go to run_response.images
+    """Store media from model response in run_response for persistence.
 
-    if model_response.videos is not None:
-        for video in model_response.videos:
-            if run_response.videos is None:
-                run_response.videos = []
-            run_response.videos.append(video)  # Generated videos go to run_response.videos
-
-    if model_response.audios is not None:
-        for audio in model_response.audios:
-            if run_response.audio is None:
-                run_response.audio = []
-            run_response.audio.append(audio)  # Generated audio go to run_response.audio
-
-    if model_response.files is not None:
-        for file in model_response.files:
-            if run_response.files is None:
-                run_response.files = []
-            run_response.files.append(file)  # Generated files go to run_response.files
+    Media already on the run is not added again: a checkpoint stores what the run has so far,
+    and the end of the run stores it all.
+    """
+    for source, target in (("images", "images"), ("videos", "videos"), ("audios", "audio"), ("files", "files")):
+        stored = getattr(run_response, target)
+        generated = getattr(model_response, source) or []
+        new = [item for item in generated if not any(item is kept for kept in stored or [])]
+        if new and stored is None:
+            setattr(run_response, target, new)
+        elif new:
+            stored.extend(new)
 
 
 def validate_media_object_id(
@@ -1414,6 +1402,25 @@ async def aexecute_system_message(
         return await system_message(**system_message_args)
     else:
         return system_message(**system_message_args)
+
+
+def resumes_stopped_run(status: Optional[RunStatus], fork: bool) -> bool:
+    """True when a continue carries on, in place, a run that stopped before it finished or paused.
+
+    Such a continue is another attempt at the run, so the pre-hooks that open a run are run again.
+    """
+    return not fork and status in (RunStatus.running, RunStatus.error)
+
+
+def continue_field_conflict(
+    regenerate: bool, replace_original: Optional[bool], additional_instructions: Optional[str], input: Any
+) -> Optional[str]:
+    """Why a continue call's fields cannot be used together, or None when they can."""
+    if additional_instructions is not None and input is not None:
+        return "Provide either `additional_instructions` or `input`, not both."
+    if replace_original is not None and not regenerate:
+        return "`replace_original` only makes sense with `regenerate=True`."
+    return None
 
 
 def validate_input(

@@ -1,3 +1,157 @@
+# Notes leave the Company file tree; a new company starts with its rules page — December 3, 2026
+
+Branch: `feat/super-agent-memory`. The tree is `wiki/`, `goals/` and `tasks/`. A new company
+starts with `wiki/rules.md`, with nothing in it, and its text is sent to Super Agent before
+each message once it holds a rule.
+
+### 16_company_file_tree.py
+
+**Status:** PASS
+
+**Description:** Run once with `.venv/bin/python cookbook/05_agent_os/30_company/16_company_file_tree.py`
+and this branch's `agno` on the path. No model call. The script starts AgentOS, reads the empty
+`wiki/rules.md`, saves a first rule and a second through `save_company_page`, and prints the
+rules as Super Agent's instructions hold them. It no longer writes, reads or deletes a note.
+
+**Result:** Exit 0 and all assertions passed. The new company's rules page was empty at version 1
+and nothing was said of rules for it. After two saves the rules read `Company rules (wiki/rules.md):`
+with each line marked `>`. The top folders were `wiki/`, `goals/` and `tasks/`, on the tools and on
+the File System page. The script calls the tools directly, so it does not show the confirmation
+pause. Run again after the rules moved from the message before the person's into Super Agent's
+instructions: the same output, under the heading "In Super Agent's instructions:".
+
+---
+
+# Company creates no placeholder files — December 3, 2026
+
+Branch: `refactor/company-no-placeholder-files`, on top of `fix/super-agent-rules-one-page`.
+A new company wiki and a new Goal hold no page. A Goal's objective is on the Goal's
+record, changed in chat with `update_goal_objective`, and `status.md` is created by the
+first status that is written.
+
+### 16_company_file_tree.py
+
+**Status:** PASS
+
+**Description:** Run once with `.venv/bin/python cookbook/05_agent_os/30_company/16_company_file_tree.py`
+and this branch's `agno` on the path. No model call. The confirmed change is now a
+second save to `wiki/priorities.md`, and the stale-save check is on that page. The
+script also changes the Goal's objective through `update_goal_objective`.
+
+**Result:** Exit 0 and all assertions passed. `update_goal_objective` and
+`save_company_page` both ask for a confirmation. After the objective changed, the Goal's
+folder listed no file. The save against the version seen earlier was refused as changed.
+The script calls the tools directly, so it does not show the pause.
+
+---
+
+### 16_company_file_tree.py (an objective that changed is not overwritten)
+
+**Status:** PASS
+
+**Description:** Run once more after `update_goal_objective` began to take the objective
+that was read (`current_objective`) beside the new one (`new_objective`). The script
+changes the objective, then tries a second change against the objective it read first.
+
+**Result:** Exit 0 and all assertions passed. The second change was refused as changed
+after it was read, and the objective kept the first change.
+
+---
+
+### Live request: the objective is edited while the confirmation is open
+
+**Status:** PASS
+
+**Description:** `gpt-6.1-sol`, a new empty PostgreSQL database, this branch's `agno` on
+the path. A Goal with the objective "Ship the SDK."; in chat, "add every Friday to the
+objective"; while the confirmation was open the objective was changed over the API to
+"Ship the SDK with updated docs."; the chat request was then approved.
+
+**Result:** Before the fix the same steps, run as a unit test on both paths, left "Ship
+the SDK every Friday." and lost the docs edit. With the fix the confirmation showed the
+change from "Ship the SDK." to "Ship the SDK every Friday.", the approval wrote nothing,
+and Super Agent told the person the objective now says "Ship the SDK with updated docs."
+and asked whether to add Friday to that. On a yes it showed a new confirmation from the
+current text and the Goal ended as "Ship the SDK with updated docs every Friday."
+
+---
+
+### 16_company_file_tree.py (the objective is compared and written in one transaction)
+
+**Status:** PASS
+
+**Description:** Run once more after the comparison moved into the database transaction
+that writes the objective.
+
+**Result:** Exit 0 and all assertions passed. The change against the objective read
+earlier was refused, as before.
+
+---
+
+### Live requests: two approvals at the same moment, and the earlier reproduction again
+
+**Status:** PASS
+
+**Description:** `gpt-6.1-sol`, a new empty PostgreSQL database per run, this branch's
+`agno` on the path. Two chat sessions each asked for a different addition to the same
+objective and each held an open confirmation; both approvals were sent at the same
+moment. Three rounds with Company on the synchronous database and three with Company on
+`AsyncPostgresDb`. Then the earlier reproduction, where the objective is changed over
+the API while one confirmation is open.
+
+**Result:** In all six rounds one approval saved its change and the other was answered
+that the objective had changed, with the text the first one saved; the Goal held the
+saved change. The reproduction behaved as before: nothing written on the stale approval,
+and "Ship the SDK with updated docs every Friday." after the person said yes again.
+
+---
+
+### 04_manage_playbook.py
+
+**Status:** PASS
+
+**Description:** Run once. Sync and async. A new Goal's folder and the company wiki list
+no page; `status.md` is created at version 0, read back and written again at the version
+read.
+
+**Result:** Exit 0. The stale write was refused. At the end the Goal's folder held one
+page and the company wiki none.
+
+---
+
+### 05_super_agent_company.py
+
+**Status:** PASS
+
+**Description:** Run once. No model call. The Goal's `status.md` is now written with
+`expected_version=0`, the version that creates it.
+
+**Result:** Exit 0 and all assertions passed.
+
+---
+
+### Live requests: a new Company, an objective changed in chat, a first status
+
+**Status:** PASS
+
+**Description:** `gpt-6.1-sol`, a new empty PostgreSQL database for each run, this
+branch's `agno` on the path, one Goal declared in code. Two runs through the server:
+one with Company on the synchronous database, one with Company on `AsyncPostgresDb`.
+Each sent a first message ("Add a task: ..."), created a Goal in chat, asked for its
+objective, changed it and confirmed, changed the declared Goal's objective and restarted
+the server, then triggered a Routine on Mini Agent twice. A third run called the
+synchronous tool functions in one process with `run()` and `continue_run()`.
+
+**Result:** In all three runs the first message read no wiki page and the file table
+held no row until the first status. The objective on the record was unchanged while the
+run waited and changed after the confirmation. The declared Goal kept the objective set
+in chat across the restart. The first Routine run read `status.md`, was answered
+`exists: false, version: 0`, and created the page with `expected_version` 0; the second
+read version 1 and wrote version 2. At the end the tree held one file,
+`goals/<id>/status.md`.
+
+---
+
 # Super Agent is told about the work a conversation started — November 26, 2026
 
 Branch: `claude/super-agent-linked-work-674b92`. Starting

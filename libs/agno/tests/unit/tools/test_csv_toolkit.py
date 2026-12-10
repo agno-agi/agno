@@ -1,5 +1,6 @@
 import csv
 import json
+import sys
 from io import StringIO
 
 import pytest
@@ -70,6 +71,7 @@ def test_query_csv_file_preserves_scalar_values_and_empty_results(tmp_path, empt
         (None, None, 3),
         (0, 2, 2),
         (None, -1, 2),
+        (None, sys.maxsize + 1, 3),
     ],
     ids=[
         "explicit-zero-unbounded-default",
@@ -80,6 +82,7 @@ def test_query_csv_file_preserves_scalar_values_and_empty_results(tmp_path, empt
         "none-with-unbounded-default",
         "positive-overrides-zero-default",
         "negative-preserves-slice",
+        "above-maxsize-reads-all",
     ],
 )
 def test_read_csv_file_respects_explicit_zero_and_row_limit_fallback(
@@ -97,6 +100,41 @@ def test_read_csv_file_respects_explicit_zero_and_row_limit_fallback(
         {"name": "Cara", "age": "50"},
     ]
     assert rows == all_rows[:expected_row_count]
+
+
+def _write_csv_with_oversized_second_row(tmp_path):
+    csv_path = tmp_path / "people.csv"
+    oversized_field = "x" * (csv.field_size_limit() + 1)
+    csv_path.write_text(f"name\nAlice\n{oversized_field}\n", encoding="utf-8")
+    return csv_path
+
+
+@pytest.mark.parametrize(
+    ("constructor_limit", "requested_limit", "expected"),
+    [
+        (None, 1, '[{"name": "Alice"}]'),
+        (1, None, '[{"name": "Alice"}]'),
+        (None, 0, "[]"),
+    ],
+    ids=["requested-limit", "constructor-limit", "zero-limit"],
+)
+def test_read_csv_file_does_not_parse_rows_past_row_limit(tmp_path, constructor_limit, requested_limit, expected):
+    csv_path = _write_csv_with_oversized_second_row(tmp_path)
+    tools = CsvTools(csvs=[csv_path], row_limit=constructor_limit, enable_query_csv_file=False)
+
+    result = tools.read_csv_file("people", row_limit=requested_limit)
+
+    assert result == expected
+
+
+@pytest.mark.parametrize("requested_limit", [2, None, -1], ids=["limit-reaches-row", "no-limit", "negative-limit"])
+def test_read_csv_file_reports_unparseable_row_within_row_limit(tmp_path, requested_limit):
+    csv_path = _write_csv_with_oversized_second_row(tmp_path)
+    tools = CsvTools(csvs=[csv_path], enable_query_csv_file=False)
+
+    result = tools.read_csv_file("people", row_limit=requested_limit)
+
+    assert result == f"Error reading csv: field larger than field limit ({csv.field_size_limit()})"
 
 
 def test_read_csv_file_preserves_non_ascii_content(tmp_path):
