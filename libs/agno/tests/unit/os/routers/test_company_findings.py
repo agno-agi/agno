@@ -7,7 +7,7 @@ import pytest
 from agno.company import Goal, Routine, Source
 from agno.company.bootstrap import _start_company
 from agno.tools.company import CompanyTools
-from tests.unit.os.routers.test_company_intake_runs import read, scan
+from tests.unit.os.routers.test_company_intake_runs import read, run_output, scan
 from tests.unit.os.test_company_declared_routine_auth import authorized_system, routine_worker
 
 
@@ -96,7 +96,7 @@ async def test_pilot_and_webhook(system, tmp_path):
     await scan(system, indexes, "complete")
     assert client.get(attention, headers=auth).json()["data"] == []
 
-    await scan(
+    webhook_run = await scan(
         system,
         [
             *indexes,
@@ -109,6 +109,8 @@ async def test_pilot_and_webhook(system, tmp_path):
     assert item["kind"] == "proposed" and item["record_type"] == "task"
     linked = client.get("/company/findings/" + item["finding_id"], headers=auth).json()
     task = client.get("/company/tasks/" + item["record_id"], headers=auth).json()
+    (reported_task,) = run_output(system, webhook_run)["tasks"]
+    assert reported_task["task_id"] == task["id"] and reported_task["finding_id"] == linked["id"]
     assert item["proposal_brief"] == task["brief"]
     assert task["finding_id"] == task["metadata"]["finding_id"] == linked["id"]
     assert linked["task_id"] == task["id"] and task["status"] == "backlog"

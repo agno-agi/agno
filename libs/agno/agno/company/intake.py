@@ -244,6 +244,21 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     "created": created,
                     "task_id": result.get("task_id"),
                 }
+                task_id = result.get("task_id")
+                proposal = args.get("proposed_task")
+                if created and task_id and isinstance(proposal, dict):
+                    source_ids = list(dict.fromkeys(item["source_id"] for item in result["evidence"]))
+                    tasks.setdefault(
+                        task_id,
+                        {
+                            "task_id": task_id,
+                            "title": proposal["title"],
+                            "finding_id": result["id"],
+                            "source_ids": source_ids,
+                            "created": True,
+                        },
+                    )
+                    task_links[task_id] = f"[{task_id}](/company/tasks/{quote(task_id, safe='')})"
             continue
         requested_id = args.get("source_id")
         if not isinstance(requested_id, str):
