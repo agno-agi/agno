@@ -70,6 +70,7 @@ class TestResolveDbFromConfigSqlite:
         data = dict(os_db.to_dict())
         data["session_table"] = "custom_sessions"
         data["memory_table"] = "custom_memories"
+        data["findings_table"] = "custom_findings"
 
         resolved = resolve_db_from_config(data, registry=registry)
 
@@ -77,6 +78,7 @@ class TestResolveDbFromConfigSqlite:
         assert isinstance(resolved, SqliteDb)
         assert resolved.session_table_name == "custom_sessions"
         assert resolved.memory_table_name == "custom_memories"
+        assert resolved.findings_table_name == "custom_findings"
         # Non-overridden fields inherit from the registered db.
         assert resolved.knowledge_table_name == os_db.knowledge_table_name
         # Engine / pool is SHARED — repeated loads must not allocate new pools.

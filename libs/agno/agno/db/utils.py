@@ -47,6 +47,7 @@ DB_TABLE_NAME_KEYS: frozenset = frozenset(
         "schedules_table",
         "goals_table",
         "sources_table",
+        "findings_table",
         "projects_table",
         "tasks_table",
         "schedule_runs_table",

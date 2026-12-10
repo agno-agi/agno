@@ -403,7 +403,11 @@ class BaseDb(ABC):
             type(self).__name__, self.goals_table_name, "_declarations"
         )
         self.sources_table_name = sources_table or "agno_company_sources"
-        self.findings_table_name = findings_table or "agno_company_findings"
+        self.findings_table_name = findings_table or (
+            bound_index_name(type(self).__name__, self.goals_table_name, "_routine_findings")
+            if self.goals_table_name != "agno_company_goals"
+            else "agno_company_findings"
+        )
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
         self.schedule_runs_table_name = schedule_runs_table or "agno_schedule_runs"
@@ -3068,7 +3072,11 @@ class AsyncBaseDb(ABC):
             type(self).__name__, self.goals_table_name, "_declarations"
         )
         self.sources_table_name = sources_table or "agno_company_sources"
-        self.findings_table_name = findings_table or "agno_company_findings"
+        self.findings_table_name = findings_table or (
+            bound_index_name(type(self).__name__, self.goals_table_name, "_routine_findings")
+            if self.goals_table_name != "agno_company_goals"
+            else "agno_company_findings"
+        )
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
         self.schedule_runs_table_name = schedule_runs_table or "agno_schedule_runs"
