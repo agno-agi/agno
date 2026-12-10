@@ -1,10 +1,14 @@
 from copy import deepcopy
-from typing import Dict, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Union
 
 from pydantic import BaseModel
 
 from agno.models.message import Message
 from agno.utils.log import log_debug
+
+if TYPE_CHECKING:
+    from agno.run.agent import RunOutput
+    from agno.run.team import TeamRunOutput
 
 
 def copy_history_message(msg: Message) -> Message:
@@ -69,14 +73,22 @@ def first_unanswered_tool_call_index(messages: Sequence[Message]) -> Optional[in
     return min(unanswered) if unanswered else None
 
 
-def tool_call_limit_left(limit: Optional[int], messages: Sequence[Message]) -> Optional[int]:
-    """What is left of a run's tool call limit after the tool results the run already has."""
+def tool_call_limit_left(
+    limit: Optional[int], messages: Sequence[Message], run: Union["RunOutput", "TeamRunOutput"]
+) -> Optional[int]:
+    """What is left of a run's tool call limit after the tool results the run already has.
+
+    The messages a fork copied from the run it was forked from are not its own, so they are not counted.
+    """
     if limit is None:
         return None
     from agno.offload.types import NEVER_OFFLOADED_TOOLS
 
+    copied = {id(m) for m in (run.messages or [])[: run.forked_from_message_index or 0]}
     used = sum(
-        1 for m in messages if m.tool_call_id and not m.from_history and m.tool_name not in NEVER_OFFLOADED_TOOLS
+        1
+        for m in messages
+        if m.tool_call_id and not m.from_history and id(m) not in copied and m.tool_name not in NEVER_OFFLOADED_TOOLS
     )
     return max(limit - used, 0)
 

@@ -984,7 +984,7 @@ def _handle_model_response_stream(
     # A continued run has already spent part of its limit.
     tool_call_limit = team.tool_call_limit
     if continued:
-        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages)
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages, run_response)
 
     reasoning_state = {
         "reasoning_started": False,
@@ -1155,7 +1155,7 @@ async def _ahandle_model_response_stream(
     # A continued run has already spent part of its limit.
     tool_call_limit = team.tool_call_limit
     if continued:
-        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages)
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages, run_response)
 
     reasoning_state = {
         "reasoning_started": False,
