@@ -1171,3 +1171,37 @@ async def test_instructions_only_adoption_preserves_installed_skills_and_templat
     edited = await client.patch("/company/routines/" + saved["id"], json={"instructions": "Human edit."})
     assert edited.status_code == 200
     assert (await deploy("New declaration."))["payload"]["message"] == edited.json()["payload"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_adopted_legacy_template_can_migrate_to_skills(system):
+    from agno.company import Goal, Routine
+    from agno.company.routines import load_routine_skills
+
+    _, db, _, os, _ = system
+    goal = Goal(id="triage", name="Triage")
+
+    async def deploy(**definition):
+        goal.routines = [Routine(name="daily", executor_type="agent", executor_id="writer", **definition)]
+        row = await arehydrate_goal(db, goal, registry=os.registry, trusted=True)
+        (sid,) = row["metadata"]["routine_ids"]
+        return await _call(db, "get_schedule", sid)
+
+    original = await deploy(template="intake")
+    goal.sync_on_deploy = True
+    instructions = "Track releases."
+    adopted = await deploy(instructions=instructions)
+    assert adopted["id"] == original["id"]
+    assert adopted["payload"]["metadata"] == original["payload"]["metadata"]
+    preamble = 'Operate only on Goal "triage".'
+    assert adopted["payload"]["message"] == f"{preamble}\n\n{instructions}"
+
+    skill = load_routine_skills().get_skill("propose-task").instructions
+    for _ in range(2):
+        migrated = await deploy(instructions=instructions, skills=["propose-task"])
+        assert migrated["id"] == original["id"]
+        metadata = migrated["payload"]["metadata"]
+        assert metadata["template"] is None
+        assert metadata["skills"] == ["propose-task"]
+        assert metadata["instructions"] == instructions
+        assert migrated["payload"]["message"] == f"{preamble}\n\n{skill}\n\n{instructions}"

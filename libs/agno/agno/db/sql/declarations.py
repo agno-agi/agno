@@ -240,19 +240,17 @@ def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous, ado
     # Instructions-only adoption keeps the installed skills and template. Remember that selection
     # so later edits to the same declaration still compose the same Routine.
     inherited = previous.get("inherited_selection")
-    if adopt and metadata.get("skills"):
-        inherited = {"skills": metadata["skills"], "template": metadata.get("template")}
+    if adopt and (metadata.get("template") or metadata.get("skills")):
+        inherited = {key: metadata[key] for key in ("template", "skills") if key in metadata}
     instructions = fields.get("instructions_only")
     if inherited and instructions is not None:
         target = fields["payload"]
-        fields = {
-            **fields,
-            "payload": {
-                **target,
-                "message": _routine_message(goal_id, instructions, inherited["skills"], inherited["template"]),
-                "metadata": {**target["metadata"], **inherited, "instructions": instructions},
-            },
-        }
+        message = target["message"]
+        target_metadata = {**target["metadata"], **inherited}
+        if inherited.get("skills"):
+            message = _routine_message(goal_id, instructions, inherited["skills"], inherited.get("template"))
+            target_metadata["instructions"] = instructions
+        fields = {**fields, "payload": {**target, "message": message, "metadata": target_metadata}}
     declared = _routine_fields(fields)
     saved = _routine_fields(row)
     if adopt:
