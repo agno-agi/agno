@@ -59,6 +59,8 @@ MOVED_TOOLS = {
     "edit_company_task": ({"task_id": "{task}", "title": "Renamed", "brief": "New brief"}, "tasks:write"),
     # Removing asks for tasks:write alone; attaching also asks for the permission that reads the reference.
     "update_company_task_context": ({"task_id": "{task}", "remove": []}, "tasks:write"),
+    "list_goal_findings": ({"goal_id": "{goal}"}, "goals:read"),
+    "get_company_finding": ({"finding_id": "finding-1"}, "goals:read"),
     "list_goal_sources": ({"goal_id": "{goal}"}, "sources:read"),
     "add_goal_source": ({"goal_id": "{goal}", "reference": "https://example.com/docs"}, "sources:write"),
     "read_goal_source": ({"source_id": "{source}"}, "sources:read"),
@@ -268,6 +270,43 @@ def test_the_platform_role_holds_what_each_tool_asks_for(platform, tool, use_asy
     arguments, _ = MOVED_TOOLS[tool]
     result = run_tool(os, ids, tool, arguments, PLATFORM_USER, use_async)
     assert "Permission required" not in str(result.content), result.content
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("tool", ["get_company_finding", "list_goal_findings"])
+@pytest.mark.parametrize(
+    "scopes,missing",
+    [
+        (["goals:read"], "findings:read"),
+        (["findings:read"], "goals:read"),
+        (["goals:read", "findings:read"], None),
+    ],
+)
+def test_finding_reads_require_both_permissions(platform, use_async, tool, scopes, missing):
+    os, ids = platform
+    os.db.create_finding(
+        dict(
+            id="finding-1",
+            goal_id=ids["goal"],
+            routine_id="routine",
+            run_id="scan",
+            finding_key="pilot",
+            title="Pilot stalled",
+            found="Blocked",
+            why_it_matters="Delayed",
+            uncertainty="",
+            evidence=[],
+            created_at=1,
+        ),
+        [],
+    )
+    result = run_tool(os, ids, tool, MOVED_TOOLS[tool][0], [*RUN_ONLY, *scopes], use_async)
+    if missing:
+        assert f"Permission required: {missing}" in result.content
+    else:
+        data = json.loads(result.content)
+        finding = data["data"][0] if tool == "list_goal_findings" else data
+        assert finding["title"] == "Pilot stalled"
 
 
 @pytest.mark.parametrize("use_async", [False, True])

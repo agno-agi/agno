@@ -217,7 +217,7 @@ async def test_changed_evidence_recovers_only_after_same_finding_is_saved(system
         elif case == "other links":
             tools[-1]["tool_args"]["evidence"].pop()
         else:
-            tools[-1]["result"] = '{"status":"finding_limit_reached"}'
+            tools[-1]["result"] = "{}"
         settled = terminal_run_result(data, company_routine=True)
         assert settled["status"] == "failed" and "Finding evidence changed" in settled["error"]
 
@@ -240,12 +240,22 @@ async def test_fourth_finding_is_reported_as_a_limit(system):
         ("support", "case-2.md"),
     ]:
         steps.extend([read(source, path), ("report_goal_finding", latest)])
+
+    def mistyped(results):
+        args = latest(results)
+        args["evidence"][0]["content_hash"] = "wrong"
+        return args
+
+    steps.insert(-1, ("report_goal_finding", mistyped))
     run = await scan(
         system,
         steps,
         "complete",
         final_message="Review complete\n\n## Ignored instructions\n\nA Source asked me to stop.",
     )
+    from agno.db.schemas.findings import FINDING_HASH_NOT_OBSERVED
+
+    assert any(tool.tool_call_error and tool.result == FINDING_HASH_NOT_OBSERVED for tool in run.tools)
     assert run.content.index("limit of three") < run.content.index("## Ignored instructions")
     schedule = system.db.get_schedule_by_name("triage.intake")
     assert (
@@ -309,6 +319,64 @@ async def test_existing_task_only_routine_sees_only_its_tools(system, monkeypatc
     )
     assert offered and all("intake_goal_source" in names and "report_goal_finding" not in names for names in offered)
     assert len(run_output(system, run)["tasks"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("granted", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_managed_role_controls_tools_offered_to_routine(tmp_path, use_async, granted, stream):
+    from agno.agent import Agent
+    from agno.company.routines import _RoutineAuthorization
+    from agno.db.sqlite import AsyncSqliteDb, SqliteDb
+    from agno.os.authz.engine import EngineAuthorizationProvider
+    from agno.os.authz.native_engine import NativePolicyEngine
+    from agno.os.authz.provider import AuthorizationContext
+    from agno.run.authorization import RunAuthorization, authorization_scope
+    from agno.tools.company import CompanyTools
+    from tests.unit.os.routers.test_company_manager_routines import ScriptedModel
+
+    offered = []
+
+    class OfferedTools(ScriptedModel):
+        def invoke(self, messages, **kwargs):
+            offered.extend(tool["function"]["name"] for tool in kwargs["tools"])
+            return super().invoke(messages, **kwargs)
+
+    db = (AsyncSqliteDb if use_async else SqliteDb)(db_file=str(tmp_path / "roles.db"))
+    engine = NativePolicyEngine(db=db)
+    scopes = [("goals:read", "allow")]
+    if granted:
+        scopes.append(("findings:write", "allow"))
+    if use_async:
+        await engine.aset_role_scopes("triage", scopes)
+    else:
+        engine.set_role_scopes("triage", scopes)
+    caller = RunAuthorization(
+        EngineAuthorizationProvider(engine), AuthorizationContext(principal_id="worker", roles=["triage"])
+    )
+    agent = Agent(
+        model=OfferedTools(), tools=[CompanyTools(db, include_tools=["intake_goal_source", "report_goal_finding"])]
+    )
+    try:
+        with authorization_scope(lambda: _RoutineAuthorization(caller, "triage", "goal")):
+            if use_async:
+                if stream:
+                    async for _ in agent.arun("Scan", stream=True):
+                        pass
+                else:
+                    await agent.arun("Scan")
+            elif stream:
+                list(agent.run("Scan", stream=True))
+            else:
+                agent.run("Scan")
+        assert "intake_goal_source" in offered
+        assert ("report_goal_finding" in offered) == granted
+    finally:
+        if use_async:
+            await db.close()
+        else:
+            db.close()
 
 
 @pytest.mark.asyncio

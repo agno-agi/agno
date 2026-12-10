@@ -129,13 +129,16 @@ def _recovered_finding(tool, later_tools):
                 reads.add((doc.get("source_id"), doc.get("link"), doc.get("content_hash")))
         elif name == "report_goal_finding":
             args = later.get("tool_args") or {}
-            if args.get("finding_key") != original["finding_key"] or not _object(later.get("result")).get("id"):
+            result = _object(later.get("result"))
+            if args.get("finding_key") != original["finding_key"]:
+                continue
+            if not result.get("id") and result.get("status") != "finding_limit_reached":
                 continue
             updated = _finding_hashes(args)
             if updated.keys() != hashes.keys():
                 continue
             if refusal == FINDING_HASH_NOT_OBSERVED:
-                # The saved retry verified every hash against this run's reads.
+                # Reporting verifies every hash against this run's reads before applying the limit.
                 return True
             reread = {key for key, digest in updated.items() if (*key, digest) in reads}
             if reread and all(key in reread or digest == hashes[key] for key, digest in updated.items()):

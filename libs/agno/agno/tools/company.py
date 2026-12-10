@@ -32,7 +32,13 @@ from agno.db.schemas.findings import (
 )
 from agno.db.schemas.goals import ObjectiveChanged
 from agno.db.schemas.projects import refuse_default_project
-from agno.run.authorization import _aallowed, _allowed, current_authorization, requires_permission
+from agno.run.authorization import (
+    _aallowed,
+    _allowed,
+    _offer_with_permission,
+    current_authorization,
+    requires_permission,
+)
 from agno.tools import Toolkit
 
 
@@ -458,22 +464,6 @@ class CompanyTools(Toolkit):
         "update_product_status": "update_goal_status",
     }
     renamed_arguments = {"product_id": "goal_id", "purpose": "objective"}
-
-    def _routine_functions(self, functions):
-        authority = current_authorization()
-        if (
-            "report_goal_finding" in functions
-            and isinstance(authority, _RoutineAuthorization)
-            and not _allowed(authority, "findings", "write")
-        ):
-            return {name: function for name, function in functions.items() if name != "report_goal_finding"}
-        return functions
-
-    def get_functions(self):
-        return self._routine_functions(super().get_functions())
-
-    def get_async_functions(self):
-        return self._routine_functions(super().get_async_functions())
 
     def __init__(
         self,
@@ -2058,6 +2048,7 @@ class CompanyTools(Toolkit):
                 source_id = candidate
         return _public_json({"skipped": "Source not found", "source_id": source_id})
 
+    @_offer_with_permission(_RoutineAuthorization, "findings", "write")
     @requires_permission()
     def report_goal_finding(
         self,
@@ -2410,6 +2401,7 @@ class CompanyTools(Toolkit):
                 source_id = candidate
         return _public_json({"skipped": "Source not found", "source_id": source_id})
 
+    @_offer_with_permission(_RoutineAuthorization, "findings", "write")
     @requires_permission()
     async def areport_goal_finding(
         self,

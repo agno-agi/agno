@@ -588,7 +588,7 @@ class PostgresDb(BaseDb):
 
             # Multi-column unique constraints
             for constraint in schema_unique_constraints:
-                constraint_name = f"{table_name}_{constraint['name']}"
+                constraint_name = bound_index_name(type(self).__name__, f"{table_name}_{constraint['name']}")
                 constraint_columns = constraint["columns"]
 
                 missing = [c for c in constraint_columns if c not in table.c]
@@ -601,7 +601,7 @@ class PostgresDb(BaseDb):
             for idx_col in indexes:
                 if idx_col not in table.c:
                     raise ValueError(f"Index references missing column in {table_name}: {idx_col}")
-                idx_name = f"idx_{table_name}_{idx_col}"
+                idx_name = bound_index_name(type(self).__name__, f"idx_{table_name}_{idx_col}")
                 Index(idx_name, table.c[idx_col])  # Correct way; do NOT append as constraint
 
             # Composite indexes

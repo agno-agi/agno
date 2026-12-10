@@ -80,7 +80,7 @@ async def test_report_and_acknowledgement_parity(system, tmp_path):  # noqa: F81
     assert results[0] == results[1] and results[0]["acknowledged_by"] in {"alex", "sam"}
     from agno.os.auth import _default_authorization_provider
     from agno.os.authz.provider import AuthorizationContext
-    from agno.run.authorization import RunAuthorization, authorization_scope
+    from agno.run.authorization import RunAuthorization
 
     original = context.authorization
 
@@ -97,9 +97,6 @@ async def test_report_and_acknowledgement_parity(system, tmp_path):  # noqa: F81
     context.authorization = scoped("findings:read", "goals:read")
     assert (await invoke("get_company_finding", first["id"]))["evidence"] == []
     assert all(row["evidence"] == [] for row in (await invoke("list_goal_findings", goal))["data"])
-    with authorization_scope(lambda: context.authorization):
-        assert "report_goal_finding" not in tools.get_functions()
-        assert "report_goal_finding" not in tools.get_async_functions()
     with pytest.raises(PermissionError):
         await report("first", 0)
     context.authorization = original
@@ -121,7 +118,7 @@ async def test_report_and_acknowledgement_parity(system, tmp_path):  # noqa: F81
 async def test_same_goal_id_in_two_company_tables_is_isolated(system):  # noqa: F811
     client, db, _, _, _ = system
     goal = (await client.post("/company/goals", json={"name": "Triage"})).json()["id"]
-    config = {**db.to_dict(), "goals_table": "separate_company_goals"}
+    config = {**db.to_dict(), "goals_table": "customer_success_operations_triage_goals"}
     config.pop("findings_table")
     other = type(db).from_dict(config)
     try:
