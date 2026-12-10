@@ -160,21 +160,6 @@ def _tool_results(output, seen_runs, workflow_run_id=None):
         yield from _tool_results(output.get("step_executor_runs"), seen_runs, run_id)
 
 
-def _finding_notices(output):
-    from agno.db.schemas.findings import FINDING_DUPLICATE_TASK_NOTE, FINDING_LIMIT_NOTE
-
-    notes = {}
-    for _, tool in _tool_results(output, set()):
-        if tool.get("tool_name") != "report_goal_finding" or tool.get("tool_call_error"):
-            continue
-        result = _object(tool.get("result"))
-        if result.get("status") == "finding_limit_reached":
-            notes["finding_limit_note"] = FINDING_LIMIT_NOTE
-        elif result.get("created") is False and (tool.get("tool_args") or {}).get("proposed_task"):
-            notes["duplicate_task_note"] = FINDING_DUPLICATE_TASK_NOTE
-    return notes
-
-
 def _tool_completion_time(entry):
     _, tool = entry
     return (tool.get("metrics") or {}).get("end_time") or tool.get("created_at") or 0

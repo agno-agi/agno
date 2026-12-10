@@ -3,7 +3,7 @@
 from typing import Any, Dict, List, Literal, Optional, Union
 
 from fastapi import HTTPException, Request
-from pydantic import AliasPath, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agno.company.context import ContextRef
 from agno.db.schemas.tasks import MAX_TASK_CONTEXT_ENTRIES
@@ -253,7 +253,7 @@ class TaskTransitionOption(BaseModel):
 
 
 class TaskResponse(BaseModel):
-    finding_id: Optional[str] = Field(None, validation_alias=AliasPath("metadata", "finding_id"))
+    finding_id: Optional[str] = None
 
     @field_validator("transitions", mode="before")
     @classmethod
@@ -271,10 +271,12 @@ class TaskResponse(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def waiting(cls, value):
-        from agno.db.schemas.tasks import task_needs_input, task_waiting_since
+        from agno.db.schemas.tasks import task_finding_id, task_needs_input, task_waiting_since
 
-        if isinstance(value, dict) and value.get("waiting_since") is None:
-            return {**value, "waiting_since": task_waiting_since(value), "needs_input": task_needs_input(value)}
+        if isinstance(value, dict):
+            value = {**value, "finding_id": task_finding_id(value)}
+            if value.get("waiting_since") is None:
+                value.update(waiting_since=task_waiting_since(value), needs_input=task_needs_input(value))
         return value
 
     goal_id: Optional[str] = None

@@ -132,8 +132,17 @@ def task_transition_blocker(task: Dict[str, Any], target: str, run_holding: bool
 FINDING_ON_START = "_acknowledge_finding_on_start"
 
 
+def task_finding_id(task: Dict[str, Any]) -> Optional[str]:
+    """Read a Routine's link without interpreting application metadata on ordinary Tasks."""
+    metadata = task.get("metadata") or {}
+    if task.get("origin") != "routine":
+        return None
+    value = metadata.get("_agno_finding_id", metadata.get("finding_id"))
+    return value if isinstance(value, str) and value else None
+
+
 def _finding_needs_approval(task: Dict[str, Any]) -> bool:
-    if not (task.get("metadata") or {}).get("finding_id"):
+    if not task_finding_id(task):
         return False
     if task["status"] == "backlog" or _cancelled_proposal(task):
         return True
@@ -220,7 +229,7 @@ def task_transition_fields(
             acknowledge_finding_on_start
             and accepted_by
             and existing["status"] == "backlog"
-            and (existing.get("metadata") or {}).get("finding_id") == acknowledge_finding_on_start
+            and task_finding_id(existing) == acknowledge_finding_on_start
         ):
             entry[FINDING_ON_START] = acknowledge_finding_on_start
         held = task_worker(existing)

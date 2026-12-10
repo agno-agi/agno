@@ -7,11 +7,11 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from agno.company.declarations import Routine
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
-from agno.company.intake import _finding_notices, _object, intake_report, legacy_read_skip, scans_sources
+from agno.company.intake import _object, intake_report, legacy_read_skip, scans_sources
 from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FINDING_HASH_NOT_OBSERVED
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
-from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
+from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError, task_finding_id
 from agno.guardrails.base import BaseGuardrail
 from agno.skills import LocalSkills, Skills
 
@@ -165,13 +165,23 @@ def _recovered_finding(tool, later_tools):
     return False
 
 
-def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
+def _record_finding_notice(tool, notes):
+    from agno.db.schemas.findings import FINDING_DUPLICATE_TASK_NOTE, FINDING_LIMIT_NOTE
+
+    result = _object(tool.get("result"))
+    if result.get("status") == "finding_limit_reached":
+        notes["finding_limit_note"] = FINDING_LIMIT_NOTE
+    elif result.get("created") is False and (tool.get("tool_args") or {}).get("proposed_task"):
+        notes["duplicate_task_note"] = FINDING_DUPLICATE_TASK_NOTE
+
+
+def _operation_failure(output: Any, *, intake: bool = False, notices: Optional[Dict[str, str]] = None) -> Optional[str]:
     """Read structured execution results, never infer success from model prose."""
     if hasattr(output, "to_dict"):
         output = output.to_dict()
     if isinstance(output, list):
         for child in output:
-            error = _operation_failure(child, intake=intake)
+            error = _operation_failure(child, intake=intake, notices=notices)
             if error:
                 return error
     elif isinstance(output, dict):
@@ -205,7 +215,10 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
                 if tool["tool_name"] == "report_goal_finding" and _recovered_finding(tool, tools[index + 1 :]):
                     continue
                 return str(tool["tool_name"]) + " failed: " + str(tool.get("result") or "Company operation failed")
-            if tool.get("tool_name") in {"run_agent", "run_team", "run_workflow"}:
+            name = tool.get("tool_name")
+            if name == "report_goal_finding" and notices is not None and not tool.get("tool_call_error"):
+                _record_finding_notice(tool, notices)
+            if name in {"run_agent", "run_team", "run_workflow"}:
                 # Studio dispatch returns a structured child result rather than
                 # adding it to native Team member_responses.
                 import json
@@ -241,7 +254,7 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
         if output.get("success") is False:
             return str(output.get("error") or "Routine step failed")
         for key in ("member_responses", "step_results", "steps", "step_executor_runs"):
-            error = _operation_failure(output.get(key), intake=intake)
+            error = _operation_failure(output.get(key), intake=intake, notices=notices)
             if error:
                 return error
         # Native delegation can return a failed child as a successful tool call.
@@ -260,7 +273,8 @@ def _routine_result(output, *, child_run=False):
     if child_run and isinstance(output, dict) and scans_sources(output.get("metadata") or {}):
         return _operation_failure(output, intake=True), None
     report = intake_report(output) if isinstance(output, dict) else None
-    error = _operation_failure(output, intake=report is not None)
+    notes: Dict[str, str] = {}
+    error = _operation_failure(output, intake=report is not None, notices=notes if isinstance(output, dict) else None)
     if report is not None:
         if error:
             report["outcome"] = "failed"
@@ -271,7 +285,13 @@ def _routine_result(output, *, child_run=False):
         elif (output.get("metadata") or {}).get("template") != "intake":
             # Only the Intake template replaces the executor's answer with its formatted report.
             del report["content"]
-    notes = _finding_notices(output) if isinstance(output, dict) else {}
+    if error and isinstance(output, dict):
+        # The failure check stops at the first error. Later completed calls still belong in the report.
+        from agno.company.intake import _tool_results
+
+        for _, tool in _tool_results(output, set()):
+            if tool.get("tool_name") == "report_goal_finding" and not tool.get("tool_call_error"):
+                _record_finding_notice(tool, notes)
     if notes:
         if report is None:
             report = {"content": output.get("content")}
@@ -1390,7 +1410,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
         payload = schedule.get("payload") or {}
         metadata = payload.get("metadata") or {}
         grant = payload.get("_agno_company_acceptance")
-        if (task.get("metadata") or {}).get("finding_id"):
+        if task_finding_id(task):
             raise _AutomationSkip("A Task proposed with a Finding needs human approval")
         if not metadata.get("auto_accept") or grant is None:
             raise _AutomationSkip("Routine has no human automatic acceptance authorization")

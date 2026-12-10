@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from agno.company.intake import _current_reads
 from agno.db.schemas.findings import FINDING_EVIDENCE_CHANGED, FINDING_HASH_NOT_OBSERVED, FindingReport
+from agno.db.schemas.tasks import task_finding_id
 
 
 async def _finding_to_acknowledge(task, authority, user_id) -> Optional[str]:
@@ -18,11 +19,11 @@ async def _finding_to_acknowledge(task, authority, user_id) -> Optional[str]:
     for resource, action in (("goals", "read"), ("findings", "read"), ("findings", "write")):
         if not await _aallowed(authority, resource, action):
             return None
-    return task["metadata"]["finding_id"]
+    return task_finding_id(task)
 
 
 def _linked_evidence(task):
-    return task and (task.get("metadata") or {}).get("finding_id") and task.get("evidence")
+    return task and task_finding_id(task) and task.get("evidence")
 
 
 def _redact_task_evidence(tasks):
