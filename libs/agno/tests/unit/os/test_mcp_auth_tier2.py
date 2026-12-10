@@ -26,6 +26,7 @@ from contextlib import asynccontextmanager  # noqa: E402
 from uuid import uuid4  # noqa: E402
 
 import httpx  # noqa: E402
+from fastapi import FastAPI  # noqa: E402
 from fastmcp.server.auth import RemoteAuthProvider  # noqa: E402
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier  # noqa: E402
 from pydantic import AnyHttpUrl  # noqa: E402
@@ -101,6 +102,21 @@ async def _http_client(os: AgentOS):
     app = os.get_app()
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            yield client
+
+
+@asynccontextmanager
+async def _prefixed_http_client(os: AgentOS, setup: str):
+    """A client for an AgentOS served under ``/api``: mounted on a parent app, or run with that ASGI root path."""
+    app = os.get_app()
+    async with app.router.lifespan_context(app):
+        if setup == "mount":
+            parent = FastAPI()
+            parent.mount("/api", app)
+            transport = httpx.ASGITransport(app=parent)
+        else:
+            transport = httpx.ASGITransport(app=app, root_path="/api")
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             yield client
 
@@ -231,6 +247,66 @@ async def test_tier2_required_scopes_do_not_block_pat(tmp_path):
             "/mcp", json=_MCP_INIT_BODY, headers={**_MCP_HEADERS, "Authorization": f"Bearer {plaintext}"}
         )
     assert response.status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/", "/mcp%0A", "/mcp%0A/"])
+async def test_tier2_authorize_gate_reads_the_path_as_the_router_does(path):
+    """The router also sends ``/mcp`` followed by one newline to the MCP endpoint, so the gate decides for it too."""
+    headers = {**_MCP_HEADERS, "Authorization": f"Bearer {_EXTERNAL_TOKEN}"}
+    async with _http_client(_os(_tier2_provider(), authorize=lambda user_id: False)) as client:
+        refused = await client.post(path, json=_MCP_INIT_BODY, headers=headers)
+    async with _http_client(_os(_tier2_provider(), authorize=lambda user_id: True)) as client:
+        allowed = await client.post(path, json=_MCP_INIT_BODY, headers=headers)
+
+    assert refused.status_code == 401
+    assert refused.json() == {"error": "unauthorized", "detail": "Not authorized for the MCP server."}
+    assert allowed.status_code == 200
+
+
+@pytest.mark.parametrize("setup", ["mount", "root_path"])
+async def test_tier2_authorize_gate_is_called_under_a_path_prefix(setup):
+    """The gate decides for the MCP endpoint of an AgentOS served under a path prefix."""
+    seen: list = []
+
+    def authorize(user_id):
+        seen.append(user_id)
+        return True
+
+    headers = {**_MCP_HEADERS, "Authorization": f"Bearer {_EXTERNAL_TOKEN}"}
+    async with _prefixed_http_client(_os(_tier2_provider(), authorize=authorize), setup) as client:
+        allowed = await client.post("/api/mcp", json=_MCP_INIT_BODY, headers=headers)
+
+    assert allowed.status_code == 200
+    assert seen == ["external-user@example.com"]
+
+
+@pytest.mark.parametrize("setup", ["mount", "root_path"])
+async def test_tier2_authorize_gate_refuses_under_a_path_prefix(setup):
+    headers = {**_MCP_HEADERS, "Authorization": f"Bearer {_EXTERNAL_TOKEN}"}
+    async with _prefixed_http_client(_os(_tier2_provider(), authorize=lambda user_id: False), setup) as client:
+        refused = await client.post("/api/mcp", json=_MCP_INIT_BODY, headers=headers)
+        challenge = await client.post("/api/mcp", json=_MCP_INIT_BODY, headers=_MCP_HEADERS)
+        metadata = await client.get("/api/.well-known/oauth-protected-resource/mcp", headers=headers)
+
+    assert refused.status_code == 401
+    assert refused.json() == {"error": "unauthorized", "detail": "Not authorized for the MCP server."}
+    assert challenge.status_code == 401
+    assert "resource_metadata=" in challenge.headers.get("www-authenticate", "")
+    assert metadata.status_code == 200
+
+
+async def test_tier2_authorize_gate_passes_a_non_http_scope_through():
+    from agno.os.mcp import _MCPAuthorizeMiddleware
+
+    passed: list = []
+
+    async def inner(scope, receive, send):
+        passed.append(scope["type"])
+
+    gate = _MCPAuthorizeMiddleware(inner, authorize=lambda user_id: False, only_path="/mcp", defer_unauthenticated=True)
+    await gate({"type": "lifespan"}, None, None)
+
+    assert passed == ["lifespan"]
 
 
 async def test_tier2_invalid_token_rejected():

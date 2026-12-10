@@ -101,6 +101,27 @@ def require_host_execution_allowed(agent: "BaseExternalAgent", registry: Optiona
     )
 
 
+def admit_stored_child(agent: Any, registry: Optional["Registry"], strict: bool, label: str) -> Any:
+    """A stored agent resolved as a team member or a workflow step, or None when it may not run here.
+
+    A stored external agent without a sandbox runs on this host, so inside a team or a workflow it
+    needs the same opt-in as when it is served on its own. A strict load raises; a lenient load
+    returns None, and the parent loads without it. An Agent is returned as it is.
+    """
+    from agno.agents.base import BaseExternalAgent
+
+    if not isinstance(agent, BaseExternalAgent):
+        return agent
+    try:
+        require_host_execution_allowed(agent, registry)
+    except ComponentRehydrationError as refusal:
+        if strict:
+            raise
+        log_warning(f"{label}: {refusal}")
+        return None
+    return agent
+
+
 def is_external_agent_config(config: Any) -> bool:
     """Whether a stored agent config describes an external adapter rather than an Agent."""
     return isinstance(config, dict) and isinstance(config.get("sdk"), str)
@@ -191,6 +212,10 @@ def to_dict(agent: "BaseExternalAgent") -> Dict[str, Any]:
             if value is not None:
                 config["repository"] = {"url": value.url, "branch": value.branch}
             continue
+        if name == "repositories":
+            if value:
+                config["repositories"] = [{"url": item.url, "branch": item.branch} for item in value]
+            continue
         if name == "output_schema":
             if isinstance(value, dict):
                 config["output_schema"] = _jsonable(agent, name, value)
@@ -258,7 +283,6 @@ def from_dict(
                 # backends the caller's own db is the fallback, in both modes.
                 log_warning(f"{label} has a serialized db config that could not be resolved.")
 
-    sandbox_dropped = False
     if "sandbox" in config:
         reference = config.pop("sandbox")
         if reference is not None:
@@ -274,13 +298,10 @@ def from_dict(
                 )
             else:
                 log_warning(f"Sandbox {sandbox_id!r} not found in registry, loading {label} without it.")
-                sandbox_dropped = True
 
     if "repository" in config:
         repository = config.pop("repository")
-        if repository is not None and sandbox_dropped:
-            log_warning(f"{label} repository needs its sandbox, loading without it.")
-        elif repository is not None:
+        if repository is not None:
             from agno.sandbox.repository import Repository
 
             if not isinstance(repository, dict):
@@ -289,6 +310,15 @@ def from_dict(
                 config["repository"] = Repository(**repository)
             except (TypeError, ValueError) as error:
                 raise ComponentRehydrationError(f"{label} repository is invalid: {error}") from error
+    if "repositories" in config:
+        listed = config.pop("repositories")
+        if listed:
+            from agno.sandbox.repository import Repository
+
+            try:
+                config["repositories"] = [Repository(**item) for item in listed]
+            except (TypeError, ValueError) as error:
+                raise ComponentRehydrationError(f"{label} repositories are invalid: {error}") from error
 
     if isinstance(config.get("output_schema"), str):
         schema_name = config["output_schema"]

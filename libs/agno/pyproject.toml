@@ -1,6 +1,6 @@
 [project]
 name = "agno"
-version = "3.2.0"
+version = "3.3.2"
 description = "The programming language for agentic software."
 requires-python = ">=3.9,<4"
 readme = "README.md"
@@ -58,12 +58,13 @@ dev = [
   "websockets",
   "PyJWT",
   "agno[mcp]",
+  "agno[mcp-tasks]",
   "openai",
   "ddgs",
   "fakeredis",
   "xlwt",
   "types-greenlet",
-  "opentelemetry-sdk",
+  "opentelemetry-sdk<1.46",
   "sqlalchemy",
   "aiosqlite",
   "greenlet",
@@ -78,14 +79,17 @@ dev = [
 ]
 
 # AgentOS server bundle
-os = ["fastapi", "python-multipart>=0.0.18", "jsonschema", "uvicorn", "websockets", "sqlalchemy[asyncio]", "PyJWT", "opentelemetry-sdk", "openinference-instrumentation-agno", "agno[scheduler]"]
+# Pin OpenTelemetry to <1.46 as 1.46 is incompatible with FastAPI (up to 0.165.1).
+os = ["fastapi", "python-multipart>=0.0.18", "jsonschema", "uvicorn", "websockets", "sqlalchemy[asyncio]", "PyJWT", "opentelemetry-sdk<1.46", "openinference-instrumentation-agno", "agno[scheduler]"]
 mcp = ["mcp>=2.1.0,<3.0.0", "fastmcp>=4.0.0,<5"]
+# MCP tasks (io.modelcontextprotocol/tasks) for MCPTools(enable_tasks=True)
+mcp-tasks = ["agno[mcp]", "fastmcp-tasks>=4.0.2,<4.3"]
 # Optional extra for fine-grained / relationship-based authorization (ReBAC) via OpenFGA.
 fga = ["openfga-sdk>=0.9"]
 scheduler = ["croniter>=1.3", "pytz>=2023.3"]
 
 # Dependencies for Telemetry
-opentelemetry = ["opentelemetry-sdk", "opentelemetry-exporter-otlp"]
+opentelemetry = ["opentelemetry-sdk<1.46", "opentelemetry-exporter-otlp"]
 weave = ["weave"]
 openlit = ["openlit", "agno[opentelemetry]"]
 arize = ["arize-phoenix", "agno[opentelemetry]", "opentelemetry-exporter-otlp-proto-grpc", "opentelemetry-distro"]
@@ -93,7 +97,7 @@ langfuse = ["langfuse"]
 
 # Dependencies for External Agent Harnesses
 claude = ["claude-agent-sdk>=0.2.148"]
-codex = ["openai-codex"]
+codex = ["openai-codex>=0.163.0", "cryptography>=41.0"]
 
 # Dependencies for Models
 # >=0.77.0: the first release accepting output_config on the stable messages endpoint
@@ -146,7 +150,10 @@ code = [
 # Lift once the tools are ported to the split classes.
 confluence = ["atlassian-python-api<5"]
 crawl4ai = ["crawl4ai>=0.6.3"]
-daytona = ["daytona"]
+# Pinned below 1.0: Daytona SDK 2.0 moved CodeLanguage, Sandbox and
+# CreateSandboxFromSnapshotParams to daytona.v0, so DaytonaTools fails to import.
+# Lift once the tools are ported to daytona.v0.
+daytona = ["daytona<1"]
 ddg = ["ddgs"]
 docling = ["docling"]
 duckdb = ["duckdb"]
@@ -432,7 +439,7 @@ embedders = [
 # All libraries for testing
 tests = [
     "claude-agent-sdk>=0.2.148",
-    "openai-codex==0.163.0; python_version >= '3.10'",
+    "openai-codex>=0.163.0; python_version >= '3.10'",
   "agno[pages]",
     "agno[a2a]",
     "agno[slack]",
@@ -492,8 +499,8 @@ demo = [
     "nest_asyncio",
     "openai",
     "openinference-instrumentation-agno",
-    "opentelemetry-api",
-    "opentelemetry-sdk",
+    "opentelemetry-api<1.46",
+    "opentelemetry-sdk<1.46",
     "pandas",
     "parallel-web>=1.0",
     "pgvector",
@@ -606,6 +613,7 @@ module = [
   "fastapi.*",
   "fastembed.*",
   "fastmcp.*",
+  "fastmcp_tasks.*",
   "filetype.*",
   "firecrawl.*",
   "github.*",

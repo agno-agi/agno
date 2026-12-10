@@ -122,6 +122,7 @@ def _get_task_management_tools(
     _audio: List[Audio] = list(audio) if audio else []
     _files: List[File] = list(files) if files else []
 
+    from agno.team import _compaction
     from agno.team._init import _initialize_member
 
     def _task_outcome(text: str) -> Union[str, ToolResult]:
@@ -521,6 +522,8 @@ def _get_task_management_tools(
 
         try:
             member_task_description = task.description or task.title
+            # Fold the member's history first when it has grown past the member's own threshold
+            _compaction.compact_member_history(team, session, member_agent, run_response)
             member_agent_task, history = _setup_member_for_task(member_agent, member_task_description)
 
             if stream:
@@ -546,7 +549,7 @@ def _get_task_management_tools(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 for event in member_stream:
@@ -595,7 +598,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 check_if_run_cancelled(member_run_response)
                 if run_response.run_id is not None:
@@ -704,6 +707,8 @@ def _get_task_management_tools(
 
         try:
             member_task_description = task.description or task.title
+            # Fold the member's history first when it has grown past the member's own threshold
+            await _compaction.acompact_member_history(team, session, member_agent, run_response)
             member_agent_task, history = _setup_member_for_task(member_agent, member_task_description)
 
             if stream:
@@ -729,7 +734,7 @@ def _get_task_management_tools(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 async for event in member_stream:
@@ -778,7 +783,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 check_if_run_cancelled(member_run_response)
                 if run_response.run_id is not None:
@@ -902,6 +907,8 @@ def _get_task_management_tools(
         def _run_single_task(task_obj, member_agent):
             """Run a single task in a thread. Returns (task_id, member_run_response, session_state_copy, error)."""
             member_task_description = task_obj.description or task_obj.title
+            # Fold the member's history first when it has grown past the member's own threshold
+            _compaction.compact_member_history(team, session, member_agent, run_response)
             member_agent_task, history = _setup_member_for_task(member_agent, member_task_description)
 
             use_agent_logger()
@@ -934,7 +941,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 return (task_obj.id, member_run_response, member_session_state_copy, member_task_description, None)
             except RunCancelledException:
@@ -1106,6 +1113,8 @@ def _get_task_management_tools(
         async def _run_single_task_async(task_obj, member_agent):
             """Run a single task asynchronously."""
             member_task_description = task_obj.description or task_obj.title
+            # Fold the member's history first when it has grown past the member's own threshold
+            await _compaction.acompact_member_history(team, session, member_agent, run_response)
             member_agent_task, history = _setup_member_for_task(member_agent, member_task_description)
 
             use_agent_logger()
@@ -1138,7 +1147,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 return (task_obj.id, member_run_response, member_session_state_copy, member_task_description, None)
             except RunCancelledException:

@@ -21,6 +21,7 @@ hands each event to the interface. The demo environment installs both.
 | File | What it teaches |
 |---|---|
 | `basic.py` | One persistent Agent; DMs versus channel mention filtering |
+| `thread_followups.py` | Untagged replies in a thread answered once the bot is mentioned in it |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
 | `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
@@ -37,6 +38,7 @@ hands each event to the interface. The demo environment installs both.
 | `codex_harness.py` | A Codex agent with native command approvals |
 | `sandbox_review.py` | A sandboxed Codex reviewer in a Docker container, with native approvals |
 | `super_agent.py` | Super Agent starts Company Tasks and posts their results back to the thread |
+| `authorize_senders.py` | Each sender runs as their own user in the user directory, with the role they hold there |
 
 ## Slack App Setup
 
@@ -93,7 +95,7 @@ Add these only when you need them:
 
 | Event | Purpose |
 |---|---|
-| `message.channels`, `message.groups`, `message.mpim` | Answer channel and group-DM messages without a mention (`reply_to_mentions_only=False`, or `peer_agents.py`) |
+| `message.channels`, `message.groups`, `message.mpim` | Answer channel and group-DM messages without a mention (`reply_to_mentions_only=False`, `reply_to_thread_after_mention=True`, or `peer_agents.py`) |
 | `assistant_thread_started` | Suggested prompts on new threads of an assistant view app |
 
 The events URL is `https://YOUR-PUBLIC-HOST/slack/events`. Slack sends a signed
@@ -186,6 +188,13 @@ in channels and ignores other channel messages. Direct messages are always
 answered. With the flag off, ordinary channel messages are answered and the
 duplicate `app_mention` is ignored.
 
+With `reply_to_thread_after_mention=True` as well, a thread in which the bot was
+mentioned or has posted is answered without a mention. The interface reads the
+thread with `conversations.replies` and remembers the answer for ten minutes; a
+thread found without the bot is read again after a minute. Each reply runs as the
+person who sent it. The Slack messages posted before the bot joined a thread are
+not read into its runs.
+
 Each Slack thread becomes one AgentOS session:
 
 ```text
@@ -229,6 +238,8 @@ before the run paused still stops it and freezes the card to "Stopped". Only the
 person who started the run, a Slack user mapped to the same principal, or a user
 in `approvers=` can stop it; anyone else who presses Stop on a streaming reply
 gets a private notice.
+For Super Agent on a durable queue, a message sent after a Stop waits until the
+stopped reply ends at its next step; its sender gets a private notice saying so.
 
 ## Approvers and User Mapping
 
@@ -256,17 +267,100 @@ export SLACK_APPROVER_ID="U..."
 
 - **`approvers=`**: Slack member IDs (not emails) that may approve, deny, or stop
   any run. Without it, only the person who started the run can.
-- **`users=`**: maps Slack member IDs to AgentOS principals. Each message runs as
-  the mapped principal, with the roles AgentOS authorization gives it, and the
-  run's `user_id` is that principal. An unmapped user is told their account is
-  not linked, and a disabled principal is refused. Slack requests carry no
-  AgentOS token, so grants come from managed roles
-  (`Authorization.define_role` and `assign`) or a provider that decides by
-  principal; JWT scopes alone grant a mapped user nothing. Without
-  `authorization=True`, the map sets each run's `user_id` and refuses only
-  disabled users. A `JWTMiddleware` you add yourself, on a `base_app` or after
-  `get_app()`, must list `/slack/events` and `/slack/interactions` in its
-  `excluded_route_paths`.
+- **`users=`**: maps Slack member IDs to AgentOS principals. Each message runs
+  as the mapped principal, with the roles AgentOS authorization gives it, and
+  the run's `user_id` is that principal. Unless a `default_role=` applies
+  under authorization, an unmapped user is told their account is not linked, and
+  a disabled principal is refused. Slack requests carry no AgentOS token, so
+  grants come from managed roles (`Authorization.define_role` and `assign`) or a
+  provider that decides by principal; JWT scopes alone grant a mapped user
+  nothing. Without `authorization=True`, the map sets each run's `user_id` and
+  refuses only disabled users. A `JWTMiddleware` you add yourself, on a
+  `base_app` or after `get_app()`, must list `/slack/events` and
+  `/slack/interactions` in its `excluded_route_paths`.
+- **`default_role=`**: the managed role a user not in `users=` gets, under
+  authorization. They still act as themselves: the run's `user_id` and principal
+  stay theirs (the Slack member ID, or their email with
+  `resolve_user_identity=True`), and their sessions, memory and the Company work
+  they do, such as creating, accepting and starting Tasks, are recorded under
+  them; only the permissions come from the role, and the user directory's
+  disabled switch applies to each member. It needs managed roles
+  (`Authorization.define_role`): a custom `authorization_provider` sees the
+  member as the principal and gets the role name in
+  `AuthorizationContext.roles`. Use it where you cannot list members ahead of
+  time, such as a deployment template, and define the role with what Slack
+  members may do. With `resolve_user_identity=True`, a member whose Slack email
+  is an AgentOS user's principal acts as that user, with the role's permissions:
+  their sessions, Company work and disabled switch are that user's. Use it only
+  where Slack emails can be trusted as AgentOS identities. With `users=`, the members it lists keep their
+  own principal and everyone else gets these roles, so `users=` only needs the
+  members who need different access. Without it and without `users=`, under
+  authorization, Super Agent runs such a user with no roles: they can chat, and
+  every action that needs a permission is refused. An agent, team or workflow
+  other than Super Agent runs them unchecked.
+
+```python
+# trust_token_scopes keeps os.agno.com sign-ins working once a role is defined
+authz = Authorization(trust_token_scopes=True)
+authz.define_role(
+    "slack-member",
+    [
+        "teams:run",
+        "agents:read",
+        "agents:run",
+        "workflows:run",
+        "company:read",
+        "goals:read",
+        "projects:read",
+        "projects:write",
+        "tasks:read",
+        "tasks:write",
+        "wiki:read",
+        "sources:read",
+    ],
+)
+
+Slack(team=agent_os.manager, default_role="slack-member")
+```
+
+## Senders as Users in the User Directory
+
+`authorize_senders.py` runs each message as its sender's own user:
+
+```python
+member = Role("member", scopes=READ + RUN)
+platform = Role("platform", scopes=READ + RUN + PLATFORM)
+
+agent_os = AgentOS(
+    db=db,
+    manager=OSManager(model=model),
+    authorization=Authorization(roles=[member, platform]),
+    user_directory=UserDirectory(default_role=member),
+)
+agent_os.interfaces.append(
+    Slack(team=agent_os.manager, authorize_senders=True, resolve_user_identity=True)
+)
+```
+
+- **Who the sender is.** With `resolve_user_identity=True` the user id is the
+  sender's confirmed Slack email, the same id as their sign-in on the web, so one
+  person is one user. An email Slack has not confirmed is never used: that sender's
+  user id is their Slack member ID. The app needs the `users:read` and
+  `users:read.email` scopes.
+- **First message.** The user is created in the user directory, as on a first
+  sign-in, with the directory's default role if one is set.
+- **Every message.** The user's role and disabled switch are read again, so a
+  change an admin makes applies to the next message. The same holds when a
+  paused run is resumed and before a Task's result is posted back.
+- **Not allowed.** The sender gets a private reply that says to ask their admin.
+  For Super Agent the reply asks for platform access.
+- **Guests and people from other organizations** (shared channels) start
+  disabled. An admin enables them in the user directory.
+- **Other apps** are not run. Map an app in `users=` to run it as a principal.
+- `users=` still names the senders it lists, and `default_role=` is the role of a
+  sender who holds none.
+
+Without `authorize_senders` nothing changes: see the next sections.
 
 ## Workspace Search Action
 
@@ -383,11 +477,22 @@ app = agent_os.get_app()
 - A result is posted only to the thread whose run started the Task, and only
   when the run's user wrote the Slack message that started it (read back from
   Slack). Anyone who asks in a thread gets their own Task's result there.
+- On a durable queue, when a restart cuts a turn off, the thread is told its
+  message was not answered, and the reply left streaming is closed.
 
-With `AgentOS(authorization=...)` or a `JWTMiddleware(authorization=True)` you
-add yourself, pass `users=`; `get_app()` refuses to serve Super Agent under
-authorization without it, and a middleware added after `get_app()` refuses each
-message instead. Each message then runs with the mapped principal's roles.
+Slack serves Super Agent under `AgentOS(authorization=...)` or a
+`JWTMiddleware(authorization=True)` with or without `users=`. Its tools always
+check permissions there:
+
+- a member in `users=` runs with the mapped principal's roles;
+- a member not in `users=` runs with the `default_role=` roles, or, when
+  it is unset and `users=` is not set, with no roles: Super Agent answers, and
+  running agents, Company work and building components are refused;
+- with `users=` set and no `default_role=`, a member not in it is refused.
+
+A `JWTMiddleware` you add yourself must list `/slack/*` in
+`excluded_route_paths`, because Slack signs its requests and sends no token; the
+list replaces the defaults, so keep `/health` and `/docs` in it.
 
 ## Limits
 
@@ -395,8 +500,10 @@ message instead. Each message then runs with the mapped principal's roles.
   running turns that Stop uses are kept in process. Run each Slack app on a
   single worker.
 - **Slack bypasses `OS_SECURITY_KEY`.** Slack requests are verified by their
-  signature, not the AgentOS key. Without AgentOS `authorization=`, every member
-  of the workspace can use the agent through Slack.
+  signature, not the AgentOS key. Without `users=`, every member of the
+  workspace can message the agent through Slack. Under AgentOS
+  `authorization=`, Super Agent's tools still check the member's permissions,
+  from `default_role=` or none.
 - **Super Agent trusts the caller's `user_id` with authorization off.** A result
   is posted only into a thread holding a real Slack message by that user, but
   the user id itself is not checked. For shared workspaces, turn on
@@ -458,7 +565,7 @@ Stop and the card's Deny ends the run; that stop path was checked with a signed
 | Streaming returns `internal_error` | Agent view is off, `assistant:write` is missing, or the app was not reinstalled |
 | No suggested prompts | `app_home_opened` is not subscribed, the Messages tab is off, the app is in the assistant view (a `not_agent_app` warning in the log), or the Slack client needs a reload |
 | Stop does nothing | `agent_session_stopped` is not subscribed |
-| "Your Slack account is not linked" | `users=` is set and the sender is not in it |
+| "Your Slack account is not linked" | `users=` is set, the sender is not in it, and no `default_role=` applies (it needs authorization) |
 | Workspace search reports no action token | The run did not start from a Slack message, or the app lacks the `search:read.*` scopes |
 | HITL buttons do nothing | Interactivity is off or its request URL is wrong |
 | Webhook returns 403 | The app's signing secret does not match the interface |

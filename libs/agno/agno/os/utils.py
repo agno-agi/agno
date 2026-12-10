@@ -1,12 +1,14 @@
 import json
+from contextvars import ContextVar
 from datetime import date, datetime, time, timezone
 from functools import partial
 from os import getenv
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.routing import APIRoute, APIRouter
-from pydantic import BaseModel, create_model
+from pydantic import BaseModel
 from starlette.middleware.cors import CORSMiddleware
 
 from agno.agent import Agent, AgentFactory, RemoteAgent
@@ -35,6 +37,8 @@ from agno.run.workflow import WorkflowRunOutputEvent
 from agno.team import RemoteTeam, Team, TeamFactory
 from agno.tools import Function, Toolkit
 from agno.utils.log import log_debug, log_warning, logger
+from agno.utils.models.json_schema_model import UnsupportedJsonSchemaError, json_schema_to_model
+from agno.utils.models.schema_utils import json_schema_error
 from agno.workflow import RemoteWorkflow, Workflow, WorkflowFactory
 
 
@@ -122,7 +126,9 @@ def drop_media_references(media_dicts: Any) -> Any:
     return media_dicts
 
 
-INTERNAL_RUN_OPTIONS = frozenset({"run_context", "debug_mode", "yield_run_output", "background_tasks", "websocket"})
+INTERNAL_RUN_OPTIONS = frozenset(
+    {"run_context", "debug_mode", "yield_run_output", "background_tasks", "websocket", "_parent_run_id"}
+)
 
 
 def _check_object_json_schema(schema: Dict[str, Any]) -> None:
@@ -130,16 +136,11 @@ def _check_object_json_schema(schema: Dict[str, Any]) -> None:
     if schema.get("type") != "object":
         raise HTTPException(status_code=422, detail='Invalid output_schema: root must declare "type": "object"')
     try:
-        from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
-        from jsonschema.exceptions import SchemaError  # type: ignore[import-untyped]
+        error = json_schema_error(schema)
     except ImportError:
         raise ImportError("`jsonschema` not installed. Please install using `pip install jsonschema`")
-    try:
-        Draft202012Validator.check_schema(schema)
-    except SchemaError as exc:
-        raise HTTPException(status_code=422, detail=f"Invalid output_schema: {exc.message}") from exc
-    except RecursionError as exc:
-        raise HTTPException(status_code=422, detail="Invalid output_schema: schema is nested too deeply") from exc
+    if error is not None:
+        raise HTTPException(status_code=422, detail=f"Invalid output_schema: {error}")
 
 
 async def get_request_kwargs(request: Request, endpoint_func: Callable) -> Dict[str, Any]:
@@ -310,7 +311,9 @@ async def get_request_kwargs(request: Request, endpoint_func: Callable) -> Dict[
             if use_json_schema:
                 kwargs["output_schema"] = schema_dict
             else:
-                kwargs["output_schema"] = json_schema_to_pydantic_model(schema_dict)
+                kwargs["output_schema"] = json_schema_to_model(schema_dict)
+        except UnsupportedJsonSchemaError as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid output_schema: {exc}") from exc
         except (TypeError, ValueError, AttributeError, RecursionError) as exc:
             raise HTTPException(
                 status_code=422, detail="Invalid output_schema: could not construct output model"
@@ -341,6 +344,13 @@ async def is_form_field_omitted(request: Request, name: str) -> bool:
     return name not in await request.form()
 
 
+def public_payload(data: Any) -> Any:
+    """A serialized run or run event as AgentOS sends it to clients (see ``public_run_payload``)."""
+    from agno.run.utils import public_run_payload
+
+    return public_run_payload(data)
+
+
 def format_sse_event(event: Union[RunOutputEvent, TeamRunOutputEvent, WorkflowRunOutputEvent]) -> str:
     """Parse JSON data into SSE-compliant format.
 
@@ -363,7 +373,11 @@ def format_sse_event(event: Union[RunOutputEvent, TeamRunOutputEvent, WorkflowRu
         event_type = event.event or "message"
 
         # Serialize to valid JSON with double quotes and no newlines
-        clean_json = event.to_json(separators=(",", ":"), indent=None)
+        from agno.utils.serialize import json_serializer
+
+        clean_json = json.dumps(
+            public_payload(event.to_dict()), separators=(",", ":"), default=json_serializer, ensure_ascii=False
+        )
 
         return f"event: {event_type}\ndata: {clean_json}\n\n"
     except json.JSONDecodeError:
@@ -393,7 +407,7 @@ def format_sse_event_with_index(
 
     try:
         event_type = event.event or "message"
-        event_dict = event.to_dict()
+        event_dict = public_payload(event.to_dict())
 
         if event_index is not None:
             event_dict["event_index"] = event_index
@@ -669,7 +683,7 @@ def stored_event_replay_dicts(
     dicts: List[Dict[str, Any]] = []
     last_index = -1
     for position, event in enumerate(getattr(run_output, "events", None) or []):
-        event_dict = event.to_dict()
+        event_dict = public_payload(event.to_dict())
         stored_index = event_dict.get("event_index")
         if stored_index is not None and int(stored_index) <= floor:
             continue
@@ -934,6 +948,9 @@ async def afinalize_continue_stream(
             from agno.os.job_queue import asettle_paused_ticket
 
             await asettle_paused_ticket(queue_worker, run_id, final)
+        from agno.run.background import anotify_continued_run_requester
+
+        await anotify_continued_run_requester(component, run_id, session_id)
         return final
 
     task = asyncio.ensure_future(_obligation())
@@ -1606,6 +1623,11 @@ def find_factory_by_id(
         if isinstance(component, BaseFactory) and component.id == component_id:
             return component
     return None
+
+
+def is_served_from_code(component_id: str, components: Optional[Sequence[Any]]) -> bool:
+    """Whether the id names an agent, team or workflow this OS was given, not one it loads from the db."""
+    return any(getattr(component, "id", None) == component_id for component in components or [])
 
 
 def factory_row_handle(factory: Union[AgentFactory, TeamFactory, WorkflowFactory]) -> Union[Agent, Team, Workflow]:
@@ -2898,120 +2920,8 @@ def collect_components_from_os(
             log_debug(f"Registry auto-population: skipped workflow due to error: {e}")
 
 
-def _get_python_type_from_json_schema(field_schema: Dict[str, Any], field_name: str = "NestedModel") -> Type:
-    """Map JSON schema type to Python type with recursive handling.
-
-    Args:
-        field_schema: JSON schema dictionary for a single field
-        field_name: Name of the field (used for nested model naming)
-
-    Returns:
-        Python type corresponding to the JSON schema type
-    """
-    if not isinstance(field_schema, dict):
-        return Any
-
-    json_type = field_schema.get("type")
-
-    # Handle basic types
-    if json_type == "string":
-        return str
-    elif json_type == "integer":
-        return int
-    elif json_type == "number":
-        return float
-    elif json_type == "boolean":
-        return bool
-    elif json_type == "null":
-        return type(None)
-    elif json_type == "array":
-        # Handle arrays with item type specification
-        items_schema = field_schema.get("items")
-        if items_schema and isinstance(items_schema, dict):
-            item_type = _get_python_type_from_json_schema(items_schema, f"{field_name}Item")
-            return List[item_type]  # type: ignore
-        else:
-            # No item type specified - use generic list
-            return List[Any]
-    elif json_type == "object":
-        # Recursively create nested Pydantic model
-        nested_properties = field_schema.get("properties", {})
-        nested_required = field_schema.get("required", [])
-        nested_title = field_schema.get("title", field_name)
-
-        # Build field definitions for nested model
-        nested_fields = {}
-        for nested_field_name, nested_field_schema in nested_properties.items():
-            nested_field_type = _get_python_type_from_json_schema(nested_field_schema, nested_field_name)
-
-            if nested_field_name in nested_required:
-                nested_fields[nested_field_name] = (nested_field_type, ...)
-            else:
-                nested_fields[nested_field_name] = (Optional[nested_field_type], None)  # type: ignore[assignment]
-
-        # Create nested model if it has fields
-        if nested_fields:
-            return create_model(nested_title, **nested_fields)  # type: ignore
-        else:
-            # Empty object schema - use generic dict
-            return Dict[str, Any]
-    else:
-        # Unknown or unspecified type - fallback to Any
-        if json_type:
-            logger.warning(f"Unknown JSON schema type '{json_type}' for field '{field_name}', using Any")
-        return Any  # type: ignore
-
-
-def json_schema_to_pydantic_model(schema: Dict[str, Any]) -> Type[BaseModel]:
-    """Convert a JSON schema dictionary to a Pydantic BaseModel class.
-
-    This function dynamically creates a Pydantic model from a JSON schema specification,
-    handling nested objects, arrays, and optional fields.
-
-    Args:
-        schema: JSON schema dictionary with 'properties', 'required', 'type', etc.
-
-    Returns:
-        Dynamically created Pydantic BaseModel class
-    """
-    import copy
-
-    # Deep copy to avoid modifying the original schema
-    schema = copy.deepcopy(schema)
-
-    # Extract schema components
-    model_name = schema.get("title", "DynamicModel")
-    properties = schema.get("properties", {})
-    required_fields = schema.get("required", [])
-
-    # Validate schema has properties
-    if not properties:
-        logger.warning(f"JSON schema '{model_name}' has no properties, creating empty model")
-
-    # Build field definitions for create_model
-    field_definitions = {}
-    for field_name, field_schema in properties.items():
-        try:
-            field_type = _get_python_type_from_json_schema(field_schema, field_name)
-
-            if field_name in required_fields:
-                # Required field: (type, ...)
-                field_definitions[field_name] = (field_type, ...)
-            else:
-                # Optional field: (Optional[type], None)
-                field_definitions[field_name] = (Optional[field_type], None)  # type: ignore[assignment]
-        except Exception as e:
-            log_warning(f"Failed to process field '{field_name}' in schema '{model_name}': {str(e)}")
-            # Skip problematic fields rather than failing entirely
-            continue
-
-    # Create and return the dynamic model
-    try:
-        return create_model(model_name, **field_definitions)  # type: ignore
-    except Exception:
-        logger.exception(f"Failed to create dynamic model '{model_name}'")
-        # Return a minimal model as fallback
-        return create_model(model_name)
+# Kept importable for callers of the previous converter
+json_schema_to_pydantic_model = json_schema_to_model
 
 
 def setup_tracing_for_os(db: Union[BaseDb, AsyncBaseDb, RemoteDb]) -> None:
@@ -3130,6 +3040,67 @@ def stringify_input_content(input_content: Union[str, Dict[str, Any], List[Any],
 
 from agno.db.schemas.scheduler import COMPONENT_VERSION_METADATA_KEY, RESERVED_RUN_METADATA_KEYS  # noqa: E402
 
+# Run metadata that code in this process hands to a run route it enters itself: the dispatch lineage
+# and who asked for the run. It holds one mutable dict, and the route that reads it empties it, so a
+# task that inherits this context hands nothing on. Never read from a request.
+_trusted_run_metadata: ContextVar[Optional[Dict[str, Any]]] = ContextVar("trusted_run_metadata", default=None)
+
+
+def _take_trusted_run_metadata() -> Dict[str, Any]:
+    handed = _trusted_run_metadata.get()
+    if not handed:
+        return {}
+    taken = dict(handed)
+    handed.clear()
+    return taken
+
+
+async def enter_run_route(
+    app: Any,
+    authority: Any,
+    method: str,
+    path: str,
+    *,
+    owner: Optional[str] = None,
+    form: Optional[Dict[str, str]] = None,
+    key: Optional[str] = None,
+    session_id: Optional[str] = None,
+    state: Optional[Dict[str, Any]] = None,
+    run_metadata: Optional[Dict[str, Any]] = None,
+) -> Any:
+    """Call one of this app's own routes in process, as the internal service acting for a person.
+
+    The route sees the person's authority as a snapshot and the person as the owner of what it
+    writes, and applies its own checks, as it does for a scheduled run. run_metadata is merged into
+    the run's metadata after the route has removed every runtime-owned key a request may not set.
+    """
+    import httpx
+
+    from agno.db.schemas.scheduler import SCHEDULE_OWNER_HEADER
+    from agno.run.authorization import AUTHORIZATION_HEADER
+
+    headers = {"Authorization": "Bearer " + app.state.internal_service_token}
+    if authority is not None:
+        headers[AUTHORIZATION_HEADER] = json.dumps(authority.snapshot())
+    if owner is not None:
+        headers[SCHEDULE_OWNER_HEADER] = quote(owner, safe="")
+    if key:
+        headers["Idempotency-Key"] = key
+
+    async def target(scope: Any, receive: Any, send: Any) -> None:
+        if state:
+            scope = {**scope, "state": {**scope.get("state", {}), **state}}
+        await app(scope, receive, send)
+
+    token = _trusted_run_metadata.set(dict(run_metadata) if run_metadata else None)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=target), base_url="http://agentos") as client:
+            return await client.request(
+                method, path, data=form, headers=headers, params={"session_id": session_id} if session_id else None
+            )
+    finally:
+        _trusted_run_metadata.reset(token)
+
 
 def stamp_component_version(kwargs: Dict[str, Any], version: Optional[int]) -> None:
     """Record an explicitly requested component version in the run metadata.
@@ -3148,6 +3119,7 @@ def stamp_component_version(kwargs: Dict[str, Any], version: Optional[int]) -> N
     unless the caller sent their own (now-sanitized) metadata.
     """
     inbound = kwargs.get("metadata")
+    trusted = _take_trusted_run_metadata()
     if inbound is not None and not isinstance(inbound, dict):
         # Only a mapping can carry (or forge) the stamp. The run routes reject a
         # non-object ``metadata`` at the request seam, so this only guards callers
@@ -3155,7 +3127,7 @@ def stamp_component_version(kwargs: Dict[str, Any], version: Optional[int]) -> N
         # write, so the value is left exactly as it arrived; with one pinned the
         # stamp is authoritative for lifecycle re-resolution and must not be
         # dropped, so it replaces a value nothing downstream could have read.
-        if version is None:
+        if version is None and not trusted:
             return
         inbound = None
     had_metadata = inbound is not None
@@ -3164,6 +3136,8 @@ def stamp_component_version(kwargs: Dict[str, Any], version: Optional[int]) -> N
     # version; only the version key is (conditionally) rewritten below.
     for reserved_key in RESERVED_RUN_METADATA_KEYS:
         metadata.pop(reserved_key, None)
+    # What this process handed to the route it entered, written after the request's own keys are gone.
+    metadata.update(trusted)
     if version is not None:
         metadata[COMPONENT_VERSION_METADATA_KEY] = version
     # Only touch kwargs when there is a stamp to write or metadata to sanitize;
