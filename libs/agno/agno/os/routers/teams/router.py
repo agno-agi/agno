@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import json
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Tuple, Union
 from uuid import uuid4
 
 from fastapi import (
@@ -68,9 +68,13 @@ from agno.os.routers.teams.schema import TeamResponse
 from agno.os.schema import (
     BadRequestResponse,
     InternalServerErrorResponse,
+    ListSource,
     NotFoundResponse,
+    PaginatedResponse,
+    StoredComponentRef,
     UnauthenticatedResponse,
     ValidationErrorResponse,
+    paginate_list,
 )
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import (
@@ -1929,7 +1933,7 @@ def get_team_router(
 
     @router.get(
         "/teams",
-        response_model=List[TeamResponse],
+        response_model=Union[List[TeamResponse], PaginatedResponse[TeamResponse]],
         response_model_exclude_none=True,
         tags=["Teams"],
         operation_id="get_teams",
@@ -1940,7 +1944,13 @@ def get_team_router(
             "- Team metadata (ID, name, description, execution mode)\n"
             "- Model configuration for team coordination\n"
             "- Team member roster with roles and capabilities\n"
-            "- Knowledge sharing and memory configurations"
+            "- Knowledge sharing and memory configurations\n\n"
+            "**Filtering:** `source=code` lists only teams defined in code, `source=studio` only "
+            "stored (Studio-built) components. Default and `source=all`: both. `published_only=true` leaves "
+            "out stored components that have no published version.\n\n"
+            "**Pagination (opt-in):** pass `page` and/or `limit` to get a `PaginatedResponse` "
+            "(`{data, meta}`). Without them the full list is returned as a plain array. At most 1000 "
+            "stored components are listed, so `total_count` stops there."
         ),
         responses={
             200: {
@@ -2008,7 +2018,17 @@ def get_team_router(
             }
         },
     )
-    async def get_teams(request: Request) -> List[TeamResponse]:
+    async def get_teams(
+        request: Request,
+        source: Optional[ListSource] = Query(
+            default=None, description="`code`, `studio` or `all` (default): which teams to list."
+        ),
+        page: Optional[int] = Query(default=None, ge=1, description="Page number (1-indexed). Opt-in pagination."),
+        limit: Optional[int] = Query(default=None, ge=1, le=100, description="Teams per page. Opt-in pagination."),
+        published_only: bool = Query(
+            default=False, description="Leave out stored components that have no published version."
+        ),
+    ) -> Union[List[TeamResponse], PaginatedResponse[TeamResponse]]:
         """Return the list of all Teams present in the contextual OS"""
         # Filter teams based on user's scopes (only if authorization is enabled)
         if getattr(request.state, "authorization_enabled", False):
@@ -2031,41 +2051,68 @@ def get_team_router(
         else:
             accessible_teams = os.teams or []
 
-        teams = []
-        for team in accessible_teams:
-            if isinstance(team, Team):
-                teams.append(await TeamResponse.from_team(team=team, is_component=False))
-            elif isinstance(team, TeamFactory):
-                teams.append(TeamResponse.from_factory(team))
-            elif isinstance(team, RemoteTeam):
-                teams.append(await team.get_team_config())
+        # Code teams first, then stored ones: one ordered list, filtered by
+        # source before slicing, so a page never overlaps or skips across the
+        # two and total_count only counts what the route renders.
+        entries: List[Any] = []
+        if source != "studio":
+            entries.extend(team for team in accessible_teams if isinstance(team, (Team, TeamFactory, RemoteTeam)))
 
-        # Also load teams from database
-        if os.db and isinstance(os.db, BaseDb):
-            from agno.team.team import get_teams
+        # Also list teams from database
+        scoped_user_id = get_scoped_user_id(request)
+        if source != "code" and os.db and isinstance(os.db, BaseDb):
+            from agno.team.team import list_team_components
 
             # Exclude the ids this OS serves, which is what the code half
             # above renders. The registry is a superset - it also carries
             # rehydration context this route never lists - so subtracting it
             # would drop a stored team with nothing left to list it back.
             exclude_ids = {tid for t in os.teams or [] if (tid := getattr(t, "id", None)) is not None}
-            db_teams = get_teams(
-                db=os.db,
-                registry=registry,
-                exclude_component_ids=exclude_ids or None,
-                user_id=get_scoped_user_id(request),
-            )
-            if db_teams:
-                # Apply the same RBAC filtering to DB-loaded teams: without
-                # it, a caller whose scope excludes a team still saw its
-                # config here (the agents endpoint already filters)
-                if getattr(request.state, "authorization_enabled", False):
-                    db_teams = await afilter_resources_by_access(request, db_teams, "teams")
-                for db_team in db_teams:
-                    team_response = await TeamResponse.from_team(team=db_team, is_component=True)
-                    teams.append(team_response)
+            # A stored component is published once it has a current version; code ones always list.
+            stored = [
+                StoredComponentRef(id=row["component_id"], row=row)
+                for row in list_team_components(
+                    db=os.db,
+                    exclude_component_ids=exclude_ids or None,
+                    user_id=scoped_user_id,
+                )
+                if not published_only or row.get("current_version") is not None
+            ]
+            # Apply the same RBAC filtering to stored teams: without it, a
+            # caller whose scope excludes a team still saw its config here
+            # (the agents endpoint already filters)
+            if stored and getattr(request.state, "authorization_enabled", False):
+                stored = await afilter_resources_by_access(request, stored, "teams")
+            entries.extend(stored)
 
-        return teams
+        # Slice before rebuilding or building responses: a stored team costs a
+        # config read and a rehydration, and a RemoteTeam a network fetch.
+        page_entries, meta = paginate_list(entries, page, limit)
+
+        page_teams: List[Tuple[Any, bool]] = [
+            (entry, False) for entry in page_entries if not isinstance(entry, StoredComponentRef)
+        ]
+        page_rows = [entry.row for entry in page_entries if isinstance(entry, StoredComponentRef)]
+        if page_rows and isinstance(os.db, BaseDb):
+            from agno.team.team import get_teams_from_components
+
+            db_teams = get_teams_from_components(
+                db=os.db, components=page_rows, registry=registry, user_id=scoped_user_id
+            )
+            page_teams.extend((db_team, True) for db_team in db_teams)
+
+        teams: List[TeamResponse] = []
+        for team, is_component in page_teams:
+            if isinstance(team, Team):
+                teams.append(await TeamResponse.from_team(team=team, is_component=is_component))
+            elif isinstance(team, TeamFactory):
+                teams.append(TeamResponse.from_factory(team))
+            elif isinstance(team, RemoteTeam):
+                teams.append(await team.get_team_config())
+
+        if meta is None:
+            return teams
+        return PaginatedResponse(data=teams, meta=meta)
 
     @router.get(
         "/teams/{team_id}",
