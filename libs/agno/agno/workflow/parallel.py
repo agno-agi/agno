@@ -771,9 +771,9 @@ class Parallel:
         processed_results_with_indices = []
         modified_session_states = []
         for i, result in enumerate(results_with_indices):
-            if isinstance(result, UnresolvableCallableError):
-                # A placeholder for an unresolved reference can never succeed:
-                # converting it to a failed StepOutput would let the run complete.
+            if isinstance(result, (UnresolvableCallableError, RunCancelledException)):
+                # Neither can succeed on retry within this run: converting them to a
+                # failed StepOutput would let a cancelled/unresolvable run complete.
                 raise result
             if isinstance(result, Exception):
                 step_name = getattr(self.steps[i], "name", f"step_{i}")
