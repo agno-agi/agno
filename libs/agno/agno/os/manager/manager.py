@@ -173,9 +173,10 @@ class _ManagerInstructions:
             ]
         shown = self.linked_work is None or self.linked_work()
         left_out = list(_SAID_WITHOUT_THE_BLOCK if shown else _SAID_WITH_THE_BLOCK)
-        # A report is promised only on a turn whose client reads the conversation's stored runs.
-        reported = (
-            shown and turn_from_run_route.get() and any(part is FINISHED_WORK_REPORTS_INSTRUCTIONS for part in parts)
+        # Slack delivers background results directly into the originating thread.
+        slack = (getattr(run_context, "metadata", None) or {}).get("slack_thread_ts")
+        reported = (slack or (shown and turn_from_run_route.get())) and any(
+            part is FINISHED_WORK_REPORTS_INSTRUCTIONS for part in parts
         )
         left_out.append(FINISHED_WORK_ON_ASKING_INSTRUCTIONS if reported else FINISHED_WORK_REPORTS_INSTRUCTIONS)
         said: List[str] = []
@@ -780,7 +781,9 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         return linked_work._delivers(team.model)
 
     # The work a conversation started: its Tasks when Company is on, and its background runs.
-    work = linked_work.LinkedWork(company_db, user_isolation, company_queue, block_is_sent, run_db=runner._run_stores)
+    work = linked_work.LinkedWork(
+        company_db, user_isolation, company_queue, block_is_sent, run_db=runner._run_stores, receipt_db=db
+    )
     from agno.os.manager.attention import Attention
     from agno.os.manager.interrupted_turn import InterruptedTurns
     from agno.os.manager.person import Person, TurnContext

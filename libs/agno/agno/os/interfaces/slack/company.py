@@ -40,6 +40,11 @@ class CompanyBridge:
         return self._agent_os()
 
     @property
+    def report_background_runs(self) -> bool:
+        manager = getattr(self.agent_os, "_manager", None)
+        return manager is not None and manager.config.report_finished_work
+
+    @property
     def app(self) -> Any:
         return getattr(self.agent_os, "_company_app", None)
 
@@ -85,7 +90,56 @@ class CompanyBridge:
         return await resolve_principal_authorization(app, principal, "teams", entity_id, roles)
 
 
-class TaskDelivery(ThreadDelivery):
+class _WorkDelivery(ThreadDelivery):
+    """Resolve the original Slack sender again before sharing a result with a thread."""
+
+    def __init__(self, ctx: SlackContext):
+        super().__init__(ctx)
+        self.company: CompanyBridge = ctx.company
+
+    async def _authority(self, app: Any, user_id: str) -> Any:
+        # A run user equal to a mapped principal counts as mapped; anyone else started with the default role
+        mapped = self.ctx.users is not None and user_id in self.ctx.users.values()
+        roles = [self.ctx.default_role] if self.ctx.default_role and not mapped else None
+        if self.ctx.authorize_senders and not mapped:
+            # The run's user is asked again as they are now, with the role they hold at this moment
+            roles = await sender_roles(app, self.ctx.default_role, user_id)
+        return await self.company.authorize(app, user_id, self.ctx.entity_id, roles)
+
+    async def _message_author(self, client: Any, channel: str, thread_ts: str, message_ts: str) -> Optional[str]:
+        """The agno user id of the message's author, derived as for the event context; None outside the thread."""
+        key = f"message_author:{channel}:{message_ts}"
+        sender = self.ctx.lookup_cache.get(key)
+        if sender is None:
+            response = await client.conversations_replies(
+                channel=channel, ts=thread_ts, oldest=message_ts, latest=message_ts, inclusive=True
+            )
+            message = next((m for m in response.get("messages") or [] if m.get("ts") == message_ts), None)
+            if message is None:
+                return None
+            sender = (message.get("user") or "", message.get("bot_id") or "")
+            self.ctx.lookup_cache.set(key, sender)
+        user, bot_id = sender
+        # A member users= leaves out is derived as without users= when a default role is set, or when
+        # each sender runs as their own user
+        unmapped_run = self.ctx.default_role is not None or self.ctx.authorize_senders
+        if self.ctx.users is not None and ((user or bot_id) in self.ctx.users or not unmapped_run):
+            return self.ctx.users.get(user or bot_id)
+        if self.ctx.resolve_user_identity:
+            sender_id = user or bot_id
+            # A user-token post carries both ids; the human is the sender, as for the event context
+            if user:
+                resolved_id, display_name = await self.ctx.lookup_cache.user_identity(client, user)
+            else:
+                resolved_id, display_name = await self.ctx.lookup_cache.bot_identity(client, bot_id)
+            # A failed users.info or bots.info falls back to the raw id: retry rather than refuse the Task
+            if resolved_id == sender_id and display_name is None:
+                raise RuntimeError(f"Could not resolve Slack sender {sender_id}")
+            return resolved_id
+        return user or bot_id or None
+
+
+class TaskDelivery(_WorkDelivery):
     """Posts the result of each Task attempt in one Slack thread, once per attempt.
 
     An attempt started from this Slack interface reports to the thread that started it. An attempt no
@@ -98,10 +152,6 @@ class TaskDelivery(ThreadDelivery):
 
     title = "Task delivery"
     event_type = _RESULT_EVENT
-
-    def __init__(self, ctx: SlackContext):
-        super().__init__(ctx)
-        self.company: CompanyBridge = ctx.company
 
     async def _rows(self, limit: int) -> Optional[List[Dict[str, Any]]]:
         from agno.company.execution import _call
@@ -148,13 +198,7 @@ class TaskDelivery(ThreadDelivery):
             return True
         # Access is checked again before a delayed post: a revoked person sees nothing more
         try:
-            # A run user equal to a mapped principal counts as mapped; anyone else started with the default role
-            mapped = self.ctx.users is not None and user_id in self.ctx.users.values()
-            roles = [self.ctx.default_role] if self.ctx.default_role and not mapped else None
-            if self.ctx.authorize_senders and not mapped:
-                # The run's user is asked again as they are now, with the role they hold at this moment
-                roles = await sender_roles(app, self.ctx.default_role, user_id)
-            authority = await self.company.authorize(app, user_id, self.ctx.entity_id, roles)
+            authority = await self._authority(app, user_id)
             if authority is not None:
                 await authority.arequire("tasks", "read")
         except PermissionError as exc:
@@ -223,38 +267,6 @@ class TaskDelivery(ThreadDelivery):
         if not isinstance(message_ts, str) or not message_ts:
             return None
         return thread[0], thread[1], run.user_id, message_ts
-
-    async def _message_author(self, client: Any, channel: str, thread_ts: str, message_ts: str) -> Optional[str]:
-        """The agno user id of the message's author, derived as for the event context; None outside the thread."""
-        key = f"message_author:{channel}:{message_ts}"
-        sender = self.ctx.lookup_cache.get(key)
-        if sender is None:
-            response = await client.conversations_replies(
-                channel=channel, ts=thread_ts, oldest=message_ts, latest=message_ts, inclusive=True
-            )
-            message = next((m for m in response.get("messages") or [] if m.get("ts") == message_ts), None)
-            if message is None:
-                return None
-            sender = (message.get("user") or "", message.get("bot_id") or "")
-            self.ctx.lookup_cache.set(key, sender)
-        user, bot_id = sender
-        # A member users= leaves out is derived as without users= when a default role is set, or when
-        # each sender runs as their own user
-        unmapped_run = self.ctx.default_role is not None or self.ctx.authorize_senders
-        if self.ctx.users is not None and ((user or bot_id) in self.ctx.users or not unmapped_run):
-            return self.ctx.users.get(user or bot_id)
-        if self.ctx.resolve_user_identity:
-            sender_id = user or bot_id
-            # A user-token post carries both ids; the human is the sender, as for the event context
-            if user:
-                resolved_id, display_name = await self.ctx.lookup_cache.user_identity(client, user)
-            else:
-                resolved_id, display_name = await self.ctx.lookup_cache.bot_identity(client, bot_id)
-            # A failed users.info or bots.info falls back to the raw id: retry rather than refuse the Task
-            if resolved_id == sender_id and display_name is None:
-                raise RuntimeError(f"Could not resolve Slack sender {sender_id}")
-            return resolved_id
-        return user or bot_id or None
 
     async def _message(self, row: Dict[str, Any], channel: str, calm: bool = False) -> str:
         """The result as a person reads it: what became of the Task, the worker's reply, and how to respond. The attempt stays in metadata.

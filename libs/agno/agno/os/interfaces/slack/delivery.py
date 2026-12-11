@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from agno.os.interfaces.slack.context import EventContext, SlackContext
 from agno.os.interfaces.slack.durable import REPLY_EVENT, SLACK_KEY, reply_mark
 from agno.os.interfaces.slack.executor import post_response
+from agno.os.interfaces.slack.followups import skipped_reply
 from agno.os.interfaces.slack.helpers import (
     clear_status,
     slack_error_code,
@@ -256,6 +257,8 @@ class ReplyDelivery(ThreadDelivery):
             return True
         run = await self.ctx.entity.aget_run_output(run_id=run_id, session_id=row["session_id"])
         if run is None:
+            return True
+        if slack.get("followup") and skipped_reply(run):
             return True
         if run.status not in _STORED_OUTCOMES:
             raise RuntimeError(f"run {run_id} ended on the queue but its stored run is {run.status}")

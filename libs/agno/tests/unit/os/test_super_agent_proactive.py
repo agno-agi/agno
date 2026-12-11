@@ -1656,6 +1656,41 @@ def test_only_the_proposal_author_can_reply_after_a_token_change(system, old_rec
     assert [post["thread_ts"] for post in posts] == ([ts] if same_bot else [])
 
 
+def test_untagged_followup_under_a_task_result_uses_the_attempt_that_just_finished(system):
+    from unittest.mock import AsyncMock, patch
+
+    from agno.os.interfaces.slack.executor import PROACTIVE_THREAD_DEPENDENCY, _slack_dependencies
+    from agno.os.interfaces.slack.handlers import handle_message
+    from tests.unit.os.interfaces.conftest import make_async_client_mock, make_ctx, make_event_body
+
+    task, ts = proposed_and_raised(system)
+    system.finish(task["id"], 2, content="Updated the patch.")
+    (post,) = system.sweep()
+    result_ts = system.slack.replies[ts][-1]["ts"]
+    reply_ts = f"{int(result_ts.split('.')[0]) + 1}.000001"
+    assert tally(system.check(item=1, message="Accept it?"), waiting=1)
+    ctx = make_ctx(agent=None, team=system.os.manager, reply_to_thread_after_mention=True)
+    ctx.bot_user_id, ctx.company = BOT, CompanyBridge(system.os)
+    client = make_async_client_mock()
+    client.conversations_replies.return_value = {
+        "messages": [
+            {"user": BOT, "ts": ts, "text": FOUND},
+            {"user": BOT, "ts": result_ts, "text": post["markdown_text"]},
+        ]
+    }
+    body = make_event_body(
+        text="I accept the result", channel=CHANNEL_ID, channel_type="channel", thread_ts=ts, ts=reply_ts
+    )
+    with patch("agno.os.interfaces.slack.handlers.executor.run_event", new_callable=AsyncMock) as run:
+        asyncio.run(handle_message(body, client, ctx))
+    run.assert_awaited_once()
+    event = run.await_args.args[0]
+    assert "Updated the patch." in event.thread_context[-1]["text"]
+    told = _slack_dependencies(event)[PROACTIVE_THREAD_DEPENDENCY]
+    assert told["item id"] == task["id"] and told["act on version"] == {"attempt": 2}
+    assert told["requested action"].startswith("Review the result")
+
+
 def test_late_proposal_delivery_does_not_repeat_a_review_already_raised_in_the_channel(system):
     task, ts = proposed_and_raised(system)
     system.finish(task["id"], 1, content="Opened PR #41.")

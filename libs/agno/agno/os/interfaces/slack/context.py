@@ -105,6 +105,8 @@ def build_context(
 
     Raises when no agent, team or workflow is given, or the token or the signing secret is missing.
     """
+    if not isinstance(reply_to_thread_after_mention, bool):
+        raise TypeError("reply_to_thread_after_mention must be True or False")
     entity = agent or team or workflow
     if entity is None:
         raise ValueError("Slack requires an agent, team, or workflow")
@@ -169,6 +171,7 @@ class EventContext:
     action_token: Optional[str] = None
     # What Super Agent posted, the action it asked about, and whether that action still applies
     proactive_thread: Optional[Dict[str, Any]] = None
+    thread_context: Optional[List[Dict[str, str]]] = None
     authority: Any = None
     streaming_message_ts: List[str] = field(default_factory=list)
     stopped: bool = False
