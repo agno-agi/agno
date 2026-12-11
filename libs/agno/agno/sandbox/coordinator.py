@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import math
 import threading
@@ -21,6 +22,7 @@ from agno.models.message import Message
 from agno.run.agent import (
     RunCancelledEvent,
     RunCompletedEvent,
+    RunContentEvent,
     RunErrorEvent,
     RunInput,
     RunOutput,
@@ -30,6 +32,14 @@ from agno.run.base import RunStatus
 from agno.sandbox.base import Sandbox, SandboxError, SandboxHandle, _retention, _sync
 from agno.sandbox.checkpoint import CheckpointContentError, CheckpointObjectNotFound, CheckpointRef
 from agno.sandbox.client import RuntimeExecution, SandboxRuntimeClient
+from agno.sandbox.environment import (
+    _has_secret,
+    _redact,
+    _safe_event,
+    _safe_result,
+    _SensitiveOutput,
+    _SessionEnv,
+)
 from agno.sandbox.media import decode_media, encode_media
 from agno.sandbox.postgres import (
     SandboxLease,
@@ -234,8 +244,19 @@ class SandboxCoordinator:
 
         async def find_orphan(record: Dict[str, Any]) -> Dict[str, Any]:
             if record.get("computer") is None and not record.get("stopped_ref"):
-                orphan = await self.provider.afind(session_id, **allocation)
+                if record.get("environment_digest") is not None:
+                    orphan = await self.provider._afind_for_cleanup(
+                        session_id, agent_id=agent_id, generation=record["generation"]
+                    )
+                else:
+                    orphan = await self.provider.afind(session_id, **allocation)
                 if orphan is not None:
+                    if (orphan.session_id, orphan.agent_id, orphan.generation) != (
+                        session_id,
+                        agent_id,
+                        record["generation"],
+                    ):
+                        raise SandboxError("Orphan identity changed; refusing to retire the computer")
                     record.update(computer=asdict(orphan), computer_stopped=False)
             return record
 
@@ -465,9 +486,15 @@ class SandboxCoordinator:
         )
         if metadata is not None:
             request["metadata"] = metadata
-        media = encode_media(images=images, files=files)
+        scoped = env if isinstance(env, _SessionEnv) else None
+        secrets = scoped.secrets if scoped is not None else ()
+        if secrets and "secrets" not in inspect.signature(self.transfer.acapture).parameters:
+            raise ValueError("Scoped sandbox credentials require a checkpoint transfer that checks secrets")
+        media = encode_media(images=images, files=files, secrets=secrets)
         if media:
             request["media"] = media
+        if secrets and _has_secret((request, agent_name, session_metadata), secrets):
+            raise ValueError("Sandbox submission contains an environment credential")
         # Validate what the client will actually send, not this fingerprint form: the start request
         # carries a 32-character execution id and the committed conversation id, which is unknown
         # before the claim, so the largest id allowed stands in for it. Fixture opt-in belongs to the
@@ -505,6 +532,7 @@ class SandboxCoordinator:
                 queue_attempt=queue_attempt,
                 lease_seconds=self.lease_seconds,
                 prepared_run=prepared,
+                environment_digest=scoped.digest if scoped is not None else None,
                 session_metadata=session_metadata,
             )
         )
@@ -640,7 +668,7 @@ class SandboxCoordinator:
             try:
                 state = await self.store._aoperation(lease, provision)
             except ValueError as error:
-                committed = await self._retire_invalid(lease, error)
+                committed = await self._retire_invalid(lease, error, secrets)
                 yield self._terminal(committed)
                 yield RunOutput.from_dict(committed)
                 return
@@ -666,6 +694,12 @@ class SandboxCoordinator:
                         return
                     execution = RuntimeExecution(handle, state.record["execution_id"], run_id)
                     try:
+                        if scoped is not None:
+                            capabilities = await self.client._rpc(
+                                handle, "capabilities", {"execution_id": execution.execution_id}
+                            )
+                            if "scoped_env_v2" not in capabilities.get("capabilities", []):
+                                raise ValueError("Rebuild the sandbox image to use SandboxEnv")
                         login = self.logins.get(agent_id)
                         if login is not None:
                             await login.ainstall(self.provider, handle)
@@ -685,7 +719,7 @@ class SandboxCoordinator:
                             native_session_id=(state.record.get("native") or {}).get(NATIVE_SESSION_KEYS[sdk]),
                         )
                     except ValueError as error:
-                        committed = await self._retire_invalid(lease, error)
+                        committed = await self._retire_invalid(lease, error, secrets)
                         yield self._terminal(committed)
                         yield RunOutput.from_dict(committed)
                         return
@@ -716,6 +750,8 @@ class SandboxCoordinator:
                         # again; queue/event transport supplies its own attempt fencing.
                         await self.store.aget(lease)
                         for event in page.events:
+                            if _safe_event(event, secrets) is None:
+                                continue
                             if event.get("event") == "RunPaused" and event.get("external_agent_request"):
                                 await self.store._anative_hitl_event(lease, event)
                                 request = event["external_agent_request"]
@@ -725,19 +761,20 @@ class SandboxCoordinator:
                                 pending_requests.pop(event["external_agent_request_id"], None)
                             yield run_output_event_from_dict(event)
                         if page.result is not None:
-                            if page.result["type"] != "execution_finished":
+                            outcome = _safe_result(page.result, secrets)
+                            if outcome["type"] != "execution_finished":
                                 committed = await self._stop(
                                     lease,
                                     status="ERROR",
-                                    reason=str(page.result.get("error", "Runtime outcome is unknown"))[:8192],
+                                    reason=str(outcome.get("error", "Runtime outcome is unknown"))[:8192],
                                     # Any other failure may have run tools with side effects; never replay it.
-                                    retryable=page.result.get("reason")
+                                    retryable=outcome.get("reason")
                                     in ("native_state_missing", "repository_preparation_failed"),
                                 )
                                 yield self._terminal(committed)
                                 yield RunOutput.from_dict(committed)
                                 return
-                            state = await self.store.astage_result(lease, page.result)
+                            state = await self.store.astage_result(lease, outcome)
                             break
                 result = state.record["result"]["run"]
                 native_id = (state.record["result"]["session"].get("session_data") or {}).get(NATIVE_SESSION_KEYS[sdk])
@@ -773,7 +810,15 @@ class SandboxCoordinator:
                         and (result.get("metadata") or {}).get("retryable") is not False,
                     )
                 else:
-                    committed = await self._finalize(lease)
+                    committed = await self._finalize(lease, secrets=secrets)
+            if secrets and committed["status"] == "COMPLETED" and committed.get("content") is not None:
+                yield RunContentEvent(
+                    run_id=run_id, agent_id=agent_id, session_id=session_id, content=committed["content"]
+                )
+            yield self._terminal(committed)
+            yield RunOutput.from_dict(committed)
+        except _SensitiveOutput as sensitive:
+            committed = await self._stop(lease, status="ERROR", reason=str(sensitive))
             yield self._terminal(committed)
             yield RunOutput.from_dict(committed)
         except Exception as error:
@@ -792,6 +837,8 @@ class SandboxCoordinator:
                         cancelled = await self.store.acancelled_elsewhere(session_id, run_id)
                 if cancelled:
                     raise RunCancelledException("Run cancelled elsewhere") from error
+            if secrets and _has_secret(str(error), secrets):
+                raise SandboxError("Sandbox operation failed with sensitive output") from None
             raise
         except asyncio.CancelledError:
             from agno.run.cancel import ais_cancelled
@@ -884,12 +931,14 @@ class SandboxCoordinator:
 
         return await self.store._aoperation(lease, confirm)
 
-    async def _retire_invalid(self, lease: SandboxLease, error: ValueError) -> Dict[str, Any]:
+    async def _retire_invalid(self, lease: SandboxLease, error: ValueError, secrets: Sequence[str]) -> Dict[str, Any]:
         # A request the runtime can never accept was only caught after the claim, before anything
         # executed. Retire the turn so the session is released: propagating would leave the run
         # bound to it, and every retry would fail the same way. Provider and transport failures
         # still propagate, since a retry of the same run reconciles them.
-        return await self._stop(lease, status="ERROR", reason=str(error)[:8192] or "Invalid runtime request")
+        return await self._stop(
+            lease, status="ERROR", reason=_redact(str(error), secrets)[:8192] or "Invalid runtime request"
+        )
 
     async def _aresume_warm(
         self, record: Dict[str, Any], allocation: Dict[str, Any], execution_timeout: float
@@ -950,7 +999,7 @@ class SandboxCoordinator:
                     return None
             await asyncio.sleep(1)
 
-    async def _finalize(self, lease: SandboxLease) -> Dict[str, Any]:
+    async def _finalize(self, lease: SandboxLease, *, secrets: Sequence[str] = ()) -> Dict[str, Any]:
         state = await self.store.aget(lease)
         record = state.record
         if record["phase"] != "finalizing":
@@ -981,12 +1030,16 @@ class SandboxCoordinator:
             ).hexdigest()
             # Outside the row locks: archiving and uploading a large workspace can take minutes.
             try:
-                reference = await self.transfer.acapture(handle, state={"binding": identity, "result_sha256": digest})
+                reference = await self.transfer.acapture(
+                    handle,
+                    state={"binding": identity, "result_sha256": digest},
+                    **({"secrets": secrets} if secrets else {}),
+                )
             except CheckpointContentError as error:
                 # Capturing the same files again fails the same way; a retry would only keep the session busy.
                 # The turn itself completed, so its answer is published with the reason its files were not
                 # saved, and the session continues from the previous checkpoint.
-                return await self._stop(lease, status="ERROR", reason=str(error)[:8192], unsaved=True)
+                return await self._stop(lease, status="ERROR", reason=_redact(str(error), secrets)[:8192], unsaved=True)
             await self.transfer.store.averify(reference)
             state = await self.store.astage_checkpoint(lease, reference, identity=identity)
         await self.transfer.store.averify(CheckpointRef(**state.record["staged_checkpoint"]))

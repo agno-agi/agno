@@ -27,6 +27,7 @@ from agno.exceptions import (
     OutputCheckError,
     RunNotContinuableError,
     RunNotFoundError,
+    SandboxCredentialError,
 )
 from agno.factory import FactoryContextRequired
 from agno.os.auth import (
@@ -1012,6 +1013,8 @@ async def handle_workflow_continue_via_websocket(
                 return
             workflow = stamped_workflow
 
+        await asyncio.to_thread(workflow._check_sandbox_submission, step_requirements_data)
+
         # Apply step requirements if provided
         if step_requirements_data:
             from agno.workflow.types import StepRequirement
@@ -1977,17 +1980,20 @@ def get_workflow_router(
                         factory_input=factory_input,
                     )
                     queued_component_id = getattr(workflow, "id", None) or workflow_id
-                    enqueue_result = await aaccept_queued_run(
-                        queue_worker,
-                        workflow,
-                        "workflow",
-                        queued_component_id,
-                        run_id=queued_run_id,
-                        session_id=queued_session_id,
-                        user_id=user_id,
-                        payload=queued_stream_payload,
-                        idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                    )
+                    try:
+                        enqueue_result = await aaccept_queued_run(
+                            queue_worker,
+                            workflow,
+                            "workflow",
+                            queued_component_id,
+                            run_id=queued_run_id,
+                            session_id=queued_session_id,
+                            user_id=user_id,
+                            payload=queued_stream_payload,
+                            idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
+                        )
+                    except SandboxCredentialError as exc:
+                        raise HTTPException(status_code=400, detail=exc.message) from exc
                     if enqueue_result["reason"] == "queue_full":
                         raise HTTPException(status_code=429, detail="Job queue is full")
                     if enqueue_result["reason"] == "duplicate":
@@ -2084,17 +2090,20 @@ def get_workflow_router(
                 # PENDING run behind in the session. An accepted one gets its
                 # PENDING run row so pollers find it; a worker that already
                 # claimed the job wins.
-                enqueue_result = await aaccept_queued_run(
-                    queue_worker,
-                    workflow,
-                    "workflow",
-                    queued_component_id,
-                    run_id=queued_run_id,
-                    session_id=queued_session_id,
-                    user_id=user_id,
-                    payload=queued_payload,
-                    idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                )
+                try:
+                    enqueue_result = await aaccept_queued_run(
+                        queue_worker,
+                        workflow,
+                        "workflow",
+                        queued_component_id,
+                        run_id=queued_run_id,
+                        session_id=queued_session_id,
+                        user_id=user_id,
+                        payload=queued_payload,
+                        idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
+                    )
+                except SandboxCredentialError as exc:
+                    raise HTTPException(status_code=400, detail=exc.message) from exc
                 if enqueue_result["reason"] == "queue_full":
                     raise HTTPException(status_code=429, detail="Job queue is full")
                 if enqueue_result["reason"] == "duplicate" and enqueue_result["job"] is not None:
@@ -2383,6 +2392,12 @@ def get_workflow_router(
                     detail=f"Workflow version {stamped_version} recorded on run {run_id} is no longer available",
                 )
             workflow = stamped_workflow
+
+        if isinstance(workflow, Workflow):
+            try:
+                await asyncio.to_thread(workflow._check_sandbox_submission, step_requirements_data)
+            except SandboxCredentialError as exc:
+                raise HTTPException(status_code=400, detail=exc.message) from exc
 
         # Convert step requirements dicts to StepRequirement objects
         from agno.workflow.types import StepRequirement

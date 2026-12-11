@@ -97,10 +97,13 @@ from agno.workflow.types import (
 
 if TYPE_CHECKING:
     from agno.agents.base import BaseExternalAgent
+    from agno.sandbox import SandboxEnv
     from agno.workflow.workflow import Workflow
 
 
-def _harness_step_kwargs(executor: Any, workflow_run_response: Optional["WorkflowRunOutput"]) -> Dict[str, Any]:
+def _harness_step_kwargs(
+    executor: Any, workflow_run_response: Optional["WorkflowRunOutput"], sandbox_env: Optional["SandboxEnv"] = None
+) -> Dict[str, Any]:
     """Run options that tell a harness agent (Claude Code, Codex) it runs as this workflow's step.
 
     The workflow id is passed on every call instead of being stored on the agent, because the same
@@ -109,14 +112,17 @@ def _harness_step_kwargs(executor: Any, workflow_run_response: Optional["Workflo
     """
     from agno.agents.base import BaseExternalAgent
 
+    options: Dict[str, Any] = {}
+    if sandbox_env is not None:
+        options["sandbox_env"] = sandbox_env
     if isinstance(executor, BaseExternalAgent) and workflow_run_response is not None:
         if workflow_run_response.workflow_id is None:
             # Without it the agent would save its own session on the workflow's session id.
             raise ValueError(
                 f"Harness agent '{executor.get_id()}' cannot run as a step of a workflow without a workflow id"
             )
-        return {"_workflow_id": workflow_run_response.workflow_id}
-    return {}
+        options["_workflow_id"] = workflow_run_response.workflow_id
+    return options
 
 
 # id(agent or team) -> (how many steps run it right now, the workflow_id it had before the first of them)
@@ -294,6 +300,8 @@ def _unresolvable_ref_placeholder(config: Dict[str, Any], kind: str, ref: Any) -
     """
 
     def _unresolvable(step_input: StepInput) -> StepOutput:
+        if config.get("requires_sandbox_env"):
+            raise UnresolvableCallableError("This step requires sandbox_env configured in trusted Python code")
         raise UnresolvableCallableError(
             f"Step {kind} '{ref}' is not resolvable from the registry or db, so this step "
             "cannot execute. Restore the reference and reload."
@@ -304,7 +312,7 @@ def _unresolvable_ref_placeholder(config: Dict[str, Any], kind: str, ref: Any) -
     _unresolvable.__name__ = str(ref)
     _unresolvable.__qualname__ = str(ref)
     _unresolvable.__agno_unresolved__ = {  # type: ignore[attr-defined]
-        key: config[key] for key in ("agent_id", "team_id", "executor_ref") if config.get(key)
+        key: config[key] for key in ("agent_id", "team_id", "executor_ref", "requires_sandbox_env") if config.get(key)
     }
     return _unresolvable
 
@@ -355,7 +363,20 @@ class Step:
         add_workflow_history: Optional[bool] = None,
         num_history_runs: int = 3,
         human_review: Optional[HumanReview] = None,
+        sandbox_env: Optional["SandboxEnv"] = None,
     ):
+        if sandbox_env is not None:
+            from agno.agents.base import BaseExternalAgent
+            from agno.sandbox import SandboxEnv
+
+            if (
+                not isinstance(sandbox_env, SandboxEnv)
+                or not isinstance(agent, BaseExternalAgent)
+                or agent.sandbox is None
+            ):
+                raise ValueError("sandbox_env requires a Python SandboxEnv and a sandboxed harness agent")
+        self.sandbox_env = sandbox_env
+
         # Auto-detect HITL metadata from @pause decorator on executor function.
         # An explicit human_review= kwarg always wins over decorator metadata.
         decorator_review: Optional[HumanReview] = None
@@ -425,6 +446,8 @@ class Step:
             "human_review": self.human_review.to_dict(),
         }
 
+        if self.sandbox_env is not None:
+            result["requires_sandbox_env"] = True
         if self.agent is not None:
             result["agent_id"] = self.agent.id
         if self.team is not None:
@@ -472,7 +495,15 @@ class Step:
         """
         from agno.exceptions import ComponentPinError, ComponentRehydrationError
 
+        if "sandbox_env" in data or (strict and data.get("requires_sandbox_env")):
+            raise ComponentRehydrationError("This step requires sandbox_env configured in trusted Python code")
         config = data.copy()
+        scoped_placeholder = None
+        if config.get("requires_sandbox_env"):
+            scoped_placeholder = _unresolvable_ref_placeholder(config, "sandbox environment", config.get("agent_id"))
+            # A lenient read must never resolve an executable fallback.
+            for key in ("agent_id", "team_id", "workflow_id", "executor_ref"):
+                config.pop(key, None)
 
         agent: Optional[Union[Agent, "BaseExternalAgent"]] = None
         team = None
@@ -908,7 +939,7 @@ class Step:
             human_review=human_review,
             agent=agent,
             team=team,
-            executor=executor,
+            executor=scoped_placeholder or executor,
             workflow=workflow,
         )
 
@@ -1362,7 +1393,9 @@ class Step:
                         kwargs: Dict[str, Any] = {}
                         if isinstance(self.active_executor, Team):
                             kwargs["store_member_responses"] = True
-                        kwargs.update(_harness_step_kwargs(self.active_executor, workflow_run_response))
+                        kwargs.update(
+                            _harness_step_kwargs(self.active_executor, workflow_run_response, self.sandbox_env)
+                        )
 
                         # Forward background_tasks if provided
                         if background_tasks is not None:
@@ -1720,7 +1753,9 @@ class Step:
                         kwargs: Dict[str, Any] = {}
                         if isinstance(self.active_executor, Team):
                             kwargs["store_member_responses"] = True
-                        kwargs.update(_harness_step_kwargs(self.active_executor, workflow_run_response))
+                        kwargs.update(
+                            _harness_step_kwargs(self.active_executor, workflow_run_response, self.sandbox_env)
+                        )
 
                         # Forward background_tasks if provided
                         if background_tasks is not None:
@@ -2097,7 +2132,9 @@ class Step:
                         kwargs: Dict[str, Any] = {}
                         if isinstance(self.active_executor, Team):
                             kwargs["store_member_responses"] = True
-                        kwargs.update(_harness_step_kwargs(self.active_executor, workflow_run_response))
+                        kwargs.update(
+                            _harness_step_kwargs(self.active_executor, workflow_run_response, self.sandbox_env)
+                        )
 
                         # Forward background_tasks if provided
                         if background_tasks is not None:
@@ -2461,7 +2498,9 @@ class Step:
                         kwargs: Dict[str, Any] = {}
                         if isinstance(self.active_executor, Team):
                             kwargs["store_member_responses"] = True
-                        kwargs.update(_harness_step_kwargs(self.active_executor, workflow_run_response))
+                        kwargs.update(
+                            _harness_step_kwargs(self.active_executor, workflow_run_response, self.sandbox_env)
+                        )
 
                         # Forward background_tasks if provided
                         if background_tasks is not None:

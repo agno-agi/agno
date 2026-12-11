@@ -251,6 +251,8 @@ def _as_agent(argv: List[str], **kwargs: Any) -> "subprocess.Popen[bytes]":
 def _environment(claim: Dict[str, Any], **extra: str) -> Dict[str, str]:
     environment = {key: value for key, value in os.environ.items() if key != _TOKEN_ENV}
     environment.update(claim["env"])
+    for key in json.loads(environment.pop("AGNO_SANDBOX_UNSET", "[]")):
+        environment.pop(key, None)
     environment.update(HOME=str(_RUNTIME), **extra)
     return environment
 

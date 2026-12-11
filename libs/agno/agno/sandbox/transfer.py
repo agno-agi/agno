@@ -21,17 +21,28 @@ class CheckpointTransfer(Protocol):
 
     Capture returns a reference to the uploaded archive. Restore fills an empty, unused
     generation and returns the manifest state. The archive format, exclusions and store
-    are shared through ``checkpoint``.
+    are shared through ``checkpoint``. To accept credential-scoped runs, acapture must declare
+    the secrets keyword and check the archive before uploading it to the store.
     """
 
     store: CheckpointStore
 
     async def acapture(
-        self, handle: SandboxHandle, *, state: Mapping[str, Any], exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS
+        self,
+        handle: SandboxHandle,
+        *,
+        state: Mapping[str, Any],
+        exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS,
+        secrets: Sequence[str] = (),
     ) -> CheckpointRef: ...
 
     def capture(
-        self, handle: SandboxHandle, *, state: Mapping[str, Any], exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS
+        self,
+        handle: SandboxHandle,
+        *,
+        state: Mapping[str, Any],
+        exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS,
+        secrets: Sequence[str] = (),
     ) -> CheckpointRef: ...
 
     async def arestore(self, handle: SandboxHandle, reference: CheckpointRef) -> Mapping[str, Any]: ...

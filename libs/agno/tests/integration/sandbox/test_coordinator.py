@@ -1727,3 +1727,39 @@ async def test_inbound_metadata_persists_without_overriding_runtime_status(syste
     assert failed.metadata["trace_id"] == "request-trace"
     assert failed.metadata["retryable"] is False
     assert "repository" not in failed.metadata["sandbox"]
+
+
+async def test_cancel_recovers_scoped_orphan_without_credentials(system, monkeypatch):
+    from dataclasses import replace
+
+    from agno.sandbox import SandboxEnv
+
+    coordinator, spec, _ = system
+    scoped = replace(spec, env=SandboxEnv("review", lambda: {"GH_TOKEN": "fixture-reader"})._resolve(spec.env))
+    write = coordinator.store._write_record
+
+    def lose_provision_commit(connection, lease, record, **kwargs):
+        if record.get("computer"):
+            raise OSError("lost provisioning commit")
+        return write(connection, lease, record, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(coordinator.store, "_write_record", lose_provision_commit)
+        with pytest.raises(OSError, match="provisioning"):
+            await run(coordinator, scoped)
+    record = (await binding(coordinator))["record"]
+    assert record["computer"] is None
+    orphan = handles_of(coordinator)[0]
+    await coordinator._aterminate(
+        spec.session_id,
+        agent_id=spec.agent_id,
+        run_id="first",
+        user_id="user",
+        queue_attempt=None,
+        status="CANCELLED",
+        reason="cancelled",
+        env=spec.env,
+    )
+    assert await coordinator.provider.aget(orphan.provider_ref) is None
+    assert (await binding(coordinator))["record"]["phase"] == "idle"
+    assert (await run(coordinator, scoped, "next")).status == RunStatus.completed

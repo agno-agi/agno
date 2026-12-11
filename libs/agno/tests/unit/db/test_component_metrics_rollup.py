@@ -340,7 +340,8 @@ def test_harness_state_session_is_not_counted_but_an_agent_with_team_metadata_is
     }
     own_session = {**_session("alice", "agent", "agent-1"), "session_id": "s-1", "metadata": {"team_id": "acme"}}
 
-    rows = calculate_date_component_metrics(TARGET_DATE, [state_session, own_session], [], set(), [])
+    scoped_session = {**state_session, "session_id": "sandbox-" + "a" * 64, "metadata": {"workflow_id": "wf"}}
+    rows = calculate_date_component_metrics(TARGET_DATE, [state_session, scoped_session, own_session], [], set(), [])
 
     assert [(row["component_id"], row["sessions_count"]) for row in rows] == [("agent-1", 1)]
 
