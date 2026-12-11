@@ -608,7 +608,7 @@ async def test_an_answer_that_fails_before_its_claim_is_reported(db, monkeypatch
     from fastmcp_tasks.client import _send_update
     from mcp.shared.exceptions import MCPError
 
-    from agno.os.services import runs as run_service
+    from agno.agents import _hitl
 
     worker = _hitl_worker(db)
     async with Client(build_mcp_server(worker), mode="auto") as client:
@@ -618,21 +618,44 @@ async def test_an_answer_that_fails_before_its_claim_is_reported(db, monkeypatch
         answer = {key: {"action": "accept", "content": {"confirm": True}}}
 
         # The claim's write fails: the answer is not taken, and the caller is told so
-        move = run_service._move_paused_run
+        claim = _hitl.claim_run
 
-        async def failing_claim(agent: Any, data: Any, user_id: Any, to: str, frm: str) -> bool:
-            if to == "RUNNING":
-                raise RuntimeError("database unavailable")
-            return await move(agent, data, user_id, to=to, frm=frm)
+        async def failing_claim(agent: Any, data: Any, owner: Any) -> Any:
+            raise RuntimeError("database unavailable")
 
-        monkeypatch.setattr(run_service, "_move_paused_run", failing_claim)
+        monkeypatch.setattr(_hitl, "claim_run", failing_claim)
         with pytest.raises(MCPError, match="could not take this answer"):
             await _send_update(client.session, task.task_id, answer)
         assert (await task.status()).status == "input_required"
         assert DELETED == []
 
         # Once the write works again, the same answer continues the run, once
-        monkeypatch.setattr(run_service, "_move_paused_run", move)
+        monkeypatch.setattr(_hitl, "claim_run", claim)
         await _send_update(client.session, task.task_id, answer)
         await _wait_for(task, "completed")
     assert DELETED == ["a.txt"]
+
+
+async def test_a_task_whose_continuation_stopped_says_how_to_resume_it(db, monkeypatch):
+    from agno.agents import _hitl
+    from agno.os import mcp_tasks
+    from agno.os.services import runs as run_service
+
+    worker = _hitl_worker(db)
+    agent = worker.agents[0]
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+        await _wait_for(task, "input_required")
+        handle = mcp_tasks.TaskHandle.decode(task.task_id)
+
+        # A worker claimed the run to continue it and stopped: its lease runs out
+        _, data = await run_service.read_paused_run(agent, handle.run_id, handle.session_id, None)
+        assert await _hitl.claim_run(agent, data, None) is not None
+        live = await task.status()
+        assert live.status == "working" and live.status_message is None
+        monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.0)
+
+        stopped = await task.status()
+        assert stopped.status == "working"
+        assert "recover=true" in stopped.status_message and handle.run_id in stopped.status_message
+

@@ -1441,6 +1441,7 @@ async def _claim_and_continue(
     requirements: Optional[List[Dict[str, Any]]],
     data: Optional[Dict[str, Any]],
     answering: bool = True,
+    recover: bool = False,
     on_claimed: Optional[Callable[[], None]] = None,
 ) -> Tuple[Any, bool]:
     """Continue a paused run once. Returns the run and whether this call continued it.
@@ -1459,8 +1460,15 @@ async def _claim_and_continue(
                 requirements=requirements,
                 expected=data,
                 answering=answering,
+                recover=recover,
                 on_claimed=on_claimed,
             )
+    except run_service.RunContinuationStale:
+        # continue_run reports it, so the caller can recover the run; an answer finds the run elsewhere
+        if not answering:
+            raise
+        current, _ = await _read_paused_run(component, run_id, session_id, user_id)
+        return current, False
     except run_service.RunAlreadyContinued:
         current, _ = await _read_paused_run(component, run_id, session_id, user_id)
         return current, False
@@ -1686,7 +1694,8 @@ async def _start_agent_task(
             raise ToolError(f"The run was not accepted: {reason}. Try again later.")
     else:
         run = await agent.arun(input=message, session_id=session_id, user_id=user_id, stream=False, background=True)
-        run_id = run.run_id  # type: ignore[union-attr]
+        # A background run is created with its id
+        run_id = str(run.run_id)  # type: ignore[union-attr]
     now = mcp_tasks.iso_time(None)
     return mcp_tasks.CreateTaskResult(
         task_id=mcp_tasks.TaskHandle("agents", agent_id, session_id, run_id).encode(),
@@ -1710,6 +1719,23 @@ def _call_tool_result(tool_result: Any) -> Dict[str, Any]:
     else:
         call_result = mcp_types.CallToolResult(content=mcp_result)
     return call_result.model_dump(by_alias=True, mode="json", exclude_none=True)
+
+
+async def _stopped_continuation_message(component: Any, handle: "mcp_tasks.TaskHandle") -> Optional[str]:
+    """How to resume a running task whose continuation stopped renewing its claim (its worker likely died)."""
+    from agno.agents import _hitl
+
+    if not run_service._claims_atomically(component):
+        return None
+    # The claim is not part of the loaded run, so read the stored row
+    _, data = await run_service.read_paused_run(component, handle.run_id, handle.session_id, None)
+    if data is None or not _hitl.claim_is_stale(data):
+        return None
+    return (
+        "The run's continuation stopped responding, so its worker likely stopped. Resume it with continue_run, "
+        f"run_id {handle.run_id}, session_id {handle.session_id} and recover=true: a tool it already ran may "
+        "run again."
+    )
 
 
 def _handed_off_message(handle: "mcp_tasks.TaskHandle") -> str:
@@ -1795,7 +1821,8 @@ def _make_task_methods(os: "AgentOS", result_mode: str, verify_run_ownership: An
             "ttl_ms": None,
         }
         if status in (RunStatus.pending, RunStatus.running):
-            return mcp_tasks.GetTaskResult(status="working", **fields)
+            stopped = await _stopped_continuation_message(component, handle) if status == RunStatus.running else None
+            return mcp_tasks.GetTaskResult(status="working", status_message=stopped, **fields)
         if status == RunStatus.cancelled:
             return mcp_tasks.GetTaskResult(status="cancelled", **fields)
         if status == RunStatus.error:
@@ -3682,6 +3709,15 @@ def build_mcp_server(
             ),
         ] = None,
         user_id: _RunUserId = None,
+        recover: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Set true only to resume a run whose continuation stopped, as a refusal of this tool "
+                    "says. A tool the run already ran may run again."
+                )
+            ),
+        ] = False,
     ) -> ToolResult:
         component_type, component_id = _classify_lifecycle_target(agent_id, team_id, workflow_id)
         _require_published_component("continue_run", component_type, component_id)
@@ -3696,7 +3732,7 @@ def build_mcp_server(
             # Claimed here, in the detached continuation, like an answered question: a call cancelled
             # before this point leaves the run paused, and the two cannot both continue it
             run, continued = await _claim_and_continue(
-                component, run_id, session_id, user_id, requirements, None, answering=False
+                component, run_id, session_id, user_id, requirements, None, answering=False, recover=recover
             )
             if not continued:
                 raise Exception(f"Run {run_id} is already being continued.")
@@ -3705,7 +3741,7 @@ def build_mcp_server(
         try:
             # The continued run goes on when this call ends early, like a run a run tool started.
             run_output = await _outlive_the_call(continue_paused(), component, run_id)
-        except run_service.RemoteContinuationUnsupported as e:
+        except (run_service.RemoteContinuationUnsupported, run_service.RunContinuationStale) as e:
             raise Exception(str(e))
         return build_run_tool_result(run_output, result_mode)
 
