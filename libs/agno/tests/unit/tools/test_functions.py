@@ -621,6 +621,44 @@ def test_process_schema_for_strict_tolerates_a_schema_without_properties():
         assert func.parameters["additionalProperties"] is False
 
 
+def test_from_callable_strict_processes_unions_and_nested_required():
+    """Function.from_callable(..., strict=True) must preserve strict=True, close union object variants, and require all nested properties."""
+
+    class SubConfig(BaseModel):
+        name: str
+        rate: float = 1.0
+        notes: Optional[str] = None
+
+    class Dog(BaseModel):
+        breed: str
+        age: int = 1
+
+    class Cat(BaseModel):
+        color: str
+        indoor: bool = True
+
+    def complex_agent_tool(
+        config: SubConfig,
+        pet: Union[Dog, Cat],
+        tags: Optional[List[str]] = None,
+    ) -> str:
+        """Agent tool with nested model, union model, and optional list."""
+        return "executed"
+
+    func = Function.from_callable(complex_agent_tool, strict=True)
+    assert func.strict is True
+
+    dog_schema, cat_schema = func.parameters["properties"]["pet"]["anyOf"]
+    assert dog_schema["additionalProperties"] is False
+    assert set(dog_schema["required"]) == {"breed", "age"}
+    assert cat_schema["additionalProperties"] is False
+    assert set(cat_schema["required"]) == {"color", "indoor"}
+
+    config_schema = func.parameters["properties"]["config"]
+    assert config_schema["additionalProperties"] is False
+    assert set(config_schema["required"]) == {"name", "rate", "notes"}
+
+
 def test_function_cache_key_generation():
     """Test generation of cache keys for function calls."""
     func = Function(name="test_func", cache_results=True, cache_dir="/tmp")
