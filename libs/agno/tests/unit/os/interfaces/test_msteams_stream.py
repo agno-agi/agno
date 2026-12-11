@@ -1,6 +1,7 @@
 import asyncio
 import gc
 import logging
+import threading
 from contextlib import contextmanager
 from functools import partial
 from typing import Any, Iterator, List, Optional, Tuple
@@ -14,7 +15,7 @@ from microsoft_teams.api.models import ConversationAccount, ConversationReferenc
 from microsoft_teams.apps import HttpStream
 
 from agno.os.interfaces.msteams.helpers import MSTeamsConfig, _sdk_client, _split_message
-from agno.os.interfaces.msteams.stream import MSTeamsStream, _StreamGuard, _StreamStopped
+from agno.os.interfaces.msteams.stream import _MSTeamsStream, _StreamGuard, _StreamStopped
 
 from .test_msteams_helpers import TeamsHttp, teams_http
 
@@ -44,6 +45,23 @@ class Clock:
         await _real_sleep(0)
 
 
+async def within_real_seconds(awaitable: Any, seconds: float = 5) -> None:
+    """Await `awaitable`, failing after `seconds` of real time.
+
+    The fake clock patches `time.monotonic`, which also drives the event loop's timers, so a wait such as the SDK's
+    30-second close never ends in these tests; a thread measures real time instead.
+    """
+    task = asyncio.ensure_future(awaitable)
+    finished = threading.Event()
+    watchdog = asyncio.ensure_future(asyncio.to_thread(finished.wait, seconds))
+    done, _ = await asyncio.wait({task, watchdog}, return_when=asyncio.FIRST_COMPLETED)
+    finished.set()
+    if task not in done:
+        task.cancel()
+        pytest.fail(f"still waiting after {seconds} s of real time")
+    await task
+
+
 async def settle() -> None:
     """Let the SDK's background flush tasks finish."""
     for _ in range(50):
@@ -66,8 +84,8 @@ def config() -> MSTeamsConfig:
     return MSTeamsConfig(app_id="app-id", app_password="secret", tenant_id="tenant-123")
 
 
-def make_stream() -> MSTeamsStream:
-    return MSTeamsStream("https://svc", "conv-1", config(), reply_to_activity_id="act-1", bot_identity=_BOT)
+def make_stream() -> _MSTeamsStream:
+    return _MSTeamsStream("https://svc", "conv-1", config(), reply_to_activity_id="act-1", bot_identity=_BOT)
 
 
 def sent(http: TeamsHttp) -> List[Tuple[str, Optional[str]]]:
@@ -162,6 +180,22 @@ async def test_unconfirmed_opener_sends_nothing_more_and_never_a_placeholder_id(
 
 
 @pytest.mark.asyncio
+async def test_a_stream_update_that_never_reached_teams_is_retried_once():
+    def dropped(request):
+        raise httpx2.ConnectError("connection dropped", request=request)
+
+    with streaming(dropped) as (_, http):
+        stream = make_stream()
+        await stream.append("Hello")
+        await settle()
+        await stream.stop()
+        await stream.close()
+    # The first update never left, so sending it again cannot open a second message
+    assert sent(http) == [("streaming", "Hello"), ("streaming", "Hello"), ("final", "Hello")]
+    assert paced(http)
+
+
+@pytest.mark.asyncio
 async def test_ten_minute_limit_passes_through_so_the_sdk_edits_the_message_in_place():
     guard = _StreamGuard()
     with streaming(httpx2.Response(201, json={"id": "s1"}), _EXPIRED, httpx2.Response(200, json={"id": "s1"})) as (
@@ -197,7 +231,7 @@ def test_stream_errors_do_not_reach_asyncio_logs(caplog):
     assert caplog.records == []
 
 
-# === MSTeamsStream: one reply across Teams messages ===
+# === _MSTeamsStream: one reply across Teams messages ===
 
 
 @pytest.mark.asyncio
@@ -265,8 +299,73 @@ async def test_a_failed_update_still_finishes_the_message_with_all_its_text(capl
 
 
 @pytest.mark.asyncio
-async def test_a_message_teams_will_not_finish_continues_after_what_it_took():
-    with streaming(201, 500, 500) as (clock, http):
+async def test_a_failed_update_with_a_newer_one_queued_finishes_without_waiting(caplog):
+    in_flight, release = asyncio.Event(), asyncio.Event()
+
+    async def refused_update(request):
+        in_flight.set()
+        await release.wait()
+        return httpx2.Response(500)
+
+    with streaming(201, refused_update) as (clock, http):
+        stream = make_stream()
+        await stream.append("Hello")
+        await settle()
+        clock.now += 1
+        await stream.append(" there")
+        await asyncio.wait_for(in_flight.wait(), timeout=1)
+        clock.now += 1
+        # Queued behind the update Teams is about to refuse
+        await stream.append(" again")
+        release.set()
+        await settle()
+        # The SDK's close would wait 30 s for a queue nothing flushes any more
+        await within_real_seconds(stream.stop())
+        await stream.close()
+    assert sent(http) == [
+        ("streaming", "Hello"),
+        ("streaming", "Hello there"),
+        ("streaming", "Hello there again"),
+        ("final", "Hello there again"),
+    ]
+    assert (
+        "Teams streaming update failed, sending the rest of the reply at the end: HTTPStatusError: POST status=500"
+        in (caplog.text)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_throttled_stream_waits_at_most_its_budget_and_still_finishes_the_whole_reply(caplog):
+    throttled = [
+        httpx2.Response(429, headers={"Retry-After": "5"}),
+        httpx2.Response(429, headers={"Retry-After": "10"}),
+    ]
+    with streaming(201, *throttled) as (clock, http):
+        stream = make_stream()
+        await stream.append("Hello")
+        await settle()
+        clock.now += 1
+        await stream.append(" there")
+        await settle()
+        await within_real_seconds(stream.stop("Hello there"))
+        await stream.close()
+    assert sent(http) == [
+        ("streaming", "Hello"),
+        ("streaming", "Hello there"),
+        ("streaming", "Hello there"),
+        ("final", "Hello there"),
+    ]
+    # Waiting 5 s and then 10 s more would exceed the 10-second throttle budget, so the update is given up after 5 s
+    assert http.times[-1] - http.times[0] <= 1 + 10 + 1
+    assert (
+        "Teams streaming update failed, sending the rest of the reply at the end: HTTPStatusError: POST status=429"
+        in (caplog.text)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_message_teams_will_not_finish_or_edit_continues_after_what_it_took():
+    with streaming(201, 500, 500, 500) as (clock, http):
         stream = make_stream()
         await stream.append("Hello")
         await settle()
@@ -278,8 +377,44 @@ async def test_a_message_teams_will_not_finish_continues_after_what_it_took():
         ("streaming", "Hello"),
         ("streaming", "Hello there"),
         ("final", "Hello there"),
+        ("edit", "Hello there"),
         ("message", "_(continued)_  \n there"),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "final",
+    [502, httpx2.Response(429, headers={"Retry-After": "31"})],
+    ids=["server-error", "throttled-too-long"],
+)
+async def test_a_refused_final_after_every_word_was_shown_is_finished_in_place(final, caplog):
+    with streaming(201, final, httpx2.Response(200, json={"id": "sent"})) as (_, http):
+        stream = make_stream()
+        await stream.append("Hello there")
+        await settle()
+        await stream.stop()
+        await stream.close()
+    # The user already sees every word: the message is finished with an edit, and nothing is sent again
+    assert sent(http) == [("streaming", "Hello there"), ("final", "Hello there"), ("edit", "Hello there")]
+    edit = http.requests[-1]
+    assert (edit.method, str(edit.url)) == ("PUT", "https://svc/v3/conversations/conv-1/activities/sent")
+    assert "streaminfo" not in edit.content.decode()
+    assert (
+        "Teams streamed reply could not be finished, editing it in place: HTTPStatusError: POST status=" in caplog.text
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_refused_final_and_edit_send_nothing_the_user_already_sees(caplog):
+    with streaming(201, 502, 502) as (_, http):
+        stream = make_stream()
+        await stream.append("Hello there")
+        await settle()
+        await stream.stop()
+        await stream.close()
+    assert sent(http) == [("streaming", "Hello there"), ("final", "Hello there"), ("edit", "Hello there")]
+    assert "Teams streamed reply could not be edited either: HTTPStatusError: PUT status=502" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -549,7 +684,7 @@ async def test_a_code_block_closing_right_after_a_timer_cut_is_not_reopened_empt
 async def test_streamed_text_keeps_headings_and_only_ever_grows_with_line_breaks():
     with streaming() as (clock, http):
         stream = make_stream()
-        await stream.append("## Summary\nfirst line\nsec")
+        await stream.append("Intro\n## Summary\nfirst line\nsec")
         await settle()
         clock.now += 1
         await stream.append("ond line\n\nnext paragraph")
@@ -558,7 +693,69 @@ async def test_streamed_text_keeps_headings_and_only_ever_grows_with_line_breaks
     texts = [message for _, message in sent(http)]
     # A line's break is added when it ends, so every update extends the one before
     assert all(later.startswith(earlier) for earlier, later in zip(texts, texts[1:]))
-    assert texts[-1] == "## Summary\nfirst line  \nsecond line\n\nnext paragraph"
+    # Streamed headings stay headings, so the line above one needs no hard break
+    assert texts[-1] == "Intro\n## Summary\nfirst line  \nsecond line\n\nnext paragraph"
+
+
+_HARSH = {"Harsh Sinha": "29:harsh"}
+_HARSH_ENTITY = {
+    "type": "mention",
+    "text": "<at>Harsh Sinha</at>",
+    "mentioned": {"id": "29:harsh", "name": "Harsh Sinha"},
+}
+
+
+def tagging_stream() -> _MSTeamsStream:
+    return _MSTeamsStream(
+        "https://svc", "conv-1", config(), reply_to_activity_id="act-1", bot_identity=_BOT, mention_ids=_HARSH
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_reply_tags_people_and_carries_the_mentions_on_its_final():
+    with streaming() as (clock, http):
+        stream = tagging_stream()
+        await stream.append("Hi @Har")
+        await settle()
+        clock.now += 1
+        await stream.append("sh Sinha, your report is ready")
+        await settle()
+        await stream.stop("Hi @Harsh Sinha, your report is ready")
+        await stream.close()
+    tagged = "Hi <at>Harsh Sinha</at>, your report is ready"
+    # A name still being written is held back: streamed text can never be rewritten into a tag afterwards
+    assert sent(http) == [("streaming", "Hi "), ("streaming", tagged), ("final", tagged)]
+    assert _HARSH_ENTITY in http.bodies[-1]["entities"]
+    assert all("entities" not in body or _HARSH_ENTITY not in body["entities"] for body in http.bodies[:-1])
+
+
+@pytest.mark.asyncio
+async def test_a_tagged_reply_sent_as_a_message_keeps_its_mentions():
+    with streaming(500) as (_, http):
+        stream = tagging_stream()
+        await stream.append("Hi @Harsh Sinha, done")
+        await settle()
+        await stream.stop("Hi @Harsh Sinha, done")
+        await stream.close()
+    assert sent(http) == [("streaming", "Hi <at>Harsh Sinha</at>, done"), ("message", "Hi <at>Harsh Sinha</at>, done")]
+    assert http.bodies[-1]["entities"] == [_HARSH_ENTITY]
+
+
+@pytest.mark.asyncio
+async def test_a_tag_is_never_cut_between_two_messages():
+    with (
+        streaming() as (clock, http),
+        # 40 characters a message: the cut would land inside the tag that starts at character 29
+        patch("agno.os.interfaces.msteams.stream._split_message", partial(_split_message, limit_bytes=80)),
+    ):
+        stream = tagging_stream()
+        await stream.append("Twenty-eight characters here @Harsh Sinha and more words after the tag")
+        await settle()
+        await stream.stop()
+        await stream.close()
+    finals = [message for kind, message in sent(http) if kind in ("final", "message")]
+    assert "".join(finals).count("<at>Harsh Sinha</at>") == 1
+    assert all(message.count("<at>") == message.count("</at>") for message in finals)
 
 
 @pytest.mark.asyncio
@@ -578,7 +775,7 @@ async def test_close_releases_the_reply_connections_without_a_stop():
 async def test_streaming_keeps_ids_text_and_urls_out_of_logs(caplog):
     caplog.set_level(logging.DEBUG)
     with streaming(201, _EXPIRED, 500, 500) as (clock, http):
-        stream = MSTeamsStream(
+        stream = _MSTeamsStream(
             "https://SENTINEL-HOST.example",
             "19:SENTINEL-CONV",
             config(),
@@ -594,7 +791,5 @@ async def test_streaming_keeps_ids_text_and_urls_out_of_logs(caplog):
         gc.collect()
     assert len(http.requests) > 4
     # The safe diagnostics survive the stream guard: error type, method and status, nothing from the response
-    assert "Teams streamed reply could not be finished, sending it as a message: HTTPStatusError: PUT status=500" in (
-        caplog.text
-    )
+    assert "Teams streamed reply could not be edited either: HTTPStatusError: PUT status=500" in caplog.text
     assert "SENTINEL" not in caplog.text

@@ -10,6 +10,7 @@ from agno.os.interfaces.base import BaseInterface
 from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
     _format_exception,
+    _lookup_options,
     extract_conversation_ref,
     send_teams_message_async,
 )
@@ -42,7 +43,6 @@ class MSTeams(BaseInterface):
         prefix: str = "/msteams",
         tags: Optional[List[str]] = None,
         show_reasoning: bool = False,
-        send_user_id_to_context: bool = False,
         streaming: bool = True,
         app_id: Optional[str] = None,
         app_password: Optional[str] = None,
@@ -56,7 +56,6 @@ class MSTeams(BaseInterface):
         self.prefix = prefix
         self.tags = tags or ["Microsoft Teams"]
         self.show_reasoning = show_reasoning
-        self.send_user_id_to_context = send_user_id_to_context
         self.streaming = streaming
         self.app_id = app_id
         self.app_password = app_password
@@ -89,7 +88,6 @@ class MSTeams(BaseInterface):
             team=self.team,
             workflow=self.workflow,
             show_reasoning=self.show_reasoning,
-            send_user_id_to_context=self.send_user_id_to_context,
             streaming=self.streaming,
             config=self._get_config(),
             max_file_size=self.max_file_size,
@@ -98,7 +96,9 @@ class MSTeams(BaseInterface):
         return self.router
 
     async def asend_alert(self, user_id: str, text: str) -> bool:
-        """Send to a saved personal chat among the 250 newest sessions; reject blank text.
+        """Send to a saved personal chat among the user's 250 newest Teams sessions; reject blank text.
+
+        On a store whose `get_sessions` has no `filter_expr`, the 250 newest sessions of any kind are searched instead.
 
         A missing chat returns False. Logs distinguish no sessions (wrong ID or no history) from no reference found.
         """
@@ -122,6 +122,8 @@ class MSTeams(BaseInterface):
             # which lets a write to an older session float it above the current one.
             sort_by="created_at",
             sort_order="desc",
+            # Only this interface's sessions can hold a chat reference, so API runs and others are skipped
+            **_lookup_options(db, f"msteams:{entity_id}:"),
         )
         ref = None
         saw_sessions = False

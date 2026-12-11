@@ -20,8 +20,7 @@ from .test_msteams_stream import streaming as streaming_http
 
 
 @pytest.mark.parametrize("text", ["hello", "/new"])
-@pytest.mark.parametrize("kind", ["personal", "groupChat"])
-def test_sync_session_db_calls_run_off_event_loop(text, kind):
+def test_sync_session_db_calls_run_off_event_loop(text):
     import threading
     from unittest.mock import AsyncMock
 
@@ -65,7 +64,7 @@ def test_sync_session_db_calls_run_off_event_loop(text, kind):
                     "text": text,
                     "serviceUrl": "https://svc",
                     "from": {"id": "u"},
-                    "conversation": {"id": "c", "conversationType": kind},
+                    "conversation": {"id": "c", "conversationType": "personal"},
                 },
             )
         assert response.status_code == 200
@@ -73,67 +72,14 @@ def test_sync_session_db_calls_run_off_event_loop(text, kind):
         assert db_threads and all(thread != loop_threads[0] for thread in db_threads)
         if text == "/new":
             agent.arun.assert_not_called()
-            saved = [call.args[0] for call in db.upsert_session.call_args_list]
-            if kind == "groupChat":
-                reset, base = saved
-                assert base.session_id == "msteams:agent:c"
-                assert base.session_data == {"msteams_active_session": reset.session_id}
-                db.get_session.assert_called_once_with(session_id=base.session_id, session_type=SessionType.AGENT)
-            else:
-                assert len(saved) == 1
-                db.get_session.assert_not_called()
+            (reset,) = [call.args[0] for call in db.upsert_session.call_args_list]
+            assert reset.session_id.startswith("msteams:agent:c:")
+            db.get_session.assert_not_called()
             db.get_sessions.assert_not_called()
         else:
             agent.arun.assert_awaited_once()
             db.upsert_session.assert_not_called()
-            if kind == "groupChat":
-                db.get_sessions.assert_not_called()
-                db.get_session.assert_called_once_with(session_id="msteams:agent:c", session_type=SessionType.AGENT)
-            else:
-                db.get_sessions.assert_called_once()
-    finally:
-        env.stop()
-
-
-@pytest.mark.parametrize("text", ["hello", "/new"])
-def test_group_chat_base_session_read_failure_falls_back_to_the_base_session(text):
-    from unittest.mock import AsyncMock
-
-    from agno.run.agent import RunOutput
-
-    db = MagicMock(spec=BaseDb)
-    db.get_session.side_effect = RuntimeError("database unavailable")
-    agent = SimpleNamespace(
-        id="agent", name="Agent", db=db, arun=AsyncMock(return_value=RunOutput(run_id="run", content="ok"))
-    )
-    client, env = _build_test_client(agent=agent)
-    try:
-        with (
-            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
-            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
-        ):
-            for activity_id in ("first", "second"):
-                response = client.post(
-                    "/messages",
-                    json={
-                        "type": "message",
-                        "id": activity_id,
-                        "text": text,
-                        "serviceUrl": "https://svc",
-                        "from": {"id": "u"},
-                        "conversation": {"id": "c", "conversationType": "groupChat"},
-                    },
-                )
-                assert response.status_code == 200
-        replies = [call.args[2] for call in send.call_args_list]
-        if text == "/new":
-            # The pointer lives on the base row, so a reset that cannot read it writes nothing
-            agent.arun.assert_not_called()
-            db.upsert_session.assert_not_called()
-            assert replies == ["Sorry, there was an error processing your message. Please try again later."] * 2
-        else:
-            assert [call.kwargs["session_id"] for call in agent.arun.call_args_list] == ["msteams:agent:c"] * 2
-            assert replies == ["ok", "ok"]
+            db.get_sessions.assert_called_once()
     finally:
         env.stop()
 
@@ -193,7 +139,6 @@ def test_agents_and_teams_stream_their_reply_and_workflows_send_one(kind, stream
                     "id": "request",
                     "text": "hello <at>Ravi</at>" if tagged else "hello",
                     "serviceUrl": "https://svc",
-                    # Teams names the sender on every message, so the sender alone never stops streaming
                     "from": {"id": "u", "name": "Priti"},
                     "recipient": {"id": "28:bot", "name": "Bot"},
                     "conversation": {"id": "c"},
@@ -205,11 +150,11 @@ def test_agents_and_teams_stream_their_reply_and_workflows_send_one(kind, stream
                 },
             )
         assert response.status_code == 200
-        if kind == "workflow" or not streaming or tagged:
-            # A workflow, streaming off, or a message tagging people sends the reply as one message
+        if kind == "workflow" or not streaming:
+            # A workflow, or streaming off, sends the reply as one message
             assert sent(http) == [("message", "final reply")]
         else:
-            # An agent or team streams one message and finishes it with the reply
+            # An agent or team streams one message and finishes it with the reply, also when the message tags people
             assert sent(http) == [("streaming", "final reply"), ("final", "final reply")]
             assert all(body["replyToId"] == "request" for body in http.bodies)
         assert entity.stream is True
@@ -305,6 +250,19 @@ def test_a_streamed_reply_that_does_not_complete_keeps_its_text_and_ends_with_a_
         ("streaming", "Let me check"),
         ("final", "Let me check"),
         ("message", notice),
+    ]
+
+
+def test_a_streamed_reply_tags_the_sender():
+    from agno.agent import Agent
+    from agno.run.agent import RunContentEvent, RunOutput
+
+    agent = Agent(id="agent", telemetry=False)
+    events = [RunContentEvent(content="Hi @Priti, done"), RunOutput(run_id="run", content="Hi @Priti, done")]
+    activity = _streamed_activity(**{"from": {"id": "29:priti", "name": "Priti"}})
+    assert _run_streamed(agent, events, activity) == [
+        ("streaming", "Hi <at>Priti</at>, done"),
+        ("final", "Hi <at>Priti</at>, done"),
     ]
 
 
@@ -464,30 +422,100 @@ def test_typing_stops_when_a_streamed_reply_cannot_be_set_up():
     assert send.call_args.args[2] == "Sorry, there was an error processing your message. Please try again later."
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_send_user_id_to_context_adds_the_teams_ids_as_dependencies(enabled):
+@pytest.mark.parametrize("name", ["Priti", None])
+def test_every_run_tells_the_model_who_is_speaking(name):
     from unittest.mock import AsyncMock
 
     from agno.run.agent import RunOutput
 
     entity = SimpleNamespace(id="agent", name="Agent", db=None, arun=AsyncMock(return_value=RunOutput(content="ok")))
-    client, env = _build_test_client(agent=entity, send_user_id_to_context=enabled)
+    client, env = _build_test_client(agent=entity)
+    sender = {"id": "29:u", "aadObjectId": "user-1", **({"name": name} if name else {})}
     try:
         with (
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
             patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock),
         ):
-            activity = _streamed_activity(**{"from": {"id": "29:u", "aadObjectId": "user-1"}})
-            assert client.post("/messages", json=activity).status_code == 200
+            assert client.post("/messages", json=_streamed_activity(**{"from": sender})).status_code == 200
     finally:
         env.stop()
     kwargs = entity.arun.call_args.kwargs
     assert kwargs["user_id"] == "user-1"
-    if enabled:
-        assert kwargs["dependencies"] == {"Teams user id": "user-1", "Teams conversation id": "c"}
-        assert kwargs["add_dependencies_to_context"] is True
+    assert kwargs["dependencies"] == {
+        **({"Teams user": name} if name else {}),
+        "Teams user id": "user-1",
+        "Teams conversation id": "c",
+    }
+    assert kwargs["add_dependencies_to_context"] is True
+
+
+def test_the_sender_context_is_not_a_setting():
+    from agno.os.interfaces.msteams import MSTeams
+
+    with pytest.raises(TypeError):
+        MSTeams(agent=SimpleNamespace(id="agent", db=None), send_user_id_to_context=True)
+
+
+@pytest.mark.parametrize("kind", ["groupChat", "channel"])
+@pytest.mark.parametrize("text", ["hello", "/new"])
+def test_group_chats_and_channels_get_a_personal_chat_only_reply(kind, text):
+    from unittest.mock import AsyncMock
+
+    from agno.run.agent import RunOutput
+
+    # Agno sessions belong to one user, so a shared conversation would lose or mix people's history
+    db = MagicMock(spec=BaseDb)
+    entity = SimpleNamespace(id="agent", name="Agent", db=db, arun=AsyncMock(return_value=RunOutput(content="ok")))
+    client, env = _build_test_client(agent=entity)
+    try:
+        with (
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock) as typing,
+            patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
+        ):
+            activity = _streamed_activity(text=text, conversation={"id": "c", "conversationType": kind})
+            assert client.post("/messages", json=activity).status_code == 200
+    finally:
+        env.stop()
+    entity.arun.assert_not_called()
+    typing.assert_not_called()
+    assert db.mock_calls == []
+    assert [call.args[2] for call in send.call_args_list] == [
+        "I only work in personal chats for now. Please message me directly."
+    ]
+
+
+@pytest.mark.parametrize("kind", ["agent", "team"])
+def test_an_entity_whose_output_hooks_can_rewrite_the_answer_sends_it_whole(kind):
+    from unittest.mock import AsyncMock
+
+    from agno.agent import Agent
+    from agno.run.agent import RunOutput
+    from agno.team import Team
+
+    def mask_card_numbers(run_output):
+        run_output.content = "Card **** **** **** 1111"
+
+    # Output hooks run after every streamed word, so a streamed reply would show what they mask
+    if kind == "agent":
+        entity = Agent(id="agent", post_hooks=[mask_card_numbers], telemetry=False)
     else:
-        assert "dependencies" not in kwargs and "add_dependencies_to_context" not in kwargs
+        entity = Team(
+            id="team", members=[Agent(id="m", telemetry=False)], post_hooks=[mask_card_numbers], telemetry=False
+        )
+    client, env = _build_test_client(**{kind: entity})
+    try:
+        with (
+            patch.object(
+                entity, "arun", new_callable=AsyncMock, return_value=RunOutput(content="Card **** **** **** 1111")
+            ),
+            patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
+            streaming_http() as (_, http),
+        ):
+            assert client.post("/messages", json=_streamed_activity()).status_code == 200
+            assert entity.arun.call_args.kwargs["stream"] is False
+    finally:
+        env.stop()
+    assert sent(http) == [("message", "Card **** **** **** 1111")]
 
 
 @pytest.mark.parametrize("failure", ["lookup", "reset"])
@@ -647,7 +675,7 @@ def test_activity_logs_never_include_content_or_exception_text(mode, caplog):
             patch(
                 "agno.os.interfaces.msteams.router.download_attachments_async",
                 new_callable=AsyncMock,
-                return_value=({}, []),
+                return_value=({}, [], []),
             ),
             patch(
                 "agno.os.interfaces.msteams.router.send_teams_message_async",
@@ -1203,6 +1231,7 @@ def test_session_lookup_finds_an_older_reset_past_other_chats(tmp_path):
         with (
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
             patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock),
+            patch.object(db, "get_sessions", wraps=db.get_sessions) as lookup,
         ):
             response = client.post(
                 "/messages",
@@ -1217,6 +1246,10 @@ def test_session_lookup_finds_an_older_reset_past_other_chats(tmp_path):
         assert response.status_code == 200
         entity.arun.assert_awaited_once()
         assert entity.arun.call_args.kwargs["session_id"] == reset_id
+        # One filtered read for this chat's sessions, without run histories, instead of paging past other chats
+        assert lookup.call_count == 1
+        assert lookup.call_args.kwargs["include_runs"] is False
+        assert lookup.call_args.kwargs["filter_expr"] == {"op": "STARTSWITH", "key": "session_id", "value": scope}
     finally:
         env.stop()
 
@@ -1437,11 +1470,31 @@ def test_operation_ids_name_the_entity(name, suffix):
     assert {f"msteams_status_{suffix}", f"msteams_webhook_{suffix}"} <= operation_ids
 
 
+_UNREADABLE = "I couldn't read that file. Please attach a fresh copy from your device in this chat."
+
+
+def _too_large(limit: str) -> str:
+    return f"That file is too large for me to read (limit: {limit}). Please send a smaller file, or paste the part you need."
+
+
 @pytest.mark.parametrize(
-    "mime,content",
-    [("application/zip", b"zip"), ("application/pdf", b"%PDF-1.4")],
+    "attachments,expected_input,expected_notices",
+    [
+        ([("archive.zip", "application/zip", b"zip")], "[Skipped files: archive.zip]\nkeep my text", [_UNREADABLE]),
+        (
+            [("report.pdf", "application/pdf", b"%PDF-1.4")],
+            "[Skipped files: report.pdf (too large)]\nkeep my text",
+            [_too_large("4 bytes")],
+        ),
+        (
+            [("archive.zip", "application/zip", b"zip"), ("report.pdf", "application/pdf", b"%PDF-1.4")],
+            "[Skipped files: archive.zip, report.pdf (too large)]\nkeep my text",
+            [_too_large("4 bytes"), _UNREADABLE],
+        ),
+    ],
+    ids=["unreadable", "too-large", "both"],
 )
-def test_attachment_notice_keeps_text_and_interface_cap(mime, content):
+def test_skipped_files_get_a_notice_and_the_model_is_told(attachments, expected_input, expected_notices):
     from unittest.mock import AsyncMock
 
     import httpx
@@ -1452,81 +1505,59 @@ def test_attachment_notice_keeps_text_and_interface_cap(mime, content):
     entity = SimpleNamespace(
         id="agent", name="Agent", db=None, arun=AsyncMock(return_value=RunOutput(run_id="run", content="done"))
     )
-    client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(200, content=content, headers={"Content-Type": mime})
-        )
-    )
+    files = {f"https://files.example/{name}": (mime, content) for name, mime, content in attachments}
+
+    def download(request):
+        mime, content = files[str(request.url)]
+        return httpx.Response(200, content=content, headers={"Content-Type": mime})
+
+    factory = httpx.AsyncClient
     with (
         patch.dict("os.environ", {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true"}, clear=True),
-        patch("httpx.AsyncClient", return_value=client),
+        patch(
+            "httpx.AsyncClient", side_effect=lambda **kwargs: factory(transport=httpx.MockTransport(download), **kwargs)
+        ),
         patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
         teams_http() as post,
     ):
         app = FastAPI()
+        # The interface's own cap reaches the download
         app.include_router(MSTeams(agent=entity, max_file_size=4).get_router())
         with TestClient(app) as webhook:
-            response = webhook.post(
-                "/msteams/messages",
-                json={
-                    "type": "message",
-                    "text": "keep my text",
-                    "serviceUrl": "https://svc",
-                    "conversation": {"id": "c"},
-                    "from": {"id": "u"},
-                    "attachments": [{"name": "archive.zip", "contentUrl": "https://other/file"}],
-                },
+            activity = _streamed_activity(
+                text="keep my text",
+                attachments=[{"name": name, "contentUrl": url} for url, (name, *_) in zip(files, attachments)],
             )
-    assert response.status_code == 200
+            assert webhook.post("/msteams/messages", json=activity).status_code == 200
     entity.arun.assert_awaited_once()
-    assert entity.arun.call_args.args[0] == "keep my text"
+    # Like Slack, the model is told which files it did not get, so it never answers as if it had read them
+    assert entity.arun.call_args.args[0] == expected_input
     assert "files" not in entity.arun.call_args.kwargs
-    assert [body["text"] for body in post.bodies] == [
-        "I couldn't read that file. Please attach a fresh copy from your device in this chat.",
-        "done",
-    ]
+    assert [body["text"] for body in post.bodies] == [*expected_notices, "done"]
 
 
 @pytest.mark.parametrize(
-    "scope,text,attachment,mime,body,notice",
+    "text,attachment,mime,body,expected_input",
     [
+        ("", {"contentType": "application/vnd.microsoft.teams.file.download.info"}, None, None, None),
         (
-            "channel",
-            "",
-            {"contentType": "TeXt/HTML; charset=UTF-8", "content": '<ATTACHMENT ID="x" />'},
-            None,
-            None,
-            True,
-        ),
-        (
-            "groupChat",
-            "Read this",
-            {"contentType": "text/html", "content": '<attachment id="x"></attachment>'},
-            None,
-            None,
-            True,
-        ),
-        ("channel", "Read this", {"contentType": "text/html", "content": "<p>Read this</p>"}, None, None, False),
-        ("personal", "", {"contentType": "application/vnd.microsoft.teams.file.download.info"}, None, None, True),
-        (
-            "personal",
             "",
             {"name": "private.pdf", "contentUrl": "https://files.example/file"},
             "application/pdf",
             b"not a PDF",
-            True,
+            None,
         ),
         (
-            "personal",
             "Read this",
             {"name": "private.txt", "contentUrl": "https://files.example/file"},
             "text/html",
             b"<html>Sign in</html>",
-            True,
+            "[Skipped files: private.txt]\nRead this",
         ),
     ],
+    ids=["no-url", "not-a-pdf", "sign-in-page"],
 )
-def test_media_notices_are_separate_from_prompt_and_answer(scope, text, attachment, mime, body, notice):
+def test_media_notices_are_separate_from_the_answer(text, attachment, mime, body, expected_input):
     from unittest.mock import AsyncMock
 
     import httpx
@@ -1548,32 +1579,15 @@ def test_media_notices_are_separate_from_prompt_and_answer(scope, text, attachme
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
             teams_http() as post,
         ):
-            assert (
-                client.post(
-                    "/messages",
-                    json={
-                        "type": "message",
-                        "text": text,
-                        "serviceUrl": "https://svc",
-                        "from": {"id": "u"},
-                        "conversation": {"id": "c", "conversationType": scope},
-                        "attachments": [attachment],
-                    },
-                ).status_code
-                == 200
+            activity = _streamed_activity(
+                text=text, conversation={"id": "c", "conversationType": "personal"}, attachments=[attachment]
             )
+            assert client.post("/messages", json=activity).status_code == 200
         assert download_client.call_count == int(mime is not None)
-        replies = []
-        if notice:
-            replies.append(
-                "I couldn't read that file. Please attach a fresh copy from your device in this chat."
-                if scope == "personal"
-                else "I can't read files attached in channels or group chats. "
-                "Please attach the file from your device in a private chat with me, or paste the text here."
-            )
+        replies = [_UNREADABLE]
         if text:
             entity.arun.assert_awaited_once()
-            assert entity.arun.call_args.args[0] == text
+            assert entity.arun.call_args.args[0] == expected_input
             assert "files" not in entity.arun.call_args.kwargs
             replies.append("done")
         else:
@@ -1684,7 +1698,7 @@ def test_non_commands_keep_mentions_and_reach_agent(text, expected):
                     "text": text,
                     "serviceUrl": "https://svc",
                     "from": {"id": "u"},
-                    "conversation": {"id": "c", "conversationType": "groupChat"},
+                    "conversation": {"id": "c", "conversationType": "personal"},
                     "recipient": {"id": "bot", "name": "Display"},
                     "entities": [
                         {"type": "mention", "text": "<at>Bot</at>", "mentioned": {"id": "bot"}},
@@ -1699,7 +1713,6 @@ def test_non_commands_keep_mentions_and_reach_agent(text, expected):
         env.stop()
 
 
-@pytest.mark.parametrize("scope", ["personal", "groupChat", "channel"])
 @pytest.mark.parametrize(
     "bot_text,bot_entity_text,human_name",
     [
@@ -1708,7 +1721,7 @@ def test_non_commands_keep_mentions_and_reach_agent(text, expected):
         ("<at>Agno</at><at>Bot</at>", "<at>Agno</at><at>Bot</at>", "Agno Bot"),
     ],
 )
-def test_prompt_strips_only_verified_bot_mention(scope, bot_text, bot_entity_text, human_name):
+def test_prompt_strips_only_verified_bot_mention(bot_text, bot_entity_text, human_name):
     from unittest.mock import AsyncMock
 
     from agno.run.agent import RunOutput
@@ -1726,7 +1739,7 @@ def test_prompt_strips_only_verified_bot_mention(scope, bot_text, bot_entity_tex
                         "serviceUrl": "https://svc",
                         "from": {"id": "u"},
                         "recipient": {"id": "bot"},
-                        "conversation": {"id": "c", "conversationType": scope},
+                        "conversation": {"id": "c", "conversationType": "personal"},
                         "entities": [
                             {"type": "mention", "text": f"<at>{human_name}</at>", "mentioned": {"id": "human"}},
                             {"type": "mention", "text": bot_entity_text, "mentioned": {"id": "bot"}},
@@ -1769,7 +1782,7 @@ def test_reply_tags_only_people_from_the_inbound_activity(multipart):
                     "text": "<at>Bot</at> say hi to <at>Ann Lee</at>",
                     "serviceUrl": "https://svc",
                     "from": {"id": "sender", "name": "Sender"},
-                    "conversation": {"id": "c", "conversationType": "channel"},
+                    "conversation": {"id": "c", "conversationType": "personal"},
                     "recipient": {"id": "bot", "name": "Bot"},
                     "entities": [
                         {"type": "mention", "text": f"<at>{name}</at>", "mentioned": {"id": person, "name": name}}
@@ -1854,7 +1867,7 @@ def test_mention_only_and_empty_messages(text, attachments, expected_reply):
                         "attachments": attachments,
                         "serviceUrl": "https://svc",
                         "from": {"id": "u"},
-                        "conversation": {"id": "c", "conversationType": "channel"},
+                        "conversation": {"id": "c", "conversationType": "personal"},
                         "recipient": {"id": "bot", "name": "Display"},
                         "entities": [{"type": "mention", "text": "<at>Bot</at>", "mentioned": {"id": "bot"}}],
                     },
@@ -1928,115 +1941,78 @@ def test_noncompleted_run_sends_only_safe_notice(kind, cancelled, caplog):
         env_patch.stop()
 
 
-@pytest.mark.parametrize("kind", ["personal", "groupChat", "channel"])
 @pytest.mark.parametrize("reset_text", ["/new", "<at>Bot</at> /new", "  <at>Bot</at> \n /NeW  "])
-def test_conversation_scoped_reset_and_reference(tmp_path, kind, reset_text):
+def test_personal_chat_sessions_reset_and_keep_the_alert_reference(tmp_path, reset_text):
     from unittest.mock import AsyncMock
 
     db = SqliteDb(db_file=str(tmp_path / "scope.db"))
     seen = []
-    seen_text = []
     read_session = db.get_session
     write_session = db.upsert_session
 
     async def arun(text, **kwargs):
         sid, sender = kwargs["session_id"], kwargs["user_id"]
-        seen.append((sid, sender))
-        seen_text.append(text)
-        existing = read_session(session_id=sid, session_type=SessionType.AGENT)
-        if existing is None:
+        seen.append((sid, sender, text))
+        # Read and write as core does: filtered by the run's user
+        if read_session(session_id=sid, session_type=SessionType.AGENT, user_id=sender) is None:
             write_session(AgentSession(session_id=sid, agent_id="agent-1", user_id=sender, session_data={"kept": True}))
         return SimpleNamespace(status="COMPLETED", content="ok", session_id=sid, reasoning_content=None)
 
     async def get_session(session_id):
         return db.get_session(session_id=session_id, session_type=SessionType.AGENT)
 
-    async def save_session(session):
-        db.upsert_session(session)
-
     agent = SimpleNamespace(
-        id="agent-1", name="Stub", db=db, arun=arun, aget_session=get_session, asave_session=save_session
+        id="agent-1",
+        name="Stub",
+        db=db,
+        arun=arun,
+        aget_session=get_session,
+        asave_session=AsyncMock(side_effect=write_session),
     )
     client, env_patch = _build_test_client(agent=agent)
-    activity = {
-        "type": "message",
-        "id": "act",
-        "serviceUrl": "https://svc/",
-        "from": {"id": "user-1"},
-        "recipient": {"id": "bot", "name": "Display"},
-        "entities": [
-            {"type": "mention", "text": "<at>Bot</at>", "mentioned": {"id": "bot"}},
-            {"type": "mention", "text": "<at>Other</at>", "mentioned": {"id": "other"}},
-        ],
-        "text": "<at>Bot</at> hello <at>Other</at>",
-    }
-    own_conv = "thread;messageid=root" if kind == "channel" else kind
-    other_conv = "thread;messageid=other" if kind == "channel" else "other"
-    own_scope = f"msteams:agent-1:{own_conv}"
-    other_scope = f"msteams:agent-1:{other_conv}"
-    other_sender = "user-1" if kind == "personal" else "user-2"
+    own_scope, other_scope = "msteams:agent-1:personal", "msteams:agent-1:other"
+
+    def message(activity_id, conversation, text="<at>Bot</at> hello <at>Other</at>"):
+        return _streamed_activity(
+            id=activity_id,
+            text=text,
+            **{"from": {"id": "user-1"}},
+            recipient={"id": "bot", "name": "Display"},
+            conversation={"id": conversation, "conversationType": "personal"},
+            entities=[
+                {"type": "mention", "text": "<at>Bot</at>", "mentioned": {"id": "bot"}},
+                {"type": "mention", "text": "<at>Other</at>", "mentioned": {"id": "other"}},
+            ],
+        )
+
     try:
         with (
             patch("agno.os.interfaces.msteams.router.typing_indicator_async", new_callable=AsyncMock),
             patch("agno.os.interfaces.msteams.router.send_teams_message_async", new_callable=AsyncMock) as send,
-            patch.object(db, "get_session", wraps=read_session) as lookup,
             patch.object(db, "get_sessions", wraps=db.get_sessions) as page,
-            patch.object(db, "upsert_session", wraps=write_session) as write,
         ):
-            for index, (conv, sender) in enumerate(
-                [(own_conv, "user-1"), (other_conv, "user-1"), (own_conv, other_sender)]
-            ):
-                activity.update(id=f"message-{index}", conversation={"id": conv, "conversationType": kind})
-                activity["from"] = {"id": sender}
-                assert client.post("/messages", json=activity).status_code == 200
-            assert seen == [(own_scope, "user-1"), (other_scope, "user-1"), (own_scope, other_sender)]
-            assert seen_text == ["hello @Other"] * 3
-            activity.update(id="reset", text=reset_text)
-            assert client.post("/messages", json=activity).status_code == 200
+            for index, conversation in enumerate(["personal", "other", "personal"]):
+                assert client.post("/messages", json=message(f"message-{index}", conversation)).status_code == 200
+            assert [sid for sid, _, _ in seen] == [own_scope, other_scope, own_scope]
+            assert {text for _, _, text in seen} == {"hello @Other"}
+            assert client.post("/messages", json=message("reset", "personal", reset_text)).status_code == 200
             assert len(seen) == 3, "A reset command must not invoke the entity"
-            assert send.await_args.args[2] == (
-                "Start a new thread to begin a fresh conversation."
-                if kind == "channel"
-                else "New conversation started!"
-            )
-            for index, sender in enumerate(["user-1", other_sender]):
-                activity.update(id=f"after-reset-{index}", text="after reset")
-                activity["from"] = {"id": sender}
-                assert client.post("/messages", json=activity).status_code == 200
-            active_scope = seen[-1][0]
-            assert seen[-2:] == [(active_scope, "user-1"), (active_scope, other_sender)]
-            if kind == "channel":
-                assert active_scope == own_scope
-                lookup.assert_not_called()
-                page.assert_not_called()
-                write.assert_not_called()
-            else:
-                assert active_scope.removeprefix(own_scope + ":").isalnum()
-                assert active_scope.startswith(own_scope + ":")
-                assert len(active_scope.removeprefix(own_scope + ":")) == 17
-                if kind == "groupChat":
-                    page.assert_not_called()
-                    assert [call.kwargs["session_id"] for call in lookup.call_args_list] == [
-                        own_scope,
-                        other_scope,
-                        own_scope,
-                        own_scope,
-                        own_scope,
-                        own_scope,
-                    ]
-                    assert all("user_id" not in call.kwargs for call in lookup.call_args_list)
-                else:
-                    assert all(call.kwargs["user_id"] == "user-1" for call in page.call_args_list)
-            activity.update(id="other-conversation", conversation={"id": other_conv, "conversationType": kind})
-            assert client.post("/messages", json=activity).status_code == 200
-            assert seen[-1] == (other_scope, other_sender)
+            assert send.await_args.args[2] == "New conversation started!"
+            for index in range(2):
+                assert (
+                    client.post("/messages", json=message(f"after-{index}", "personal", "after reset")).status_code
+                    == 200
+                )
+            reset_scope = seen[-1][0]
+            assert seen[-2][0] == reset_scope != own_scope
+            assert reset_scope.startswith(own_scope + ":") and len(reset_scope.removeprefix(own_scope + ":")) == 17
+            assert all(call.kwargs["user_id"] == "user-1" for call in page.call_args_list)
+            assert client.post("/messages", json=message("other-again", "other", "again")).status_code == 200
+            assert seen[-1][0] == other_scope
         rows, _ = db.get_sessions(session_type=SessionType.AGENT, deserialize=False)
-        assert {row["session_id"] for row in rows} == {own_scope, other_scope, active_scope}
+        assert {row["session_id"] for row in rows} == {own_scope, other_scope, reset_scope}
         session = read_session(session_id=own_scope, session_type=SessionType.AGENT)
-        assert session.user_id == "user-1"
         assert session.session_data["kept"] is True
-        assert ("msteams_conversation_ref" in session.session_data) == (kind == "personal")
-        if kind == "groupChat":
-            assert session.session_data["msteams_active_session"] == active_scope
+        assert session.session_data["msteams_conversation_ref"]["conversation_id"] == "personal"
     finally:
         env_patch.stop()

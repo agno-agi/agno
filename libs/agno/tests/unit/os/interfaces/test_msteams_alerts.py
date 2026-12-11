@@ -227,26 +227,26 @@ async def test_alert_uses_the_newest_created_session_that_carries_a_ref(tmp_path
     ):
         teams = MSTeams(agent=stub_agent)
 
-        _write_session(db, "teams:agent-1:user-1", 1_700_000_000, conv_id="conv-A")
+        _write_session(db, "msteams:agent-1:conv-A", 1_700_000_000, conv_id="conv-A")
         with patch(send_target, new_callable=AsyncMock) as mock_send:
             assert await teams.asend_alert(user_id="user-1", text="one") is True
         assert mock_send.call_args.kwargs["conversation_id"] == "conv-A"
 
         # `/new`: newest session, and it carries no reference yet
-        _write_session(db, "teams:agent-1:user-1:0a1b2c3d", 1_700_000_060)
+        _write_session(db, "msteams:agent-1:conv-A:0a1b2c3d", 1_700_000_060)
         with patch(send_target, new_callable=AsyncMock) as mock_send:
             assert await teams.asend_alert(user_id="user-1", text="two") is True
         assert mock_send.call_args.kwargs["conversation_id"] == "conv-A"
 
         # the user's next inbound message lands a reference on the new session
-        _write_session(db, "teams:agent-1:user-1:0a1b2c3d", 1_700_000_060, conv_id="conv-B")
+        _write_session(db, "msteams:agent-1:conv-A:0a1b2c3d", 1_700_000_060, conv_id="conv-B")
         with patch(send_target, new_callable=AsyncMock) as mock_send:
             assert await teams.asend_alert(user_id="user-1", text="three") is True
         # the ref moved with the conversation; it did not stay pinned to the old one
         assert mock_send.call_args.kwargs["conversation_id"] == "conv-B"
 
         # any save rewrites updated_at, so a later save on the old session must not resurrect its reference
-        _write_session(db, "teams:agent-1:user-1", 1_700_000_000, conv_id="conv-A", updated_at=1_700_000_900)
+        _write_session(db, "msteams:agent-1:conv-A", 1_700_000_000, conv_id="conv-A", updated_at=1_700_000_900)
         with patch(send_target, new_callable=AsyncMock) as mock_send:
             assert await teams.asend_alert(user_id="user-1", text="again") is True
         assert mock_send.call_args.kwargs["conversation_id"] == "conv-B"
@@ -394,6 +394,54 @@ def test_two_alerts_reuse_one_bot_token(sync):
 
 
 @pytest.mark.asyncio
+async def test_alert_finds_the_personal_chat_past_hundreds_of_newer_sessions_in_one_read(tmp_path):
+    from agno.db.sqlite import SqliteDb
+    from agno.os.interfaces.msteams import MSTeams
+
+    db = SqliteDb(db_file=str(tmp_path / "many.db"))
+    _write_session(db, "msteams:agent-1:personal", 100, conv_id="personal")
+    # API runs and other sessions of the same user and agent, all newer than the chat
+    for i in range(262):
+        _write_session(db, f"api-session-{i}", 200 + i)
+    with (
+        patch.object(db, "get_sessions", wraps=db.get_sessions) as lookup,
+        patch("agno.os.interfaces.msteams.msteams.send_teams_message_async", new_callable=AsyncMock) as send,
+    ):
+        interface = MSTeams(agent=SimpleNamespace(id="agent-1", db=db))
+        interface._config = SimpleNamespace()
+        assert await interface.asend_alert("user-1", "hello") is True
+    assert send.call_args.kwargs["conversation_id"] == "personal"
+    assert lookup.call_count == 1
+    assert lookup.call_args.kwargs["filter_expr"] == {
+        "op": "STARTSWITH",
+        "key": "session_id",
+        "value": "msteams:agent-1:",
+    }
+
+
+@pytest.mark.asyncio
+async def test_alert_lookup_works_on_a_store_without_the_include_runs_option():
+    from unittest.mock import create_autospec
+
+    from agno.db.mysql import MySQLDb
+    from agno.os.interfaces.msteams import MSTeams
+
+    # MySQL's get_sessions takes no include_runs; autospec raises TypeError if the lookup passes it anyway
+    db = create_autospec(MySQLDb, instance=True)
+    db.get_sessions.return_value = [_make_session_with_ref()]
+    with (
+        patch.dict(
+            "os.environ",
+            {"MICROSOFT_APP_ID": "app-id", "MICROSOFT_APP_PASSWORD": "secret", "MICROSOFT_APP_TENANT_ID": "tenant"},
+            clear=True,
+        ),
+        patch("agno.os.interfaces.msteams.msteams.send_teams_message_async", new_callable=AsyncMock) as send,
+    ):
+        assert await MSTeams(agent=SimpleNamespace(id="agent-1", db=db)).asend_alert("user-1", "hello") is True
+    send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("json_data", [False, True])
 async def test_alert_finds_personal_ref_beyond_sixty_newer_sessions_off_the_event_loop(tmp_path, json_data):
     import json
@@ -413,6 +461,7 @@ async def test_alert_finds_personal_ref_beyond_sixty_newer_sessions_off_the_even
         db_threads.append(threading.get_ident())
         assert kwargs["limit"] == 50
         assert kwargs["deserialize"] is False
+        assert kwargs["include_runs"] is False
         rows, total = original_get(**kwargs)
         if json_data:
             for row in rows:

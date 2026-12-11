@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import logging
 import os
 import random
@@ -132,7 +133,7 @@ class _ActivityDeduplicator:
 @dataclass
 class MSTeamsConfig:
     app_id: str
-    app_password: str
+    app_password: str = field(repr=False)
     tenant_id: str
     request_timeout: int = 30
 
@@ -219,10 +220,8 @@ class ActivityContent:
     image_attachments: List[dict] = field(default_factory=list)
     file_attachments: List[dict] = field(default_factory=list)
     mention_ids: Dict[str, str] = field(default_factory=dict, repr=False)
-    has_html_attachment: bool = False
 
 
-_HTML_ATTACHMENT_RE = re.compile(r"<attachment\s+[^>]*\bid\s*=", re.IGNORECASE)
 _HTML_TYPES = {"text/html", "application/xhtml+xml"}
 _GENERIC_FILE_TYPES = {None, "application/octet-stream", "binary/octet-stream"}
 _PDF_MIME = "application/pdf"
@@ -277,17 +276,35 @@ def _clean_mention_text(
             if not any(left < match.end() and match.start() < right for left, right in (*human_spans, *remove)):
                 remove.append(match.span())
 
+    # As in Slack, a mention that opens or closes the message only addresses the bot and is removed; one inside a
+    # sentence keeps the bot's name, so the sentence still reads right
+    remove.sort()
+    gaps = [text[a:b] for a, b in zip([0, *(r for _, r in remove)], [*(left for left, _ in remove), len(text)])]
+    blank = re.compile(rf"{space}*", re.IGNORECASE)
+    leading = next((index for index, gap in enumerate(gaps[:-1]) if not blank.fullmatch(gap)), len(remove))
+    trailing = 0
+    if leading < len(remove) and re.fullmatch(rf"{space}*[.!?]*{space}*", gaps[-1], re.IGNORECASE):
+        trailing = 1
+        while leading < len(remove) - trailing and blank.fullmatch(gaps[-1 - trailing]):
+            trailing += 1
     parts = []
-    start = 0
-    for left, right in sorted(remove):
-        before = text[start:left].rstrip()
-        if before:
-            parts.append(before)
-        start = right
-        while start < len(text) and text[start].isspace():
-            start += 1
-    parts.append(text[start:])
-    return _MENTION_TAG_RE.sub(r"@\1", " ".join(parts)).strip()
+    for index, gap in enumerate(gaps):
+        gap = re.sub(rf"^{space}+|{space}+$", "", gap, flags=re.IGNORECASE)
+        if leading and index == leading:
+            # The comma after an address goes with it
+            gap = gap.removeprefix(",").removeprefix(":").lstrip()
+        if trailing and index == len(remove) - trailing:
+            gap = gap.rstrip(",:").rstrip()
+        parts.append(gap)
+        if leading <= index < len(remove) - trailing:
+            left, right = remove[index]
+            name = " ".join(_MENTION_TAG_RE.findall(text[left:right]))
+            parts.append(" ".join(re.sub("&nbsp;", " ", name, flags=re.IGNORECASE).split()))
+    cleaned = " ".join(part for part in parts if part)
+    if trailing:
+        # A closing mention's sentence punctuation stays on the sentence
+        cleaned = re.sub(r" ([.!?]+)$", r"\1", cleaned)
+    return _MENTION_TAG_RE.sub(r"@\1", cleaned).strip()
 
 
 def _mention_ids(activity: dict) -> Dict[str, str]:
@@ -331,7 +348,6 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
     file_atts: List[dict] = []
     attachments = activity.get("attachments")
     attachments = attachments if isinstance(attachments, list) else []
-    has_html_attachment = False
     has_other_attachment = False
     for att in attachments:
         if not isinstance(att, dict):
@@ -339,9 +355,9 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
         declared = att.get("contentType")
         content_type = declared.split(";", 1)[0].strip().lower() if isinstance(declared, str) else ""
         if content_type in _HTML_TYPES:
-            html = att.get("content")
-            has_html_attachment |= isinstance(html, str) and bool(_HTML_ATTACHMENT_RE.search(html))
-        elif content_type.startswith("image/"):
+            # Teams' HTML copy of the message text
+            continue
+        if content_type.startswith("image/"):
             image_atts.append(att)
         elif (
             content_type in (*_GENERIC_FILE_TYPES, _TEAMS_FILE_TYPE, _PDF_MIME)
@@ -352,14 +368,7 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
         else:
             has_other_attachment = True
 
-    conversation = activity.get("conversation")
-    has_html_attachment = (
-        has_html_attachment
-        and isinstance(conversation, dict)
-        and conversation.get("conversationType") in ("channel", "groupChat")
-        and not any(_attachment_download_url(att)[0] for att in file_atts)
-    )
-    if not (text or image_atts or file_atts or has_html_attachment):
+    if not (text or image_atts or file_atts):
         # Only stripping a bot mention can turn nonblank text into empty text.
         if has_other_attachment or not isinstance(raw_text, str) or not raw_text.strip():
             return None
@@ -369,7 +378,6 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
         image_attachments=image_atts,
         file_attachments=file_atts,
         mention_ids=_mention_ids(activity),
-        has_html_attachment=has_html_attachment,
     )
 
 
@@ -454,12 +462,16 @@ async def download_attachments_async(
     config: MSTeamsConfig,
     service_url: Optional[str] = None,
     max_file_size: int = 1_073_741_824,
-) -> Tuple[dict, List[str]]:
-    """Returns (run_kwargs, skipped_labels); run_kwargs splats into ``entity.arun``."""
+) -> Tuple[dict, List[str], List[str]]:
+    """Returns (run_kwargs, skipped_labels, too_large_labels); run_kwargs splats into ``entity.arun``.
+
+    Every skipped attachment has a label; the ones over ``max_file_size`` are also in ``too_large_labels``.
+    """
     from agno.media import File, Image
 
     run_kwargs: dict = {}
     skipped: List[str] = []
+    too_large: List[str] = []
 
     concrete_image_mime = re.compile(r"image/[a-z0-9][a-z0-9!#$%&'+.^_`|~-]*")
     images: List[Image] = []
@@ -476,7 +488,8 @@ async def download_attachments_async(
                 url, config, use_bot_token=use_token, max_file_size=max_file_size, name=att.get("name") or "image"
             )
         except _AttachmentTooLarge:
-            skipped.append(f"{att.get('name') or 'image'} (too large)")
+            too_large.append(f"{att.get('name') or 'image'} (too large)")
+            skipped.append(too_large[-1])
             continue
         except ValueError:
             skipped.append("image")
@@ -513,7 +526,8 @@ async def download_attachments_async(
                 url, config, use_bot_token=use_token, max_file_size=max_file_size, name=name or "file"
             )
         except _AttachmentTooLarge:
-            skipped.append(f"{name or 'file'} (too large)")
+            too_large.append(f"{name or 'file'} (too large)")
+            skipped.append(too_large[-1])
             continue
         except ValueError:
             skipped.append(name or "file")
@@ -558,10 +572,23 @@ async def download_attachments_async(
     if files:
         run_kwargs["files"] = files
 
-    return run_kwargs, skipped
+    return run_kwargs, skipped, too_large
 
 
 _CONVERSATION_REF_KEY = "msteams_conversation_ref"
+
+
+def _lookup_options(db: Any, session_prefix: str) -> Dict[str, Any]:
+    """`get_sessions` options for a lookup that reads session ids only, where the store takes them.
+
+    MySQL, Mongo and SingleStore raise TypeError on `include_runs`; a store without `filter_expr` pages through all of
+    the user's sessions instead of only the ones starting with `session_prefix` (case-insensitive).
+    """
+    parameters = inspect.signature(getattr(type(db), "get_sessions", db.get_sessions)).parameters
+    options: Dict[str, Any] = {"include_runs": False} if "include_runs" in parameters else {}
+    if "filter_expr" in parameters:
+        options["filter_expr"] = {"op": "STARTSWITH", "key": "session_id", "value": session_prefix}
+    return options
 
 
 def build_conversation_ref(service_url: str, conversation_id: str, bot_identity: Optional[dict]) -> dict:
@@ -609,17 +636,39 @@ def _retry_delay(response: httpx2.Response, attempt: int) -> Optional[float]:
     return None if delay > 30 else delay
 
 
+# Raised before a request reaches Teams (the bot-token fetch uses httpx), so sending it again never posts twice
+_NEVER_SENT = (
+    httpx2.ConnectError,
+    httpx2.ConnectTimeout,
+    httpx2.PoolTimeout,
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+)
+_RECONNECT_DELAY_SECONDS = 0.5
+
+
 class _RetryMiddleware:
-    """Retries the given Bot Connector statuses at most three times; a delivered reply never fails on its body."""
+    """Retries the given Bot Connector statuses at most three times, and a request that never left once.
+
+    A delivered reply never fails on its body.
+    """
 
     def __init__(self, statuses: Tuple[int, ...]) -> None:
         self._statuses = statuses
 
     async def send(self, context: MiddlewareContext, next: MiddlewareNext) -> httpx2.Response:
         attempt = 0
+        reconnected = False
         while True:
             try:
                 response = await next()
+            except _NEVER_SENT:
+                if reconnected:
+                    raise
+                reconnected = True
+                await asyncio.sleep(_RECONNECT_DELAY_SECONDS)
+                continue
             except httpx2.HTTPStatusError as e:
                 if attempt == 3 or e.response.status_code not in self._statuses:
                     raise
@@ -653,6 +702,7 @@ async def _connector(
 ) -> AsyncIterator[ApiClient]:
     client = _sdk_client(config)
     statuses = ((429, 412, 502, 504) if proactive else (429, 412)) if retry else ()
+    # Even without status retries, a request that never left is sent again once
     client.use(_RetryMiddleware(statuses))
     try:
         with _teams_io():
@@ -706,7 +756,33 @@ _FENCE_LINE = re.compile(
 )
 _ATX_HEADING = re.compile(rf"^({_CONTAINER_PREFIX})#{{1,6}}[ \t]+(.*)$")
 _INLINE_CODE = re.compile(r"(?<![`\\])(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
-_REASONING_EMPHASIS = re.compile(rf"{_INLINE_CODE.pattern}|\\.|(?P<emphasis>[_*])")
+# Inline code, an escape, balanced emphasis at word boundaries (its marker kept out of the body), or a stray marker
+_REASONING_EMPHASIS = re.compile(
+    rf"{_INLINE_CODE.pattern}|\\."
+    r"|(?<![\w\\*_])(?P<marker>\*\*|\*|__|_)(?![\s*_])(?P<body>(?:(?!(?P=marker)).)+?)(?<![\s\\*_])(?P=marker)(?![\w*_])"
+    r"|(?P<stray>[_*])"
+)
+
+
+def _escape_reasoning(text: str) -> str:
+    """Escape stray Markdown markers in a reasoning line, keeping inline code and the model's own emphasis."""
+
+    def replace(match: "re.Match[str]") -> str:
+        if match["stray"]:
+            return "\\" + match["stray"]
+        marker = match["marker"]
+        if marker is None:
+            return match[0]
+        body = _escape_reasoning(match["body"])
+        if marker == "__" and re.fullmatch(r"\w+", match["body"]):
+            # A bare name between double underscores is a name such as __init__, not bold text
+            return f"\\_\\_{body}\\_\\_"
+        # Written with `*` so a kept marker never merges with the `_` the whole line is wrapped in
+        return "*" * len(marker) + body + "*" * len(marker)
+
+    return _REASONING_EMPHASIS.sub(replace, text)
+
+
 _NON_PROSE_INLINE = re.compile(
     rf"{_INLINE_CODE.pattern}|^ {{0,3}}(?: {{4}}|\t)[^\n]*"
     r"|!?\[[^\[\]\n]*\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]*\])?"
@@ -777,13 +853,18 @@ def _format_markdown(text: str, *, reasoning: bool, headings: bool = True) -> st
             if re.match(rf" {{0,3}}(?:>|{_LIST_MARKER})", raw):
                 in_container = True
             heading = _ATX_HEADING.fullmatch(raw)
+            next_heading = _ATX_HEADING.fullmatch(following.removesuffix("\r")) if headings else None
+            # A heading sent as bold text no longer starts its own block, so the line above it needs a hard break too
+            breaks_before_next = bool(following.strip()) and (
+                not _BLOCK_LINE.match(following) or (next_heading is not None and not next_heading[1].strip())
+            )
             if heading and headings and not inside_code:
                 prefix, title = heading.groups()
                 title = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", title).strip()
                 if title and not re.fullmatch(r"(?:\*\*.+\*\*|__.+__)", title):
                     title = f"**{title}**"
                 formatted = prefix + title
-                if title and not in_container and following.strip() and not _BLOCK_LINE.match(following):
+                if title and not in_container and breaks_before_next:
                     formatted += "  "
             elif (
                 blank
@@ -798,17 +879,9 @@ def _format_markdown(text: str, *, reasoning: bool, headings: bool = True) -> st
             else:
                 formatted = raw
                 if reasoning:
-                    escaped = _REASONING_EMPHASIS.sub(
-                        lambda match: "\\" + match["emphasis"] if match["emphasis"] else match[0], raw.strip()
-                    )
-                    formatted = f"_{escaped}_"
+                    formatted = f"_{_escape_reasoning(raw.strip())}_"
                 # Teams collapses soft newlines in plain paragraphs.
-                if (
-                    not has_code
-                    and following.strip()
-                    and not _BLOCK_LINE.match(following)
-                    and not raw.endswith(("  ", "\\"))
-                ):
+                if not has_code and breaks_before_next and not raw.endswith(("  ", "\\")):
                     formatted += "  "
             lines[index] = formatted + line[len(raw) :]
         chunks.append("\n".join(lines))

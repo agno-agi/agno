@@ -139,7 +139,7 @@ async def test_non_https_attachment_is_unreadable_without_io(url):
             patch("httpx.AsyncClient", return_value=client) as factory,
             patch("agno.os.interfaces.msteams.helpers._get_bot_token", new_callable=AsyncMock) as token,
         ):
-            kwargs, skipped = await download_attachments_async(parsed, _make_config(), service_url="https://svc")
+            kwargs, skipped, _ = await download_attachments_async(parsed, _make_config(), service_url="https://svc")
         assert kwargs == {}
         assert skipped == ["file.pdf"]
         assert parsed.text == "keep text"
@@ -168,7 +168,7 @@ async def test_attachment_redirect_never_forwards_auth_to_other_origin(destinati
         patch("httpx.AsyncClient", side_effect=lambda **kwargs: factory(transport=transport, **kwargs)),
         patch("agno.os.interfaces.msteams.helpers._get_bot_token", new_callable=AsyncMock, return_value="bot-token"),
     ):
-        kwargs, skipped = await download_attachments_async(
+        kwargs, skipped, _ = await download_attachments_async(
             ActivityContent(text="hi", file_attachments=[{"contentUrl": "https://svc/start", "name": "file.pdf"}]),
             _make_config(),
             service_url="https://svc",
@@ -261,7 +261,7 @@ async def test_malformed_attachment_url_keeps_message_text(as_image):
         image_attachments=[attachment] if as_image else [],
         file_attachments=[] if as_image else [attachment],
     )
-    kwargs, skipped = await download_attachments_async(parsed, _make_config(), service_url="https://svc")
+    kwargs, skipped, _ = await download_attachments_async(parsed, _make_config(), service_url="https://svc")
     assert kwargs == {}
     assert skipped == ["image" if as_image else "file.pdf"]
     assert parsed.text == "keep text"
@@ -321,6 +321,8 @@ def test_config_takes_arguments_over_environment_and_strips_them(args, env, expe
     with patch.dict("os.environ", env, clear=True):
         cfg = MSTeamsConfig.init(**args)
     assert (cfg.app_id, cfg.app_password, cfg.tenant_id) == expected
+    # Printing or logging the config, or a traceback that captures it, must not show the client secret
+    assert expected[1] not in repr(cfg)
 
 
 @pytest.mark.parametrize(
@@ -454,12 +456,16 @@ def test_extract_content_plain_text():
     "text,expected",
     [
         ("<at>Agno Test Bot</at> repeat my message back exactly", "repeat my message back exactly"),
-        ("hello  <at>Agno Test Bot</at>  @everyone\nfrom me", "hello @everyone\nfrom me"),
+        ("<at>Agno Test Bot</at>, add a task", "add a task"),
+        # Like Slack, a mention inside a sentence keeps the bot's name, so the sentence still reads right
+        ("hello  <at>Agno Test Bot</at>  @everyone\nfrom me", "hello Agno Test Bot @everyone\nfrom me"),
+        ("hey <at>Agno&nbsp;Test&nbsp;Bot</at> add a task", "hey Agno Test Bot add a task"),
         ("hello <at>Agno Test Bot</at>", "hello"),
+        ("thanks, <at>Agno Test Bot</at>!", "thanks!"),
     ],
-    ids=["start", "middle", "end"],
+    ids=["start", "start-comma", "middle", "middle-nbsp", "end", "end-punctuation"],
 )
-def test_extract_content_drops_own_bot_mention(text, expected):
+def test_extract_content_drops_own_bot_mention_at_the_edges(text, expected):
     activity = {
         "type": "message",
         "text": text,
@@ -541,6 +547,16 @@ async def test_send_message_skips_empty_content():
             "_A field like \\_\\_init\\_\\_ or \\_private\\_value…_\n\n"
             "_Keep \\* and \\_ around `__init__ * _private_value`._",
         ),
+        # The model's own emphasis still renders inside the italic line; kept markers are written with `*` so they
+        # never merge with the line's own `_`
+        ("**Comparing options concisely**", "_**Comparing options concisely**_"),
+        # A bare word between double underscores reads as a Python name, like `__init__` above, so it stays escaped
+        (
+            "Pick *one* and _note_ it, then __decide now__ not __main__",
+            "_Pick *one* and *note* it, then **decide now** not \\_\\_main\\_\\__",
+        ),
+        ("_whole line_", "_*whole line*_"),
+        ("2 * 3, a*b and **bold `__init__`**", "_2 \\* 3, a\\*b and **bold `__init__`**_"),
     ],
 )
 @pytest.mark.asyncio
@@ -595,6 +611,23 @@ async def test_teams_headings_and_structured_markdown(reasoning):
     assert [body["text"] for body in post.bodies] == [
         markdown.replace("# Results #", "**Results**  ").replace("first\nsecond", "first  \nsecond")
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reasoning,text,expected",
+    [
+        (False, "beta\n## Next\ngamma", "beta  \n**Next**  \ngamma"),
+        (False, "# Title\n## Next\ngamma", "**Title**  \n**Next**  \ngamma"),
+        (True, "beta\n## Next\ngamma", "_beta_  \n**Next**  \n_gamma_"),
+    ],
+    ids=["paragraph", "heading", "reasoning"],
+)
+async def test_a_line_above_a_bolded_heading_keeps_its_own_line(reasoning, text, expected):
+    # A heading sent as bold text no longer starts its own block, so the line above needs a hard break
+    with teams_http() as http:
+        await send_teams_message_async("https://svc", "conv", text, _make_config(), italics=reasoning)
+    assert [body["text"] for body in http.bodies] == [expected]
 
 
 @pytest.mark.asyncio
@@ -692,7 +725,7 @@ async def test_download_attachments_records_failures():
         return None, None
 
     with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
-        run_kwargs, skipped = await download_attachments_async(parsed, cfg)
+        run_kwargs, skipped, _ = await download_attachments_async(parsed, cfg)
 
     assert run_kwargs == {}
     assert "image" in skipped
@@ -720,7 +753,7 @@ async def test_download_attachments_unsupported_mime_is_skipped():
         return (b"binbytes", None) if url.endswith("report") else (b"mp4bytes", "video/mp4")
 
     with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
-        run_kwargs, skipped = await download_attachments_async(parsed, cfg)
+        run_kwargs, skipped, _ = await download_attachments_async(parsed, cfg)
 
     assert "files" not in run_kwargs
     assert skipped == ["report.bin", "clip.mp4"]
@@ -760,7 +793,7 @@ async def test_download_attachments_reports_an_attachment_with_no_url():
     cfg = _make_config()
 
     with patch("agno.os.interfaces.msteams.helpers._download_attachment", new_callable=AsyncMock) as download:
-        run_kwargs, skipped = await download_attachments_async(parsed, cfg)
+        run_kwargs, skipped, _ = await download_attachments_async(parsed, cfg)
     download.assert_not_called()
     assert run_kwargs == {}
     assert skipped == ["image", "report.pdf"]
@@ -789,7 +822,7 @@ async def test_download_attachments_prefers_content_download_url():
         return b"%PDF-1.4", "application/pdf"
 
     with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
-        run_kwargs, skipped = await download_attachments_async(parsed, cfg)
+        run_kwargs, skipped, _ = await download_attachments_async(parsed, cfg)
 
     assert requested == ["https://download.example/preauth/report.pdf"]
     assert skipped == []
@@ -810,7 +843,7 @@ async def test_download_attachments_supported_mime_is_preserved():
         return b"%PDF-1.4", "application/pdf"
 
     with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
-        run_kwargs, skipped = await download_attachments_async(parsed, cfg)
+        run_kwargs, skipped, _ = await download_attachments_async(parsed, cfg)
 
     assert skipped == []
     assert run_kwargs["files"][0].mime_type == "application/pdf"
@@ -850,7 +883,7 @@ async def test_attachment_token_only_for_verified_host(url, download_url, author
             "agno.os.interfaces.msteams.helpers._get_bot_token", new_callable=AsyncMock, return_value="bot-token"
         ) as token,
     ):
-        kwargs, skipped = await download_attachments_async(
+        kwargs, skipped, _ = await download_attachments_async(
             ActivityContent(text="hi", file_attachments=[att]), cfg, service_url="https://svc/"
         )
     assert not skipped
@@ -881,7 +914,7 @@ async def test_attachment_size_cap(with_length):
     )
     parsed = ActivityContent(text="still here", file_attachments=[{"name": "report.pdf", "contentUrl": "https://ex/f"}])
     with patch("httpx.AsyncClient", return_value=client):
-        kwargs, skipped = await download_attachments_async(parsed, _make_config(), max_file_size=5)
+        kwargs, skipped, _ = await download_attachments_async(parsed, _make_config(), max_file_size=5)
     assert kwargs == {}
     assert skipped == ["report.pdf (too large)"]
     assert parsed.text == "still here"
@@ -910,7 +943,7 @@ async def test_attachment_type_resolution(mime, name, field):
         new_callable=AsyncMock,
         return_value=(b"%PDF-1.4" if name.endswith(".pdf") else b"content", mime),
     ):
-        kwargs, skipped = await download_attachments_async(parsed, _make_config())
+        kwargs, skipped, _ = await download_attachments_async(parsed, _make_config())
     assert parsed.text == "keep text"
     if field:
         assert skipped == []
@@ -946,7 +979,7 @@ async def test_an_html_page_served_as_octet_stream_is_never_a_file(as_image):
         new_callable=AsyncMock,
         return_value=(page, "application/octet-stream"),
     ):
-        kwargs, skipped = await download_attachments_async(parsed, _make_config())
+        kwargs, skipped, _ = await download_attachments_async(parsed, _make_config())
     assert kwargs == {}
     assert skipped == ["image" if as_image else "notes.txt"]
 
@@ -974,7 +1007,7 @@ async def test_failed_download_logs_no_url_name_or_exception_text(status, name, 
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     with patch("httpx.AsyncClient", return_value=client):
-        kwargs, skipped = await download_attachments_async(
+        kwargs, skipped, _ = await download_attachments_async(
             ActivityContent(text="hi", file_attachments=[{"name": name, "contentUrl": url}]), _make_config()
         )
     assert kwargs == {}
@@ -1035,7 +1068,7 @@ async def test_pasted_image_gets_a_concrete_mime_or_is_skipped(declared, content
         text="see image", image_attachments=[{"contentType": declared, "contentUrl": "https://svc/image"}]
     )
     with patch("agno.os.interfaces.msteams.helpers._download_attachment", return_value=(content, mime)):
-        kwargs, skipped = await download_attachments_async(parsed, _make_config())
+        kwargs, skipped, _ = await download_attachments_async(parsed, _make_config())
     if expected is None:
         assert kwargs == {}
         assert skipped == ["image"]
@@ -1153,6 +1186,50 @@ async def test_connector_retry_is_bounded(proactive, statuses, retry_after, dela
                 await send_teams_message_async("https://svc", "chat", "hello", cfg, proactive=proactive)
     assert len(http.requests) == len(statuses)
     assert [call.args[0] for call in sleep.await_args_list] == delays
+
+
+def _dropped(error):
+    def handle(request):
+        raise error("connection dropped", request=request)
+
+    return handle
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error,retried",
+    [
+        (httpx2.ConnectError, True),
+        (httpx2.ConnectTimeout, True),
+        (httpx2.PoolTimeout, True),
+        (httpx2.ReadError, False),
+        (httpx2.ReadTimeout, False),
+        (httpx2.RemoteProtocolError, False),
+    ],
+)
+@pytest.mark.parametrize("call", ["reply", "typing"])
+async def test_a_request_that_never_reached_teams_is_retried_once(error, retried, call):
+    # Only an error before the request left can be retried without risking a second copy in Teams
+    with teams_http(_dropped(error), 201) as http, patch("asyncio.sleep", new_callable=AsyncMock):
+        if call == "typing":
+            await typing_indicator_async("https://svc", "conv", _make_config())
+        elif retried:
+            await send_teams_message_async("https://svc", "conv", "hello", _make_config(), retry=False)
+        else:
+            with pytest.raises(error):
+                await send_teams_message_async("https://svc", "conv", "hello", _make_config(), retry=False)
+    assert len(http.requests) == (2 if retried else 1)
+
+
+@pytest.mark.asyncio
+async def test_a_connection_that_fails_twice_is_not_retried_again():
+    with (
+        teams_http(_dropped(httpx2.ConnectError), _dropped(httpx2.ConnectError), 201) as http,
+        patch("asyncio.sleep", new_callable=AsyncMock),
+    ):
+        with pytest.raises(httpx2.ConnectError):
+            await send_teams_message_async("https://svc", "conv", "hello", _make_config())
+    assert len(http.requests) == 2
 
 
 @pytest.mark.asyncio

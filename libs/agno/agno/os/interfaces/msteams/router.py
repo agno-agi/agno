@@ -13,6 +13,7 @@ from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
     _ActivityDeduplicator,
     _format_exception,
+    _lookup_options,
     _markdown_blocks,
     build_conversation_ref,
     download_attachments_async,
@@ -23,7 +24,7 @@ from agno.os.interfaces.msteams.helpers import (
     typing_indicator_async,
 )
 from agno.os.interfaces.msteams.security import _matches_teams_tenant, validate_bot_framework_jwt
-from agno.os.interfaces.msteams.stream import MSTeamsStream
+from agno.os.interfaces.msteams.stream import _MSTeamsStream
 from agno.run.agent import RunEvent, RunOutput
 from agno.run.team import TeamRunEvent, TeamRunOutput
 from agno.session.agent import AgentSession
@@ -37,12 +38,10 @@ from agno.workflow import RemoteWorkflow, Workflow
 _ERROR_MESSAGE = "Sorry, there was an error processing your message. Please try again later."
 _APPROVAL_MESSAGE = "This request needs an approval step, which isn't available in Microsoft Teams yet."
 _SESSION_RESET_MESSAGE = "New conversation started!"
-_NEW_THREAD_MESSAGE = "Start a new thread to begin a fresh conversation."
-_ACTIVE_SESSION_KEY = "msteams_active_session"
+_PERSONAL_CHAT_ONLY_MESSAGE = "I only work in personal chats for now. Please message me directly."
 _UNREADABLE_FILE_MESSAGE = "I couldn't read that file. Please attach a fresh copy from your device in this chat."
-_SHARED_FILE_MESSAGE = (
-    "I can't read files attached in channels or group chats. "
-    "Please attach the file from your device in a private chat with me, or paste the text here."
+_TOO_LARGE_FILE_MESSAGE = (
+    "That file is too large for me to read (limit: {limit}). Please send a smaller file, or paste the part you need."
 )
 
 _REASONING_SKIP_PREFIXES = ("Action:", "Next Action:", "Confidence:")
@@ -77,6 +76,13 @@ def _resolve_session_config(entity: Any, entity_type: str) -> _SessionConfig:
     )
 
 
+def _format_size(size: int) -> str:
+    for unit, scale in (("GB", 1024**3), ("MB", 1024**2), ("KB", 1024)):
+        if size >= scale:
+            return f"{size / scale:.1f}".removesuffix(".0") + f" {unit}"
+    return f"{size} bytes"
+
+
 def _format_reasoning(text: str) -> str:
     lines = []
     for block, fenced in _markdown_blocks(text):
@@ -102,7 +108,6 @@ def attach_routes(
     team: Optional[Union[Team, RemoteTeam]] = None,
     workflow: Optional[Union[Workflow, RemoteWorkflow]] = None,
     show_reasoning: bool = False,
-    send_user_id_to_context: bool = False,
     streaming: bool = True,
     app_id: Optional[str] = None,
     app_password: Optional[str] = None,
@@ -217,6 +222,22 @@ def attach_routes(
             log_warning("Activity missing serviceUrl / conversation.id / from.id, skipping")
             return
 
+        if conversation_type in ("groupChat", "channel"):
+            # Agno sessions belong to one user, so a conversation shared by several people would lose or mix their
+            # history; shared conversations wait for explicit session sharing
+            try:
+                await send_teams_message_async(
+                    service_url,
+                    conversation_id,
+                    _PERSONAL_CHAT_ONLY_MESSAGE,
+                    config,
+                    reply_to_activity_id=activity_id,
+                    bot_identity=bot_identity,
+                )
+            except Exception as e:
+                log_error(f"Error sending error message: {_format_exception(e)}", exc_info=False)
+            return
+
         async def _keep_typing():
             # Shown on arrival and every 15 seconds until the reply's first words, and never waited on: a slow
             # typing request must not hold up the reply
@@ -229,13 +250,11 @@ def attach_routes(
             except asyncio.CancelledError:
                 pass
 
-        stream: Optional[MSTeamsStream] = None
+        stream: Optional[_MSTeamsStream] = None
         typing_task = asyncio.create_task(_keep_typing())
         try:
             parsed = extract_activity_content(activity)
-            if parsed is None or not (
-                parsed.text or parsed.image_attachments or parsed.file_attachments or parsed.has_html_attachment
-            ):
+            if parsed is None or not (parsed.text or parsed.image_attachments or parsed.file_attachments):
                 await send_teams_message_async(
                     service_url,
                     conversation_id,
@@ -248,25 +267,13 @@ def attach_routes(
                 return
 
             session_scope = f"msteams:{entity_id}:{conversation_id}"
-            is_group_chat = conversation_type == "groupChat"
-
-            async def get_group_base() -> Any:
-                lookup = dict(session_id=session_scope, session_type=session_config.session_type)
-                if session_config.is_async_db:
-                    return await session_config.db.get_session(**lookup)
-                return await asyncio.to_thread(session_config.db.get_session, **lookup)
 
             if parsed.text.lower() == "/new":
-                if conversation_type == "channel" or not session_config.has_db:
-                    notice = (
-                        _NEW_THREAD_MESSAGE
-                        if conversation_type == "channel"
-                        else "Session reset requires storage to be configured."
-                    )
+                if not session_config.has_db:
                     await send_teams_message_async(
                         service_url,
                         conversation_id,
-                        notice,
+                        "Session reset requires storage to be configured.",
                         config,
                         reply_to_activity_id=activity_id,
                         bot_identity=bot_identity,
@@ -277,22 +284,11 @@ def attach_routes(
                     now = int(time())
                     session_fields = dict(user_id=user_id, created_at=now, updated_at=now)
                     session_fields[session_config.id_field] = entity_id
-                    sessions = [session_config.session_class(session_id=new_session_id, **session_fields)]
-                    if is_group_chat:
-                        group_base = await get_group_base()
-                        if group_base is None:
-                            group_base = session_config.session_class(session_id=session_scope, **session_fields)
-                        # An in-flight base run's later full-row save can still overwrite this pointer.
-                        group_base.session_data = {
-                            **(group_base.session_data or {}),
-                            _ACTIVE_SESSION_KEY: new_session_id,
-                        }
-                        sessions.append(group_base)
-                    for session in sessions:
-                        if session_config.is_async_db:
-                            await session_config.db.upsert_session(session)
-                        else:
-                            await asyncio.to_thread(session_config.db.upsert_session, session)
+                    session = session_config.session_class(session_id=new_session_id, **session_fields)
+                    if session_config.is_async_db:
+                        await session_config.db.upsert_session(session)
+                    else:
+                        await asyncio.to_thread(session_config.db.upsert_session, session)
                     await send_teams_message_async(
                         service_url,
                         conversation_id,
@@ -316,15 +312,7 @@ def attach_routes(
             log_info("Processing Teams message")
 
             session_id = session_scope
-            if is_group_chat and session_config.has_db:
-                try:
-                    group_base = await get_group_base()
-                    active_session = (group_base.session_data or {}).get(_ACTIVE_SESSION_KEY) if group_base else None
-                    if isinstance(active_session, str) and active_session.startswith(session_scope + ":"):
-                        session_id = active_session
-                except Exception as e:
-                    log_warning(f"Session lookup failed, using default: {_format_exception(e)}", exc_info=False)
-            elif conversation_type != "channel" and session_config.has_db:
+            if session_config.has_db:
                 try:
                     session_filter = dict(
                         session_type=session_config.session_type,
@@ -336,6 +324,7 @@ def attach_routes(
                         sort_by="created_at",
                         sort_order="desc",
                         deserialize=False,
+                        **_lookup_options(session_config.db, session_scope),
                     )
                     page = 1
                     page_size = 50
@@ -352,6 +341,7 @@ def attach_routes(
                             created_at, candidate = row["created_at"], row["session_id"]
                             if newest is not None and created_at < newest[0]:
                                 break
+                            # The store's prefix filter ignores case and the boundary after the chat's id
                             if candidate == session_scope or candidate.startswith(session_scope + ":"):
                                 # Reset IDs sort chronologically among same-second rows, even across pages.
                                 newest = max(newest, (created_at, candidate)) if newest else (created_at, candidate)
@@ -363,14 +353,13 @@ def attach_routes(
                 except Exception as e:
                     log_warning(f"Session lookup failed, using default: {_format_exception(e)}", exc_info=False)
 
-            media_kwargs, skipped_media = await download_attachments_async(
+            media_kwargs, skipped_media, too_large_media = await download_attachments_async(
                 parsed, config, service_url=service_url, max_file_size=max_file_size
             )
-            if parsed.has_html_attachment or skipped_media:
-                if parsed.has_html_attachment or conversation_type in ("channel", "groupChat"):
-                    notice = _SHARED_FILE_MESSAGE
-                else:
-                    notice = _UNREADABLE_FILE_MESSAGE
+            notices = [_TOO_LARGE_FILE_MESSAGE.format(limit=_format_size(max_file_size))] if too_large_media else []
+            if len(skipped_media) > len(too_large_media):
+                notices.append(_UNREADABLE_FILE_MESSAGE)
+            for notice in notices:
                 await send_teams_message_async(
                     service_url,
                     conversation_id,
@@ -379,46 +368,53 @@ def attach_routes(
                     reply_to_activity_id=activity_id,
                     bot_identity=bot_identity,
                 )
-                if not parsed.text:
-                    return
+            if skipped_media and not parsed.text:
+                return
+            # The model is told which files it did not get, so it never answers as if it had read them
+            message = f"[Skipped files: {', '.join(skipped_media)}]\n{parsed.text}" if skipped_media else parsed.text
 
+            sender_name = sender.get("name")
             run_kwargs: dict = {
                 "user_id": user_id,
                 "session_id": session_id,
+                # Who is speaking, which the model needs to address or tag them
+                "dependencies": {
+                    **({"Teams user": sender_name} if isinstance(sender_name, str) and sender_name.strip() else {}),
+                    "Teams user id": user_id,
+                    "Teams conversation id": conversation_id,
+                },
+                "add_dependencies_to_context": True,
                 **media_kwargs,
             }
 
-            if send_user_id_to_context:
-                run_kwargs["dependencies"] = {
-                    "Teams user id": user_id,
-                    "Teams conversation id": conversation_id,
-                }
-                run_kwargs["add_dependencies_to_context"] = True
-
-            # Reasoning goes before the answer, and tags for people the message names need the whole reply
-            tags_people = any(person_id != sender.get("id") for person_id in parsed.mention_ids.values())
+            # Reasoning goes before the answer, and output hooks (output guardrails among them) rewrite the answer
+            # only after every word has streamed
             streaming_entity = (
                 entity
-                if streaming and not show_reasoning and not tags_people and isinstance(entity, (Agent, Team))
+                if streaming
+                and not show_reasoning
+                and not getattr(entity, "post_hooks", None)
+                and isinstance(entity, (Agent, Team))
                 else None
             )
             # Every streamed request names the bot, so a reply without the bot's identity is sent whole
             if streaming_entity is not None and bot_identity is not None:
-                stream = MSTeamsStream(
+                stream = _MSTeamsStream(
                     service_url,
                     conversation_id,
                     config,
                     reply_to_activity_id=activity_id,
                     bot_identity=bot_identity,
+                    mention_ids=parsed.mention_ids,
                 )
             try:
                 if streaming_entity is None or stream is None:
-                    response = await entity.arun(parsed.text, stream=False, **run_kwargs)  # type: ignore[union-attr]
+                    response = await entity.arun(message, stream=False, **run_kwargs)  # type: ignore[union-attr]
                 else:
                     final: Optional[Union[RunOutput, TeamRunOutput]] = None
                     run_error = None
                     async for event in streaming_entity.arun(
-                        parsed.text, stream=True, stream_events=True, yield_run_output=True, **run_kwargs
+                        message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs
                     ):
                         if isinstance(event, (RunOutput, TeamRunOutput)):
                             final = event
