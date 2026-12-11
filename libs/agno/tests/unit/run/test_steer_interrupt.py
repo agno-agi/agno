@@ -19,6 +19,7 @@ from agno.run.steer import (
     asteer_run,
     steer_run,
     stored_steers,
+    uninterrupted,
 )
 from agno.run.steering_management import BaseRunSteeringManager, InMemoryRunSteeringManager, RunSteer
 
@@ -393,6 +394,67 @@ async def test_batch_interrupt_stops_waiting_when_the_batch_is_over(manager: InM
 
 
 # -- What the stored run holds ------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_work_that_holds_the_interrupt_back_is_stopped_once_it_has_ended(manager: InMemoryRunSteeringManager):
+    # A member runs inside a call of its leader's batch, and starts tasks of its own in it.
+    batch = ToolBatchInterrupt(RunInterrupt(RUN_ID))
+    release = asyncio.Event()
+    reached: List[str] = []
+
+    async def _protected() -> None:
+        with uninterrupted():
+            await release.wait()
+            reached.append("the end of the protected work")
+        await asyncio.Event().wait()
+
+    async def _member() -> None:
+        await asyncio.ensure_future(_protected())
+
+    holding = batch.start(_member())
+    plain = batch.start(asyncio.Event().wait())
+    batch.watch([holding, plain])
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    await asteer_run(RUN_ID, "stop", interrupt=True)
+    await asyncio.gather(plain, return_exceptions=True)
+
+    # The call that holds nothing back is stopped at once, the other one when its protected work is over.
+    assert plain.cancelled() and not holding.done()
+    release.set()
+    await asyncio.gather(holding, return_exceptions=True)
+    assert holding.cancelled() and reached == ["the end of the protected work"]
+    await batch.aclose()
+
+
+@pytest.mark.asyncio
+async def test_holding_the_interrupt_back_does_not_hold_another_cancellation_back(manager: InMemoryRunSteeringManager):
+    batch = ToolBatchInterrupt(RunInterrupt(RUN_ID))
+    reached: List[str] = []
+
+    async def _protected() -> None:
+        with uninterrupted():
+            await asyncio.Event().wait()
+            reached.append("the end of the protected work")
+
+    call = batch.start(_protected())
+    batch.watch([call])
+    await asyncio.sleep(0)
+
+    # A cancelled run, a client that left: only a steer waits for the protected work.
+    call.cancel()
+    await asyncio.gather(call, return_exceptions=True)
+
+    assert call.cancelled() and reached == []
+    await batch.aclose()
+
+
+@pytest.mark.asyncio
+async def test_holding_the_interrupt_back_outside_a_tool_batch_does_nothing():
+    with uninterrupted():
+        await asyncio.sleep(0)
 
 
 def test_a_stored_run_without_a_tool_result_holds_no_steer():

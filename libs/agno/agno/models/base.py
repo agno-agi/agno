@@ -45,7 +45,14 @@ from agno.models.message import Citations, Message
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, CustomEvent, RunContentEvent, RunOutput, RunOutputEvent
 from agno.run.requirement import RunRequirement
-from agno.run.steer import RunInterrupt, RunInterrupted, ToolBatchInterrupt, ainterruptible, arun_interruptible
+from agno.run.steer import (
+    RunInterrupt,
+    RunInterrupted,
+    ToolBatchInterrupt,
+    ainterruptible,
+    arun_interruptible,
+    uninterrupted,
+)
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.run.team import RunContentEvent as TeamRunContentEvent
 from agno.run.workflow import WORKFLOW_RUN_OUTPUT_EVENT_TYPES
@@ -2502,13 +2509,15 @@ class Model(ABC):
 
         When the run is interrupted the calls still running are cancelled and each gets a
         result that says so. A call that finished keeps its result, and one that waits on a
-        person keeps waiting. A batch with a tool that set ``interruptible=False`` runs to its end.
+        person keeps waiting. A batch with a tool that set ``interruptible=False`` runs to its end,
+        also when the run is a member's and the steer was sent to its team.
         """
         if any(getattr(fc.function, "interruptible", True) is False for fc in function_calls):
-            async for event in self.arun_function_calls(
-                function_calls=function_calls, function_call_results=function_call_results, **kwargs
-            ):
-                yield event
+            with uninterrupted():
+                async for event in self.arun_function_calls(
+                    function_calls=function_calls, function_call_results=function_call_results, **kwargs
+                ):
+                    yield event
             return
 
         batch = ToolBatchInterrupt(interrupt)
@@ -3178,7 +3187,7 @@ class Model(ABC):
         else:
             # A steer that interrupts the run cancels the calls still running. gather then
             # returns a CancelledError for each of those, and the result of every other call.
-            call_tasks = [asyncio.ensure_future(self.arun_function_call(fc)) for fc in function_calls_to_run]
+            call_tasks = [interrupt.start(self.arun_function_call(fc)) for fc in function_calls_to_run]
             interrupt.watch(call_tasks)
             results = await asyncio.gather(*call_tasks, return_exceptions=True)
 
@@ -3275,8 +3284,10 @@ class Model(ABC):
         # Start all async generator tasks
         generator_tasks = []
         for i, result in enumerate(async_generator_results):
-            task = asyncio.create_task(process_async_generator(result, i))
-            if interrupt is not None:
+            if interrupt is None:
+                task = asyncio.create_task(process_async_generator(result, i))
+            else:
+                task = interrupt.start(process_async_generator(result, i))  # type: ignore[assignment]
                 task.add_done_callback(functools.partial(_generator_stopped, result=result, generator_id=i))
             generator_tasks.append(task)
         if interrupt is not None:

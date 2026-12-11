@@ -418,12 +418,12 @@ async def test_a_sync_tool_is_given_up_on_and_reported_as_interrupted():
         release.set()
 
 
-def _team_that_delegates(signals: _Signals, how: str) -> tuple:
+def _team_that_delegates(signals: _Signals, how: str, member: Optional[Agent] = None) -> tuple:
     """A team whose leader hands work to a member that waits, by each of the tools that can."""
     from agno.team.mode import TeamMode
     from agno.team.task import TASK_LIST_KEY, TaskList
 
-    member = Agent(id="member", name="Member", model=_Model(signals, hang=True), telemetry=False)
+    member = member or Agent(id="member", name="Member", model=_Model(signals, hang=True), telemetry=False)
     options: Dict[str, Any] = {}
     if how == "delegate_task_to_member":
         call = (how, {"member_id": "member", "task": "research"})
@@ -457,6 +457,54 @@ async def test_interrupt_stops_a_member_the_leader_delegated_to(how: str, stream
     # A team in tasks mode asks its leader again for as long as a task is open, and adds the answers up.
     assert run.content.startswith("answer to the steer")
     assert run.content == "answer to the steer" or how.startswith("execute_task")
+
+
+@pytest.mark.parametrize("how", DELEGATIONS)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_interrupt_waits_for_a_tool_of_a_member_that_is_not_interruptible(how: str, stream: bool):
+    # The member runs inside the leader's delegation call, so stopping that call would stop the member's tool.
+    from agno.db.base import SessionType
+
+    signals = _Signals()
+    payments: List[str] = []
+
+    @tool(interruptible=False)
+    async def payment() -> str:
+        """Must not be stopped halfway."""
+        signals.waiting.set()
+        try:
+            await signals.release.wait()
+        except asyncio.CancelledError:
+            payments.append("cancelled")
+            raise
+        payments.append("done")
+        return "payment done"
+
+    member = Agent(
+        id="member", name="Member", model=_Model(signals, tools=[("payment", {})]), tools=[payment], telemetry=False
+    )
+    team, leader = _team_that_delegates(signals, how, member)
+
+    async def _release_later() -> None:
+        await signals.waiting.wait()
+        await asyncio.sleep(0.1)
+        signals.release.set()
+
+    releaser = asyncio.create_task(_release_later())
+    run, steer, _ = await _steer_while_waiting(team, signals, stream=stream)
+    await releaser
+
+    assert payments == ["done"]
+    # The member is stopped once its tool has returned: the leader answers the steer without waiting for more.
+    assert INTERRUPTED in _tool_results(run)[how].content
+    assert leader.calls[1][-1] == ("user", STEER)
+    assert run.content.startswith("answer to the steer")
+    # What the tool returned is kept with the member's run.
+    stored = team.db.get_session(session_id=SESSION_ID, session_type=SessionType.TEAM).runs
+    member_run = next(r for r in stored if r.run_id != RUN_ID)
+    assert [m.content for m in member_run.messages if m.role == "tool"] == ["payment done"]
+    assert member_run.status == RunStatus.cancelled
 
 
 @pytest.mark.parametrize("how", DELEGATIONS)

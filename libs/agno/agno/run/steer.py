@@ -12,8 +12,10 @@ can be stopped that way; elsewhere such a steer waits for the boundary like any 
 """
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 from inspect import isawaitable
-from typing import Any, AsyncIterator, Awaitable, Iterable, List, Optional, Set, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Iterable, Iterator, List, Optional, Set, Tuple, TypeVar
 
 from agno.models.message import Message
 from agno.run.steering_management.base import BaseRunSteeringManager, RunSteer
@@ -139,21 +141,84 @@ class RunInterrupt:
         return attempt
 
 
+T = TypeVar("T")
+
+
+class _WatchedCall:
+    """One call of a tool batch that a steer can stop, and whether what runs in it may be stopped now."""
+
+    def __init__(self, task: Optional["asyncio.Future[Any]"] = None):
+        self.task = task
+        self._held = 0
+        self._stop_asked = False
+
+    def stop(self) -> None:
+        if self._held:
+            self._stop_asked = True
+        elif self.task is not None and not self.task.done():
+            self.task.cancel()
+
+    def hold(self) -> None:
+        self._held += 1
+
+    def release(self) -> None:
+        self._held -= 1
+        if not self._held and self._stop_asked:
+            self._stop_asked = False
+            self.stop()
+
+
+# The watched calls that the running code executes in, outermost first. A member of a team runs
+# inside its leader's delegation call, so stopping that call stops whatever the member awaits.
+_watched_calls: ContextVar[Tuple[_WatchedCall, ...]] = ContextVar("agno_watched_calls", default=())
+
+
+@contextmanager
+def uninterrupted() -> Iterator[None]:
+    """Hold back a steer that would stop the tool batches this code executes in, until it has run to its end.
+
+    A batch with a tool that set ``interruptible=False`` runs in it: a steer sent to the team does
+    not stop that tool of a member. The calls it holds are stopped as soon as it ends.
+    """
+    calls = _watched_calls.get()
+    for call in calls:
+        call.hold()
+    try:
+        yield
+    finally:
+        for call in calls:
+            call.release()
+
+
 class ToolBatchInterrupt:
     """Cancels the tasks of one tool batch when the run is interrupted."""
 
     def __init__(self, interrupt: RunInterrupt):
         self.interrupt = interrupt
-        self._tasks: List["asyncio.Future[Any]"] = []
+        self._calls: List[_WatchedCall] = []
         self._watcher: Optional["asyncio.Future[None]"] = None
 
     @property
     def fired(self) -> bool:
         return self.interrupt.fired
 
+    def start(self, work: Awaitable[T]) -> "asyncio.Future[T]":
+        """Run one call of the batch as a task that ``watch`` stops, unless what runs in it holds the steer back."""
+        call = _WatchedCall()
+
+        async def _run() -> T:
+            # Set in the task of the call: everything it awaits and every task it starts sees it.
+            _watched_calls.set(_watched_calls.get() + (call,))
+            return await work
+
+        call.task = asyncio.ensure_future(_run())
+        self._calls.append(call)
+        return call.task
+
     def watch(self, tasks: Iterable["asyncio.Future[Any]"]) -> None:
         """Cancel these tasks when the run is interrupted, or at once when it already was."""
-        self._tasks.extend(tasks)
+        started = {call.task for call in self._calls}
+        self._calls.extend(_WatchedCall(task) for task in tasks if task not in started)
         if self.interrupt.fired:
             self._stop()
         elif self._watcher is None:
@@ -164,17 +229,14 @@ class ToolBatchInterrupt:
         self._stop()
 
     def _stop(self) -> None:
-        for task in self._tasks:
-            if not task.done():
-                task.cancel()
+        for call in self._calls:
+            call.stop()
 
     async def aclose(self) -> None:
         if self._watcher is not None:
             self._watcher.cancel()
             await asyncio.gather(self._watcher, return_exceptions=True)
 
-
-T = TypeVar("T")
 
 _ITEM, _ERROR, _END, _STOPPED = "item", "error", "end", "stopped"
 
