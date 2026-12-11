@@ -111,13 +111,13 @@ class OpenAIDecisions(DecisionModel):
                 "type": "choice",
                 "name": name,
                 "instructions": question.instructions,
-                "choices": [_described("value", value, desc) for value, desc in question.options.items()],
+                "choices": [_described("value", value, desc) for value, desc in (question.options or {}).items()],
             }
         return {
             "type": "score",
             "name": name,
             "instructions": question.instructions,
-            "levels": [_described("label", label, desc) for label, desc in question.levels.items()],
+            "levels": [_described("label", label, desc) for label, desc in (question.levels or {}).items()],
         }
 
     def _parse_response(
