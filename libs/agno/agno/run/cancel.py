@@ -82,7 +82,7 @@ def _note_local_run(run_id: str) -> None:
     _local_runs[run_id] = now
 
 
-def execution_id_of(run_response: Any) -> str:
+def _execution_id_of(run_response: Any) -> str:
     """An id for this execution of a run: the same each time it is asked of the same run output."""
     execution_id = getattr(run_response, "_execution_id", None)
     if execution_id is None:

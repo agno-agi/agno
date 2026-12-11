@@ -71,7 +71,7 @@ from agno.run.cancel import (
     aregister_run,
     cleanup_member_runs,
     cleanup_run,
-    execution_id_of,
+    _execution_id_of,
     get_member_run_ids,
     keep_stopped_run,
     raise_if_cancelled,
@@ -175,7 +175,7 @@ if TYPE_CHECKING:
 
 def _owner_of(team: "Team", run_response: TeamRunOutput) -> RunOwner:
     """Who a run belongs to, kept while it executes."""
-    return RunOwner("team", team.id, run_response.session_id, run_response.user_id, execution_id_of(run_response))
+    return RunOwner("team", team.id, run_response.session_id, run_response.user_id, _execution_id_of(run_response))
 
 
 def cancel_run(run_id: str) -> bool:
