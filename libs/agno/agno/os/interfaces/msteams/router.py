@@ -339,7 +339,9 @@ def attach_routes(
             return
 
         reply = _Reply(service_url, conversation_id, config, activity_id, bot_identity)
-        if conversation_type in ("groupChat", "channel"):
+        # A local emulator, which the credential-free mode is for, sends no conversation type
+        personal = conversation_type == "personal" or (conversation_type is None and not config.app_id)
+        if not personal:
             # Agno sessions belong to one user, so a conversation shared by several people would lose or mix their
             # history; shared conversations wait for explicit session sharing
             try:

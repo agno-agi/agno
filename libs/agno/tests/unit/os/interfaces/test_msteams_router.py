@@ -543,7 +543,7 @@ def test_every_run_tells_the_model_who_is_speaking(name):
     assert kwargs["add_dependencies_to_context"] is True
 
 
-@pytest.mark.parametrize("kind", ["groupChat", "channel"])
+@pytest.mark.parametrize("kind", ["groupChat", "channel", "meeting"])
 @pytest.mark.parametrize("text", ["hello", "/new"])
 def test_group_chats_and_channels_get_a_personal_chat_only_reply(kind, text):
     # Agno sessions belong to one user, so a shared conversation would lose or mix people's history
@@ -561,6 +561,37 @@ def test_group_chats_and_channels_get_a_personal_chat_only_reply(kind, text):
     assert db.mock_calls == []
     assert [call.args[2] for call in send.call_args_list] == [
         "I only work in personal chats for now. Please message me directly."
+    ]
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_a_conversation_without_a_type_runs_only_in_the_credential_free_mode(configured):
+    # Teams always names the type; a local emulator, which the credential-free mode is for, does not
+    entity = _entity()
+    activity = _activity(conversation={"id": "c"}, channelId="msteams", channelData={"tenant": {"id": "tenant"}})
+    environment = (
+        teams_credentials()
+        if configured
+        else patch.dict("os.environ", {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true"}, clear=True)
+    )
+    with environment:
+        router = APIRouter()
+        attach_routes(router, agent=entity)
+        app = FastAPI()
+        app.include_router(router)
+        with (
+            patch(
+                "agno.os.interfaces.msteams.router.verify_bot_framework_token",
+                new_callable=AsyncMock,
+                return_value=_VerifiedToken({}, None),
+            ),
+            patch(_TYPING, new_callable=AsyncMock),
+            patch(_SEND, new_callable=AsyncMock) as send,
+        ):
+            assert TestClient(app).post("/messages", json=activity).status_code == 200
+    assert entity.arun.await_count == (0 if configured else 1)
+    assert [call.args[2] for call in send.call_args_list] == [
+        "I only work in personal chats for now. Please message me directly." if configured else "ok"
     ]
 
 
