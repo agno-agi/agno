@@ -136,11 +136,13 @@ def test_parallel_calls_without_index_stay_separate():
 
     ``mistralai.client.models.ToolCall`` defaults a missing ``index`` to 0, so the full
     stream path emits index 0 for every unindexed call. A different id under the same
-    index starts a new call instead of overwriting the previous one.
+    index starts a new call instead of overwriting the previous one, and following
+    fragments with the id ``"null"`` attach to that new call.
     """
     parts = [
         {"id": "call_0", "function": {"name": "get_weather", "arguments": '{"city":"Paris"}'}},
-        {"id": "call_1", "function": {"name": "get_weather", "arguments": '{"city":"Tokyo"}'}},
+        {"id": "call_1", "function": {"name": "get_weather", "arguments": '{"city":'}},
+        {"function": {"name": "", "arguments": '"Tokyo"}'}},
     ]
 
     model = MistralChat()
@@ -149,8 +151,10 @@ def test_parallel_calls_without_index_stay_separate():
         for event in _completion_events(parts)
         for tool_call in model._parse_provider_response_delta(event).tool_calls or []
     ]
-    # The SDK fills in the missing index, which is how the calls ended up under one key.
-    assert [fragment["index"] for fragment in fragments] == [0, 0]
+    # The SDK fills in the missing index and id, which hides the continuation behind the
+    # same key as call_1: only the arrival order tells them apart.
+    assert [fragment["index"] for fragment in fragments] == [0, 0, 0]
+    assert [fragment["id"] for fragment in fragments] == ["call_0", "call_1", "null"]
 
     parsed = model.parse_tool_calls(fragments)
 
