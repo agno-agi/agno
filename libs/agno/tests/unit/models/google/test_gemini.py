@@ -976,3 +976,91 @@ def test_explicit_field_still_overrides_generation_config():
 
     assert config.temperature == 0.9
     assert config.top_k == 5
+
+
+def _client_recording_requests():
+    from unittest.mock import AsyncMock
+
+    from google.genai.types import Candidate, Content, GenerateContentResponse, Part
+
+    response = GenerateContentResponse(
+        candidates=[Candidate(content=Content(role="model", parts=[Part.from_text(text="ok")]))]
+    )
+
+    async def stream():
+        yield response
+
+    client = MagicMock()
+    client.models.generate_content.return_value = response
+    client.models.generate_content_stream.return_value = iter([response])
+    client.aio.models.generate_content = AsyncMock(return_value=response)
+    client.aio.models.generate_content_stream = AsyncMock(return_value=stream())
+    return client
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+async def test_every_system_message_reaches_the_request(mode):
+    model = Gemini(api_key="test-key")
+    client = _client_recording_requests()
+    messages = [
+        Message(role="system", content="Reply in one word."),
+        Message(role="developer", content="Use British spelling."),
+        Message(role="system", content="History system"),
+        Message(role="user", content="Hello"),
+    ]
+
+    with patch.object(model, "get_client", return_value=client):
+        assistant = Message(role="assistant")
+        if mode == "sync":
+            model.invoke(messages, assistant)
+            request = client.models.generate_content
+        elif mode == "async":
+            await model.ainvoke(messages, assistant)
+            request = client.aio.models.generate_content
+        elif mode == "sync_stream":
+            list(model.invoke_stream(messages, assistant))
+            request = client.models.generate_content_stream
+        else:
+            [chunk async for chunk in model.ainvoke_stream(messages, assistant)]
+            request = client.aio.models.generate_content_stream
+
+    config = request.call_args.kwargs["config"]
+    assert config.system_instruction == "Reply in one word.\n\nUse British spelling.\n\nHistory system"
+    assert [content.role for content in request.call_args.kwargs["contents"]] == ["user"]
+
+
+def test_system_message_without_content_is_left_out():
+    model = Gemini(api_key="test-key")
+    messages = [
+        Message(role="system", content="Be helpful"),
+        Message(role="system", content=None),
+        Message(role="user", content="Hello"),
+    ]
+
+    _, system_message = model._format_messages(messages)
+
+    assert system_message == "Be helpful"
+
+
+def test_list_content_of_a_system_message_keeps_every_part():
+    from google.genai.types import Part
+
+    model = Gemini(api_key="test-key")
+    part = Part.from_text(text="Always answer in French.")
+
+    for content in ([{"text": "Be helpful."}, {"text": "Be brief."}], ["Be helpful.", "Be brief."], [part]):
+        _, system_message = model._format_messages([Message(role="system", content=content)])
+        assert system_message == content
+
+    _, system_message = model._format_messages(
+        [
+            Message(role="system", content="Reply in one word."),
+            Message(role="developer", content=[{"text": "Be helpful."}, part]),
+            Message(role="system", content="History system"),
+        ]
+    )
+    assert system_message == ["Reply in one word.", {"text": "Be helpful."}, part, "History system"]
+
+    # The request config accepts text and parts side by side
+    config = model.get_request_params(system_message)["config"]
+    assert len(config.system_instruction) == 4

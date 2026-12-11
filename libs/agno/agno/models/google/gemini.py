@@ -805,7 +805,7 @@ class Gemini(Model):
         messages = normalize_tool_messages(messages)
 
         formatted_messages: List = []
-        system_message = None
+        system_contents: List[Any] = []
 
         for message in messages:
             is_tool_result = (
@@ -813,7 +813,8 @@ class Gemini(Model):
             )
             role = message.role
             if role in ["system", "developer"]:
-                system_message = message.content
+                if message.content:
+                    system_contents.append(message.content)
                 continue
 
             # Set the role for the message according to Gemini's requirements
@@ -954,6 +955,15 @@ class Gemini(Model):
         # Gemini rejects a request that ends with a model turn, as one does after a reasoning model's output.
         if merged and merged[-1].role == "model":
             merged.append(Content(role="user", parts=[Part.from_text(text="continue")]))
+
+        # Gemini takes one system instruction: text is joined in order, and list content keeps its parts
+        system_message: Any = None
+        if all(isinstance(content, str) for content in system_contents):
+            system_message = "\n\n".join(system_contents) or None
+        else:
+            system_message = [
+                part for content in system_contents for part in (content if isinstance(content, list) else [content])
+            ]
 
         return merged, system_message
 
