@@ -801,6 +801,30 @@ def handle_external_execution_update(
         raise ValueError(f"Tool {tool.tool_name} requires external execution, cannot continue run")
 
 
+def _unresolved_user_input_fields(
+    tool: ToolExecution, functions: Optional[Dict[str, Function]] = None
+) -> List[str]:
+    """Names of user-only fields that still have no value.
+
+    Fields the developer reserved for the user (``user_input_fields``) must be
+    supplied by the application after the run pauses. Model-supplied values are
+    never copied into those fields, so a missing value means the requirement is
+    still unresolved and the tool must not run with it.
+    """
+    function = (functions or {}).get(tool.tool_name or "") if tool.tool_name else None
+    user_only_fields = set(getattr(function, "user_input_fields", None) or [])
+    schema = tool.user_input_schema or []
+    if not user_only_fields:
+        # The function is unavailable (or declares no user-only fields): fall
+        # back to requiring every field, so nothing unresolved can run.
+        return [field.name for field in schema if field.value is None and field.name]
+    return [
+        field.name
+        for field in schema
+        if field.name in user_only_fields and field.value is None and field.name
+    ]
+
+
 def handle_user_input_update(agent: Agent, tool: ToolExecution):
     for field in tool.user_input_schema or []:
         if not tool.tool_args:
@@ -1238,12 +1262,28 @@ def handle_tool_call_updates(
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_user_input_update(agent, tool=_t)
-            _t.requires_user_input = False
-            _t.answered = True
-            # Consume the generator without yielding
-            deque(run_tool(agent, run_response, run_messages, _t, functions=_functions), maxlen=0)
-            _maybe_create_audit_approval(agent, _t, run_response, "approved")
+            unresolved_fields = _unresolved_user_input_fields(_t, _functions)
+            if unresolved_fields:
+                # The user has not supplied every user-only field yet, so the
+                # tool must not run: reject the call the way an unconfirmed
+                # tool is rejected, instead of running it with a model-chosen
+                # or missing value.
+                _t.confirmation_note = (
+                    "Tool call was rejected: required user input was not provided for: "
+                    + ", ".join(unresolved_fields)
+                )
+                reject_tool_call(agent, run_messages, _t, functions=_functions)
+                _t.requires_user_input = False
+                _t.answered = True
+                _t.tool_call_error = True
+                _maybe_create_audit_approval(agent, _t, run_response, "rejected")
+            else:
+                handle_user_input_update(agent, tool=_t)
+                _t.requires_user_input = False
+                _t.answered = True
+                # Consume the generator without yielding
+                deque(run_tool(agent, run_response, run_messages, _t, functions=_functions), maxlen=0)
+                _maybe_create_audit_approval(agent, _t, run_response, "approved")
 
 
 def handle_tool_call_updates_stream(
@@ -1292,13 +1332,29 @@ def handle_tool_call_updates_stream(
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_user_input_update(agent, tool=_t)
-            yield from run_tool(
-                agent, run_response, run_messages, _t, functions=_functions, stream_events=stream_events
-            )
-            _t.requires_user_input = False
-            _t.answered = True
-            _maybe_create_audit_approval(agent, _t, run_response, "approved")
+            unresolved_fields = _unresolved_user_input_fields(_t, _functions)
+            if unresolved_fields:
+                # The user has not supplied every user-only field yet, so the
+                # tool must not run: reject the call the way an unconfirmed
+                # tool is rejected, instead of running it with a model-chosen
+                # or missing value.
+                _t.confirmation_note = (
+                    "Tool call was rejected: required user input was not provided for: "
+                    + ", ".join(unresolved_fields)
+                )
+                reject_tool_call(agent, run_messages, _t, functions=_functions)
+                _t.requires_user_input = False
+                _t.answered = True
+                _t.tool_call_error = True
+                _maybe_create_audit_approval(agent, _t, run_response, "rejected")
+            else:
+                handle_user_input_update(agent, tool=_t)
+                yield from run_tool(
+                    agent, run_response, run_messages, _t, functions=_functions, stream_events=stream_events
+                )
+                _t.requires_user_input = False
+                _t.answered = True
+                _maybe_create_audit_approval(agent, _t, run_response, "approved")
 
 
 async def ahandle_tool_call_updates(
@@ -1353,12 +1409,28 @@ async def ahandle_tool_call_updates(
             _t.answered = True
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_user_input_update(agent, tool=_t)
-            async for _ in arun_tool(agent, run_response, run_messages, _t, functions=_functions):
-                pass
-            _t.requires_user_input = False
-            _t.answered = True
-            await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
+            unresolved_fields = _unresolved_user_input_fields(_t, _functions)
+            if unresolved_fields:
+                # The user has not supplied every user-only field yet, so the
+                # tool must not run: reject the call the way an unconfirmed
+                # tool is rejected, instead of running it with a model-chosen
+                # or missing value.
+                _t.confirmation_note = (
+                    "Tool call was rejected: required user input was not provided for: "
+                    + ", ".join(unresolved_fields)
+                )
+                reject_tool_call(agent, run_messages, _t, functions=_functions)
+                _t.requires_user_input = False
+                _t.answered = True
+                _t.tool_call_error = True
+                await _amaybe_create_audit_approval(agent, _t, run_response, "rejected")
+            else:
+                handle_user_input_update(agent, tool=_t)
+                async for _ in arun_tool(agent, run_response, run_messages, _t, functions=_functions):
+                    pass
+                _t.requires_user_input = False
+                _t.answered = True
+                await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
 
 
 async def ahandle_tool_call_updates_stream(
@@ -1421,11 +1493,27 @@ async def ahandle_tool_call_updates_stream(
             _t.answered = True
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_user_input_update(agent, tool=_t)
-            async for event in arun_tool(
-                agent, run_response, run_messages, _t, functions=_functions, stream_events=stream_events
-            ):
-                yield event
-            _t.requires_user_input = False
-            _t.answered = True
-            await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
+            unresolved_fields = _unresolved_user_input_fields(_t, _functions)
+            if unresolved_fields:
+                # The user has not supplied every user-only field yet, so the
+                # tool must not run: reject the call the way an unconfirmed
+                # tool is rejected, instead of running it with a model-chosen
+                # or missing value.
+                _t.confirmation_note = (
+                    "Tool call was rejected: required user input was not provided for: "
+                    + ", ".join(unresolved_fields)
+                )
+                reject_tool_call(agent, run_messages, _t, functions=_functions)
+                _t.requires_user_input = False
+                _t.answered = True
+                _t.tool_call_error = True
+                await _amaybe_create_audit_approval(agent, _t, run_response, "rejected")
+            else:
+                handle_user_input_update(agent, tool=_t)
+                async for event in arun_tool(
+                    agent, run_response, run_messages, _t, functions=_functions, stream_events=stream_events
+                ):
+                    yield event
+                _t.requires_user_input = False
+                _t.answered = True
+                await _amaybe_create_audit_approval(agent, _t, run_response, "approved")

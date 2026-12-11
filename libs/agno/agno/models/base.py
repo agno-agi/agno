@@ -2530,7 +2530,18 @@ class Model(ABC):
             if fc.function.requires_user_input:
                 user_input_schema = fc.function.user_input_schema
                 if fc.arguments and user_input_schema:
+                    # Fields in user_input_fields are hidden from the model and
+                    # reserved for the user. A model-supplied value for one must
+                    # never be treated as the user's answer: a prompt-injected
+                    # model could otherwise fill a user-only field (e.g. a
+                    # recipient) and the tool would run with that value without
+                    # ever asking the user. Only copy model values for the
+                    # remaining (model-visible) fields, which the user-input
+                    # merge at continue time needs to run the tool.
+                    user_only_fields = set(fc.function.user_input_fields or [])
                     for name, value in fc.arguments.items():
+                        if name in user_only_fields:
+                            continue
                         for user_input_field in user_input_schema:
                             if user_input_field.name == name:
                                 user_input_field.value = value
@@ -2751,7 +2762,18 @@ class Model(ABC):
             if fc.function.requires_user_input and not skip_pause_check:
                 user_input_schema = fc.function.user_input_schema
                 if fc.arguments and user_input_schema:
+                    # Fields in user_input_fields are hidden from the model and
+                    # reserved for the user. A model-supplied value for one must
+                    # never be treated as the user's answer: a prompt-injected
+                    # model could otherwise fill a user-only field (e.g. a
+                    # recipient) and the tool would run with that value without
+                    # ever asking the user. Only copy model values for the
+                    # remaining (model-visible) fields, which the user-input
+                    # merge at continue time needs to run the tool.
+                    user_only_fields = set(fc.function.user_input_fields or [])
                     for name, value in fc.arguments.items():
+                        if name in user_only_fields:
+                            continue
                         for user_input_field in user_input_schema:
                             if user_input_field.name == name:
                                 user_input_field.value = value
