@@ -46,7 +46,9 @@ class FakeSlack:
         self.users_info = AsyncMock(side_effect=self._users_info)
 
     async def _post(self, **kwargs: Any) -> Dict[str, Any]:
-        self.thread.append({"bot_id": "B1", "text": kwargs["text"], "metadata": kwargs.get("metadata")})
+        self.thread.append(
+            {"bot_id": "B1", "text": kwargs.get("markdown_text") or kwargs["text"], "metadata": kwargs.get("metadata")}
+        )
         return {"ok": True}
 
     async def _replies(self, channel: str, ts: str, cursor: Optional[str] = None, **kwargs: Any):
@@ -225,6 +227,38 @@ def _paged_tasks(
 # ---------------------------------------------------------------------------
 # What is posted
 # ---------------------------------------------------------------------------
+def test_task_preview_preserves_the_conclusion_and_pr_link(company):
+    db, agent_os, task = company
+    delivery = _delivery(agent_os, db, FakeSlack())
+    row = db.get_task(task["id"])
+    summary = "The patch fixes only the first case. The remaining cases are fixed locally. Nothing has been pushed."
+    link = "https://github.com/example/site/pull/42"
+    row["result"]["content"] = summary + "\n\n## Checks\n- **Tests** passed.\n\n" + "Details " * 150 + link
+    body = delivery._message(row)["markdown_text"]
+    assert (
+        body
+        == f"**Ready for review · Investigate**\n\n{summary}\n\n[PR #42]({link})\n\nFull result on the Task in AgentOS."
+    )
+    assert row["id"] not in body
+
+
+def test_task_outcome_uses_only_the_current_attempt_and_respects_plain_text(company):
+    db, agent_os, task = company
+    delivery = _delivery(agent_os, db, FakeSlack())
+    row = db.get_task(task["id"])
+    row["result"]["needs_input"] = "Which branch?"
+    assert delivery._message(row)["markdown_text"] == "**Needs your input · Investigate**\n\nWhich branch?"
+    row["result"]["run_id"] = "older"
+    assert delivery._message(row)["markdown_text"] == "**Ready for review · Investigate**"
+    row["status"] = "in_progress"
+    row["result"] = {"run_id": row["job_id"], "status": "ERROR", "content": "Access denied. <!channel> <@U123> @here"}
+    delivery.ctx.markdown = False
+    post = delivery._message(row)
+    assert post["text"].startswith("Failed · Investigate\n\nAccess denied.")
+    assert "<" not in post["text"] and "@here" not in post["text"]
+    assert post["mrkdwn"] is False and "markdown_text" not in post
+
+
 @pytest.mark.asyncio
 async def test_sweep_posts_result_once_to_thread(company):
     db, agent_os, task = company
@@ -237,8 +271,8 @@ async def test_sweep_posts_result_once_to_thread(company):
     [post] = slack.posted()
     assert post["channel"] == "C123" and post["thread_ts"] == THREAD
     assert post["metadata"] == {"event_type": _RESULT_EVENT, "event_payload": {"task_id": task["id"], "attempt": 1}}
-    assert post["text"].startswith(f"'Investigate' (Task {task['id']}, attempt 1): finished, waiting for review")
-    assert "Found it: the old IAM role." in post["text"]
+    assert post["markdown_text"] == "**Ready for review · Investigate**\n\nFound it: the old IAM role."
+    assert "text" not in post
     # The marker read starts at the attempt, so a long thread does not hide it.
     attempt_start = [t for t in db.get_task(task["id"])["transitions"] if t.get("attempt")][-1]["created_at"]
     assert slack.marker_reads()[0]["oldest"] == str(attempt_start)

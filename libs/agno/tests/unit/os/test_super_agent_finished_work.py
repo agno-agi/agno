@@ -411,9 +411,9 @@ def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome
     assert (post["channel"], post["thread_ts"]) == ("C123", THREAD)
     assert post["metadata"]["event_payload"] == {"run_id": run_id}
     if outcome == "success":
-        assert url in post["text"]
+        assert url in post["markdown_text"]
     else:
-        assert "failed" in post["text"]
+        assert "failed" in post["markdown_text"]
 
 
 def test_a_finished_background_run_gives_the_conversation_a_finished_work_report(system):

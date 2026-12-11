@@ -1,6 +1,5 @@
 """Deliver the outcome of a background run started by Super Agent in Slack."""
 
-import re
 import time
 from typing import Any, Dict, List, Optional
 
@@ -8,6 +7,7 @@ from agno.os.interfaces.slack.company import _WorkDelivery
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key
 from agno.os.interfaces.slack.helpers import slack_run_id
+from agno.os.interfaces.slack.results import result_body
 from agno.os.job_queue import QueueWorker
 from agno.os.manager.linked_work import RUN_STATUS_MEANING, aget_stored_run, run_entry, stored_run
 from agno.run.background import _requester_listeners
@@ -143,24 +143,9 @@ class BackgroundDelivery(_WorkDelivery):
         await client.chat_postMessage(
             channel=channel,
             thread_ts=thread_ts,
-            text=_result_text(entry["component_id"], status, result["run_data"].get("content")),
             metadata={"event_type": self.event_type, "event_payload": mark},
-            mrkdwn=False,
-            unfurl_links=False,
-            unfurl_media=False,
+            **result_body(
+                self.ctx, f"{entry['component_id']} {RUN_STATUS_MEANING[status]}", result["run_data"].get("content")
+            ),
         )
         return True
-
-
-def _result_text(component: str, status: str, content: Any) -> str:
-    """Keep a pull request link even when the coding agent ends a long report with it."""
-    text = f"{component} {RUN_STATUS_MEANING[status]}."
-    if isinstance(content, str) and content.strip():
-        result = content.strip()
-        if len(result) > 2800:
-            link = re.search(r"https://github[.]com/[\w.-]+/[\w.-]+/pull/\d+", result)
-            result = result[:2800] + "…"
-            if link and link.group() not in result:
-                result += "\n" + link.group()
-        text += "\n" + result
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

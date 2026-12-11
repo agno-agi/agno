@@ -3,17 +3,16 @@
 from typing import Any, Dict, List, Optional, Tuple
 from weakref import ReferenceType, ref
 
-from agno.db.schemas.tasks import NEEDS_INPUT_MEANING, TASK_STATUS_MEANING, task_needs_input
+from agno.db.schemas.tasks import task_needs_input
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key, ThreadDelivery
-from agno.os.interfaces.slack.helpers import slack_delivery_kwargs
+from agno.os.interfaces.slack.results import result_body
 from agno.os.interfaces.slack.security import resolve_principal_authorization, sender_roles
 from agno.utils.log import log_debug
 
 # Slack message metadata event type that marks a Task attempt's result as posted
 _RESULT_EVENT = "agno_task_result"
 _RESULT_STATUSES = ("in_review", "done", "cancelled")
-_RESULT_CHARS = 1500
 
 
 class CompanyBridge:
@@ -164,9 +163,8 @@ class TaskDelivery(_WorkDelivery):
         await client.chat_postMessage(
             channel=channel,
             thread_ts=thread_ts,
-            text=await self._message(row, latest),
             metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
-            **slack_delivery_kwargs(self.ctx.unfurl_links, self.ctx.unfurl_media, self.ctx.markdown),
+            **self._message(row),
         )
         return True
 
@@ -192,28 +190,26 @@ class TaskDelivery(_WorkDelivery):
             return None
         return coordinates[0], coordinates[1], run.user_id, message_ts
 
-    async def _message(self, row: Dict[str, Any], attempt: Dict[str, Any]) -> str:
-        from agno.os.routers.company.runs import _TaskStarter
-
-        meaning = TASK_STATUS_MEANING.get(row["status"], row["status"])
-        if task_needs_input(row) is not None:
-            meaning = NEEDS_INPUT_MEANING
-        heading = f"'{row.get('title')}' (Task {row['id']}, attempt {attempt['attempt']}): {meaning}"
+    def _message(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        # The Task and attempt IDs are already in the Slack marker. Only show the current attempt.
         result = row.get("result") or {}
-        if not result or result.get("run_id") != row.get("job_id"):
-            return heading + "."
-        lines = [f"{heading}; run {result.get('status')}."]
+        if result.get("run_id") != row.get("job_id"):
+            result = {}
+        question = task_needs_input({**row, "result": result})
         content = result.get("content")
-        if isinstance(content, str) and content.strip():
-            lines.append(content[:_RESULT_CHARS])
-            if len(content) > _RESULT_CHARS:
-                lines.append("(Result shortened. The full result is on the Task in AgentOS.)")
-        evidence = await _TaskStarter(self.company.agent_os).run_evidence(row)
-        if evidence.get("evidence"):
-            lines.append(f"Recorded evidence items: {len(evidence['evidence'])}.")
-        if evidence.get("evidence_note"):
-            lines.append(evidence["evidence_note"])
-        return "\n".join(lines)
+        if row["status"] == "cancelled":
+            status = "Cancelled"
+        elif row["status"] == "done":
+            status = "Done"
+        elif question:
+            status, content = "Needs your input", question["question"]
+        elif result.get("status") == "ERROR":
+            status = "Failed"
+        elif result.get("status") == "CANCELLED":
+            status = "Stopped"
+        else:
+            status = "Ready for review"
+        return result_body(self.ctx, f"{status} · {row.get('title') or 'Task'}", content, task=True)
 
 
 def _has_outcome(row: Dict[str, Any]) -> bool:
