@@ -110,6 +110,35 @@ class Agent:
     overwrite_db_session_state: bool = False
     # If True, cache the current Agent session in memory for faster access
     cache_session: bool = False
+    # If True, a run reads only the most recent runs of its session (exactly the ``num_history_runs``
+    # its history needs) instead of every run, so a long session does not cost more to open on every
+    # turn. Opt-in. It applies only when all of these hold, otherwise the session is read in full as before:
+    #   - the database numbers new runs itself (``db.assigns_run_index``: Postgres, SQLite,
+    #     MySQL and SingleStore, sync or async)
+    #   - the agent is standalone: not a team member and not a workflow step
+    #   - history comes from ``num_history_runs`` (not ``num_history_messages``) or is not added
+    #   - nothing reads the whole session: no ``cache_session``, ``read_chat_history``,
+    #     ``search_chat_history``, ``read_tool_call_history``, session summaries or ``compaction``
+    #   - no tool takes media: a tool whose entrypoint has an ``images``, ``videos``, ``audios`` or
+    #     ``files`` parameter is given the media of every run in the session, which the tail would shrink.
+    #     ``tools`` given as a factory (a callable resolved per run) is also read in full, since its
+    #     tools are only known after the session is read
+    #   - no run in the tail is still pending or running (that session is re-read in full)
+    # Continuations (continue_run), forks, background and queued runs always read the session in
+    # full. Hooks and dependencies that receive ``session`` see only the runs that were read.
+    #
+    # Session metrics: a full read recomputes the session's totals from every run on every turn. A
+    # bounded read cannot, so it carries the stored total forward and adds only this turn's runs.
+    # A stored total that has drifted from its runs (a concurrent foreground turn, a run deleted, a
+    # run transition patched in place) stays off by the same amount for as long as turns are bounded,
+    # and is corrected by the next turn that reads the whole session (for example after changing one
+    # of the settings above, or by running the agent once with ``bounded_session_read=False``).
+    #
+    # Run numbering: a run is numbered by the database (MAX(run_index) + 1 of the session), not by its
+    # position in ``session.runs``, which is the tail here. The adapters above already do that for a
+    # run saved without an index, so ``resolve_run_index`` returning None for a bounded session is
+    # defensive: it keeps the agent from ever passing a tail position as an index.
+    bounded_session_read: bool = False
 
     search_past_sessions: Optional[bool] = False
     num_past_sessions_to_search: Optional[int] = None
@@ -428,6 +457,7 @@ class Agent:
         overwrite_db_session_state: bool = False,
         enable_agentic_state: bool = False,
         cache_session: bool = False,
+        bounded_session_read: bool = False,
         search_past_sessions: Optional[bool] = False,
         num_past_sessions_to_search: Optional[int] = None,
         num_past_session_runs_in_search: Optional[int] = None,
@@ -552,6 +582,7 @@ class Agent:
         self.overwrite_db_session_state = overwrite_db_session_state
         self.enable_agentic_state = enable_agentic_state
         self.cache_session = cache_session
+        self.bounded_session_read = bounded_session_read
 
         self.search_past_sessions = search_past_sessions
         self.num_past_sessions_to_search = num_past_sessions_to_search

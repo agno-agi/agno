@@ -117,6 +117,9 @@ except ImportError:
 
 
 class SingleStoreDb(BaseDb):
+    # upsert_run numbers a run without a run_index as MAX(run_index) + 1 for its session
+    assigns_run_index: bool = True
+
     def __init__(
         self,
         id: Optional[str] = None,

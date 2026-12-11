@@ -4,6 +4,7 @@ Examples for session state management, chat history, and session persistence.
 
 ## Files
 - `agentic_session_state.py` - Agent-managed session state updates.
+- `bounded_session_read.py` - Read only the most recent runs of a long session on each run.
 - `chat_history.py` - Access and manage chat history.
 - `dynamic_session_state.py` - Dynamic session state with computed values.
 - `last_n_session_messages.py` - Limit context to the last N messages.
