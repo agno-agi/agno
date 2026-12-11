@@ -1666,6 +1666,8 @@ def test_untagged_followup_under_a_task_result_uses_the_attempt_that_just_finish
     task, ts = proposed_and_raised(system)
     system.finish(task["id"], 2, content="Updated the patch.")
     (post,) = system.sweep()
+    result_ts = system.slack.replies[ts][-1]["ts"]
+    reply_ts = f"{int(result_ts.split('.')[0]) + 1}.000001"
     assert tally(system.check(item=1, message="Accept it?"), waiting=1)
     ctx = make_ctx(agent=None, team=system.os.manager, reply_to_thread_after_mention=True)
     ctx.bot_user_id, ctx.company = BOT, CompanyBridge(system.os)
@@ -1673,11 +1675,11 @@ def test_untagged_followup_under_a_task_result_uses_the_attempt_that_just_finish
     client.conversations_replies.return_value = {
         "messages": [
             {"user": BOT, "ts": ts, "text": FOUND},
-            {"user": BOT, "ts": f"{ts}1", "text": post["markdown_text"]},
+            {"user": BOT, "ts": result_ts, "text": post["markdown_text"]},
         ]
     }
     body = make_event_body(
-        text="I accept the result", channel=CHANNEL_ID, channel_type="channel", thread_ts=ts, ts=f"{ts}2"
+        text="I accept the result", channel=CHANNEL_ID, channel_type="channel", thread_ts=ts, ts=reply_ts
     )
     with patch("agno.os.interfaces.slack.handlers.executor.run_event", new_callable=AsyncMock) as run:
         asyncio.run(handle_message(body, client, ctx))
