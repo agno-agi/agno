@@ -1449,9 +1449,7 @@ def test_a_result_the_check_recorded_in_a_posts_thread_needs_no_read_at_a_reply(
 
 # ----------------------------------------------------------------- a result no thread started
 
-REPLY_TO_REVIEW = (
-    f"Reply in this thread with <@{BOT}> to accept the result, ask what changed, or ask for another change."
-)
+REPLY_TO_REVIEW = f"Reply in this thread with <@{BOT}> to accept or request changes."
 
 
 def proposed_and_raised(system):
@@ -1459,6 +1457,18 @@ def proposed_and_raised(system):
     task = system.propose()
     system.check(item=1, message=FOUND)
     return task, system.slack.messages[0]["ts"]
+
+
+def test_late_proposal_delivery_does_not_repeat_a_review_already_raised_in_the_channel(system):
+    task, ts = proposed_and_raised(system)
+    system.finish(task["id"], 1, content="Opened PR #41.")
+    system.put(task["id"], updated_at=int(time.time()) - proactive._DELIVERY_SECONDS - 1)
+    assert tally(system.check(item=1, message="Review the patch?"), waiting=1, new=1, posted=1, model_runs=1)
+    # After a restart, the sweep sees the same attempt as the fallback post.
+    assert system.sweep() == []
+    # The next attempt still belongs under the original proposal.
+    system.finish(task["id"], 2, content="Updated the patch.")
+    assert system.sweep()[0]["thread_ts"] == ts
 
 
 def test_a_result_no_thread_started_is_posted_once_under_the_post_that_proposed_its_task(system):
@@ -1472,10 +1482,7 @@ def test_a_result_no_thread_started_is_posted_once_under_the_post_that_proposed_
         "event_type": "agno_task_result",
         "event_payload": {"task_id": task["id"], "attempt": 1},
     }
-    assert post["markdown_text"] == (
-        f"**{UPGRADE}** is finished and ready for review.\n\nOpened PR #41.\n\n"
-        f"{REPLY_TO_REVIEW}\n\n_Task {task['id']}, attempt 1_"
-    )
+    assert post["markdown_text"] == (f"**Ready for review · {UPGRADE}**\n\nOpened PR #41.\n\n{REPLY_TO_REVIEW}")
     # The review was asked in that thread: the check raises no second post, now or later.
     assert tally(system.check(item=1, message="Accept it?"), waiting=1) and len(system.slack.posts) == 1
     assert tally(system.check(item=1, message="Accept it?"), waiting=1) and system.model.runs[1:] == []
@@ -1490,10 +1497,10 @@ def test_a_result_no_thread_started_is_posted_once_under_the_post_that_proposed_
 @pytest.mark.parametrize(
     "result, became, reply, action, version",
     [
-        ({"status": "ERROR", "content": "The sandbox could not start."}, "failed", "retry it", "Retry it", "failed"),
+        ({"status": "ERROR", "content": "The sandbox could not start."}, "Failed", "retry it", "Retry it", "failed"),
         (
             {"status": "COMPLETED", "content": "Which region?", "needs_input": "Which region?"},
-            "stopped with a question",
+            "Needs your input",
             "answer it",
             "Answer and retry",
             "attempt",
@@ -1508,7 +1515,7 @@ def test_a_reply_under_the_proposal_gets_the_action_that_fits_the_task_now(
     system.finish(task["id"], 2, content="unused")
     system.put(task["id"], result=result)
     (post,) = system.sweep()
-    assert post["markdown_text"].startswith(f"**{UPGRADE}** {became}.") and post["thread_ts"] == ts
+    assert post["markdown_text"].startswith(f"**{became} · {UPGRADE}**") and post["thread_ts"] == ts
     assert f"Reply in this thread with <@{BOT}> to {reply}" in post["markdown_text"]
     told = system.thread(ts)
     # The action is for the attempt whose result is in the thread, never the proposal's "start it".
@@ -1616,7 +1623,7 @@ def test_nothing_a_worker_wrote_notifies_the_channel_from_under_a_proposal(syste
     system.finish(task["id"], 1, content="Done <@U0ALICE>, cc @here and <<!x>!channel>.")
     (post,) = system.sweep()
     text = post["markdown_text"]
-    assert text.startswith("**Upgrade  now** is finished") and "Done , cc here and ." in text
+    assert text.startswith("**Ready for review · Upgrade  now**") and "Done , cc here and ." in text
     # The reply line is AgentOS' own, and still names Super Agent.
     assert text.count("<") == 1 and REPLY_TO_REVIEW in text
 

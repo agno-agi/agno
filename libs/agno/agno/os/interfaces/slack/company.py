@@ -7,25 +7,22 @@ from agno.company.attention import decision_kind
 from agno.db.schemas.tasks import NEEDS_INPUT_KEY
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key, ThreadDelivery, thread_marked
-from agno.os.interfaces.slack.helpers import slack_delivery_kwargs, thread_of_session
+from agno.os.interfaces.slack.helpers import thread_of_session
+from agno.os.interfaces.slack.results import result_body, result_text
 from agno.os.interfaces.slack.security import resolve_principal_authorization, sender_roles
 from agno.utils.log import log_debug
 
 # Slack message metadata event type that marks a Task attempt's result as posted
 _RESULT_EVENT = "agno_task_result"
 _RESULT_STATUSES = ("in_review", "done", "cancelled")
-# Characters of the worker's reply a result shows
-_RESULT_CHARS = 1500
-# Slack's limit for a message sent as markdown
-_MARKDOWN_LIMIT = 12000
 # What became of the attempt, and what a reply in the thread can ask for; no reply line once the Task is closed
 _OUTCOMES: Dict[str, Tuple[str, Optional[str]]] = {
-    "in_review": ("is finished and ready for review", "accept the result, ask what changed, or ask for another change"),
-    "needs_input": ("stopped with a question", "answer it"),
-    "failed": ("failed", "retry it or ask what went wrong"),
-    "stopped": ("was stopped before it finished", "start it again"),
-    "done": ("is done", None),
-    "cancelled": ("was cancelled", None),
+    "in_review": ("Ready for review", "accept or request changes"),
+    "needs_input": ("Needs your input", "answer it"),
+    "failed": ("Failed", "retry it or ask what went wrong"),
+    "stopped": ("Stopped", "start it again"),
+    "done": ("Done", None),
+    "cancelled": ("Cancelled", None),
 }
 
 
@@ -154,7 +151,7 @@ class TaskDelivery(ThreadDelivery):
             channel=channel,
             thread_ts=thread_ts,
             metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
-            **self._body(await self._message(row, latest, channel)),
+            **result_body(self.ctx, await self._message(row, channel)),
         )
         return True
 
@@ -174,16 +171,9 @@ class TaskDelivery(ThreadDelivery):
             thread_ts=thread_ts,
             metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
             # The channel did not ask for this work, so nothing its worker wrote notifies anyone there
-            **self._body(await self._message(row, attempt, channel, calm=True)),
+            **result_body(self.ctx, await self._message(row, channel, calm=True)),
         )
         return True
-
-    def _body(self, text: str) -> Dict[str, Any]:
-        """The message as Slack takes it: as markdown where the interface sends markdown, else as plain text."""
-        ctx = self.ctx
-        if ctx.markdown and len(text) <= _MARKDOWN_LIMIT:
-            return {"markdown_text": text, "unfurl_links": ctx.unfurl_links, "unfurl_media": ctx.unfurl_media}
-        return {"text": text, **slack_delivery_kwargs(ctx.unfurl_links, ctx.unfurl_media, ctx.markdown)}
 
     async def _accept(self, attempt: Dict[str, Any]) -> Optional[Tuple[str, str, str, str]]:
         """The thread, principal and starting message of a Task attempt this Slack interface started, or None."""
@@ -237,8 +227,8 @@ class TaskDelivery(ThreadDelivery):
             return resolved_id
         return user or bot_id or None
 
-    async def _message(self, row: Dict[str, Any], attempt: Dict[str, Any], channel: str, calm: bool = False) -> str:
-        """The result as a person reads it: what became of the Task, the worker's reply, how to respond, which attempt.
+    async def _message(self, row: Dict[str, Any], channel: str, calm: bool = False) -> str:
+        """The result as a person reads it: what became of the Task, the worker's reply, and how to respond. The attempt stays in metadata.
 
         calm takes out of the title and the worker's words what Slack turns into a notification.
         """
@@ -249,19 +239,17 @@ class TaskDelivery(ThreadDelivery):
         if result.get("run_id") != row.get("job_id"):
             result = {}
         outcome = _outcome({**row, "result": result})
-        became, reply = _OUTCOMES[outcome]
+        status, reply = _OUTCOMES[outcome]
         said = _calm if calm else str
-        bold = "**" if self.ctx.markdown else ""
-        parts = [f"{bold}{said(row.get('title'))}{bold} {became}."]
+        heading = f"{status} · {said(row.get('title') or 'Task')}"
         content = result.get("content")
-        if isinstance(content, str) and content.strip():
-            parts.append(said(content.strip()[:_RESULT_CHARS]))
-            if len(content.strip()) > _RESULT_CHARS:
-                parts.append("(Shortened. The full reply is on the Task in AgentOS.)")
+        if isinstance(content, str):
+            content = said(content)
         question = result.get(NEEDS_INPUT_KEY) if outcome == "needs_input" else None
-        # The question is the worker's reply more often than not, and is shown once
-        if isinstance(question, str) and question.strip() and question.strip() not in str(content or ""):
-            parts.append(said(question.strip()[:_RESULT_CHARS]))
+        # Keep the question visible even when it comes after a long progress report.
+        if isinstance(question, str) and question.strip():
+            content = said(question.strip())
+        parts = [result_text(self.ctx, heading, content, "Full result on the Task in AgentOS.")]
         # A run that was read and recorded nothing says so; a run that recorded work, or was not read, adds no line
         if result and (await _TaskStarter(self.company.agent_os).run_evidence(row)).get("evidence") == []:
             parts.append("The run recorded no commands, tool calls or files.")
@@ -269,8 +257,6 @@ class TaskDelivery(ThreadDelivery):
             # A direct message reaches Super Agent as it is; in a channel the mention always does
             mention = self.ctx.bot_user_id if not channel.startswith("D") else None
             parts.append(f"Reply in this thread{f' with <@{mention}>' if mention else ''} to {reply}.")
-        small = "_" if self.ctx.markdown else ""
-        parts.append(f"{small}Task {row['id']}, attempt {attempt['attempt']}{small}")
         return "\n\n".join(parts)
 
 

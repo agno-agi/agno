@@ -706,7 +706,19 @@ async def _aproposal_thread(agent_os: Any, task: Dict[str, Any]) -> Optional[Tup
     if goal is None or goal.get("deleted_at") is not None:
         return None
     kind = _kind(task)
-    if kind is not None and await _aproject_stops(db, task, kind) is not None:
+    if await _aproject_stops(db, task, kind or "closed") is not None:
+        return None
+    # A delayed delivery can wake up after the check has already posted a fallback.
+    # Only the same attempt in this channel counts. A later attempt gets its own reply.
+    if any(
+        receipt.get("state") == "posted"
+        and receipt.get("channel_id") == destination.channel_id
+        and receipt.get("item_type") == "task"
+        and receipt.get("item_id") == task["id"]
+        and receipt.get("kind") in _ATTEMPT_KINDS
+        and (receipt.get("version") or {}).get("attempt") == _attempt(task)
+        for receipt in receipts
+    ):
         return None
     return destination, post
 
