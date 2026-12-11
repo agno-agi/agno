@@ -2,17 +2,25 @@ import asyncio
 import importlib.util
 import json
 import logging
+import os
 import re
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Callable, Iterator, List, Optional, Tuple
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
+# The Teams SDK loads a .env from the working directory when it is first imported; these tests must not read one
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+pytest.importorskip("microsoft_teams.apps", reason="microsoft-teams-apps not installed")
+os.environ.pop("PYTHON_DOTENV_DISABLED")
+
 import httpx
 import httpx2
-import pytest
 from pydantic import BaseModel
 
 from agno.os.interfaces.msteams import helpers
@@ -90,19 +98,27 @@ real_sleep = asyncio.sleep
 class Clock:
     """A monotonic clock that sleeping moves forward, so pacing is measured without waiting.
 
-    Long waits (the 9-minute rotation timer, the 15-second typing loop) never end on their own; tests call
-    ``_expire_after(0)`` instead.
+    Long waits (the 9-minute rotation timer) are recorded in ``long_sleeps`` and end only when a test calls
+    ``wake()``.
     """
 
     def __init__(self) -> None:
         self.now = 100.0
+        self.long_sleeps: List[float] = []
+        self._wake: Optional[asyncio.Event] = None
 
     def __call__(self) -> float:
         return self.now
 
+    def wake(self) -> None:
+        if self._wake is not None:
+            self._wake.set()
+
     async def sleep(self, seconds: float) -> None:
         if seconds >= 10:
-            await asyncio.Event().wait()
+            self.long_sleeps.append(seconds)
+            self._wake = self._wake or asyncio.Event()
+            await self._wake.wait()
         self.now += max(seconds, 0)
         await real_sleep(0)
 
@@ -171,6 +187,48 @@ def test_missing_teams_sdk_import_explains_python_version_or_install(monkeypatch
     spec = importlib.util.spec_from_file_location("msteams_helpers_without_sdk", helpers.__file__)
     with pytest.raises(ImportError, match=message):
         spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "test_msteams_alerts",
+        "test_msteams_helpers",
+        "test_msteams_router",
+        "test_msteams_security",
+        "test_msteams_stream",
+    ],
+)
+def test_the_tests_never_read_a_local_env_file(tmp_path, module):
+    # The Teams SDK loads a .env from the working directory when it is first imported
+    (tmp_path / ".env").write_text("MICROSOFT_APP_ID=from-dotenv\n")
+    tests_root = Path(__file__).resolve().parents[3]
+    script = (
+        "import importlib, os, sys\n"
+        f"sys.path.insert(0, {str(tests_root.parent)!r})\n"
+        f"importlib.import_module('tests.unit.os.interfaces.{module}')\n"
+        "print(os.environ.get('MICROSOFT_APP_ID'), os.environ.get('PYTHON_DOTENV_DISABLED'))\n"
+    )
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("MICROSOFT_APP")}
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=tmp_path, env=environment, capture_output=True, text=True, check=True
+    )
+    # Nothing from the file, and the switch that kept it out is gone again
+    assert result.stdout.split()[-2:] == ["None", "None"]
+
+
+def test_log_filters_are_installed_by_the_first_teams_call_not_by_the_import():
+    script = (
+        "import logging\n"
+        "import agno.os.interfaces.msteams\n"
+        "from agno.os.interfaces.msteams.helpers import _teams_io\n"
+        "print(len(logging.getLogger('httpx2').filters))\n"
+        "with _teams_io():\n"
+        "    pass\n"
+        "print(len(logging.getLogger('httpx2').filters))\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    assert result.stdout.split() == ["0", "1"]
 
 
 def test_interface_import_hides_only_the_sdk_import_time_preview_warning():

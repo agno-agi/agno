@@ -20,13 +20,11 @@ import os
 from contextlib import asynccontextmanager, suppress
 from typing import AsyncIterator
 
-import httpx
-import httpx2
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from agno.os.interfaces.msteams import MSTeams
+from agno.os.interfaces.msteams import MSTeams, MSTeamsAlertError
 from fastapi import FastAPI
 
 # ---------------------------------------------------------------------------
@@ -70,15 +68,12 @@ async def _send_demo_alert() -> None:
                 user_id=target_user_id,
                 text="**Demo alert** from the Teams cookbook: this arrived without you asking.",
             )
-        except (
-            httpx.HTTPError,
-            httpx2.HTTPError,
-            httpx.InvalidURL,
-            RuntimeError,
-            ValueError,
-        ):
-            # Stop on delivery or token setup failure; cancellation still propagates.
-            print("Proactive alert delivery failed; stopping.")
+        except MSTeamsAlertError as error:
+            # Stop either way: an alert that may have arrived must not be sent twice
+            if error.maybe_delivered:
+                print("Proactive alert may have been delivered; not sending it again.")
+            else:
+                print("Proactive alert delivery failed; stopping.")
             return
         if sent:
             print("Proactive alert delivered")

@@ -1,13 +1,20 @@
 import asyncio
 import gc
 import logging
+import os
 import threading
 from functools import partial
 from typing import Any
 from unittest.mock import patch
 
-import httpx2
 import pytest
+
+# The Teams SDK loads a .env from the working directory when it is first imported; these tests must not read one
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+pytest.importorskip("microsoft_teams.apps", reason="microsoft-teams-apps not installed")
+os.environ.pop("PYTHON_DOTENV_DISABLED")
+
+import httpx2
 from microsoft_teams.api import Account, ApiClient
 from microsoft_teams.api.activities import MessageActivityInput
 from microsoft_teams.api.models import ConversationAccount, ConversationReference
@@ -336,7 +343,10 @@ async def test_a_stream_near_its_lifetime_continues_in_a_new_message():
         stream = make_stream()
         await stream.append("Early")
         await settle()
-        await stream._expire_after(0)
+        # Teams refuses a stream's chunks after 10 minutes, so the message is finished at 9
+        assert clock.long_sleeps == [540]
+        clock.wake()
+        await settle()
         clock.now += 1
         await stream.append(" late")
         await stream.stop()

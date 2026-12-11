@@ -10,12 +10,14 @@ from agno.agent.agent import Agent
 from agno.agent.remote import RemoteAgent
 from agno.db.base import AsyncBaseDb, BaseDb, SessionType
 from agno.os.interfaces.msteams.helpers import (
-    MSTeamsConfig,
     _SESSION_PAGE_SIZE,
+    MSTeamsConfig,
     _ActivityDeduplicator,
     _format_exception,
     _lookup_options,
     _markdown_blocks,
+    _maybe_delivered,
+    _plain_code,
     build_conversation_ref,
     download_attachments_async,
     extract_activity_content,
@@ -24,10 +26,16 @@ from agno.os.interfaces.msteams.helpers import (
     send_teams_message_async,
     typing_indicator_async,
 )
-from agno.os.interfaces.msteams.security import _matches_teams_tenant, validate_bot_framework_jwt
+from agno.os.interfaces.msteams.security import (
+    _matches_teams_tenant,
+    token_matches_activity,
+    verify_bot_framework_token,
+)
 from agno.os.interfaces.msteams.stream import _MSTeamsStream
 from agno.run.agent import RunEvent, RunOutput
+from agno.run.base import RunStatus
 from agno.run.team import TeamRunEvent, TeamRunOutput
+from agno.run.workflow import WorkflowRunEvent, WorkflowRunOutput
 from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
 from agno.session.workflow import WorkflowSession
@@ -39,6 +47,7 @@ from agno.workflow import RemoteWorkflow, Workflow
 _ERROR_MESSAGE = "Sorry, there was an error processing your message. Please try again later."
 _APPROVAL_MESSAGE = "This request needs an approval step, which isn't available in Microsoft Teams yet."
 _SESSION_RESET_MESSAGE = "New conversation started!"
+_NEW_UNAVAILABLE_MESSAGE = "Starting a new conversation isn't available for this bot."
 _PERSONAL_CHAT_ONLY_MESSAGE = "I only work in personal chats for now. Please message me directly."
 _UNREADABLE_FILE_MESSAGE = "I couldn't read that file. Please attach a fresh copy from your device in this chat."
 _TOO_LARGE_FILE_MESSAGE = (
@@ -81,6 +90,52 @@ def _entity_id(entity: Any, entity_type: str) -> str:
     """The id in every session scope, which alerts look up too: the entity's id, else its name, else its type."""
     name = getattr(entity, "name", None)
     return getattr(entity, "id", None) or (name if isinstance(name, str) and name else entity_type)
+
+
+# Workflow events whose step name shows as the status while the workflow runs
+_WORKFLOW_STATUS_EVENTS = {
+    WorkflowRunEvent.step_started.value,
+    WorkflowRunEvent.steps_execution_started.value,
+    WorkflowRunEvent.loop_execution_started.value,
+    WorkflowRunEvent.parallel_execution_started.value,
+    WorkflowRunEvent.condition_execution_started.value,
+    WorkflowRunEvent.router_execution_started.value,
+}
+# The run status a workflow's closing event stands for
+_WORKFLOW_ENDINGS = {
+    WorkflowRunEvent.workflow_completed.value: RunStatus.completed,
+    WorkflowRunEvent.workflow_error.value: RunStatus.error,
+    WorkflowRunEvent.workflow_cancelled.value: RunStatus.cancelled,
+    WorkflowRunEvent.workflow_paused.value: RunStatus.paused,
+}
+
+
+async def _stream_workflow(
+    workflow: Workflow, message: str, run_kwargs: dict, stream: _MSTeamsStream, typing_task: "asyncio.Task[None]"
+) -> WorkflowRunOutput:
+    """Run a workflow showing its running step as the status; its answer arrives once, when it completes.
+
+    The text and tools of the workflow's own agents stay hidden: the answer is the workflow's result, not their notes.
+    """
+    async for event in workflow.arun(message, stream=True, stream_events=True, **run_kwargs):
+        step_name = getattr(event, "step_name", None)
+        if event.event in _WORKFLOW_STATUS_EVENTS and isinstance(step_name, str) and step_name:
+            await stream.inform(f"Running {step_name}")
+        elif event.event in _WORKFLOW_ENDINGS:
+            typing_task.cancel()
+            content = getattr(event, "content", None)
+            results = getattr(event, "step_results", None)
+            if content is None and results:
+                # Without a workflow-level answer, the last step's output is the answer
+                content = results[-1].content
+            status = _WORKFLOW_ENDINGS[event.event]
+            return WorkflowRunOutput(
+                run_id=event.run_id,
+                session_id=event.session_id,
+                content=content if status == RunStatus.completed else None,
+                status=status,
+            )
+    raise RuntimeError("Streamed workflow ended without a closing event")
 
 
 def _format_size(size: int) -> str:
@@ -162,6 +217,12 @@ def attach_routes(
         },
     )
     async def webhook(request: Request, background_tasks: BackgroundTasks):
+        # The token first: a request without a valid one is refused before its body is read
+        token = await verify_bot_framework_token(request.headers.get("Authorization"), config.app_id)
+        if token is None:
+            log_warning("MSTeams: rejected inbound activity: JWT validation failed")
+            raise HTTPException(status_code=403, detail="Invalid Bot Framework token")
+
         try:
             activity = await request.json()
         except Exception as e:
@@ -171,10 +232,7 @@ def attach_routes(
         if not isinstance(activity, dict):
             raise HTTPException(status_code=400, detail="Activity must be a JSON object")
 
-        claims = await validate_bot_framework_jwt(
-            request.headers.get("Authorization"), config.app_id, activity.get("serviceUrl"), activity.get("channelId")
-        )
-        if claims is None:
+        if not token_matches_activity(token, activity.get("serviceUrl"), activity.get("channelId")):
             log_warning("MSTeams: rejected inbound activity: JWT validation failed")
             raise HTTPException(status_code=403, detail="Invalid Bot Framework token")
 
@@ -246,8 +304,8 @@ def attach_routes(
             return
 
         async def _keep_typing():
-            # Shown on arrival and every 15 seconds until the reply's first words, and never waited on: a slow
-            # typing request must not hold up the reply
+            # Shown on arrival and every 15 seconds until the reply's first words (and again while a tool runs after
+            # them), and never waited on: a slow typing request must not hold up the reply
             try:
                 while True:
                     await typing_indicator_async(
@@ -277,10 +335,12 @@ def attach_routes(
 
             if parsed.text.lower() == "/new":
                 if not session_config.has_db:
+                    # A local entity without a db, or a remote one whose sessions live on its server
+                    log_warning("MSTeams: /new needs a local session store on the entity")
                     await send_teams_message_async(
                         service_url,
                         conversation_id,
-                        "Session reset requires storage to be configured.",
+                        _NEW_UNAVAILABLE_MESSAGE,
                         config,
                         reply_to_activity_id=activity_id,
                         bot_identity=bot_identity,
@@ -408,7 +468,7 @@ def attach_routes(
                 if streaming
                 and not show_reasoning
                 and not getattr(entity, "post_hooks", None)
-                and isinstance(entity, (Agent, Team))
+                and isinstance(entity, (Agent, Team, Workflow))
                 else None
             )
             # Every streamed request names the bot, so a reply without the bot's identity is sent whole
@@ -424,9 +484,13 @@ def attach_routes(
             try:
                 if streaming_entity is None or stream is None:
                     response = await entity.arun(message, stream=False, **run_kwargs)  # type: ignore[union-attr]
+                elif isinstance(streaming_entity, Workflow):
+                    response = await _stream_workflow(streaming_entity, message, run_kwargs, stream, typing_task)
                 else:
                     final: Optional[Union[RunOutput, TeamRunOutput]] = None
                     run_error = None
+                    # Set once the reply has text: Teams then shows no tool status, so typing covers a running tool
+                    writing = False
                     async for event in streaming_entity.arun(
                         message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs
                     ):
@@ -446,18 +510,25 @@ def attach_routes(
                                 # Text written before a tool runs is shown before the tool's wait
                                 await stream.flush()
                                 await stream.inform(f"Running {name}: {tool_name}" if name else f"Running {tool_name}")
+                                if writing:
+                                    typing_task = asyncio.create_task(_keep_typing())
+                                    writing = False
                         elif member:
                             continue
                         elif event.event in (RunEvent.run_content.value, TeamRunEvent.run_content.value):
                             content = getattr(event, "content", None)
                             if isinstance(content, str) and content:
                                 typing_task.cancel()
+                                writing = True
                                 await stream.append(content)
                         elif event.event in (RunEvent.run_error.value, TeamRunEvent.run_error.value):
                             run_error = event
                     if final is None and run_error is not None:
                         await stream.stop(notice=_ERROR_MESSAGE)
-                        log_warning("MSTeams: run did not complete")
+                        log_warning(
+                            f"MSTeams: run did not complete: run_id={run_error.run_id}, status=ERROR, "
+                            f"error_type={_plain_code(getattr(run_error, 'error_type', None))}"
+                        )
                         return
                     if final is None:
                         raise RuntimeError("Streamed run ended without its run output")
@@ -516,11 +587,14 @@ def attach_routes(
                         reply_to_activity_id=activity_id,
                         bot_identity=bot_identity,
                     )
-                log_warning("MSTeams: run did not complete")
+                log_warning(
+                    f"MSTeams: run did not complete: run_id={response.run_id}, "
+                    f"status={getattr(response.status, 'value', response.status)}"
+                )
                 return
 
             if getattr(response, "is_paused", False):
-                log_warning("MSTeams: run needs approval")
+                log_warning(f"MSTeams: run needs approval: run_id={response.run_id}")
                 if stream is not None:
                     await stream.stop(notice=_APPROVAL_MESSAGE)
                 else:
@@ -569,6 +643,9 @@ def attach_routes(
                         )
                 except Exception as e:
                     log_error(f"MSTeams: final reply failed: {_format_exception(e)}", exc_info=False)
+                    if _maybe_delivered(e):
+                        # The reply may be in the chat already, where a "couldn't deliver" notice would be wrong
+                        return
                     try:
                         await send_teams_message_async(
                             service_url,

@@ -1,20 +1,27 @@
 import asyncio
 import json
+import os
 import runpy
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
+import pytest
+
+# The Teams SDK loads a .env from the working directory when it is first imported; these tests must not read one
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+pytest.importorskip("microsoft_teams.apps", reason="microsoft-teams-apps not installed")
+os.environ.pop("PYTHON_DOTENV_DISABLED")
+
 import httpx
 import httpx2
-import pytest
 from fastapi import APIRouter
 
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.mysql import MySQLDb
 from agno.db.sqlite import SqliteDb
-from agno.os.interfaces.msteams import MSTeams
+from agno.os.interfaces.msteams import MSTeams, MSTeamsAlertError
 from agno.os.interfaces.msteams.router import attach_routes
 from agno.session.agent import AgentSession
 
@@ -45,7 +52,7 @@ def _stub(db=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["delivered", "shutdown", "failed", "rejected"])
+@pytest.mark.parametrize("outcome", ["delivered", "shutdown", "failed", "maybe-delivered"])
 async def test_proactive_cookbook_lifespan(outcome, monkeypatch, capsys):
     cookbook = Path(__file__).resolve().parents[6] / "cookbook/05_agent_os/33_msteams/proactive_alert.py"
     monkeypatch.setenv("ALERT_USER_ID", "private-user-fixture")
@@ -57,13 +64,10 @@ async def test_proactive_cookbook_lifespan(outcome, monkeypatch, capsys):
         runpy.run_path(str(cookbook))
     assert "lifespan" in os_cls.call_args.kwargs
     lifespan = os_cls.call_args.kwargs["lifespan"]
-    # A Bot Connector refusal reaches the caller as the SDK's httpx2 error
-    rejected = httpx2.HTTPStatusError(
-        "private failure detail",
-        request=httpx2.Request("POST", "https://svc"),
-        response=httpx2.Response(403),
-    )
-    failures = {"failed": RuntimeError("private failure detail"), "rejected": rejected}
+    failures = {
+        "failed": MSTeamsAlertError("private failure detail", maybe_delivered=False),
+        "maybe-delivered": MSTeamsAlertError("private failure detail", maybe_delivered=True),
+    }
     failing = outcome in failures
     send = AsyncMock(side_effect=[failures[outcome]] if failing else [False, True])
     teams_cls.return_value.asend_alert = send
@@ -100,7 +104,10 @@ async def test_proactive_cookbook_lifespan(outcome, monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "private-user-fixture" not in output
     assert "private failure detail" not in output
-    assert ("Proactive alert delivery failed; stopping." in output) is failing
+    assert ("Proactive alert delivery failed; stopping." in output) is (outcome == "failed")
+    assert ("Proactive alert may have been delivered; not sending it again." in output) is (
+        outcome == "maybe-delivered"
+    )
     assert "[demo]" not in output
 
 
@@ -157,16 +164,13 @@ async def test_send_alert_delivers_to_the_saved_personal_chat(kind, async_db):
         (0, 1, "MSTeams: alert lookup found no sessions for this user"),
         (1, 1, "MSTeams: alert lookup found sessions but no personal-chat reference"),
         (500, 5, "MSTeams: alert lookup found sessions but no personal-chat reference"),
-        ("lookup error", 1, "RuntimeError"),
         ("no store", 0, ""),
     ],
 )
 async def test_an_alert_with_no_reachable_chat_returns_false_and_sends_nothing(total, pages, log_line, caplog):
     # A clean boolean, so a batch of alerts does not abort mid-way
     db = MagicMock(spec=BaseDb)
-    if total == "lookup error":
-        db.get_sessions.side_effect = RuntimeError("https://example.com/doc?sig=SECRET123")
-    elif isinstance(total, int):
+    if isinstance(total, int):
         db.get_sessions.return_value = ([{"session_data": {}}] * min(total, 50), total)
     entity = SimpleNamespace(id="agent-1", name="Stub", db=None if total == "no store" else db)
     with teams_credentials(), patch(_SEND, new_callable=AsyncMock) as send:
@@ -237,6 +241,54 @@ async def test_alert_uses_the_newest_created_session_that_carries_a_ref(tmp_path
         with patch(send_target, new_callable=AsyncMock) as mock_send:
             assert await teams.asend_alert(user_id="user-2", text="four") is False
         mock_send.assert_not_called()
+
+
+def _alert_failure(failure):
+    def handle(request):
+        if failure == "never-connected":
+            raise httpx2.ConnectError("no route", request=request)
+        if failure == "late-timeout":
+            raise httpx2.ReadTimeout("timeout", request=request)
+        # A token or lookup failure never reaches this point
+        return httpx2.Response(502 if failure == "server-error" else 403)
+
+    return handle
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure,maybe_delivered",
+    [
+        # Teams refused it, or it never left: safe to send again
+        ("refused", False),
+        ("never-connected", False),
+        ("token", False),
+        ("lookup", False),
+        # It may be in the chat already: sending it again could post it twice
+        ("server-error", True),
+        ("late-timeout", True),
+    ],
+)
+async def test_a_failed_alert_raises_one_error_that_says_whether_it_may_have_arrived(failure, maybe_delivered):
+    entity = _stub()
+    if failure == "lookup":
+        entity.db.get_sessions.side_effect = RuntimeError("https://example.com/doc?sig=SECRET123")
+
+    async def refused_token(self, url, data=None, **kwargs):
+        return httpx.Response(401, request=httpx.Request("POST", str(url)))
+
+    with (
+        teams_credentials(),
+        teams_http(*[_alert_failure(failure)] * 4, real_token=failure == "token"),
+        patch("httpx.AsyncClient.post", new=refused_token),
+        patch("asyncio.sleep", new_callable=AsyncMock),
+    ):
+        with pytest.raises(MSTeamsAlertError) as raised:
+            await MSTeams(agent=entity).asend_alert("user-1", "hello")
+    assert raised.value.maybe_delivered is maybe_delivered
+    # The cause is kept for the caller; the message itself carries no ids or URLs
+    assert raised.value.__cause__ is not None
+    assert "SECRET123" not in str(raised.value)
 
 
 def test_an_interface_requires_an_entity():

@@ -2,17 +2,24 @@ import asyncio
 import base64
 import json
 import logging
+import os
+import re
 import runpy
 import threading
-import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
+import pytest
+
+# The Teams SDK loads a .env from the working directory when it is first imported; these tests must not read one
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+pytest.importorskip("microsoft_teams.apps", reason="microsoft-teams-apps not installed")
+os.environ.pop("PYTHON_DOTENV_DISABLED")
+
 import httpx
 import httpx2
-import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
@@ -26,6 +33,7 @@ from agno.models.response import ModelResponse, ToolExecution
 from agno.os.interfaces.msteams import MSTeams, helpers
 from agno.os.interfaces.msteams import router as router_module
 from agno.os.interfaces.msteams.router import _format_reasoning, _resolve_session_config, attach_routes
+from agno.os.interfaces.msteams.security import _VerifiedToken
 from agno.remote.base import RemoteDb
 from agno.run.agent import RunContentEvent, RunErrorEvent, RunOutput, ToolCallStartedEvent
 from agno.run.base import RunStatus
@@ -33,11 +41,18 @@ from agno.run.requirement import RunRequirement
 from agno.run.team import RunContentEvent as TeamRunContentEvent
 from agno.run.team import TeamRunOutput
 from agno.run.team import ToolCallStartedEvent as TeamToolCallStartedEvent
-from agno.run.workflow import WorkflowRunOutput
+from agno.run.workflow import (
+    StepStartedEvent,
+    WorkflowCancelledEvent,
+    WorkflowCompletedEvent,
+    WorkflowErrorEvent,
+    WorkflowPausedEvent,
+    WorkflowRunOutput,
+)
 from agno.session.agent import AgentSession
 from agno.team import Team
 from agno.utils import log
-from agno.workflow import Step, Workflow
+from agno.workflow import Step, StepOutput, Workflow
 
 from .test_msteams_helpers import sent, teams_credentials, teams_http
 from .test_msteams_helpers import streaming as streaming_http
@@ -199,7 +214,7 @@ def test_sync_session_db_calls_run_off_event_loop(text):
 
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.parametrize("kind", ["agent", "team", "workflow", "no-bot-identity"])
-def test_agents_and_teams_stream_their_reply_and_workflows_send_one(kind, streaming):
+def test_agents_and_teams_stream_their_reply_and_workflows_their_status(kind, streaming):
     member = Agent(id="member", name="Member", model=_ReplyModel(), telemetry=False)
     if kind == "team":
         entity = Team(id="team", model=_ReplyModel(), members=[member], stream=True, telemetry=False)
@@ -222,12 +237,46 @@ def test_agents_and_teams_stream_their_reply_and_workflows_send_one(kind, stream
         streaming_http() as (_, http),
     ):
         assert client.post("/messages", json=activity).status_code == 200
-    if kind in ("workflow", "no-bot-identity") or not streaming:
+    if kind == "no-bot-identity" or not streaming:
         assert sent(http) == [("message", "final reply")]
+    elif kind == "workflow":
+        # A workflow shows its running step, then its answer once: its agents' own text stays hidden
+        assert sent(http) == [("informative", "Running Reply"), ("streaming", "final reply"), ("final", "final reply")]
     else:
         assert sent(http) == [("streaming", "final reply"), ("final", "final reply")]
         assert all(body["replyToId"] == "request" for body in http.bodies)
     assert entity.stream is True
+
+
+@pytest.mark.parametrize(
+    "ending,expected",
+    [
+        (WorkflowCompletedEvent(content=None, step_results=[StepOutput(content="Done")]), [("final", "Done")]),
+        (WorkflowErrorEvent(error=_SECRET_URL), [("final", _ERROR)]),
+        (WorkflowCancelledEvent(), [("final", _ERROR)]),
+        (WorkflowPausedEvent(), [("final", _APPROVAL)]),
+    ],
+    ids=["completed", "error", "cancelled", "paused"],
+)
+def test_a_streamed_workflow_shows_its_steps_hides_its_agents_and_ends_once(ending, expected):
+    workflow = Workflow(id="workflow", steps=[Step(name="Research", agent=Agent(telemetry=False))], telemetry=False)
+
+    async def events(*args, **kwargs):
+        yield StepStartedEvent(step_name="Research")
+        yield RunContentEvent(content="inner notes")
+        yield ending
+
+    with (
+        _webhook(workflow=workflow) as client,
+        patch.object(workflow, "arun", side_effect=events),
+        patch(_TYPING, new_callable=AsyncMock),
+        streaming_http() as (_, http),
+    ):
+        assert client.post("/messages", json=_activity()).status_code == 200
+    kinds = sent(http)
+    assert kinds[0] == ("informative", "Running Research")
+    assert kinds[-1:] == expected
+    assert all("inner notes" not in (text or "") for _, text in kinds)
 
 
 def test_a_team_streams_its_leaders_answer_and_shows_members_tools_as_status():
@@ -248,10 +297,10 @@ def test_a_team_streams_its_leaders_answer_and_shows_members_tools_as_status():
 
 
 @pytest.mark.parametrize("ending", ["run_error", "paused", "cancelled"])
-def test_a_streamed_reply_that_does_not_complete_keeps_its_text_and_ends_with_a_notice(ending):
+def test_a_streamed_reply_that_does_not_complete_keeps_its_text_and_ends_with_a_notice(ending, caplog):
     events: list = [RunContentEvent(content="Let me check")]
     if ending == "run_error":
-        events.append(RunErrorEvent(content=_SECRET_URL))
+        events.append(RunErrorEvent(run_id="run-7", content=_SECRET_URL, error_type="model_provider_error"))
     else:
         status = RunStatus.paused if ending == "paused" else RunStatus.cancelled
         events.append(RunOutput(run_id="run", status=status, content="Let me check"))
@@ -260,6 +309,11 @@ def test_a_streamed_reply_that_does_not_complete_keeps_its_text_and_ends_with_a_
         ("final", "Let me check"),
         ("message", _APPROVAL if ending == "paused" else _ERROR),
     ]
+    if ending == "run_error":
+        assert (
+            "MSTeams: run did not complete: run_id=run-7, status=ERROR, error_type=model_provider_error" in caplog.text
+        )
+        assert "SECRET123" not in caplog.text
 
 
 def test_a_run_that_writes_nothing_after_a_tool_never_ends_with_the_status():
@@ -326,6 +380,36 @@ def test_typing_repeats_every_fifteen_seconds_until_the_first_words():
     assert sent(http) == [("streaming", "Hi"), ("final", "Hi")]
 
 
+def test_typing_resumes_while_a_tool_runs_after_the_reply_has_text():
+    typing = AsyncMock()
+
+    async def network_wait():
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    async def events():
+        await network_wait()
+        yield RunContentEvent(content="Let me check.")
+        yield ToolCallStartedEvent(tool=ToolExecution(tool_name="search_web"))
+        # The tool runs; Teams shows no status once the reply has text
+        await network_wait()
+        yield RunContentEvent(content=" Found it.")
+        await network_wait()
+        yield RunOutput(run_id="run", content="Let me check. Found it.")
+
+    agent = Agent(id="agent", telemetry=False)
+    with (
+        _webhook(agent=agent) as client,
+        patch.object(agent, "arun", side_effect=lambda *args, **kwargs: events()),
+        patch(_TYPING, typing),
+        streaming_http() as (_, http),
+    ):
+        assert client.post("/messages", json=_activity()).status_code == 200
+    # Once on arrival, and once more while the tool runs after the first words
+    assert typing.await_count == 2
+    assert sent(http)[-1] == ("final", "Let me check. Found it.")
+
+
 def test_a_hung_typing_indicator_never_holds_up_the_reply():
     typing_cancelled = []
 
@@ -353,24 +437,28 @@ def test_a_hung_typing_indicator_never_holds_up_the_reply():
 
 
 def test_typing_stops_when_a_streamed_reply_cannot_be_set_up():
-    real_sleep = asyncio.sleep
-    typing = AsyncMock()
+    tasks = []
 
-    async def quick_sleep(seconds):
-        await real_sleep(0.01)
+    def create_task(coro):
+        tasks.append(asyncio.create_task(coro))
+        return tasks[-1]
+
+    async def sleep(seconds):
+        # The typing loop's wait for its next indicator never ends, so only a cancel finishes the task
+        await asyncio.Event().wait()
 
     agent = Agent(id="agent", telemetry=False)
     # A bot identity without an id cannot open a stream, so the reply fails before the run starts
     with (
         _webhook(agent=agent) as client,
         client,
-        patch.object(router_module, "typing_indicator_async", typing),
+        patch(_TYPING, new_callable=AsyncMock),
         patch.object(
             router_module,
             "asyncio",
             SimpleNamespace(
-                sleep=quick_sleep,
-                create_task=asyncio.create_task,
+                sleep=sleep,
+                create_task=create_task,
                 to_thread=asyncio.to_thread,
                 CancelledError=asyncio.CancelledError,
             ),
@@ -378,9 +466,8 @@ def test_typing_stops_when_a_streamed_reply_cannot_be_set_up():
         patch(_SEND, new_callable=AsyncMock) as send,
     ):
         assert client.post("/messages", json=_activity(recipient={"name": "Bot"})).status_code == 200
-        after_reply = typing.await_count
-        time.sleep(0.2)
-        assert typing.await_count == after_reply
+        (typing_task,) = tasks
+        assert typing_task.done()
     assert send.call_args.args[2] == _ERROR
 
 
@@ -543,8 +630,11 @@ def test_activity_logs_never_include_content_or_exception_text(mode, caplog):
         assert client.post("/messages", json=activity).status_code == 200
     assert "SECRET123" not in caplog.text
     if mode == "error":
-        assert "MSTeams: run did not complete" in caplog.text
-        assert "failed-run" not in caplog.text
+        # The run id leads a developer to the run's record; it names no person or chat
+        assert "MSTeams: run did not complete: run_id=failed-run, status=ERROR" in caplog.text
+    if mode == "raise":
+        # An unexpected error says where it was raised, without its message
+        assert re.search(r"MSTeams: error processing activity: RuntimeError at \w+\.py:\d+", caplog.text)
 
 
 def test_a_skipped_activity_is_logged_at_debug(caplog):
@@ -583,9 +673,9 @@ def test_a_rejected_token_does_not_mark_the_activity_and_each_interface_tracks_i
     activity = {"type": "conversationUpdate", "id": "same", "conversation": {"id": "c"}}
     with _webhook(agent=_entity()) as first, _webhook(agent=_entity()) as second:
         with patch(
-            "agno.os.interfaces.msteams.router.validate_bot_framework_jwt",
+            "agno.os.interfaces.msteams.router.verify_bot_framework_token",
             new_callable=AsyncMock,
-            side_effect=[None, {}, {}],
+            side_effect=[None, _VerifiedToken({}, None), _VerifiedToken({}, None)],
         ):
             assert first.post("/messages", json=activity).status_code == 403
             assert first.post("/messages", json=activity).json() == {"status": "processing"}
@@ -657,11 +747,19 @@ def test_remote_entity_replies_without_local_session_features():
         assert client.post("/messages", json=_activity(id="normal")).status_code == 200
         assert send.call_args.args[2] == "remote reply"
         assert client.post("/messages", json=_activity(id="reset", text="/new")).status_code == 200
-        assert send.call_args.args[2] == "Session reset requires storage to be configured."
+        assert send.call_args.args[2] == "Starting a new conversation isn't available for this bot."
         assert asyncio.run(MSTeams(agent=entity).asend_alert("u", "alert")) is False
         entity.arun.assert_awaited_once()
         assert entity.arun.call_args.kwargs["stream"] is False
     assert remote_db.client.mock_calls == []
+
+
+def test_new_without_a_local_session_store_says_so_and_logs_why(caplog):
+    # The reader cannot add storage, so the reply is neutral and the cause goes to the log
+    assert _post(_entity(db=None), _activity(text="/new")) == [
+        "Starting a new conversation isn't available for this bot."
+    ]
+    assert "MSTeams: /new needs a local session store on the entity" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -702,38 +800,41 @@ def test_format_reasoning(raw, expected):
     assert _format_reasoning(raw) == expected
 
 
-def test_reasoning_cookbook_sends_native_summary_before_answer(tmp_path):
+class _ThinkingModel(_ReplyModel):
+    """Calls the think tool once, then answers."""
+
+    def invoke(self, *args, messages=None, **kwargs):
+        if any(message.role == "tool" for message in messages or []):
+            return ModelResponse(role="assistant", content="Use caching.", response_usage=MessageMetrics())
+        thought = {"title": "Compare", "thought": "Caching removes the repeated work.", "confidence": 0.9}
+        call = {"id": "call-1", "type": "function", "function": {"name": "think", "arguments": json.dumps(thought)}}
+        return ModelResponse(role="assistant", tool_calls=[call], response_usage=MessageMetrics())
+
+    async def ainvoke(self, *args, **kwargs):
+        return self.invoke(*args, **kwargs)
+
+
+def test_reasoning_cookbook_sends_its_reasoning_steps_before_the_answer(tmp_path):
     cookbook = Path(__file__).resolve().parents[6] / "cookbook/05_agent_os/33_msteams/reasoning_agent.py"
-    provider_reply = SimpleNamespace(
-        id="response",
-        status="completed",
-        error=None,
-        usage=None,
-        output_text="Use caching.",
-        output=[
-            SimpleNamespace(type="reasoning", summary=[{"text": "Compare both options."}]),
-            SimpleNamespace(type="message", content=[]),
-        ],
-    )
-    create = AsyncMock(return_value=provider_reply)
     with (
         patch("agno.db.sqlite.SqliteDb", return_value=SqliteDb(db_file=str(tmp_path / "reasoning.db"))),
         patch("agno.os.AgentOS"),
     ):
         example = runpy.run_path(str(cookbook))
+    agent = example["reasoning_agent"]
+    # The agent writes its reasoning with the think tool, which shows on every run, not only when the model sends a
+    # summary of its hidden reasoning
+    assert [tool.name for tool in agent.tools] == ["reasoning_tools"]
+    agent.model = _ThinkingModel()
     with (
-        _webhook(agent=example["reasoning_agent"], show_reasoning=True) as client,
-        patch.object(
-            OpenAIResponses, "get_async_client", return_value=SimpleNamespace(responses=SimpleNamespace(create=create))
-        ),
+        _webhook(agent=agent, show_reasoning=True) as client,
         patch(_TYPING, new_callable=AsyncMock),
         teams_http() as post,
     ):
         assert client.post("/messages", json=_activity(text="Compare two options")).status_code == 200
-    create.assert_awaited_once()
-    assert create.call_args.kwargs["reasoning"] == {"effort": "low", "summary": "auto"}
-    assert not create.call_args.kwargs.get("tools")
-    assert [body["text"] for body in post.bodies] == ["_Compare both options._", "Use caching."]
+    reasoning, answer = [body["text"] for body in post.bodies]
+    assert "Caching removes the repeated work." in reasoning and reasoning.startswith("**Compare**")
+    assert answer == "Use caching."
 
 
 @pytest.mark.parametrize("name,suffix", [("Weather Bot", "weather_bot"), (None, "agent")])
@@ -778,7 +879,57 @@ def test_throttled_typing_does_not_delay_run_but_reply_retries():
     assert events[2:] == ["message", 20, "message"]
 
 
-@pytest.mark.parametrize("mode", ["failed-reply", "multipart", "model-error"])
+_UNDELIVERED = "Sorry, I couldn't deliver my reply. Please ask again."
+
+
+def _refused(request):
+    return httpx2.Response(403, headers={"Retry-After": "0"})
+
+
+def _never_connected(request):
+    raise httpx2.ConnectError("no route", request=request)
+
+
+def _server_error(request):
+    return httpx2.Response(502)
+
+
+def _late_timeout(request):
+    raise httpx2.ReadTimeout("timeout", request=request)
+
+
+@pytest.mark.parametrize(
+    "first_post,notice",
+    [
+        # Surely not delivered: Teams refused it, or the connection never opened (also after its one retry)
+        (_refused, True),
+        (_never_connected, True),
+        # May have reached Teams: a notice could follow a reply the user can see
+        (_server_error, False),
+        (_late_timeout, False),
+    ],
+    ids=["refused", "never-connected", "server-error", "late-timeout"],
+)
+def test_the_undelivered_notice_follows_only_a_reply_that_surely_did_not_arrive(first_post, notice, caplog):
+    entity = _entity("first")
+    posts = []
+
+    def handle(request):
+        posts.append(json.loads(request.content)["text"])
+        return first_post(request) if posts.count("first") <= 2 and posts[-1] == "first" else httpx2.Response(200)
+
+    with (
+        _webhook(agent=entity) as client,
+        teams_http(*[handle] * 4),
+        patch(_TYPING, new_callable=AsyncMock),
+        patch("asyncio.sleep", new_callable=AsyncMock),
+    ):
+        assert client.post("/messages", json=_activity()).status_code == 200
+    assert (posts[-1] == _UNDELIVERED) is notice
+    assert "MSTeams: final reply failed: " in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["multipart", "model-error"])
 def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(mode):
     first = "a" * 39997 + "\n" if mode == "multipart" else "first"
     content = first + "second" if mode == "multipart" else first
@@ -788,8 +939,6 @@ def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(m
 
     def handle(request):
         posts.append(json.loads(request.content)["text"])
-        if mode == "failed-reply":
-            return httpx2.Response(502 if len(posts) == 1 else 429, headers={"Retry-After": "0"})
         return httpx2.Response(429 if mode == "multipart" and len(posts) == 2 else 200, headers={"Retry-After": "0"})
 
     with _webhook(agent=entity) as client, teams_http(*[handle] * 3), patch(_TYPING, new_callable=AsyncMock):
@@ -797,8 +946,6 @@ def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(m
     entity.arun.assert_awaited_once()
     if mode == "multipart":
         assert posts == [first.removesuffix("\n") + "  \n", "second", "second"]
-    elif mode == "failed-reply":
-        assert posts == [first, "Sorry, I couldn't deliver my reply. Please ask again."]
     else:
         assert posts == [_ERROR]
 
@@ -1185,7 +1332,8 @@ def test_noncompleted_run_sends_only_safe_notice(kind, ending, caplog):
     entity = _entity(arun=AsyncMock(return_value=response))
     replies = _post(entity, kind=kind, show_reasoning=True)
     assert replies == [_ERROR if ending == "cancelled" else _APPROVAL]
-    for private in ("private-run-id", "partial content", "private reasoning"):
+    # The run id may go to the logs, never the run's own text
+    for private in ("partial content", "private reasoning"):
         assert private not in caplog.text
 
 

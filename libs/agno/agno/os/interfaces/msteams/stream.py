@@ -11,13 +11,13 @@ from microsoft_teams.common.http import MiddlewareContext, MiddlewareNext
 
 # The SDK's stream types come through helpers, whose import guard explains a missing or partial install
 from agno.os.interfaces.msteams.helpers import (
-    HttpStream,
-    MSTeamsConfig,
-    TerminalStreamError,
     _MAX_RETRIES,
     _MAX_RETRY_AFTER_SECONDS,
     _NEVER_SENT,
     _RETRY_STATUSES,
+    HttpStream,
+    MSTeamsConfig,
+    TerminalStreamError,
     _format_exception,
     _format_markdown,
     _quiet_logger,
@@ -58,10 +58,6 @@ class _StreamStopped(TerminalStreamError):
         super().__init__("Teams stream request failed")
 
 
-# The SDK sends stream updates from tasks nobody awaits, so asyncio reports their errors when they are collected
-_quiet_logger("asyncio", lambda record: record.exc_info is not None and isinstance(record.exc_info[1], _StreamStopped))
-
-
 class _StreamGuard:
     """SDK middleware for one streamed message: paces its requests, retries throttling, records what Teams took.
 
@@ -71,6 +67,11 @@ class _StreamGuard:
     """
 
     def __init__(self) -> None:
+        # The SDK sends stream updates from tasks nobody awaits, so asyncio reports the stops this guard raises when
+        # those tasks are collected
+        _quiet_logger(
+            "asyncio", lambda record: record.exc_info is not None and isinstance(record.exc_info[1], _StreamStopped)
+        )
         # Set once the opening request has an outcome
         self.opened = asyncio.Event()
         self.stream_id: Optional[str] = None

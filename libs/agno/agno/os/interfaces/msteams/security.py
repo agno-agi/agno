@@ -1,5 +1,5 @@
 import asyncio
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 import httpx
 from fastapi import HTTPException
@@ -50,13 +50,20 @@ def _matches_teams_tenant(activity: dict, tenant_id: str) -> bool:
     )
 
 
-async def validate_bot_framework_jwt(
-    auth_header: Optional[str], app_id: str, service_url: Optional[str], channel_id: Optional[str] = None
-) -> Optional[Dict[str, Any]]:
-    """Return verified claims, or None for an invalid Bot Framework activity."""
+class _VerifiedToken(NamedTuple):
+    claims: Dict[str, Any]
+    # The channels the signing key is endorsed for, when the key lists any
+    endorsements: Optional[List[str]]
+
+
+async def verify_bot_framework_token(auth_header: Optional[str], app_id: str) -> Optional[_VerifiedToken]:
+    """Check what a token proves on its own, before the request body is read; None for an invalid token.
+
+    The serviceUrl and channel checks need the activity, so `token_matches_activity` runs them once it is parsed.
+    """
     if not app_id:
         if dev_bypass_enabled():
-            return {}
+            return _VerifiedToken({}, None)
         raise HTTPException(status_code=500, detail="MICROSOFT_APP_ID is not set.")
     if not auth_header or not auth_header.lower().startswith("bearer "):
         return None
@@ -79,12 +86,17 @@ async def validate_bot_framework_jwt(
             leeway=300,
             options={"require": ["exp", "iss", "aud", "serviceurl"]},
         )
-        if not service_url or claims["serviceurl"] != service_url:
-            return None
-        endorsements = client.endorsements.get(kid)
-        if channel_id and endorsements and channel_id not in endorsements:
-            return None
-        return claims
+        return _VerifiedToken(claims, client.endorsements.get(kid))
     except Exception as e:
         log_warning(f"MSTeams: Bot Framework JWT validation failed: {_format_exception(e)}", exc_info=False)
         return None
+
+
+def token_matches_activity(token: _VerifiedToken, service_url: Optional[str], channel_id: Optional[str]) -> bool:
+    """Whether a verified token was issued for this activity: its serviceUrl, and a key endorsed for its channel."""
+    if not token.claims:
+        # Credential-free local development checks nothing
+        return True
+    if not service_url or token.claims["serviceurl"] != service_url:
+        return False
+    return not (channel_id and token.endorsements and channel_id not in token.endorsements)

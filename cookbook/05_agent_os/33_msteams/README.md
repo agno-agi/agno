@@ -15,7 +15,7 @@ patterns.
 | `proactive_alert.py` | Push a message to a user's personal chat with `asend_alert` or its blocking `send_alert` wrapper |
 | `team.py` | Route requests to a specialist Team |
 | `workflow.py` | Run a research-then-writing Workflow |
-| `reasoning_agent.py` | Show the model's native reasoning summary before the final reply, when available |
+| `reasoning_agent.py` | Show the agent's reasoning steps (ReasoningTools) before the final reply |
 | `multiple_bots.py` | Two app registrations with per-bot credentials and prefixes |
 
 ## Install
@@ -168,7 +168,9 @@ available, or the Teams user ID otherwise. Every run also gives the model the
 sender's display name, user ID and conversation ID (as dependencies in the run
 context), so it knows who is speaking and can tag them.
 
-`/new` starts a fresh session for that chat; the previous one is kept. Each
+`/new` starts a fresh session for that chat; the previous one is kept. Without a
+local session store it answers "Starting a new conversation isn't available for
+this bot." and logs why. Each
 message uses the newest session of the chat by creation time. On stores whose
 `get_sessions` takes `filter_expr` (SQLite, Postgres, MySQL, Mongo, SingleStore)
 that is one read of the chat's own sessions; other stores page through the
@@ -208,12 +210,16 @@ as API runs; if the reference falls outside it, send a message in the personal
 chat. `/new` does not remove an earlier reference. `send_alert` raises `RuntimeError` in a running event loop;
 await `asend_alert` there instead.
 
-Both return `True` on delivery and `False` when the entity has no supported
-store, the lookup fails, or the bounded lookup finds no personal-chat reference.
-Logs distinguish no sessions (a wrong ID and no chat history look the same)
-from sessions found without a usable reference. Delivery failures raise.
-Blank text raises `ValueError("text must not be blank")` before any session
-lookup. Conversation-reference saving is best effort: a failed save does not
+Both return `True` on delivery and `False` when no saved personal chat is found:
+the entity has no supported store, or the bounded lookup finds no personal-chat
+reference. Logs distinguish no sessions (a wrong ID and no chat history look the
+same) from sessions found without a usable reference. Every other failure raises
+`MSTeamsAlertError` (from `agno.os.interfaces.msteams`), with the cause chained:
+its `maybe_delivered` is `True` after a timeout or a Teams server error, when the
+alert may already be in the chat and must not be sent again, and `False` when it
+surely did not arrive (a failed session lookup, a refused or never-connected
+request, a failed bot token), so sending again is safe. Blank text raises
+`ValueError("text must not be blank")` before any session lookup. Conversation-reference saving is best effort: a failed save does not
 prevent the reply, and a later personal message tries to save the reference again.
 Call it from scheduled jobs, background tasks, or other request handlers.
 `proactive_alert.py` schedules an async alert during AgentOS startup and cancels
@@ -251,19 +257,20 @@ it and the Teams `from.id` otherwise:
    the bot personally once with `proactive_alert.py` running before expecting a delivery.
 
 The demo waits on `False` so a new personal message can make a reference
-available. If the Connector rejects a saved reference, delivery raises
-`httpx2.HTTPError`; a failed bot-token request raises `httpx.HTTPError`. The demo stops on delivery or setup errors and prints a fixed
-message without logging the recipient or exception details.
+available. On `MSTeamsAlertError` it stops either way, printing whether the alert
+may have been delivered, without logging the recipient or exception details.
 
 ## Webhook Security
 
 Incoming POST requests are validated as Bot Framework JWTs. The interface
 fetches Microsoft's JWKS from
 `https://login.botframework.com/v1/.well-known/openidconfiguration`, caches
-keys using PyJWT's `PyJWKClient`, and verifies signature, audience, issuer,
-expiration (with 300 seconds of leeway), and the strict `serviceurl` match.
-Signing-key endorsements are checked against the activity's `channelId` when
-both are present. Teams routes authenticate themselves and are therefore outside
+keys using PyJWT's `PyJWKClient`, and verifies signature, audience, issuer and
+expiration (with 300 seconds of leeway) before the request body is read: a
+request without a valid token gets HTTP 403 whatever its body. Then a body that
+is not a JSON object gets HTTP 400, and the token must match the activity: the
+strict `serviceurl` match, and signing-key endorsements checked against the
+activity's `channelId` when both are present. Teams routes authenticate themselves and are therefore outside
 AgentOS's central authorization middleware.
 
 After JWT validation, the webhook accepts only the `msteams` channel and requires
@@ -273,10 +280,16 @@ admin and Azure permissions to control who can reach the bot in that tenant.
 
 The Teams interface never logs message text, but Agno core logs run content at
 debug level. Enable debug logging only where that is acceptable. Teams failure
-logs use exception types and safe diagnostics such as HTTP status and method,
-not URLs, identifiers, or response bodies. While it talks to Teams, the
-interface also silences the `httpx`, `httpx2` and Teams SDK loggers, whose debug
-and error records can carry URLs, IDs, message text and tracebacks. If the host
+logs (all starting `MSTeams:`) use safe diagnostics only: the exception type, HTTP
+method and status, Teams' error code when it is a plain code (for example
+`code=ContentStreamNotAllowed`), and for an unexpected error the file and line
+where it was raised. A run that did not complete logs its Agno run id, status and
+error type; the run id leads to the run's record and names no person or chat.
+URLs, user and conversation IDs, response bodies and exception messages are never
+logged. From the first Teams call on, the interface also silences the `httpx`,
+`httpx2` and Teams SDK loggers while it talks to Teams, since their debug and error
+records can carry URLs, IDs, message text and tracebacks; model providers' own
+`httpx` logs are left alone. If the host
 configures an OpenTelemetry tracer provider, the Teams SDK's spans record the
 service URL, conversation and activity IDs, and exception text.
 
@@ -315,8 +328,9 @@ bytes, then the download's image type. If neither identifies an image, it skips 
 There is no aggregate attachment-size cap across a message. The model provider
 may impose a lower upload limit.
 
-The bot token is only attached to `contentUrl` requests on the verified
-`serviceUrl` host. Pre-authorized `content.downloadUrl` links never receive it.
+The bot token is only attached to `contentUrl` requests under the activity's
+verified `serviceUrl`: HTTPS, the same host and port, and a path under the
+service URL's path, as the Teams SDK checks. Pre-authorized `content.downloadUrl` links never receive it.
 Images hosted elsewhere may therefore be skipped; verify with your Teams setup.
 Only HTTPS attachment URLs are downloaded, including after redirects. Other
 schemes are reported as unreadable. Cross-origin redirects drop `Authorization`.
@@ -326,6 +340,12 @@ SSRF boundary.
 Replies from an agent or team stream into one message as they are generated, at
 most one update a second, and a short status such as `Running search_web` shows
 until the first words arrive. The message is then finished with the full reply.
+Text written after a tool runs starts a new paragraph. Teams shows no status once
+a reply has text, so while a later tool runs the typing indicator shows instead.
+A run that writes nothing after a status ends with the generic error notice,
+never with the status as its answer. A workflow streams only its running step's
+name as the status (its agents' own text and tools stay hidden) and sends its
+result once at the end, in the same message.
 A streamed reply tags the sender as `<at>Name</at>` text with its mention entity
 on the finished message; a name still being written is held back until it ends.
 An agent or team with `post_hooks` (output guardrails are post-hooks) does not
@@ -346,8 +366,7 @@ A reply longer than one message, or still streaming after nine minutes (Teams
 ends a stream at ten), continues in a new message marked _(continued)_. A status
 shown before any text, such as a tool still running at nine minutes, stays as
 that status in its own message. Set `MSTeams(streaming=False)` to send the reply
-only at the end. Workflows, remote entities and `show_reasoning=True` always send at
-the end. HITL approval and outbound/generated media are not supported yet. A paused run produces an
+only at the end. Remote entities and `show_reasoning=True` always send at the end. HITL approval and outbound/generated media are not supported yet. A paused run produces an
 approval-unavailable notice. A failed or cancelled run produces a generic error
 notice; a streamed run keeps the text it wrote before either notice. Replies sent
 at the end and reasoning use bold text for Markdown ATX headings; a streamed
@@ -376,9 +395,12 @@ and 504; this can rarely deliver a duplicate if the first request reached Teams.
 The wait follows `Retry-After` (seconds or HTTP-date); a requested wait above
 30 seconds stops retries. Without a valid header, waits are 1, 2, and 4 seconds
 with jitter. Other server errors, read timeouts, and connections lost after
-sending are not retried. If the final reply cannot be delivered, the bot attempts one notice
-without retrying: “Sorry, I couldn't deliver my reply. Please ask again.” It never replays
-parts already sent, and model errors still get the existing error reply.
+sending are not retried. If the final reply surely did not arrive (Teams refused
+it, the connection never opened, or the bot token failed), the bot attempts one
+notice without retrying: “Sorry, I couldn't deliver my reply. Please ask again.”
+After a timeout or a Teams server error the reply may already be in the chat, so
+only a log line follows. It never replays parts already sent, and model errors
+still get the existing error reply.
 
 Accepted work runs in-process in a background task and can be lost at shutdown.
 Overlapping runs in a chat are allowed. An in-flight run stays on its old
@@ -388,16 +410,18 @@ This is best-effort delivery, not durable or exactly-once execution.
 Each Connector post creates and closes its own Teams SDK client, and a streamed
 reply shares one client across its messages until the reply ends. Attachment
 downloads and the bot-token request each use their own `httpx.AsyncClient`. Bot
-tokens are cached per interface configuration, but concurrent cache misses can
-issue duplicate token requests. That trade-off is accepted: there is no shared
-HTTP client, single-flight token refresh or `aclose()` lifecycle hook.
+tokens are cached per interface configuration, and concurrent cache misses in one
+event loop wait for a single token request. There is no shared HTTP client or
+`aclose()` lifecycle hook.
 Synchronous session DB operations are offloaded from the event loop.
 
 ## Remote Entities
 
 Remote agents, teams and workflows can provide ordinary replies. Their `RemoteDb`
 is not local session storage: the interface performs no local-session lookup or
-conversation-reference save for them. `/new` requires storage, and alerts return
+conversation-reference save for them. `/new` answers "Starting a new
+conversation isn't available for this bot." (as it does for a local entity
+without a database) and logs that it needs a local session store; alerts return
 `False`.
 
 ## Multiple Bots

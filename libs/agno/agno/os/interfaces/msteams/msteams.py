@@ -8,10 +8,11 @@ from agno.agent import Agent, RemoteAgent
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.os.interfaces.base import BaseInterface
 from agno.os.interfaces.msteams.helpers import (
-    MSTeamsConfig,
     _SESSION_PAGE_SIZE,
+    MSTeamsConfig,
     _format_exception,
     _lookup_options,
+    _maybe_delivered,
     extract_conversation_ref,
     send_teams_message_async,
 )
@@ -21,6 +22,18 @@ from agno.utils.log import log_info, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
 _ALERT_MAX_PAGES = 5
+
+
+class MSTeamsAlertError(Exception):
+    """A proactive alert that failed; the cause is chained.
+
+    `maybe_delivered` is True when the alert may still have reached Teams (a timeout or a server error after it was
+    sent), so it must not be sent again; False when it surely did not arrive and sending again is safe.
+    """
+
+    def __init__(self, message: str, *, maybe_delivered: bool) -> None:
+        super().__init__(message)
+        self.maybe_delivered = maybe_delivered
 
 
 class MSTeams(BaseInterface):
@@ -100,7 +113,9 @@ class MSTeams(BaseInterface):
 
         On a store whose `get_sessions` has no `filter_expr`, the 250 newest sessions of any kind are searched instead.
 
-        A missing chat returns False. Logs distinguish no sessions (wrong ID or no history) from no reference found.
+        Returns False when no saved chat is found: logs distinguish no sessions (wrong ID or no history) from sessions
+        without a reference. Any other failure raises `MSTeamsAlertError`; send again only when its `maybe_delivered` is
+        False, since Teams cannot say whether an alert that timed out or met a server error arrived.
         """
         if not text.strip():
             raise ValueError("text must not be blank")
@@ -146,7 +161,7 @@ class MSTeams(BaseInterface):
                     break
         except Exception as e:
             log_warning(f"MSTeams: alert session lookup failed: {_format_exception(e)}", exc_info=False)
-            return False
+            raise MSTeamsAlertError("Teams alert not sent: the session lookup failed", maybe_delivered=False) from e
         if not ref:
             log_info(
                 "MSTeams: alert lookup found sessions but no personal-chat reference"
@@ -155,16 +170,19 @@ class MSTeams(BaseInterface):
             )
             return False
 
-        config = self._get_config()
-
-        await send_teams_message_async(
-            service_url=ref["service_url"],
-            conversation_id=ref["conversation_id"],
-            message=text,
-            config=config,
-            bot_identity=ref.get("bot_identity"),
-            proactive=True,
-        )
+        try:
+            await send_teams_message_async(
+                service_url=ref["service_url"],
+                conversation_id=ref["conversation_id"],
+                message=text,
+                config=self._get_config(),
+                bot_identity=ref.get("bot_identity"),
+                proactive=True,
+            )
+        except Exception as e:
+            if _maybe_delivered(e):
+                raise MSTeamsAlertError("Teams alert may have been delivered", maybe_delivered=True) from e
+            raise MSTeamsAlertError("Teams alert not delivered", maybe_delivered=False) from e
         return True
 
     def send_alert(self, user_id: str, text: str) -> bool:

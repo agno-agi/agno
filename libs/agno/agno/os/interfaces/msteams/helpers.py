@@ -9,6 +9,7 @@ import re
 import sys
 import threading
 import time
+import traceback
 import warnings
 import weakref
 from collections import OrderedDict
@@ -94,13 +95,18 @@ def _quiet_logger(name: str, drop: Callable[[logging.LogRecord], bool]) -> None:
         logger.addFilter(_QuietTeamsLogs(drop))
 
 
-for _logger_name in _QUIET_LOGGERS:
-    # Scoped to Agno's Teams calls: model providers log through httpx and httpx2 in the same process.
-    _quiet_logger(_logger_name, lambda record: _TEAMS_IO.get())
+_filters_installed = False
 
 
 @contextmanager
 def _teams_io() -> Iterator[None]:
+    global _filters_installed
+    if not _filters_installed:
+        # Installed by the first Teams call rather than the import, and scoped to Agno's Teams calls: model providers
+        # log through httpx and httpx2 in the same process
+        for name in _QUIET_LOGGERS:
+            _quiet_logger(name, lambda record: _TEAMS_IO.get())
+        _filters_installed = True
     token = _TEAMS_IO.set(True)
     try:
         yield
@@ -108,15 +114,19 @@ def _teams_io() -> Iterator[None]:
         _TEAMS_IO.reset(token)
 
 
+def _plain_code(value: Any) -> str:
+    """`value` when it is a plain code such as `BadArgument`; other text can carry ids or URLs."""
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value) else "unknown"
+
+
 def _error_code(response: Union[httpx.Response, httpx2.Response]) -> str:
-    """The error code from a Teams JSON error body; only a plain code is kept, since other text can carry ids or URLs."""
+    """The error code from a Teams JSON error body."""
     try:
         body = response.json()
     except (ValueError, RecursionError, httpx.ResponseNotRead, httpx2.ResponseNotRead):
         return "unknown"
     error = body.get("error") if isinstance(body, dict) else None
-    code = error.get("code") if isinstance(error, dict) else None
-    return code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code) else "unknown"
+    return _plain_code(error.get("code") if isinstance(error, dict) else None)
 
 
 def _format_exception(error: Exception) -> str:
@@ -136,7 +146,9 @@ def _format_exception(error: Exception) -> str:
         return str(error)
     if isinstance(error, json.JSONDecodeError):
         return f"{kind}: invalid JSON at line {error.lineno}, column {error.colno}"
-    return kind
+    # Where an unexpected error was raised, never its message
+    frames = traceback.extract_tb(error.__traceback__)
+    return f"{kind} at {os.path.basename(frames[-1].filename)}:{frames[-1].lineno}" if frames else kind
 
 
 class _ActivityDeduplicator:
@@ -735,6 +747,16 @@ _NEVER_SENT = (
     httpx.PoolTimeout,
 )
 _RECONNECT_DELAY_SECONDS = 0.5
+
+
+def _maybe_delivered(error: BaseException) -> bool:
+    """Whether a failed post may still have reached Teams: it was sent, and the answer was lost or a server error.
+
+    Teams documents no way to read a sent activity back, so such a post is neither repeated nor reported as lost.
+    """
+    if isinstance(error, httpx2.HTTPStatusError):
+        return error.response.status_code >= 500
+    return isinstance(error, httpx2.TransportError) and not isinstance(error, _NEVER_SENT)
 
 
 class _RetryMiddleware:

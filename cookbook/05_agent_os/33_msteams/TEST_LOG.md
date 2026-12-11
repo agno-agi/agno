@@ -41,9 +41,9 @@ with `.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/proactive_alert.py`
 
 **Status:** PENDING - live round not yet run
 
-**Description:** Send the model's native reasoning summary before its final reply.
+**Description:** Send the agent's reasoning steps (ReasoningTools) before its final reply.
 
-**Result:** Offline coverage verifies the summary and answer arrive in order.
+**Result:** Offline coverage verifies the reasoning steps and answer arrive in order.
 The live provider has not been checked.
 
 ---
