@@ -274,3 +274,135 @@ def test_toolkit_propagation():
     assert isinstance(func, Function)
     assert func.approval_type == "required"
     assert func.requires_confirmation is True
+
+
+# =============================================================================
+# Test 11: @approval on a plain callable via Toolkit(tools=[fn]) (see #12203)
+# =============================================================================
+
+
+def test_toolkit_plain_callable_preserves_approval():
+    """Registering an @approval-decorated plain callable via Toolkit(tools=[fn])
+    should preserve approval_type='required' and requires_confirmation=True,
+    matching Agent(tools=[fn])."""
+
+    @approval
+    def delete_record(record_id: str) -> str:
+        """Delete a record from the database."""
+        return f"deleted {record_id}"
+
+    toolkit = Toolkit(name="records", tools=[delete_record])
+
+    assert len(toolkit.functions) == 1
+    func = toolkit.functions["delete_record"]
+    assert isinstance(func, Function)
+    assert func.approval_type == "required"
+    assert func.requires_confirmation is True
+
+
+# =============================================================================
+# Test 12: @approval on a plain callable via toolkit.register(fn) (see #12203)
+# =============================================================================
+
+
+def test_toolkit_register_plain_callable_preserves_approval():
+    """Toolkit.register(fn) should preserve @approval metadata on a plain
+    callable, same as Toolkit(tools=[fn])."""
+
+    @approval
+    def delete_record(record_id: str) -> str:
+        """Delete a record from the database."""
+        return f"deleted {record_id}"
+
+    toolkit = Toolkit(name="records", auto_register=False)
+    toolkit.register(delete_record)
+
+    func = toolkit.functions["delete_record"]
+    assert isinstance(func, Function)
+    assert func.approval_type == "required"
+    assert func.requires_confirmation is True
+
+
+# =============================================================================
+# Test 13: @approval(type="audit") + Toolkit requires_confirmation_tools
+# =============================================================================
+
+
+def test_toolkit_audit_with_toolkit_hitl_flag():
+    """@approval(type='audit') on a plain callable registered with the Toolkit
+    configured with requires_confirmation_tools should set approval_type='audit'
+    without raising, since a HITL flag is present."""
+
+    @approval(type="audit")
+    def sensitive_action(data: str) -> str:
+        """Perform a sensitive action."""
+        return data
+
+    toolkit = Toolkit(name="records", tools=[sensitive_action], requires_confirmation_tools=["sensitive_action"])
+
+    func = toolkit.functions["sensitive_action"]
+    assert isinstance(func, Function)
+    assert func.approval_type == "audit"
+    assert func.requires_confirmation is True
+
+
+# =============================================================================
+# Test 14: @approval(type="audit") with no HITL flag raises ValueError
+# =============================================================================
+
+
+def test_toolkit_audit_without_hitl_raises():
+    """@approval(type='audit') on a plain callable with no HITL flag configured
+    on the Toolkit should raise a ValueError, matching @tool() and Agent."""
+
+    @approval(type="audit")
+    def bare_audit(x: int) -> int:
+        """Audit without HITL."""
+        return x
+
+    with pytest.raises(ValueError, match="requires at least one HITL flag"):
+        Toolkit(name="records", tools=[bare_audit])
+
+
+# =============================================================================
+# Test 15: plain callable without @approval is unchanged
+# =============================================================================
+
+
+def test_toolkit_plain_callable_without_approval_unchanged():
+    """A plain callable without @approval should register exactly as before:
+    approval_type=None and requires_confirmation=False."""
+
+    def plain_action(x: int) -> int:
+        """Plain action."""
+        return x
+
+    toolkit = Toolkit(name="records", tools=[plain_action])
+
+    func = toolkit.functions["plain_action"]
+    assert isinstance(func, Function)
+    assert func.approval_type is None
+    assert func.requires_confirmation is False
+
+
+# =============================================================================
+# Test 16: async @approval callable via Toolkit(tools=[fn]) (see #12203)
+# =============================================================================
+
+
+def test_toolkit_async_plain_callable_preserves_approval():
+    """An async @approval-decorated plain callable should land in
+    async_functions with approval_type='required' and requires_confirmation=True."""
+
+    @approval
+    async def delete_record(record_id: str) -> str:
+        """Delete a record from the database."""
+        return f"deleted {record_id}"
+
+    toolkit = Toolkit(name="records", tools=[delete_record])
+
+    assert len(toolkit.async_functions) == 1
+    func = toolkit.async_functions["delete_record"]
+    assert isinstance(func, Function)
+    assert func.approval_type == "required"
+    assert func.requires_confirmation is True
