@@ -636,7 +636,9 @@ async def test_an_answer_that_fails_before_its_claim_is_reported(db, monkeypatch
     assert DELETED == ["a.txt"]
 
 
-async def test_a_task_whose_continuation_stopped_says_how_to_resume_it(db, monkeypatch):
+async def test_a_task_whose_continuation_stopped_is_recovered_as_its_message_says(db, monkeypatch):
+    from fastmcp_tasks.client import _send_update
+
     from agno.agents import _hitl
     from agno.os import mcp_tasks
     from agno.os.services import runs as run_service
@@ -645,7 +647,8 @@ async def test_a_task_whose_continuation_stopped_says_how_to_resume_it(db, monke
     agent = worker.agents[0]
     async with Client(build_mcp_server(worker), mode="auto") as client:
         task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
-        await _wait_for(task, "input_required")
+        asking = await _wait_for(task, "input_required")
+        [key] = asking.input_requests
         handle = mcp_tasks.TaskHandle.decode(task.task_id)
 
         # A worker claimed the run to continue it and stopped: its lease runs out
@@ -657,5 +660,19 @@ async def test_a_task_whose_continuation_stopped_says_how_to_resume_it(db, monke
 
         stopped = await task.status()
         assert stopped.status == "working"
-        assert "recover=true" in stopped.status_message and handle.run_id in stopped.status_message
+        message = stopped.status_message
+        for part in ("continue_run", "agent_id writer", f"run_id {handle.run_id}", f"session_id {handle.session_id}", "recover=true"):
+            assert part in message
 
+        # The call the message describes: the run goes back to its pause, and the task asks again
+        await client.call_tool(
+            "continue_run",
+            {"agent_id": "writer", "run_id": handle.run_id, "session_id": handle.session_id, "recover": True},
+        )
+        await _wait_for(task, "input_required")
+        assert DELETED == []
+
+        # Answering it completes the task, running the approved tool once
+        await _send_update(client.session, task.task_id, {key: {"action": "accept", "content": {"confirm": True}}})
+        await _wait_for(task, "completed")
+    assert DELETED == ["a.txt"]

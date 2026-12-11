@@ -1732,9 +1732,10 @@ async def _stopped_continuation_message(component: Any, handle: "mcp_tasks.TaskH
     if data is None or not _hitl.claim_is_stale(data):
         return None
     return (
-        "The run's continuation stopped responding, so its worker likely stopped. Resume it with continue_run, "
-        f"run_id {handle.run_id}, session_id {handle.session_id} and recover=true: a tool it already ran may "
-        "run again."
+        "The run's continuation stopped responding, so its worker likely stopped. Recover it with continue_run, "
+        f"agent_id {handle.component_id}, run_id {handle.run_id}, session_id {handle.session_id} and recover=true, "
+        "and no requirements: the run goes back to its pause and this task asks its questions again. A tool it "
+        "already ran may run again."
     )
 
 
@@ -3713,8 +3714,9 @@ def build_mcp_server(
             bool,
             Field(
                 description=(
-                    "Set true only to resume a run whose continuation stopped, as a refusal of this tool "
-                    "says. A tool the run already ran may run again."
+                    "Set true only to recover a run whose continuation stopped, as a refusal of this tool "
+                    "says. With no requirements the run goes back to its pause and asks again; with the answered "
+                    "requirements it resumes with them. A tool the run already ran may run again."
                 )
             ),
         ] = False,

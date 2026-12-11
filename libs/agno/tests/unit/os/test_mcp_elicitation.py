@@ -1163,3 +1163,28 @@ def test_the_per_run_lock_admits_one_holder_at_a_time():
     assert most == 1
     # Released and removed together: nothing is left behind
     assert "r1" not in _hitl._local_continuations
+
+
+@pytest.mark.asyncio
+async def test_recovering_without_answers_reopens_the_pause(tmp_path, monkeypatch):
+    from agno.agents import _hitl
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+
+    agent = _confirmed_agent(tmp_path)
+    paused, answer = await _confirmed_pause(agent)
+    _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
+    assert await _hitl.claim_run(agent, data, None) is not None
+    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.0)
+
+    # No answers: the run is not continued, which would treat its question as unanswered
+    reopened = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", recover=True)
+    assert reopened.status == RunStatus.paused
+    assert [req.id for req in reopened.active_requirements] == [req["id"] for req in answer]
+    assert DELETED == []
+
+    # The pause is an ordinary one again: the answer continues it
+    run = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
+    assert run.status == RunStatus.completed
+    assert DELETED == ["a.txt"]
+

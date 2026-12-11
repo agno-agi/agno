@@ -147,7 +147,8 @@ async def _claimed(
             if not recover:
                 raise RunContinuationStale(
                     f"Run {run_id}'s continuation stopped responding, so its worker likely stopped. Continue it "
-                    "again with recover=true to resume it: a tool it already ran may run again."
+                    "again with recover=true: with no requirements it goes back to its pause and asks again; "
+                    "with the answered requirements it resumes with them. A tool it already ran may run again."
                 )
         if not _answers_this_pause(requirements, _stored_open_ids(data)):
             raise RunAlreadyContinued(f"Run {run_id} is no longer paused on these requirements.")
@@ -188,6 +189,29 @@ async def _claimed(
         yield
     finally:
         _hitl.unlock_continuation(run_id, lock)
+
+
+async def _reopen_stopped_continuation(
+    component: Any, run_id: str, session_id: Optional[str], user_id: Optional[str]
+) -> Optional[AnyRunOutput]:
+    """Hand a run whose continuation stopped back to its pause, so its questions are asked again.
+
+    None when the run is not held by a stale claim; then it is continued as usual. Recovering without
+    answers must not continue the run, which would treat its open questions as unanswered.
+    """
+    from agno.agents import _hitl
+    from agno.db.utils import canonical_run_status
+
+    if not _claims_atomically(component):
+        return None
+    _, data = await read_paused_run(component, run_id, session_id, user_id)
+    if data is None or canonical_run_status(data.get("status")) != RunStatus.running.value:
+        return None
+    if not _hitl.claim_is_stale(data):
+        raise RunAlreadyContinued(f"Run {run_id} is already being continued.")
+    if not await _hitl.reopen_stale_claim(component, data, data.get("user_id") or user_id):
+        raise RunAlreadyContinued(f"Run {run_id} is already being continued.")
+    return await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=data.get("user_id") or user_id)
 
 
 async def continue_paused_run(
@@ -266,6 +290,10 @@ async def continue_paused_run(
     await araise_if_ticket_owns_continue(
         get_active_queue_worker(), run_id, component_type=component_type, component_id=getattr(component, "id", None)
     )
+    if recover and not _answered_ids(requirements):
+        reopened = await _reopen_stopped_continuation(component, run_id, session_id, user_id)
+        if reopened is not None:
+            return reopened
     result: AnyRunOutput
     if isinstance(component, Workflow):
         from agno.run.authorization import current_authorization, require_task_authority

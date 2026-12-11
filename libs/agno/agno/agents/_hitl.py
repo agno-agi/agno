@@ -458,6 +458,18 @@ async def claim_run(agent: Any, data: Dict[str, Any], owner: Optional[str]) -> O
     return claim if await _update_claimed_run(agent, data, owner, expected, {"status": running, CLAIM_KEY: claim}) else None
 
 
+async def reopen_stale_claim(agent: Any, data: Dict[str, Any], owner: Optional[str]) -> bool:
+    """Hand a run whose continuation stopped back to its pause, matching the stale claim ``data`` shows."""
+    held = data[CLAIM_KEY]
+    expected = {
+        "status": RunStatus.running.value,
+        f"{CLAIM_KEY}.id": held["id"],
+        f"{CLAIM_KEY}.at": held.get("at"),
+        "requirements": data.get("requirements"),
+    }
+    return await _update_claimed_run(agent, data, owner, expected, {"status": RunStatus.paused.value, CLAIM_KEY: None})
+
+
 async def release_claim(agent: Any, data: Dict[str, Any], owner: Optional[str], claim: Dict[str, Any]) -> None:
     """Hand the run back as paused, only while this claim still holds it: a run that saved its progress is left alone."""
     expected = {"status": RunStatus.running.value, f"{CLAIM_KEY}.id": claim["id"]}
