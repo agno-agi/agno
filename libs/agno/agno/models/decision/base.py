@@ -55,6 +55,8 @@ class DecisionModel:
     default_headers: Optional[Dict[str, str]] = None
     http_client: Optional[Union[httpx.Client, httpx.AsyncClient]] = None
     client_params: Optional[Dict[str, Any]] = None
+    # Extra fields sent with every request, for provider options this class does not model
+    request_params: Optional[Dict[str, Any]] = None
 
     retries: int = 0
     delay_between_retries: int = 1
@@ -98,7 +100,7 @@ class DecisionModel:
     def decide(self, state: State, questions: Mapping[str, Any]) -> DecisionResult:
         """Answer every question about `state` in one request."""
         validated = self._validate(state, questions)
-        body = self._build_request(state, validated)
+        body = {**(self.request_params or {}), **self._build_request(state, validated)}
         log_debug(f"{self.get_provider()} deciding {len(validated)} question(s)")
         start = perf_counter()
         raw = self._with_retry(lambda: self._request(body))
@@ -107,7 +109,7 @@ class DecisionModel:
     async def adecide(self, state: State, questions: Mapping[str, Any]) -> DecisionResult:
         """Answer every question about `state` in one request."""
         validated = self._validate(state, questions)
-        body = self._build_request(state, validated)
+        body = {**(self.request_params or {}), **self._build_request(state, validated)}
         log_debug(f"{self.get_provider()} deciding {len(validated)} question(s)")
         start = perf_counter()
         raw = await self._awith_retry(lambda: self._arequest(body))
