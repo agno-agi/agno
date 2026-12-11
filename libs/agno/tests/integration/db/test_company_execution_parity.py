@@ -1295,7 +1295,8 @@ async def test_full_queue_returns_a_direct_start_to_backlog(system):
     refused = await client.post(path + "/runs", json={"executor_type": "agent", "executor_id": "writer"})
     assert refused.status_code == 429, refused.text
     saved = (await client.get(path)).json()
-    assert saved["status"] == "backlog" and saved["accepted_at"] is None and saved["executor_id"] is None
+    # The refused start withdraws its acceptance. The executor stays, as the one the Task suggests.
+    assert saved["status"] == "backlog" and saved["accepted_at"] is None and saved["executor_id"] == "writer"
     assert saved["transitions"][-1]["reason"] == "Job queue is full"
 
 
