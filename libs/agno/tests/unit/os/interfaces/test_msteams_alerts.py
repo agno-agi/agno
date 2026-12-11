@@ -100,7 +100,19 @@ async def test_proactive_cookbook_lifespan(outcome, monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "private-user-fixture" not in output
     assert "private failure detail" not in output
-    assert ("[demo] Proactive alert delivery failed; stopping." in output) is failing
+    assert ("Proactive alert delivery failed; stopping." in output) is failing
+    assert "[demo]" not in output
+
+
+def test_multiple_bots_cookbook_names_a_missing_variable():
+    cookbook = Path(__file__).resolve().parents[6] / "cookbook/05_agent_os/33_msteams/multiple_bots.py"
+    with (
+        patch.dict("os.environ", {}, clear=True),
+        patch("agno.os.AgentOS"),
+        patch("agno.db.sqlite.SqliteDb"),
+        pytest.raises(ValueError, match="^BASIC_MICROSOFT_APP_ID is required for this example$"),
+    ):
+        runpy.run_path(str(cookbook))
 
 
 @pytest.mark.asyncio
@@ -142,9 +154,9 @@ async def test_send_alert_delivers_to_the_saved_personal_chat(kind, async_db):
 @pytest.mark.parametrize(
     "total,pages,log_line",
     [
-        (0, 1, "No sessions for this user"),
-        (1, 1, "Sessions found but no personal-chat reference in lookup"),
-        (500, 5, "Sessions found but no personal-chat reference in lookup"),
+        (0, 1, "MSTeams: alert lookup found no sessions for this user"),
+        (1, 1, "MSTeams: alert lookup found sessions but no personal-chat reference"),
+        (500, 5, "MSTeams: alert lookup found sessions but no personal-chat reference"),
         ("lookup error", 1, "RuntimeError"),
         ("no store", 0, ""),
     ],

@@ -827,7 +827,7 @@ async def test_pasted_image_gets_a_concrete_mime_or_is_skipped(declared, content
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["json", "text", "transport", "unauthorized"])
+@pytest.mark.parametrize("failure", ["json", "unsafe-code", "text", "transport", "unauthorized"])
 async def test_connector_errors_surface_and_log_safe_diagnostics(failure, caplog):
     secret_url = "https://example.com/doc?tempauth=SECRET123"
     user_id = "user@example.com"
@@ -835,8 +835,9 @@ async def test_connector_errors_surface_and_log_safe_diagnostics(failure, caplog
     def handle(request):
         if failure == "transport":
             raise httpx2.ReadError(secret_url, request=request)
-        if failure == "json":
-            return httpx2.Response(403, json={"error": {"code": "BadArgument", "message": secret_url}})
+        if failure in ("json", "unsafe-code"):
+            code = "BadArgument" if failure == "json" else secret_url
+            return httpx2.Response(403, json={"error": {"code": code, "message": secret_url}})
         return httpx2.Response(401 if failure == "unauthorized" else 403, text=secret_url)
 
     with teams_http(handle) as http:
@@ -851,11 +852,12 @@ async def test_connector_errors_surface_and_log_safe_diagnostics(failure, caplog
     assert secret_url not in caplog.text
     assert "SECRET123" not in caplog.text
     assert "TOKEN123" not in caplog.text
-    assert "BadArgument" not in caplog.text
     if failure == "transport":
         assert "ReadError" in caplog.text
     else:
-        assert f"status={401 if failure == 'unauthorized' else 403}" in caplog.text
+        # Teams' own error code says why, when it is a plain code and not free text
+        code = "BadArgument" if failure == "json" else "unknown"
+        assert f"status={401 if failure == 'unauthorized' else 403}, code={code}" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -874,10 +876,19 @@ async def test_teams_io_keeps_ids_text_and_urls_out_of_sdk_and_http_logs(caplog)
     logging.getLogger("httpx2").info("model provider request")
 
     assert len(http.requests) == 3
-    assert "Typing indicator failed (non-fatal): HTTPStatusError: POST status=500" in caplog.text
+    assert "MSTeams: typing indicator failed (non-fatal): HTTPStatusError: POST status=500" in caplog.text
     assert "SENTINEL" not in caplog.text
     # Only Teams calls are quiet: the same loggers still serve model providers in this process
     assert "model provider request" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_typing_indicator_logs_one_warning(caplog):
+    with teams_http(500):
+        await typing_indicator_async("https://svc", "conv", _make_config())
+    assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
+        ("WARNING", "MSTeams: typing indicator failed (non-fatal): HTTPStatusError: POST status=500, code=unknown")
+    ]
 
 
 @pytest.mark.asyncio

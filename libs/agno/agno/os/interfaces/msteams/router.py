@@ -158,7 +158,7 @@ def attach_routes(
         try:
             activity = await request.json()
         except Exception as e:
-            log_warning(f"Malformed activity payload: {_format_exception(e)}", exc_info=False)
+            log_warning(f"MSTeams: malformed activity payload: {_format_exception(e)}", exc_info=False)
             raise HTTPException(status_code=400, detail="Invalid JSON body")
 
         if not isinstance(activity, dict):
@@ -168,11 +168,11 @@ def attach_routes(
             request.headers.get("Authorization"), config.app_id, activity.get("serviceUrl"), activity.get("channelId")
         )
         if claims is None:
-            log_warning("Rejected inbound Teams activity: JWT validation failed")
+            log_warning("MSTeams: rejected inbound activity: JWT validation failed")
             raise HTTPException(status_code=403, detail="Invalid Bot Framework token")
 
         if config.app_id and not _matches_teams_tenant(activity, config.tenant_id):
-            log_warning("Rejected inbound Teams activity: channel or tenant not allowed")
+            log_warning("MSTeams: rejected inbound activity: channel or tenant not allowed")
             raise HTTPException(status_code=403, detail="Invalid Bot Framework token")
 
         activity_id = activity.get("id")
@@ -208,7 +208,7 @@ def attach_routes(
             return
 
         if activity_type != "message":
-            log_info("Ignoring non-message activity")
+            log_debug("MSTeams: ignoring non-message activity")
             return
 
         if (
@@ -219,7 +219,7 @@ def attach_routes(
             or not isinstance(user_id, str)
             or not user_id
         ):
-            log_warning("Activity missing serviceUrl / conversation.id / from.id, skipping")
+            log_warning("MSTeams: activity missing serviceUrl / conversation.id / from.id, skipping")
             return
 
         if conversation_type in ("groupChat", "channel"):
@@ -235,7 +235,7 @@ def attach_routes(
                     bot_identity=bot_identity,
                 )
             except Exception as e:
-                log_error(f"Error sending error message: {_format_exception(e)}", exc_info=False)
+                log_error(f"MSTeams: error notice failed: {_format_exception(e)}", exc_info=False)
             return
 
         async def _keep_typing():
@@ -251,7 +251,7 @@ def attach_routes(
                 pass
 
         stream: Optional[_MSTeamsStream] = None
-        typing_task = asyncio.create_task(_keep_typing())
+        typing_task: Optional["asyncio.Task[None]"] = None
         try:
             parsed = extract_activity_content(activity)
             if parsed is None or not (parsed.text or parsed.image_attachments or parsed.file_attachments):
@@ -298,7 +298,7 @@ def attach_routes(
                         bot_identity=bot_identity,
                     )
                 except Exception as e:
-                    log_warning(f"Failed to persist /new session: {_format_exception(e)}", exc_info=False)
+                    log_warning(f"MSTeams: failed to persist /new session: {_format_exception(e)}", exc_info=False)
                     await send_teams_message_async(
                         service_url,
                         conversation_id,
@@ -309,7 +309,9 @@ def attach_routes(
                     )
                 return
 
-            log_info("Processing Teams message")
+            log_info("MSTeams: processing message")
+            # Typing shows only while a run writes the reply: an instant reply would be followed by it
+            typing_task = asyncio.create_task(_keep_typing())
 
             session_id = session_scope
             if session_config.has_db:
@@ -351,11 +353,16 @@ def attach_routes(
                     if newest is not None:
                         session_id = newest[1]
                 except Exception as e:
-                    log_warning(f"Session lookup failed, using default: {_format_exception(e)}", exc_info=False)
+                    log_warning(
+                        f"MSTeams: session lookup failed, using default: {_format_exception(e)}", exc_info=False
+                    )
 
             media_kwargs, skipped_media, too_large_media = await download_attachments_async(
                 parsed, config, service_url=service_url, max_file_size=max_file_size
             )
+            if skipped_media and not parsed.text:
+                # Only the notices follow, without a run
+                typing_task.cancel()
             notices = [_TOO_LARGE_FILE_MESSAGE.format(limit=_format_size(max_file_size))] if too_large_media else []
             if len(skipped_media) > len(too_large_media):
                 notices.append(_UNREADABLE_FILE_MESSAGE)
@@ -443,7 +450,7 @@ def attach_routes(
                             run_error = event
                     if final is None and run_error is not None:
                         await stream.stop(notice=_ERROR_MESSAGE)
-                        log_warning("MSTeams run did not complete")
+                        log_warning("MSTeams: run did not complete")
                         return
                     if final is None:
                         raise RuntimeError("Streamed run ended without its run output")
@@ -484,7 +491,7 @@ def attach_routes(
                                 await asyncio.to_thread(db.upsert_session, current)
                     except Exception as e:
                         log_warning(
-                            f"Could not persist conversation reference (non-fatal): {_format_exception(e)}",
+                            f"MSTeams: could not persist conversation reference (non-fatal): {_format_exception(e)}",
                             exc_info=False,
                         )
                 else:
@@ -502,11 +509,11 @@ def attach_routes(
                         reply_to_activity_id=activity_id,
                         bot_identity=bot_identity,
                     )
-                log_warning("MSTeams run did not complete")
+                log_warning("MSTeams: run did not complete")
                 return
 
             if getattr(response, "is_paused", False):
-                log_warning("MSTeams run needs approval")
+                log_warning("MSTeams: run needs approval")
                 if stream is not None:
                     await stream.stop(notice=_APPROVAL_MESSAGE)
                 else:
@@ -541,7 +548,8 @@ def attach_routes(
                             content = (
                                 content.model_dump_json(indent=2) if isinstance(content, BaseModel) else str(content)
                             )
-                        await stream.stop(content or None)
+                        # A message showing only a tool's status must end on text, and never on the status
+                        await stream.stop(content or None, notice=None if content else _ERROR_MESSAGE)
                     else:
                         await send_teams_message_async(
                             service_url,
@@ -553,7 +561,7 @@ def attach_routes(
                             mention_ids=parsed.mention_ids,
                         )
                 except Exception as e:
-                    log_error(f"Final Teams reply failed: {_format_exception(e)}", exc_info=False)
+                    log_error(f"MSTeams: final reply failed: {_format_exception(e)}", exc_info=False)
                     try:
                         await send_teams_message_async(
                             service_url,
@@ -565,10 +573,10 @@ def attach_routes(
                             retry=False,
                         )
                     except Exception as notice_error:
-                        log_error(f"Teams delivery notice failed: {_format_exception(notice_error)}", exc_info=False)
+                        log_error(f"MSTeams: delivery notice failed: {_format_exception(notice_error)}", exc_info=False)
 
         except Exception as e:
-            log_error(f"Error processing Teams activity: {_format_exception(e)}", exc_info=False)
+            log_error(f"MSTeams: error processing activity: {_format_exception(e)}", exc_info=False)
             try:
                 if stream is not None and not stream.closed:
                     await stream.stop(notice=_ERROR_MESSAGE)
@@ -582,10 +590,11 @@ def attach_routes(
                     bot_identity=bot_identity,
                 )
             except Exception as send_error:
-                log_error(f"Error sending error message: {_format_exception(send_error)}", exc_info=False)
+                log_error(f"MSTeams: error notice failed: {_format_exception(send_error)}", exc_info=False)
         finally:
             # Every way out stops the typing indicator, including a reply that failed before its run started
-            typing_task.cancel()
+            if typing_task is not None:
+                typing_task.cancel()
             if stream is not None:
                 await stream.close()
 

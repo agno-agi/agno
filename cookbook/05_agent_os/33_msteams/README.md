@@ -85,7 +85,7 @@ export MICROSOFT_APP_PASSWORD="..."       # the secret Value, not the Secret ID
 export MICROSOFT_APP_TENANT_ID="..."       # required
 export OPENAI_API_KEY="..."
 
-python cookbook/05_agent_os/33_msteams/basic.py
+.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/basic.py
 ```
 
 Verify the credentials before sending a message. This is the same client-credentials
@@ -121,8 +121,7 @@ That is the same link the channel's **Open in Teams** action produces.
 one user, so a group chat or channel thread shared by several people would lose
 or mix their history. In a group chat or channel the bot answers "I only work in
 personal chats for now. Please message me directly." and runs nothing, until
-explicit session sharing ([agno-agi/agno#10952](https://github.com/agno-agi/agno/issues/10952))
-lands.
+Agno supports explicit session sharing.
 
 **For personal-chat file uploads**, upload an app package: a `manifest.json` with
 `supportsFiles: true` on the bot entry and `scopes` of `personal`, plus a 192x192
@@ -133,6 +132,19 @@ The manifest's `id` and the bot's `botId` are independent values. Set `botId` to
 the app id; give `id` a fresh guid. Reusing the app id for both is refused with
 "the app's external ID is already being used" whenever a catalogue entry already
 holds it.
+
+To list `/new` in the chat's command menu, add a `commandLists` entry to the same
+bot entry. Teams sends a command's title as the message text, so the title is
+`/new`:
+
+```json
+"commandLists": [
+  {
+    "scopes": ["personal"],
+    "commands": [{"title": "/new", "description": "Start a fresh conversation"}]
+  }
+]
+```
 
 ## Endpoints
 
@@ -231,7 +243,7 @@ it and the Teams `from.id` otherwise:
 
    ```bash
    export ALERT_USER_ID="<full-user-id-from-the-query-above>"
-   python cookbook/05_agent_os/33_msteams/proactive_alert.py
+   .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/proactive_alert.py
    ```
 
    The two examples register different agent ids against different databases, so

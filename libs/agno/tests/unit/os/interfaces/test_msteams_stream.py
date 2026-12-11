@@ -160,7 +160,8 @@ async def test_a_reply_grows_one_message_then_finishes_it():
 
 @pytest.mark.asyncio
 async def test_a_failed_update_still_finishes_the_message_with_all_its_text(caplog):
-    with streaming(201, 500) as (clock, http):
+    refused = httpx2.Response(403, json={"error": {"code": "ContentStreamNotAllowed", "message": "private text"}})
+    with streaming(201, refused) as (clock, http):
         stream = make_stream()
         await stream.append("Hello")
         await settle()
@@ -179,8 +180,8 @@ async def test_a_failed_update_still_finishes_the_message_with_all_its_text(capl
     ]
     assert paced(http)
     assert (
-        "Teams streaming update failed, sending the rest of the reply at the end: HTTPStatusError: POST status=500"
-        in (caplog.text)
+        "MSTeams: streaming update failed, sending the rest of the reply at the end: "
+        "HTTPStatusError: POST status=403, code=ContentStreamNotAllowed" in (caplog.text)
     )
 
 
@@ -215,7 +216,7 @@ async def test_a_failed_update_with_a_newer_one_queued_finishes_without_waiting(
         ("final", "Hello there again"),
     ]
     assert (
-        "Teams streaming update failed, sending the rest of the reply at the end: HTTPStatusError: POST status=500"
+        "MSTeams: streaming update failed, sending the rest of the reply at the end: HTTPStatusError: POST status=500"
         in (caplog.text)
     )
 
@@ -244,7 +245,7 @@ async def test_a_throttled_stream_waits_at_most_its_budget_and_still_finishes_th
     # Waiting 5 s and then 10 s more would exceed the 10-second throttle budget, so the update is given up after 5 s
     assert http.times[-1] - http.times[0] <= 1 + 10 + 1
     assert (
-        "Teams streaming update failed, sending the rest of the reply at the end: HTTPStatusError: POST status=429"
+        "MSTeams: streaming update failed, sending the rest of the reply at the end: HTTPStatusError: POST status=429"
         in (caplog.text)
     )
 
@@ -287,7 +288,8 @@ async def test_a_refused_final_after_every_word_was_shown_is_finished_in_place(f
     assert (edit.method, str(edit.url)) == ("PUT", "https://svc/v3/conversations/conv-1/activities/sent")
     assert "streaminfo" not in edit.content.decode()
     assert (
-        "Teams streamed reply could not be finished, editing it in place: HTTPStatusError: POST status=" in caplog.text
+        "MSTeams: streamed reply could not be finished, editing it in place: HTTPStatusError: POST status="
+        in caplog.text
     )
 
 
@@ -300,7 +302,7 @@ async def test_a_refused_final_and_edit_send_nothing_the_user_already_sees(caplo
         await stream.stop()
         await stream.close()
     assert sent(http) == [("streaming", "Hello there"), ("final", "Hello there"), ("edit", "Hello there")]
-    assert "Teams streamed reply could not be edited either: HTTPStatusError: PUT status=502" in caplog.text
+    assert "MSTeams: streamed reply could not be edited either: HTTPStatusError: PUT status=502" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -309,18 +311,23 @@ async def test_a_refused_final_and_edit_send_nothing_the_user_already_sees(caplo
     [httpx2.Response(201, content=b""), httpx2.Response(201, json={"id": ""}), 500, 404, _timeout],
     ids=["empty-body", "empty-id", "server-error", "refused", "timeout"],
 )
-async def test_an_unconfirmed_first_update_sends_the_whole_answer_once_as_a_message(opener):
+@pytest.mark.parametrize("short", [False, True])
+async def test_an_unconfirmed_first_update_sends_the_whole_answer_once_as_a_message(opener, short, caplog):
     with streaming(opener) as (clock, http):
         stream = make_stream()
         await stream.append("Hello")
-        await settle()
-        clock.now += 1
-        await stream.append(" world")
+        if not short:
+            await settle()
+            clock.now += 1
+            await stream.append(" world")
+        # A short reply stops while its first update is still on its way
         await stream.stop("Hello world")
         await stream.close()
     # The first update held at most the first words; the stream is never finished, so nothing waits for its id
     assert sent(http) == [("streaming", "Hello"), ("message", "Hello world")]
     assert all(_PLACEHOLDER not in request.content.decode() for request in http.requests)
+    # Each fallback is logged, however short the reply
+    assert "MSTeams: streaming update failed, sending the rest of the reply at the end: " in caplog.text
 
 
 @pytest.mark.asyncio
@@ -334,13 +341,31 @@ async def test_a_stream_near_its_lifetime_continues_in_a_new_message():
         await stream.append(" late")
         await stream.stop()
         await stream.close()
+    # The next message starts at the next word, not at the space before it
     assert sent(http) == [
         ("streaming", "Early"),
         ("final", "Early"),
-        ("streaming", "_(continued)_  \n late"),
-        ("final", "_(continued)_  \n late"),
+        ("streaming", "_(continued)_  \nlate"),
+        ("final", "_(continued)_  \nlate"),
     ]
     assert "streamId" not in http.bodies[2]["entities"][0]
+
+
+@pytest.mark.asyncio
+async def test_a_stream_near_its_lifetime_ends_at_its_last_line_break():
+    with streaming() as (clock, http):
+        stream = make_stream()
+        await stream.append("First line\n")
+        await settle()
+        # Written in the same second, so not shown yet when the clock ends the message
+        await stream.append("half a li")
+        await stream._expire_after(0)
+        clock.now += 1
+        await stream.append("ne")
+        await stream.stop()
+        await stream.close()
+    finals = [message for kind, message in sent(http) if kind == "final"]
+    assert finals == ["First line  \n", "_(continued)_  \nhalf a line"]
 
 
 @pytest.mark.asyncio
@@ -360,8 +385,8 @@ async def test_teams_ten_minute_limit_edits_the_message_and_the_reply_continues_
         ("streaming", "Hello"),
         ("streaming", "Hello there"),
         ("edit", "Hello there"),
-        ("streaming", "_(continued)_  \n again"),
-        ("final", "_(continued)_  \n again"),
+        ("streaming", "_(continued)_  \nagain"),
+        ("final", "_(continued)_  \nagain"),
     ]
     assert paced(http)
 
@@ -419,6 +444,27 @@ async def test_text_written_before_a_tool_is_shown_before_it_runs():
 
 
 @pytest.mark.asyncio
+async def test_text_after_a_tool_starts_a_new_paragraph():
+    with streaming() as (clock, http):
+        stream = make_stream()
+        await stream.append("I found error E-7719.")
+        await settle()
+        clock.now += 1
+        await stream.inform("Running lookup_error")
+        await stream.append("Error E-7719 means")
+        await settle()
+        clock.now += 1
+        # Text that already starts with a space continues the sentence
+        await stream.inform("Running lookup_fix")
+        await stream.append(" a timeout.")
+        await stream.stop("I found error E-7719.Error E-7719 means a timeout.")
+        await stream.close()
+    texts = [message for _, message in sent(http)]
+    assert all(later.startswith(earlier) for earlier, later in zip(texts, texts[1:]))
+    assert sent(http)[-1] == ("final", "I found error E-7719.\n\nError E-7719 means a timeout.")
+
+
+@pytest.mark.asyncio
 async def test_a_message_that_only_showed_a_status_ends_with_the_notice():
     with streaming() as (_, http):
         stream = make_stream()
@@ -447,6 +493,21 @@ async def test_a_tool_status_shows_until_the_first_words():
         await settle()
         await stream.close()
     assert sent(http) == [("informative", "Running search_web"), ("streaming", "Found it")]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_status_fits_teams_informative_limits_as_plain_text():
+    with streaming() as (_, http):
+        stream = make_stream()
+        await stream.inform("Running " + "\u00e9" * 1200)
+        await settle()
+        await stream.close()
+    (body,) = http.bodies
+    # Teams takes "1 kb or 1000 characters" of informative text
+    assert len(body["text"]) <= 1000 and len(body["text"].encode()) <= 1024
+    assert body["text"].startswith("Running \u00e9")
+    # A tool's name is not Markdown
+    assert body["textFormat"] == "plain"
 
 
 @pytest.mark.asyncio
@@ -519,7 +580,8 @@ async def test_a_status_only_message_whose_first_update_failed_finishes_with_the
 async def test_overflow_sent_at_the_end_is_marked_continued_and_keeps_its_code_blocks(streamed, reply):
     with (
         streaming() as (_, http),
-        patch("agno.os.interfaces.msteams.stream._split_message", partial(_split_message, limit_bytes=40)),
+        # 40 characters a message, room for a reopened code block's mark and a line
+        patch("agno.os.interfaces.msteams.stream._split_message", partial(_split_message, limit_bytes=80)),
     ):
         stream = make_stream()
         if streamed:
@@ -534,6 +596,21 @@ async def test_overflow_sent_at_the_end_is_marked_continued_and_keeps_its_code_b
         assert len(messages) == len(sent(http)) and not messages[0].startswith("_(continued)_")
     for message in messages:
         assert sum(line.startswith("```") for line in message.split("\n")) % 2 == 0
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_grows_past_one_message_when_formatted_still_marks_every_part_after_the_first():
+    # Fits one message as written; each line's hard break makes it longer than one
+    reply = "line\n" * 7999 + "end"
+    with streaming() as (_, http):
+        stream = make_stream()
+        await stream.stop(reply)
+        await stream.close()
+    messages = [message for kind, message in sent(http) if kind == "message"]
+    assert len(messages) == len(sent(http)) == 2
+    assert not messages[0].startswith("_(continued)_") and messages[1].startswith("_(continued)_")
+    assert all(len(message.encode("utf-16-le")) <= 80_000 for message in messages)
+    assert "".join(messages).count("line") == 7999
 
 
 @pytest.mark.asyncio
@@ -662,5 +739,5 @@ async def test_streaming_keeps_ids_text_and_urls_out_of_logs(caplog):
         gc.collect()
     assert len(http.requests) > 4
     # The safe diagnostics survive the stream guard: error type, method and status, nothing from the response
-    assert "Teams streamed reply could not be edited either: HTTPStatusError: PUT status=500" in caplog.text
+    assert "MSTeams: streamed reply could not be edited either: HTTPStatusError: PUT status=500" in caplog.text
     assert "SENTINEL" not in caplog.text

@@ -107,7 +107,7 @@ class MSTeams(BaseInterface):
         entity, entity_type = self._resolve_entity()
         db = getattr(entity, "db", None)
         if not isinstance(db, (BaseDb, AsyncBaseDb)):
-            log_warning("MSTeams.asend_alert: entity has no DB configured; cannot resolve user's conversation")
+            log_warning("MSTeams: alert lookup needs an entity DB; none is configured")
             return False
 
         entity_id = getattr(entity, "id", None) or getattr(entity, "name", None) or entity_type
@@ -145,13 +145,13 @@ class MSTeams(BaseInterface):
                 if ref or not sessions or page * _ALERT_PAGE_SIZE >= total:
                     break
         except Exception as e:
-            log_warning(f"MSTeams.asend_alert: session lookup failed: {_format_exception(e)}", exc_info=False)
+            log_warning(f"MSTeams: alert session lookup failed: {_format_exception(e)}", exc_info=False)
             return False
         if not ref:
             log_info(
-                "MSTeams.asend_alert: Sessions found but no personal-chat reference in lookup"
+                "MSTeams: alert lookup found sessions but no personal-chat reference"
                 if saw_sessions
-                else "MSTeams.asend_alert: No sessions for this user"
+                else "MSTeams: alert lookup found no sessions for this user"
             )
             return False
 

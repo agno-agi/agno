@@ -8,11 +8,11 @@ reference stored on the user's session by a prior personal-chat message. Call
 from a script. This example serves the bot and schedules one alert after 30s:
 
   1. Start this file
-  2. Message the bot personally in Teams    → conversation ref saved
-  3. Wait for the scheduled alert to fire    → proactive message
+  2. Message the bot personally in Teams; its conversation reference is saved
+  3. Wait for the scheduled alert to arrive as a proactive message
 
 Prerequisites: ALERT_USER_ID (see README.md), plus the credentials basic.py needs
-Run: python cookbook/05_agent_os/33_msteams/proactive_alert.py
+Run: .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/proactive_alert.py
 """
 
 import asyncio
@@ -34,12 +34,12 @@ from fastapi import FastAPI
 # ---------------------------------------------------------------------------
 
 db = SqliteDb(
-    id="teams-alerts-db",
+    id="msteams-alerts-db",
     db_file="tmp/teams_alerts.db",
 )
 
 assistant = Agent(
-    id="teams-alerts-agent",
+    id="msteams-alerts-agent",
     name="Alerts Assistant",
     model=OpenAIResponses(id="gpt-5.5"),
     db=db,
@@ -57,18 +57,18 @@ async def _send_demo_alert() -> None:
     target_user_id = os.getenv("ALERT_USER_ID")  # aadObjectId, or the Teams from.id
     if not target_user_id:
         print(
-            "[demo] ALERT_USER_ID not set — skipping proactive demo. "
+            "ALERT_USER_ID not set, skipping the proactive alert. "
             "Message the bot personally, find user_id as described in README.md, then export ALERT_USER_ID and restart."
         )
         return
 
-    print("[demo] Scheduling a proactive alert in 30s")
+    print("Scheduling a proactive alert in 30s")
     await asyncio.sleep(30)
     while True:
         try:
             sent = await teams.asend_alert(
                 user_id=target_user_id,
-                text="**Demo alert** from the Teams cookbook — this arrived without you asking.",
+                text="**Demo alert** from the Teams cookbook: this arrived without you asking.",
             )
         except (
             httpx.HTTPError,
@@ -78,12 +78,12 @@ async def _send_demo_alert() -> None:
             ValueError,
         ):
             # Stop on delivery or token setup failure; cancellation still propagates.
-            print("[demo] Proactive alert delivery failed; stopping.")
+            print("Proactive alert delivery failed; stopping.")
             return
         if sent:
-            print("[demo] Proactive alert delivered")
+            print("Proactive alert delivered")
             return
-        print("[demo] No conversation reference yet; retrying in 15s.")
+        print("No conversation reference yet; retrying in 15s.")
         await asyncio.sleep(15)
 
 
@@ -99,7 +99,7 @@ async def lifespan(app: FastAPI, agent_os: AgentOS) -> AsyncIterator[None]:
 
 
 agent_os = AgentOS(
-    id="teams-alerts-os",
+    id="msteams-alerts-os",
     description="AgentOS that also emits scheduled proactive alerts to Teams.",
     agents=[assistant],
     interfaces=[teams],

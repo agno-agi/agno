@@ -32,7 +32,7 @@ except ImportError as e:
         raise ImportError("The Microsoft Teams interface requires Python 3.11 or newer.") from e
     raise ImportError("`microsoft-teams-apps` not installed. Please install using `pip install 'agno[msteams]'`") from e
 
-from agno.utils.log import log_error, log_info, log_warning
+from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.media import get_image_type
 
 _LOGIN_BASE = "https://login.microsoftonline.com"
@@ -86,6 +86,17 @@ def _teams_io() -> Iterator[None]:
         _TEAMS_IO.reset(token)
 
 
+def _error_code(response: Union[httpx.Response, httpx2.Response]) -> str:
+    """The error code from a Teams JSON error body; only a plain code is kept, since other text can carry ids or URLs."""
+    try:
+        body = response.json()
+    except (ValueError, RecursionError, httpx.ResponseNotRead, httpx2.ResponseNotRead):
+        return "unknown"
+    error = body.get("error") if isinstance(body, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code) else "unknown"
+
+
 def _format_exception(error: Exception) -> str:
     kind = type(error).__name__
     if isinstance(error, (httpx.HTTPStatusError, httpx.RequestError, httpx2.HTTPStatusError, httpx2.RequestError)):
@@ -96,7 +107,7 @@ def _format_exception(error: Exception) -> str:
         method = request.method if request is not None else None
         details = f"{kind}: {method}" if method in ("GET", "POST", "PUT") else kind
         if isinstance(error, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
-            details += f" status={error.response.status_code}"
+            details += f" status={error.response.status_code}, code={_error_code(error.response)}"
         return details
     # URL-free exception text can still carry a token, user ID or model input.
     if type(error) is RuntimeError and error.args == (_MISSING_BOT_TOKEN,):
@@ -158,7 +169,7 @@ class MSTeamsConfig:
         # Both must be missing, not either: half-configured would leave app_id
         # empty, which the validator reads as "no credentials" and waves past.
         if dev_bypass_enabled() and not aid and not secret:
-            log_warning("MICROSOFT_APP_SKIP_JWT_VALIDATION=true — Bot Framework JWT check disabled")
+            log_warning("MSTeams: MICROSOFT_APP_SKIP_JWT_VALIDATION=true — Bot Framework JWT check disabled")
             return cls(app_id="", app_password="", tenant_id=tid, request_timeout=request_timeout)
 
         if not aid:
@@ -338,7 +349,7 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
     """Return no content for unsupported activities; keep bot-only mentions as empty text."""
     activity_type = activity.get("type")
     if activity_type != "message":
-        log_info("Ignoring non-message activity")
+        log_debug("MSTeams: ignoring non-message activity")
         return None
 
     raw_text = activity.get("text")
@@ -425,7 +436,7 @@ async def _download_attachment(
             if token:
                 headers["Authorization"] = f"Bearer {token}"
         except Exception as e:
-            log_warning(f"Attachment token failed: {_format_exception(e)}", exc_info=False)
+            log_warning(f"MSTeams: attachment token failed: {_format_exception(e)}", exc_info=False)
 
     try:
         with _teams_io():
@@ -436,7 +447,7 @@ async def _download_attachment(
                     try:
                         resp.raise_for_status()
                     except httpx.HTTPStatusError as e:
-                        log_warning(f"Attachment download failed: {_format_exception(e)}", exc_info=False)
+                        log_warning(f"MSTeams: attachment download failed: {_format_exception(e)}", exc_info=False)
                         return None, None
                     mime = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower() or None
                     if mime in _HTML_TYPES:
@@ -453,7 +464,7 @@ async def _download_attachment(
     except _AttachmentTooLarge:
         raise
     except Exception as e:
-        log_warning(f"Attachment download failed: {_format_exception(e)}", exc_info=False)
+        log_warning(f"MSTeams: attachment download failed: {_format_exception(e)}", exc_info=False)
         return None, None
 
 
@@ -728,7 +739,7 @@ async def _post_activity(
         async with _connector(service_url, config, retry=retry, proactive=proactive) as api:
             await api.conversations.create_activity(conversation_id, activity)
     except Exception as e:
-        log_error(f"Bot Connector activity post failed: {_format_exception(e)}", exc_info=False)
+        log_error(f"MSTeams: activity post failed: {_format_exception(e)}", exc_info=False)
         raise
 
 
@@ -741,9 +752,11 @@ async def typing_indicator_async(
 ) -> None:
     try:
         activity = TypingActivityInput(reply_to_id=reply_to_activity_id or None, from_=_account(bot_identity))
-        await _post_activity(service_url, conversation_id, activity, config, retry=False)
+        # Not through _post_activity, which logs a failure as an error before this warning would log it again
+        async with _connector(service_url, config, retry=False) as api:
+            await api.conversations.create_activity(conversation_id, activity)
     except Exception as e:
-        log_warning(f"Typing indicator failed (non-fatal): {_format_exception(e)}", exc_info=False)
+        log_warning(f"MSTeams: typing indicator failed (non-fatal): {_format_exception(e)}", exc_info=False)
 
 
 _MESSAGE_LIMIT_BYTES = 80_000

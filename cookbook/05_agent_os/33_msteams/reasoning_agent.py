@@ -4,7 +4,7 @@ Show Agent Reasoning on Microsoft Teams
 
 Show the model's native reasoning summary, when available, before the final reply.
 Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md
-Run: python cookbook/05_agent_os/33_msteams/reasoning_agent.py
+Run: .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/reasoning_agent.py
 Try: Ask for a comparison of two approaches to reducing API latency.
 """
 

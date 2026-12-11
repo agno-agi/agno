@@ -170,7 +170,7 @@ def test_sync_session_db_calls_run_off_event_loop(text):
 
         return call
 
-    async def typing(*args, **kwargs):
+    async def reply(*args, **kwargs):
         loop_threads.append(threading.get_ident())
 
     db.get_sessions.side_effect = on_a_db_thread(([], 0))
@@ -179,8 +179,8 @@ def test_sync_session_db_calls_run_off_event_loop(text):
     agent = _entity(db=db)
     with (
         _webhook(agent=agent) as client,
-        patch(_TYPING, side_effect=typing),
-        patch(_SEND, new_callable=AsyncMock),
+        patch(_TYPING, new_callable=AsyncMock),
+        patch(_SEND, side_effect=reply),
     ):
         assert client.post("/messages", json=_activity(text=text)).status_code == 200
     assert len(loop_threads) == 1
@@ -259,6 +259,18 @@ def test_a_streamed_reply_that_does_not_complete_keeps_its_text_and_ends_with_a_
         ("streaming", "Let me check"),
         ("final", "Let me check"),
         ("message", _APPROVAL if ending == "paused" else _ERROR),
+    ]
+
+
+def test_a_run_that_writes_nothing_after_a_tool_never_ends_with_the_status():
+    events = [
+        ToolCallStartedEvent(tool=ToolExecution(tool_name="search_web")),
+        RunOutput(run_id="run", content=None),
+    ]
+    assert _run_streamed(Agent(id="agent", telemetry=False), events) == [
+        ("informative", "Running search_web"),
+        ("streaming", _ERROR),
+        ("final", _ERROR),
     ]
 
 
@@ -370,6 +382,51 @@ def test_typing_stops_when_a_streamed_reply_cannot_be_set_up():
         time.sleep(0.2)
         assert typing.await_count == after_reply
     assert send.call_args.args[2] == _ERROR
+
+
+@pytest.mark.parametrize(
+    "text,attachments,runs",
+    [
+        ("<at>Bot</at>", [], False),
+        ("/new", [], False),
+        ("", [{"name": "archive.zip", "contentUrl": "https://svc/file"}], False),
+        ("hello", [], True),
+    ],
+    ids=["greeting", "new-without-storage", "only-skipped-files", "run"],
+)
+def test_typing_shows_only_while_a_run_writes_the_reply(text, attachments, runs):
+    calls = []
+
+    async def typing(*args, **kwargs):
+        calls.append("typing")
+
+    async def send(*args, **kwargs):
+        # A real post waits on the network, which lets a typing indicator already started go out first
+        await asyncio.sleep(0)
+        calls.append("reply")
+
+    async def arun(*args, **kwargs):
+        # A model call waits on the network too
+        await asyncio.sleep(0)
+        return RunOutput(run_id="run", content="ok")
+
+    entity = _entity(arun=AsyncMock(side_effect=arun))
+    activity = _activity(
+        text=text, attachments=attachments, recipient={"id": "bot"}, entities=_mentions(("bot", "Bot"))
+    )
+    with (
+        _webhook(agent=entity) as client,
+        patch(_TYPING, side_effect=typing),
+        patch(_SEND, side_effect=send),
+        patch(
+            "agno.os.interfaces.msteams.helpers._download_attachment",
+            new_callable=AsyncMock,
+            return_value=(b"zip", "application/zip"),
+        ),
+    ):
+        assert client.post("/messages", json=activity).status_code == 200
+    assert calls[-1] == "reply"
+    assert ("typing" in calls) is runs
 
 
 @pytest.mark.parametrize("name", ["Priti", None])
@@ -486,8 +543,21 @@ def test_activity_logs_never_include_content_or_exception_text(mode, caplog):
         assert client.post("/messages", json=activity).status_code == 200
     assert "SECRET123" not in caplog.text
     if mode == "error":
-        assert "MSTeams run did not complete" in caplog.text
+        assert "MSTeams: run did not complete" in caplog.text
         assert "failed-run" not in caplog.text
+
+
+def test_a_skipped_activity_is_logged_at_debug(caplog):
+    with (
+        _chat(_entity()) as (client, send),
+        patch.object(log, "debug_on", True),
+        caplog.at_level(logging.DEBUG, logger=log.logger.name),
+    ):
+        assert client.post("/messages", json=_activity(type="typing")).status_code == 200
+    send.assert_not_called()
+    records = [(record.levelname, record.getMessage()) for record in caplog.records]
+    assert ("DEBUG", "MSTeams: ignoring non-message activity") in records
+    assert not any(level == "INFO" for level, _ in records)
 
 
 @pytest.mark.parametrize(

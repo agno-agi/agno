@@ -92,5 +92,5 @@ async def validate_bot_framework_jwt(
             return None
         return claims
     except Exception as e:
-        log_warning(f"Bot Framework JWT validation failed: {_format_exception(e)}", exc_info=False)
+        log_warning(f"MSTeams: Bot Framework JWT validation failed: {_format_exception(e)}", exc_info=False)
         return None
