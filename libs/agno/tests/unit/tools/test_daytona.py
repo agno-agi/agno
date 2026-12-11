@@ -408,3 +408,14 @@ class TestDaytonaTools:
             result = tools.run_code(mock_agent, "print('test')")
             assert "error" in result
             assert "Execution error" in result
+
+    def test_auto_create_sandbox_false_does_not_create_when_none_found(self, mock_daytona, mock_agent):
+        """Test auto_create_sandbox=False raises instead of creating a new sandbox."""
+        mock_client, _, _, _ = mock_daytona
+        mock_client.get.side_effect = RuntimeError("not found")
+
+        with patch.dict("os.environ", {"DAYTONA_API_KEY": "test-key"}):
+            tools = DaytonaTools(sandbox_id="missing-id", auto_create_sandbox=False)
+            with pytest.raises(RuntimeError, match="auto_create_sandbox is False"):
+                tools._get_or_create_sandbox(mock_agent)
+            mock_client.create.assert_not_called()
