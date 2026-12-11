@@ -38,6 +38,23 @@ def run_error_reply(exc: BaseException, fallback: str, unsupported_files: str) -
     return fallback
 
 
+def is_slack_session(entity_id: str, session_id: Any) -> bool:
+    """Include legacy Slack sessions that identify a thread but have no channel to reply to."""
+    return isinstance(session_id, str) and session_id.startswith(f"{entity_id}:")
+
+
+def thread_of_session(entity_id: str, session_id: Any) -> Optional[Tuple[str, str]]:
+    """The channel and thread a Slack session of this entity is the conversation of, or None."""
+    prefix = f"{entity_id}:"
+    if not is_slack_session(entity_id, session_id):
+        return None
+    # Legacy "{entity_id}:{thread_ts}" sessions name no channel
+    coordinates = session_id[len(prefix) :].split(":")
+    if len(coordinates) != 2 or not all(coordinates):
+        return None
+    return coordinates[0], coordinates[1]
+
+
 async def resolve_session_id(
     entity: Any, entity_id: str, channel_id: str, thread_ts: str, cache: Optional["LookupCache"] = None
 ) -> str:

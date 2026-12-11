@@ -387,7 +387,7 @@ def test_send_back_returns_the_task_to_ready_with_the_reason(system):
 
 
 def without_executor(client, db, queue):
-    """A Task in review that names no executor: it went back to Backlog after its attempt."""
+    """A Task in review that names no executor, as one stored when a return to Backlog cleared it."""
     _, task = records(client)
     in_review(client, db, queue, task["id"])
     for target in ("backlog", "in_review"):
@@ -395,6 +395,8 @@ def without_executor(client, db, queue):
             f"/company/tasks/{task['id']}/transitions", json={"target": target, "reason": "Moved"}, headers=headers()
         )
         assert moved.status_code == 200, moved.text
+        if target == "backlog":
+            db.update_task(task["id"], executor_type=None, executor_id=None)
     saved = db.get_task(task["id"])
     assert (saved["status"], saved["executor_type"], saved["executor_id"]) == ("in_review", None, None)
     return saved

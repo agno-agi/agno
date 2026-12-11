@@ -854,7 +854,9 @@ def test_a_task_given_to_a_second_executor_does_not_carry_the_first_executors_at
     assert chained_from(system.writer.model.messages) == "resp_writer_1"
 
     move(system, task_id, "backlog")
-    system.accept(task_id)
+    # The Task keeps the writer in Backlog, so the acceptance names Mini Agent.
+    assert system.db.get_task(task_id)["executor_id"] == "writer"
+    move(system, task_id, "ready", executor_type="agent", executor_id="miniagent")
     mini = ChainingModel("resp_mini_1")
     saved = system.execute(task_id, model=mini)
     # Mini Agent works in a session of its own on the same Task, and the Task lists the writer's too.

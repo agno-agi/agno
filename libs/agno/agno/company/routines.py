@@ -2,10 +2,11 @@
 
 import asyncio
 from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple, get_args
 
-from agno.company.declarations import Routine
+from agno.company.declarations import Routine, RoutineSkill
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
 from agno.company.intake import _object, intake_report, legacy_read_skip, scans_sources
 from agno.company.scheduler import CompanyScheduleExecutor
@@ -19,6 +20,13 @@ from agno.skills import LocalSkills, Skills
 def load_routine_skills() -> Skills:
     """Load the packaged Routine skills and templates through the standard loader."""
     return Skills(loaders=[LocalSkills(str(Path(__file__).parent / "skills"))])
+
+
+@lru_cache(maxsize=1)
+def routine_skill_choices() -> Tuple[Tuple[RoutineSkill, str], ...]:
+    """The name and description of each skill a Routine can select, in declared order."""
+    library = load_routine_skills()
+    return tuple((name, library.get_skill(name).description) for name in get_args(RoutineSkill))  # type: ignore[union-attr]
 
 
 async def aload_routine_skills() -> Skills:
