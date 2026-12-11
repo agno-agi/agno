@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -1163,14 +1164,27 @@ async def test_pending_disabled_routine_rejects_overlapping_activation(tmp_path,
     finish = asyncio.Event()
     original = db.add_goal_routine
 
+    loop = asyncio.get_running_loop()
+    paused = threading.Event()
+    release = threading.Event()
+
     async def pause_after_link(*args, **kwargs):
-        row = await original(*args, **kwargs) if async_db else await asyncio.to_thread(original, *args, **kwargs)
+        row = await original(*args, **kwargs)
         if not linked.is_set():
             linked.set()
             await asyncio.wait_for(finish.wait(), 10)
         return row
 
-    monkeypatch.setattr(db, "add_goal_routine", pause_after_link)
+    # A sync db's methods run in a worker thread, so its stub must be a plain function.
+    def pause_after_link_sync(*args, **kwargs):
+        row = original(*args, **kwargs)
+        if not paused.is_set():
+            paused.set()
+            loop.call_soon_threadsafe(linked.set)
+            release.wait(10)
+        return row
+
+    monkeypatch.setattr(db, "add_goal_routine", pause_after_link if async_db else pause_after_link_sync)
     try:
         async with AsyncClient(transport=ASGITransport(app=os.get_app()), base_url="http://test") as client:
             goal = await client.post("/company/goals", json={"name": "Docs"})
@@ -1183,6 +1197,7 @@ async def test_pending_disabled_routine_rejects_overlapping_activation(tmp_path,
                 assert duplicate.status_code == 409, duplicate.text
             finally:
                 finish.set()
+                release.set()
                 created = await first
             assert created.status_code == 201, created.text
             row = created.json()

@@ -2644,7 +2644,8 @@ def test_super_agent_says_work_will_be_reported_only_where_reports_are_on(db, re
     assert "just say they can ask for the result here." in FINISHED_WORK_ON_ASKING_INSTRUCTIONS
     said = " ".join(MANAGER_INSTRUCTIONS.split())
     assert "Check what you can do before saying a request is out of reach." in said
-    assert "send an email or Slack message, or to message or remind them later, explain the limit" in said
+    assert "posting tool after the person confirms the destination and message" in said
+    assert "If you have no tool for the requested post, offer to draft it." in said
     # A Routine exists only with Company, so it is offered only there.
     assert "offer a Routine" not in said
     company = " ".join(COMPANY_INSTRUCTIONS.split())

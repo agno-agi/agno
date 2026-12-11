@@ -715,7 +715,7 @@ def _sync_requirements_after_approval(run_response: Any, approval_status: str, o
                     for rf in req.user_input_schema:
                         if rf.name in by_name:
                             rf.value = by_name[rf.name]
-                if all(f.value is not None for f in fields):
+                if all(f.is_filled for f in fields):
                     te.answered = True
             if getattr(te, "external_execution_required", False) and te.result is not None:
                 req.external_execution_result = te.result

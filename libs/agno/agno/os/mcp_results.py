@@ -26,7 +26,7 @@ from mcp.types import (
 from agno.media import Audio, File, Image, Video
 from agno.run.agent import RunOutput
 from agno.run.team import TeamRunOutput
-from agno.run.utils import run_status_string, serialized_paused_requirements
+from agno.run.utils import public_run_payload, run_status_string, serialized_paused_requirements
 from agno.run.workflow import WorkflowRunOutput
 from agno.utils.media import resolve_image_mime_type
 from agno.utils.serialize import to_json_types
@@ -321,7 +321,7 @@ def build_run_tool_result(
     content: List[ContentBlock] = [TextContent(type="text", text=text)]
 
     if result_mode == "full":
-        structured = to_json_types(run_output.to_dict())
+        structured = to_json_types(public_run_payload(run_output.to_dict()))
         if getattr(run_output, "is_paused", False):
             # The run's own payload stays as it is; the notice sits beside it for clients
             # that show only the structured part.

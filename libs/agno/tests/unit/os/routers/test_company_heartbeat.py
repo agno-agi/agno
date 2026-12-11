@@ -1,7 +1,6 @@
 """Heartbeat routes consume scheduler behavior and preserve bounded authority."""
 
 import json
-import time
 from unittest.mock import AsyncMock
 
 import pytest
@@ -1076,6 +1075,60 @@ def test_each_routine_template_targets_the_goal_in_its_message(system, template)
     assert "goal_id in run metadata" not in instructions
 
 
+@pytest.mark.parametrize(
+    "selection,custom,expected",
+    [
+        ({"skills": ["scan-sources", "propose-task"]}, "Choose five issues.", ["scan-sources", "propose-task"]),
+        ({"skills": ["propose-task", "scan-sources"]}, None, ["propose-task", "scan-sources"]),
+        ({"template": "intake"}, "Maintain candidates.", []),
+        ({"template": "intake", "skills": ["scan-sources"]}, "Maintain candidates.", ["scan-sources"]),
+        ({"template": "summary", "skills": ["scan-sources"]}, None, ["scan-sources", "summary"]),
+    ],
+)
+def test_schedule_composes_skills_and_preserves_template_overrides(system, selection, custom, expected):
+    client, _, _ = system
+    goal = client.post("/company/goals", json={"name": "Triage"}).json()
+    create = {"goal_id": goal["id"], "name": "triage", "executor_type": "agent", "executor_id": "reader", **selection}
+    if custom:
+        create["instructions"] = custom
+    response = client.post("/company/routines", json=create)
+    assert response.status_code == 201, response.text
+    row = response.json()
+    library = load_routine_skills()
+    prefix = [f'Operate only on Goal "{goal["id"]}".']
+    sections = [library.get_skill(name).instructions for name in expected]
+    assert row["payload"]["message"] == "\n\n".join(prefix + sections + ([custom] if custom else []))
+    assert row["payload"]["metadata"].get("skills") == selection.get("skills")
+
+    metadata = client.get("/company/routines/" + row["id"]).json()["payload"]["metadata"]
+    if selection.get("skills"):
+        assert metadata["instructions"] == (custom or "")
+    else:
+        assert "instructions" not in metadata
+    updated = client.patch("/company/routines/" + row["id"], json={"instructions": "Track regressions."})
+    assert updated.status_code == 200, updated.text
+    selected = [library.get_skill(name).instructions for name in selection.get("skills", [])]
+    assert updated.json()["payload"]["message"] == "\n\n".join(prefix + selected + ["Track regressions."])
+    if selection.get("skills"):
+        assert updated.json()["payload"]["metadata"]["instructions"] == "Track regressions."
+        path = "/company/routines/" + row["id"]
+        saved = client.patch(path, json={"instructions": updated.json()["payload"]["metadata"]["instructions"]})
+        assert saved.json()["payload"] == updated.json()["payload"]
+        cleared = client.patch(path, json={"instructions": ""})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["payload"]["metadata"]["instructions"] == ""
+        defaults = [library.get_skill(selection["template"]).instructions] if selection.get("template") else []
+        assert cleared.json()["payload"]["message"] == "\n\n".join(prefix + selected + defaults)
+
+
+@pytest.mark.parametrize("skills", [["missing"], ["scan-sources", "scan-sources"], "scan-sources", []])
+def test_invalid_skill_selection_is_rejected(skills):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Routine(name="scan", skills=skills)
+
+
 def test_custom_company_tools_resolve_os_interfaces_and_human_origin(tmp_path, monkeypatch):
     from fastapi import APIRouter
 
@@ -1725,7 +1778,7 @@ def test_managed_schedule_mutations_use_company_routes(system):
     assert client.patch("/schedules/" + identifier, json={"payload": {"message": "Break metadata"}}).status_code == 409
     assert client.post("/schedules/" + identifier + "/trigger").status_code == 409
     assert client.delete("/company/goals/" + goal["id"]).status_code == 204
-    assert client.post("/company/routines/" + identifier + "/pause").status_code == 200
+    assert client.post("/company/routines/" + identifier + "/pause").status_code == 404
     assert client.post("/company/routines/" + identifier + "/resume").status_code == 404
 
 
@@ -1741,6 +1794,8 @@ async def test_archived_goal_prevents_executor_dispatch(tmp_path, monkeypatch, a
     db = SqliteDb(db_file=str(tmp_path / "archive-dispatch.db"))
     manager = CompanyManager(db)
     goal = manager.create(name="SDK")
+    manager.delete(goal["id"])
+    # A scheduler can still encounter a Routine left behind by an older deployment.
     schedule = ScheduleManager(db).create(
         name="check",
         cron="0 * * * *",
@@ -1748,7 +1803,6 @@ async def test_archived_goal_prevents_executor_dispatch(tmp_path, monkeypatch, a
         payload={"message": "check", "metadata": {"goal_id": goal["id"]}},
         provenance={"managed_by": "company", "target_type": "agent", "target_id": "reader"},
     )
-    manager.delete(goal["id"])
     dispatch = AsyncMock()
     monkeypatch.setattr(ScheduleExecutor, "_call_endpoint", dispatch)
     options = dict(company_db=db, schedule_db=db, base_url="http://test", internal_service_token="internal")
@@ -1821,82 +1875,90 @@ def test_yaml_goals_with_runtime_config_are_not_silently_discarded(tmp_path):
     db.close()
 
 
-def test_deleting_a_goal_pauses_its_routines_and_restoring_leaves_them_paused(system, monkeypatch):
+def test_routine_create_racing_with_goal_delete_removes_the_unlinked_schedule(system, monkeypatch):
     client, _, db = system
-    goal = client.post("/company/goals", json={"name": "Docs"}).json()
-    other = client.post("/company/goals", json={"name": "Site"}).json()
-    routine = dict(executor_type="agent", executor_id="reader", instructions="Review")
-    daily = client.post(
-        "/company/routines", json=dict(goal_id=goal["id"], name="daily", cron_expr="0 9 * * *", **routine)
+    goal = client.post("/company/goals", json={"name": "Docs"}).json()["id"]
+    create_schedule = db.create_schedule
+
+    def delete_then_insert(fields):
+        assert db.delete_goal(goal)
+        return create_schedule(fields)
+
+    monkeypatch.setattr(db, "create_schedule", delete_then_insert)
+    refused = client.post(
+        "/company/routines",
+        json=dict(goal_id=goal, name="intake", executor_type="agent", executor_id="reader", instructions="Review"),
     )
-    on_demand = client.post("/company/routines", json=dict(goal_id=goal["id"], name="on-demand", **routine))
-    kept = client.post(
-        "/company/routines", json=dict(goal_id=other["id"], name="daily", cron_expr="0 9 * * *", **routine)
-    )
-    assert daily.json()["enabled"] is True and daily.json()["goal_status"] == "active"
-    assert daily.json()["routine_name"] == "daily" and daily.json()["goal_name"] == "Docs"
-
-    edited = db.get_schedule(daily.json()["id"])["updated_at"]
-    later = int(time.time()) + 1000
-    monkeypatch.setattr(time, "time", lambda: later)
-    assert client.delete("/company/goals/" + goal["id"]).status_code == 204
-
-    stored = db.get_schedule(daily.json()["id"])
-    assert stored["enabled"] is False and stored["disabled_reason"] == "company_goal_archived"
-    # The pause is not an edit: the Routine keeps its place in a list sorted by last edit.
-    assert stored["updated_at"] == edited
-    # An on-demand Routine has no schedule to pause, and another Goal's Routine is not touched.
-    assert db.get_schedule(on_demand.json()["id"])["enabled"] is True
-    assert db.get_schedule(kept.json()["id"])["enabled"] is True
-
-    path = "/company/routines/" + daily.json()["id"]
-    listed = {row["id"]: row for row in client.get("/company/routines").json()["data"]}
-    assert listed[daily.json()["id"]]["goal_status"] == "archived" and listed[daily.json()["id"]]["goal_name"] == "Docs"
-    assert listed[kept.json()["id"]]["goal_status"] == "active"
-    refused = client.post(path + "/resume")
-    assert refused.status_code == 404 and "Goal is archived" in refused.json()["detail"]
-    assert client.post("/company/routines/" + on_demand.json()["id"] + "/trigger").status_code == 404
-
-    assert client.post("/company/goals/" + goal["id"] + "/restore").status_code == 200
-    assert db.get_schedule(daily.json()["id"])["enabled"] is False
-    resumed = client.post(path + "/resume")
-    assert resumed.status_code == 200, resumed.text
-    assert resumed.json()["enabled"] is True and resumed.json()["disabled_reason"] is None
+    assert refused.status_code == 422 and "archived" in refused.json()["detail"]
+    assert db.get_schedules()[1] == 0
 
 
-def test_a_routine_of_an_archived_goal_is_paused_archived_and_deleted(system):
-    client, _, db = system
-    goal = client.post("/company/goals", json={"name": "Docs"}).json()
-    body = dict(executor_type="agent", executor_id="reader", instructions="Review", cron_expr="0 9 * * *")
-    first = client.post("/company/routines", json=dict(goal_id=goal["id"], name="first", **body)).json()["id"]
-    second = client.post("/company/routines", json=dict(goal_id=goal["id"], name="second", **body)).json()["id"]
-    assert client.delete("/company/goals/" + goal["id"]).status_code == 204
-    assert client.post(f"/company/routines/{first}/pause").status_code == 200
-    assert client.post(f"/company/routines/{first}/archive").status_code == 200
-    assert client.delete(f"/company/routines/{first}").status_code == 204
-    assert client.delete(f"/company/routines/{second}").status_code == 204
-    assert db.get_schedule(first) is None and db.get_schedule(second) is None
-
-
-@pytest.mark.asyncio
-async def test_async_manager_pauses_the_routines_of_a_deleted_goal(tmp_path):
-    from agno.company.manager import AsyncCompanyManager
-    from agno.db.sqlite import AsyncSqliteDb
+def test_deleting_a_goal_archives_its_routines_and_restoring_brings_them_back(system):
+    from agno.db.schemas.scheduler import ScheduleRun
     from agno.scheduler import ScheduleManager
 
-    db = AsyncSqliteDb(db_file=str(tmp_path / "async-goal-delete.db"))
-    manager = AsyncCompanyManager(db)
-    goal = await manager.create(name="SDK")
-    schedule = await ScheduleManager(db).acreate(
-        name="check",
-        cron="0 * * * *",
-        endpoint="/agents/reader/runs",
-        payload={"message": "check", "metadata": {"goal_id": goal["id"]}},
-        provenance={"managed_by": "company", "target_type": "agent", "target_id": "reader"},
+    client, _, db = system
+    goal = client.post("/company/goals", json={"name": "Docs"}).json()["id"]
+    other = client.post("/company/goals", json={"name": "Site"}).json()["id"]
+
+    def routine(parent, name, **fields):
+        response = client.post(
+            "/company/routines",
+            json=dict(
+                goal_id=parent, name=name, executor_type="agent", executor_id="reader", instructions="Review", **fields
+            ),
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    active = routine(goal, "daily", cron="0 9 * * *")
+    paused = routine(goal, "paused", cron="0 9 * * *")
+    archived = routine(goal, "archived")
+    on_demand = routine(goal, "on-demand")
+    kept = routine(other, "daily", cron="0 9 * * *")
+    ordinary = ScheduleManager(db).create(
+        name="ordinary", endpoint="/agents/reader/runs", cron="0 9 * * *", payload={"metadata": {"goal_id": goal}}
     )
-    assert await manager.delete(goal["id"]) is True
-    stored = await db.get_schedule(schedule.id)
-    assert stored["enabled"] is False and stored["disabled_reason"] == "company_goal_archived"
+    assert client.post(f"/company/routines/{paused}/pause").status_code == 200
+    assert client.post(f"/company/routines/{archived}/archive").status_code == 200
+    for identifier in (active, archived, kept):
+        db.create_schedule_run(
+            ScheduleRun(id=identifier, schedule_id=identifier, status="success", triggered_at=1).to_dict()
+        )
+
+    before = {identifier: db.get_schedule(identifier) for identifier in (active, paused, archived, on_demand)}
+    assert client.delete("/company/goals/" + goal).status_code == 204
+    for identifier in (active, paused, archived, on_demand):
+        assert client.get("/company/routines/" + identifier).status_code == 404
+        shown = client.get(f"/company/routines/{identifier}?include_deleted=true").json()
+        assert shown["deleted_at"] is not None and shown["enabled"] is False and shown["goal_status"] == "archived"
+        assert client.post(f"/company/routines/{identifier}/trigger").status_code == 404
+    assert client.get("/company/routines", params={"goal_id": goal}).json()["data"] == []
+    # Run history is kept, and nothing outside the Goal is touched.
+    assert db.get_schedule_runs(active)[1] == 1 and db.get_schedule_runs(archived)[1] == 1
+    assert db.get_schedule(archived) == before[archived]
+    assert db.get_schedule(kept)["enabled"] and db.get_schedule_runs(kept)[1] == 1
+    assert db.get_schedule(ordinary.id)["enabled"]
+    assert client.get(f"/company/goals/{goal}?include_deleted=true").json()["metadata"]["routine_ids"] == []
+
+    restored = client.post(f"/company/goals/{goal}/restore").json()
+    assert sorted(restored["metadata"]["routine_ids"]) == sorted([active, paused, on_demand])
+    assert restored["counts"]["routines"] == 3
+    listed = {row["id"]: row for row in client.get("/company/routines", params={"goal_id": goal}).json()["data"]}
+    assert set(listed) == {active, paused, on_demand}
+    # A paused Routine and an on-demand one return exactly as they were.
+    assert db.get_schedule(paused) == before[paused] and db.get_schedule(on_demand) == before[on_demand]
+    # A scheduled Routine that was enabled returns paused, with the reason, and is not otherwise edited.
+    assert listed[active]["enabled"] is False and listed[active]["disabled_reason"] == "company_goal_archived"
+    unchanged = {"enabled": True, "disabled_reason": None}
+    assert {**db.get_schedule(active), **unchanged} == {**before[active], **unchanged}
+    resumed = client.post(f"/company/routines/{active}/resume")
+    assert (
+        resumed.status_code == 200 and resumed.json()["enabled"] is True and resumed.json()["disabled_reason"] is None
+    )
+    # The Routine a person archived stays archived until they restore it.
+    assert db.get_schedule(archived) == before[archived]
+    assert client.post(f"/company/routines/{archived}/restore").status_code == 200
 
 
 def test_deployment_rejects_conflicting_goals_before_sync(tmp_path):
@@ -2010,6 +2072,7 @@ def test_synced_goal_without_routines_can_use_read_only_scheduler(tmp_path, exis
     with TestClient(app) as client:
         assert client.get("/company/goals/triage").json()["name"] == "Triage"
         assert scheduler.table_exists(scheduler.goal_declarations_table_name) == existing_table
+        assert client.delete("/company/goals/triage").status_code == 204
     scheduler.close()
     company.close()
 

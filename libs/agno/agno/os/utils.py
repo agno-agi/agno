@@ -344,6 +344,13 @@ async def is_form_field_omitted(request: Request, name: str) -> bool:
     return name not in await request.form()
 
 
+def public_payload(data: Any) -> Any:
+    """A serialized run or run event as AgentOS sends it to clients (see ``public_run_payload``)."""
+    from agno.run.utils import public_run_payload
+
+    return public_run_payload(data)
+
+
 def format_sse_event(event: Union[RunOutputEvent, TeamRunOutputEvent, WorkflowRunOutputEvent]) -> str:
     """Parse JSON data into SSE-compliant format.
 
@@ -366,7 +373,11 @@ def format_sse_event(event: Union[RunOutputEvent, TeamRunOutputEvent, WorkflowRu
         event_type = event.event or "message"
 
         # Serialize to valid JSON with double quotes and no newlines
-        clean_json = event.to_json(separators=(",", ":"), indent=None)
+        from agno.utils.serialize import json_serializer
+
+        clean_json = json.dumps(
+            public_payload(event.to_dict()), separators=(",", ":"), default=json_serializer, ensure_ascii=False
+        )
 
         return f"event: {event_type}\ndata: {clean_json}\n\n"
     except json.JSONDecodeError:
@@ -396,7 +407,7 @@ def format_sse_event_with_index(
 
     try:
         event_type = event.event or "message"
-        event_dict = event.to_dict()
+        event_dict = public_payload(event.to_dict())
 
         if event_index is not None:
             event_dict["event_index"] = event_index
@@ -672,7 +683,7 @@ def stored_event_replay_dicts(
     dicts: List[Dict[str, Any]] = []
     last_index = -1
     for position, event in enumerate(getattr(run_output, "events", None) or []):
-        event_dict = event.to_dict()
+        event_dict = public_payload(event.to_dict())
         stored_index = event_dict.get("event_index")
         if stored_index is not None and int(stored_index) <= floor:
             continue
@@ -718,15 +729,7 @@ def no_stored_events_replay_meta(run_output: Any, run_id: str, elsewhere: bool =
 def stored_event_replay_frames(run_output: Any, run_id: str, last_event_index: Optional[int] = None) -> List[str]:
     """SSE framing over ``stored_event_replay_dicts`` (the PATH-3 resume
     routes). The meta frame's total reflects what is actually replayed."""
-    from agno.utils.serialize import json_serializer
-
-    frames: List[str] = []
-    for event_dict in stored_event_replay_dicts(run_output, run_id, last_event_index):
-        event_type = event_dict.get("event", "message")
-        frames.append(
-            f"event: {event_type}\n"
-            f"data: {json.dumps(event_dict, separators=(',', ':'), default=json_serializer, ensure_ascii=False)}\n\n"
-        )
+    frames = [_stored_event_frame(d) for d in stored_event_replay_dicts(run_output, run_id, last_event_index)]
     status = run_output.status.value if hasattr(run_output.status, "value") else (run_output.status or "unknown")
     meta = {
         "event": "replay",
@@ -736,6 +739,46 @@ def stored_event_replay_frames(run_output: Any, run_id: str, last_event_index: O
         "message": "Run completed. Replaying stored events from database.",
     }
     frames.insert(0, f"event: replay\ndata: {json.dumps(meta)}\n\n")
+    return frames
+
+
+def _stored_event_frame(event_dict: Dict[str, Any]) -> str:
+    from agno.utils.serialize import json_serializer
+
+    return (
+        f"event: {event_dict.get('event', 'message')}\n"
+        f"data: {json.dumps(event_dict, separators=(',', ':'), default=json_serializer, ensure_ascii=False)}\n\n"
+    )
+
+
+async def astored_head_frames(
+    component: Any,
+    run_id: str,
+    session_id: Optional[str],
+    user_id: Optional[str],
+    last_event_index: Optional[int],
+    buffered: Sequence[Tuple[int, Any]],
+) -> List[str]:
+    """SSE frames, read from the run row, for the events before the first one the buffer holds.
+
+    A run continued on a replica that never saw its earlier leg has a buffer that starts at the
+    continued leg. The row holds the earlier events only when the component stores events.
+    Fail-open: with nothing to add, the buffer is replayed as it is.
+    """
+    import contextlib
+
+    read_run = getattr(component, "aget_run_output", None)
+    floor = last_event_index if last_event_index is not None else -1
+    if not buffered or not session_id or read_run is None or buffered[0][0] <= floor + 1:
+        return []
+    frames: List[str] = []
+    with contextlib.suppress(Exception):
+        run_output = await read_run(run_id=run_id, session_id=session_id, user_id=user_id)
+        frames = [
+            _stored_event_frame(event_dict)
+            for event_dict in stored_event_replay_dicts(run_output, run_id, last_event_index)
+            if event_dict["event_index"] < buffered[0][0]
+        ]
     return frames
 
 

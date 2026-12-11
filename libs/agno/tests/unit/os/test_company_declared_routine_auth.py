@@ -394,6 +394,8 @@ async def test_rotation_while_goal_is_archived(tmp_path):
     async with system.app.router.lifespan_context(system.app):
         assert system.db.get_schedule_by_name("docs.extra") is None
         assert system.client.post("/company/goals/docs/restore", headers=admin).status_code == 200
+        # The Routine returns with its Goal under the same id, paused for a person to resume.
+        assert routine(system)[0]["id"] == row["id"]
         assert system.client.post(url + "/resume", headers=admin).status_code == 200
         run = await fire(system, routine(system)[0])
         assert (run["user_id"], run["status"]) == ("sa:research-worker", "success")
