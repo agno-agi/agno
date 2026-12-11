@@ -482,13 +482,16 @@ app = agent_os.get_app()
 
 - Starting a Task ends the turn with a receipt in the thread. The Task runs in
   its own session on the durable queue.
-- When the Task has a result (in review, done, or cancelled, or its run ended in
-  an error), the result is posted once into the thread that started it, with its
-  recorded evidence count. The posted message carries the Task and attempt in
-  its message metadata, so a restart does not post it again.
-- A result is posted only to the thread whose run started the Task, and only
-  when the run's user wrote the Slack message that started it (read back from
-  Slack). Anyone who asks in a thread gets their own Task's result there.
+- Super Agent replies in the thread that started a Task after checking the sender
+  and their current access. The result shows the outcome and how to respond.
+  Slack metadata identifies the Task and attempt across restarts.
+- When work starts outside Slack, Super Agent can return the result to its
+  original proposal in the configured proactive channel. People in that channel
+  can see the result. The Goal and Project must still allow the post.
+- The proactive check skips a review, retry or question already delivered in that
+  channel. If a thread is eligible, the check allows 15 minutes for delivery
+  before considering a separate channel post. A reply to the result refers
+  to the current attempt.
 - On a durable queue, when a restart cuts a turn off, the thread is told its
   message was not answered, and the reply left streaming is closed.
 

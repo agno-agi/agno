@@ -15,6 +15,8 @@ from agno.models.message import MessageMetrics
 from agno.models.response import ModelResponse
 from agno.os import AgentOS, CompanyConfig, OSManager, Proactive
 from agno.os.authz import Authorization
+from agno.os.interfaces.slack.company import CompanyBridge, TaskDelivery
+from agno.os.interfaces.slack.helpers import LookupCache
 from agno.os.manager import finished_work, linked_work, proactive
 from agno.registry import Registry
 from agno.run import RunContext
@@ -29,6 +31,7 @@ SECRET = "proactive-tests-secret-at-least-32-bytes"
 CHANNEL = "#agentos"
 CHANNEL_ID = "C0AGENTOS"
 BOT = "U0SUPERAGENT"
+TOKEN = "xoxb-proactive-tests"
 GOAL = "this-agentos"
 UPGRADE = "Upgrade to Agno 3.3.2"
 FOUND = f"**{UPGRADE}** is proposed by the maintenance Routine and nobody has accepted it."
@@ -86,7 +89,9 @@ class FakeSlack:
         self.cursors: list = []
         # What happens right before Slack answers a page of history, by page.
         self.before_page: dict = {}
-        self.ctx = SimpleNamespace(markdown=True, unfurl_links=True, unfurl_media=False, web=lambda: self)
+        # The replies under a message, by the message's timestamp.
+        self.replies: dict = {}
+        self.ctx = SimpleNamespace(markdown=True, unfurl_links=True, unfurl_media=False, web=lambda: self, token=TOKEN)
 
     async def astart(self):
         pass
@@ -140,12 +145,19 @@ class FakeSlack:
     async def conversations_replies(self, **kwargs):
         self._call("conversations.replies")
         posted = [m for m in self.messages if m["ts"] == kwargs["ts"]]
+        replies = self.replies.get(kwargs["ts"], [])
         if posted:
-            return {"ok": True, "messages": [{"ts": kwargs["ts"], "metadata": posted[0]["sent"]["metadata"]}]}
-        return {"ok": True, "messages": [{"ts": kwargs["ts"], "text": "lunch?"}]}
+            top = {"ts": kwargs["ts"], "metadata": posted[0]["sent"]["metadata"]}
+            return {"ok": True, "messages": [top, *replies]}
+        return {"ok": True, "messages": [{"ts": kwargs["ts"], "text": "lunch?"}, *replies]}
 
     async def chat_postMessage(self, **message):
         self._call("chat.postMessage")
+        if message.get("thread_ts"):
+            # A reply joins its thread and is no message of the channel.
+            reply = {"ts": f"{message['thread_ts']}{len(self.calls)}", "sent": message, "metadata": message["metadata"]}
+            self.replies.setdefault(message["thread_ts"], []).append(reply)
+            return {"ok": True, "channel": message["channel"], "ts": reply["ts"]}
         # Whether the client would send the post again on its own after a dropped connection.
         self.resends = getattr(self, "retry_handlers", ["the client's default"]) != []
         landed = time.time()
@@ -205,19 +217,27 @@ class System:
         self.finish(task["id"], attempt, **result)
         return task
 
-    def finish(self, task_id, attempt, answered=0, **result):
-        """The Task's attempt ended and it waits in review. answered counts the answers people gave before it."""
+    def finish(self, task_id, attempt, answered=0, started_in=None, **result):
+        """The Task's attempt ended and it waits in review. answered counts the answers people gave before it.
+
+        started_in is the Slack channel and thread whose conversation with Super Agent started the attempt.
+        """
         now = int(time.time())
         answers = [
             {"target": "ready", "answers": {"attempt": number, "question": "asked"}, "created_at": now}
             for number in range(1, answered + 1)
         ]
-        history = [
-            *answers,
-            {"target": "in_progress", "attempt": attempt, "created_at": now},
-            {"target": "in_review", "created_at": now},
-        ]
+        started = {"target": "in_progress", "attempt": attempt, "created_at": now}
+        if started_in:
+            session_id = f"{self.os._manager.config.id}:{started_in[0]}:{started_in[1]}"
+            started["requested_from"] = {"session_id": session_id, "run_id": "slack-run", "team_id": "superagent"}
+        history = [*answers, started, {"target": "in_review", "created_at": now}]
         self.put(task_id, status="in_review", transitions=history, result={"status": "COMPLETED", **result})
+
+    def deliver(self, task_id, attempt, thread_ts):
+        """The attempt's result is posted in the thread, as Task delivery marks it."""
+        mark = {"event_type": "agno_task_result", "event_payload": {"task_id": task_id, "attempt": attempt}}
+        self.slack.replies.setdefault(thread_ts, []).append({"ts": f"{thread_ts}1", "metadata": mark})
 
     def check(self, item=None, message=None, later=(), answer=None):
         """One proactive check, as the schedule runs it. The model answers as planned, when it is asked at all."""
@@ -248,6 +268,28 @@ class System:
 
     def thread(self, ts, channel=CHANNEL_ID):
         return asyncio.run(proactive._aproactive_thread(self.os, channel, ts))
+
+    def sweep(self, token=TOKEN):
+        """One sweep of Task delivery through the Slack interface that serves Super Agent, as a new process runs it."""
+        ctx = SimpleNamespace(
+            company=CompanyBridge(self.os),
+            entity=self.os.manager,
+            entity_id=self.os._manager.config.id,
+            token=token,
+            bot_user_id=BOT,
+            users=None,
+            default_role=None,
+            authorize_senders=False,
+            resolve_user_identity=False,
+            web=lambda: self.slack,
+            lookup_cache=LookupCache(),
+            failing=set(),
+            markdown=True,
+            unfurl_links=True,
+            unfurl_media=False,
+        )
+        asyncio.run(TaskDelivery(ctx).sweep())
+        return [reply["sent"] for replies in self.slack.replies.values() for reply in replies if "sent" in reply]
 
     def restart(self, tmp_path):
         """The same database and the same Slack workspace, in a new process."""
@@ -1289,6 +1331,354 @@ def test_a_stale_reply_is_told_to_change_nothing(system):
     assert system.thread(ts)["state now"] == (
         "changed since the original post: it no longer exists, or it was archived"
     )
+
+
+# ----------------------------------------------------------------- a result posted in a thread
+
+# A thread in the proactive channel that a person started with a message to Super Agent.
+PERSONS_THREAD = "1796400000.000100"
+
+
+def test_a_result_posted_in_a_thread_of_the_channel_is_not_raised_again(system):
+    task = system.propose("Draft the release notes")
+    system.finish(task["id"], 1, started_in=(CHANNEL_ID, PERSONS_THREAD), content="The notes are drafted.")
+    system.deliver(task["id"], 1, PERSONS_THREAD)
+    result = system.check(item=1, message="The notes are drafted. Accept them?")
+    # The review was asked where its result is: no model run and no second post.
+    assert tally(result, waiting=1) and system.slack.posts == [] and system.model.runs == []
+    (receipt,) = system.receipts()
+    assert (receipt["state"], receipt["in_thread"], receipt["ts"]) == ("posted", True, PERSONS_THREAD)
+    assert (receipt["key"], receipt["channel_id"]) == (f"task:{task['id']}:in_review:1", CHANNEL_ID)
+    # The receipt answers every later check, so the thread is read once.
+    read = system.slack.calls.count("conversations.replies")
+    assert tally(system.check(item=1, message="Accept them?"), waiting=1) and system.slack.posts == []
+    assert system.slack.calls.count("conversations.replies") == read == 1
+    # The thread was started by a person, so a reply in it is an ordinary turn of that conversation.
+    assert system.thread(PERSONS_THREAD) is None
+
+
+def test_the_next_attempt_in_the_same_thread_is_not_raised_either(system):
+    task = system.propose("Draft the release notes")
+    system.finish(task["id"], 1, started_in=(CHANNEL_ID, PERSONS_THREAD), content="The notes are drafted.")
+    system.deliver(task["id"], 1, PERSONS_THREAD)
+    system.check(item=1, message="Accept them?")
+    # The person asked for another change in the thread, and the second attempt reported back there.
+    system.finish(task["id"], 2, started_in=(CHANNEL_ID, PERSONS_THREAD), content="The notes name the fix.")
+    system.deliver(task["id"], 2, PERSONS_THREAD)
+    assert tally(system.check(item=1, message="Accept them?"), waiting=1) and system.slack.posts == []
+    assert [receipt["key"] for receipt in system.receipts()][-1] == f"task:{task['id']}:in_review:2"
+
+
+@pytest.mark.parametrize("channel", ["D0ALICE", "C0OTHER"], ids=["direct-message", "another-channel"])
+def test_a_result_posted_outside_the_channel_is_still_the_checks_to_raise(system, channel):
+    task = system.propose("Draft the release notes")
+    system.finish(task["id"], 1, started_in=(channel, PERSONS_THREAD), content="The notes are drafted.")
+    system.deliver(task["id"], 1, PERSONS_THREAD)
+    result = system.check(item=1, message="The notes are drafted. Accept them?")
+    assert tally(result, waiting=1, new=1, posted=1, model_runs=1)
+    assert "thread_ts" not in system.slack.posts[0] and "conversations.replies" not in system.slack.calls
+
+
+@pytest.mark.parametrize("unreadable", [False, True], ids=["not-posted", "thread-unreadable"])
+def test_a_result_on_its_way_to_its_thread_waits_and_one_that_never_came_is_raised(system, unreadable):
+    task = system.propose("Draft the release notes")
+    system.finish(task["id"], 1, started_in=(CHANNEL_ID, PERSONS_THREAD), content="The notes are drafted.")
+    if unreadable:
+        system.slack.refuses["conversations.replies"] = slack_refusal("ratelimited")
+    system.put(task["id"], updated_at=int(time.time()))
+    # The attempt just ended: its result may be posted in the thread any second, so nothing is raised or recorded.
+    assert tally(system.check(item=1, message="Accept them?"), waiting=1) and system.slack.posts == []
+    assert system.receipts() == [] and system.model.runs == []
+    # Delivery was refused or gave up: the review is the check's to raise, as for a Task with no thread.
+    system.put(task["id"], updated_at=int(time.time()) - proactive._DELIVERY_SECONDS - 1)
+    result = system.check(item=1, message="The notes are drafted. Accept them?")
+    assert tally(result, waiting=1, new=1, posted=1, model_runs=1)
+
+
+def test_a_reply_under_a_post_acts_on_the_result_posted_in_its_thread(system):
+    task = system.propose()
+    system.check(item=1, message=FOUND)
+    ts = system.slack.messages[0]["ts"]
+    # The proposal was accepted elsewhere and its attempt ended. Nothing of that is in the thread yet.
+    system.finish(task["id"], 1, content="Opened PR #41.")
+    assert "no longer applies" in system.thread(ts)["to act"]
+    system.deliver(task["id"], 1, ts)
+    told = system.thread(ts)
+    # The person replies under the result, so the reply reviews that attempt.
+    assert told["original post"] == f"{FOUND}\n\n{REPLY_LINE}" and told["item id"] == task["id"]
+    assert told["requested action"].startswith("Review the result") and told["act on version"] == {"attempt": 1}
+    assert told["state now"] == (
+        "changed since the original post: its work is finished and waits for review. The result of attempt 1 "
+        "is posted in this thread, and the requested action is about that result"
+    )
+    assert "Complete the reviewed run when they accept its result" in told["to act"]
+    # A result of an earlier attempt in the thread says nothing about the attempt the Task waits on now.
+    system.finish(task["id"], 2, content="Opened PR #42.")
+    assert "no longer applies" in system.thread(ts)["to act"]
+
+
+def test_a_reply_under_a_post_retries_the_failure_posted_in_its_thread(system):
+    task = system.propose()
+    system.check(item=1, message=FOUND)
+    ts = system.slack.messages[0]["ts"]
+    system.finish(task["id"], 1, content="The sandbox could not start.")
+    system.put(task["id"], result={"status": "ERROR", "content": "The sandbox could not start."})
+    system.deliver(task["id"], 1, ts)
+    told = system.thread(ts)
+    assert told["requested action"].startswith("Retry it") and told["failed attempt"] == 1
+    assert "as failed_attempt with a retry" in told["to act"]
+
+
+def test_a_result_the_check_recorded_in_a_posts_thread_needs_no_read_at_a_reply(system):
+    task = system.propose()
+    system.check(item=1, message=FOUND)
+    ts = system.slack.messages[0]["ts"]
+    # A reply under the proposal started the Task, and its result was posted back in that thread.
+    system.finish(task["id"], 1, started_in=(CHANNEL_ID, ts), content="Opened PR #41.")
+    system.deliver(task["id"], 1, ts)
+    assert tally(system.check(item=1, message="Accept it?"), waiting=1) and len(system.slack.posts) == 1
+    proposal, review = system.receipts()
+    assert (proposal["kind"], review["kind"], review["in_thread"], review["ts"]) == ("proposed", "in_review", True, ts)
+    read = system.slack.calls.count("conversations.replies")
+    told = system.thread(ts)
+    assert system.slack.calls.count("conversations.replies") == read
+    # The post at the top stays the original post, and the reply reviews the result under it.
+    assert told["original post"] == proposal["text"] and told["requested action"].startswith("Review the result")
+    assert told["act on version"] == {"attempt": 1}
+
+
+# ----------------------------------------------------------------- a result no thread started
+
+REPLY_TO_REVIEW = f"Reply in this thread with <@{BOT}> to accept or request changes."
+
+
+def proposed_and_raised(system):
+    """A Task that Super Agent proposed in the channel, and the timestamp of that post."""
+    task = system.propose()
+    system.check(item=1, message=FOUND)
+    return task, system.slack.messages[0]["ts"]
+
+
+def test_auto_followup_under_a_task_result_uses_the_attempt_that_just_finished(system):
+    from unittest.mock import AsyncMock, patch
+
+    from agno.os.interfaces.slack.executor import PROACTIVE_THREAD_DEPENDENCY, _slack_dependencies
+    from agno.os.interfaces.slack.handlers import handle_message
+    from tests.unit.os.interfaces.conftest import make_async_client_mock, make_ctx, make_event_body
+
+    task, ts = proposed_and_raised(system)
+    system.finish(task["id"], 2, content="Updated the patch.")
+    (post,) = system.sweep()
+    assert tally(system.check(item=1, message="Accept it?"), waiting=1)
+    ctx = make_ctx(reply_to_thread_after_mention="auto")
+    ctx.bot_user_id, ctx.company = BOT, CompanyBridge(system.os)
+    ctx.entity.model = SimpleNamespace(aresponse=AsyncMock(return_value=ModelResponse(content="YES")))
+    client = make_async_client_mock()
+    client.conversations_replies.return_value = {
+        "messages": [
+            {"user": BOT, "ts": ts, "text": FOUND},
+            {"user": BOT, "ts": f"{ts}1", "text": post["markdown_text"]},
+        ]
+    }
+    body = make_event_body(
+        text="I accept the result", channel=CHANNEL_ID, channel_type="channel", thread_ts=ts, ts=f"{ts}2"
+    )
+    with patch("agno.os.interfaces.slack.handlers.executor.run_event", new_callable=AsyncMock) as run:
+        asyncio.run(handle_message(body, client, ctx))
+    run.assert_awaited_once()
+    event = run.await_args.args[0]
+    assert "Updated the patch." in event.thread_context[-1]["text"]
+    told = _slack_dependencies(event)[PROACTIVE_THREAD_DEPENDENCY]
+    assert told["item id"] == task["id"] and told["act on version"] == {"attempt": 2}
+    assert told["requested action"].startswith("Review the result")
+
+
+def test_late_proposal_delivery_does_not_repeat_a_review_already_raised_in_the_channel(system):
+    task, ts = proposed_and_raised(system)
+    system.finish(task["id"], 1, content="Opened PR #41.")
+    system.put(task["id"], updated_at=int(time.time()) - proactive._DELIVERY_SECONDS - 1)
+    assert tally(system.check(item=1, message="Review the patch?"), waiting=1, new=1, posted=1, model_runs=1)
+    # After a restart, the sweep sees the same attempt as the fallback post.
+    assert system.sweep() == []
+    # The next attempt still belongs under the original proposal.
+    system.finish(task["id"], 2, content="Updated the patch.")
+    assert system.sweep()[0]["thread_ts"] == ts
+
+
+def test_a_result_no_thread_started_is_posted_once_under_the_post_that_proposed_its_task(system):
+    task, ts = proposed_and_raised(system)
+    # A Routine's policy or a person in AgentOS accepted and started it: the attempt names no conversation.
+    system.finish(task["id"], 1, content="Opened PR #41.")
+    assert system.sweep() == system.sweep() and len(system.sweep()) == 1
+    (post,) = system.sweep()
+    assert (post["channel"], post["thread_ts"]) == (CHANNEL_ID, ts)
+    assert post["metadata"] == {
+        "event_type": "agno_task_result",
+        "event_payload": {"task_id": task["id"], "attempt": 1},
+    }
+    assert post["markdown_text"] == (f"**Ready for review · {UPGRADE}**\n\nOpened PR #41.\n\n{REPLY_TO_REVIEW}")
+    # The review was asked in that thread: the check raises no second post, now or later.
+    assert tally(system.check(item=1, message="Accept it?"), waiting=1) and len(system.slack.posts) == 1
+    assert tally(system.check(item=1, message="Accept it?"), waiting=1) and system.model.runs[1:] == []
+    proposal, review = system.receipts()
+    assert (review["kind"], review["in_thread"], review["ts"]) == ("in_review", True, ts)
+    # A reply under the post reviews the attempt whose result is above it.
+    told = system.thread(ts)
+    assert told["original post"] == proposal["text"] and told["requested action"].startswith("Review the result")
+    assert told["act on version"] == {"attempt": 1}
+
+
+@pytest.mark.parametrize(
+    "result, became, reply, action, version",
+    [
+        ({"status": "ERROR", "content": "The sandbox could not start."}, "Failed", "retry it", "Retry it", "failed"),
+        (
+            {"status": "COMPLETED", "content": "Which region?", "needs_input": "Which region?"},
+            "Needs your input",
+            "answer it",
+            "Answer and retry",
+            "attempt",
+        ),
+    ],
+    ids=["failed", "question"],
+)
+def test_a_reply_under_the_proposal_gets_the_action_that_fits_the_task_now(
+    system, result, became, reply, action, version
+):
+    task, ts = proposed_and_raised(system)
+    system.finish(task["id"], 2, content="unused")
+    system.put(task["id"], result=result)
+    (post,) = system.sweep()
+    assert post["markdown_text"].startswith(f"**{became} · {UPGRADE}**") and post["thread_ts"] == ts
+    assert f"Reply in this thread with <@{BOT}> to {reply}" in post["markdown_text"]
+    told = system.thread(ts)
+    # The action is for the attempt whose result is in the thread, never the proposal's "start it".
+    assert told["requested action"].startswith(action) and told["act on version"] == {"attempt": 2}
+    assert told.get("failed attempt") == (2 if version == "failed" else None)
+    assert "The result of attempt 2 is posted in this thread" in told["state now"]
+    assert "do it with the tool for it and pass this version" in told["to act"]
+
+
+def no_post(system, task):
+    asyncio.run(rewrite_receipts(system, lambda receipts: receipts.clear()))
+
+
+def delivery_unsure(system, task):
+    asyncio.run(rewrite_receipts(system, lambda receipts: receipts[0].update(state="sending")))
+
+
+def another_channel(system, task):
+    system.slack.channels.append({"id": "C0OTHER", "name": "other", "is_member": True})
+    system.os._manager.config.proactive = Proactive(channel="#other")
+
+
+def bot_removed_from_the_channel(system, task):
+    system.slack.channels[0]["is_member"] = False
+    system.os._proactive_destination = None
+
+
+def proactive_off(system, task):
+    system.os._manager.config.proactive = None
+
+
+def delete(system, task):
+    system.put(task["id"], deleted_at=int(time.time()))
+
+
+def goal_archived(system, task):
+    # As stored: a Goal is archived through AgentOS only once its Tasks are closed.
+    table = system.db._get_table(table_type="goals")
+    with system.db.Session() as session, session.begin():
+        session.execute(table.update().where(table.c.id == task["goal_id"]).values(deleted_at=int(time.time())))
+
+
+async def rewrite_receipts(system, change):
+    store = proactive._ProactiveReceipts(system.db)
+    receipts, version = await store.aload()
+    change(receipts)
+    await store.asave(receipts, version)
+    return receipts
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        no_post,
+        delivery_unsure,
+        another_channel,
+        bot_removed_from_the_channel,
+        proactive_off,
+        goal_archived,
+        move_out_of_its_goal,
+        delete,
+    ],
+)
+def test_nothing_is_posted_under_a_proposal_unless_the_place_is_right_now(system, change):
+    goal = system.company.create(name="SDK issues")
+    task = system.propose(goal_id=goal["id"])
+    system.check(item=1, message=FOUND)
+    system.finish(task["id"], 1, content="Opened PR #41.")
+    assert asyncio.run(proactive._aproposal_thread(system.os, system.db.get_task(task["id"]))) is not None
+    change(system, task)
+    assert system.sweep() == []
+    # The same answer for the Task as it was read before the change: a deleted Task is not read at all.
+    stored = system.db.get_task(task["id"])
+    assert stored is None or asyncio.run(proactive._aproposal_thread(system.os, stored)) is None
+
+
+def test_a_task_its_project_stops_gets_no_result_under_its_proposal(system):
+    project = system.company.create_project(name="Docs refresh", goal_id=GOAL)
+    task = system.propose("Rewrite the quickstart", project_id=project["id"])
+    set_project(system, project["id"], "active")
+    system.check(item=1, message=FOUND)
+    system.finish(task["id"], 1, content="Rewritten.")
+    set_project(system, project["id"], "cancelled")
+    assert system.sweep() == []
+
+
+def test_only_the_bot_that_wrote_the_proposal_posts_under_it(system):
+    task, _ = proposed_and_raised(system)
+    system.finish(task["id"], 1, content="Opened PR #41.")
+    assert system.sweep(token="xoxb-another-bot") == []
+    assert len(system.sweep()) == 1
+
+
+def test_a_result_started_from_a_thread_is_not_posted_under_the_proposal_too(system):
+    task, ts = proposed_and_raised(system)
+    # The attempt names a Slack thread, so that thread is its one place, also when nothing may be posted there.
+    system.finish(task["id"], 1, started_in=("D0ALICE", PERSONS_THREAD), content="Opened PR #41.")
+    assert system.sweep() == []
+
+
+def test_nothing_a_worker_wrote_notifies_the_channel_from_under_a_proposal(system):
+    task = system.propose("Upgrade <!channel> now")
+    system.check(item=1, message=FOUND)
+    # Taking one token out can leave another behind: that one goes too.
+    system.finish(task["id"], 1, content="Done <@U0ALICE>, cc @here and <<!x>!channel>.")
+    (post,) = system.sweep()
+    text = post["markdown_text"]
+    assert text.startswith("**Ready for review · Upgrade  now**") and "Done , cc here and ." in text
+    # The reply line is AgentOS' own, and still names Super Agent.
+    assert text.count("<") == 1 and REPLY_TO_REVIEW in text
+
+
+def test_a_result_on_its_way_under_a_proposal_waits_and_a_task_with_no_thread_never_does(system):
+    task, ts = proposed_and_raised(system)
+    other = system.propose("Draft the release notes")
+    just_now = int(time.time())
+    system.finish(task["id"], 1, content="Opened PR #41.")
+    system.finish(other["id"], 1, content="The notes are drafted.")
+    system.put(task["id"], updated_at=just_now)
+    system.put(other["id"], updated_at=just_now)
+    # The first Task has a thread for its result, which may be posted any second: only it waits.
+    result = system.check(item=1, message="The notes are drafted. Accept them?")
+    assert tally(result, waiting=2, new=1, posted=1, model_runs=1)
+    assert "Draft the release notes" in system.model.runs[-1]["sent"] and UPGRADE not in system.model.runs[-1]["sent"]
+    assert result["output"]["raised"] == "Draft the release notes"
+    # Delivery never posted it, so it is raised as a Task with no thread is.
+    system.put(task["id"], updated_at=just_now - proactive._DELIVERY_SECONDS - 1)
+    result = system.check(item=1, message="The upgrade is ready. Accept it?")
+    assert tally(result, waiting=2, new=1, posted=1, model_runs=1) and result["output"]["raised"] == UPGRADE
 
 
 def test_the_instructions_name_the_context_slack_gives_a_thread_reply(system):

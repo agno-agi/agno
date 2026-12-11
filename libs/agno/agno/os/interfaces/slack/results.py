@@ -30,7 +30,7 @@ def _preview(content: str) -> str:
     return first
 
 
-def result_body(ctx: SlackContext, heading: str, content: Any, *, task: bool = False) -> Dict[str, Any]:
+def result_text(ctx: SlackContext, heading: str, content: Any, full_result: str) -> str:
     """Use Slack's native Markdown parser for the agent's headings, lists, links and code."""
     parts = [f"**{heading}**" if ctx.markdown else heading]
     if isinstance(content, str) and content.strip():
@@ -41,10 +41,15 @@ def result_body(ctx: SlackContext, heading: str, content: Any, *, task: bool = F
             link = _PULL_REQUEST.search(text)
             if link and link.group() not in preview:
                 parts.append(f"[PR #{link[1]}]({link.group()})" if ctx.markdown else link.group())
-            parts.append("Full result on the Task in AgentOS." if task else "Full result in the AgentOS run.")
+            parts.append(full_result)
     # Quoted worker output must not notify Slack users or the whole channel.
     body = "\n\n".join(parts).replace("<", "&lt;").replace(">", "&gt;")
     body = re.sub(r"@(?=(?:here|channel|everyone)\b)", "", body, flags=re.IGNORECASE)
-    if ctx.markdown:
+    return body
+
+
+def result_body(ctx: SlackContext, body: str) -> Dict[str, Any]:
+    """Slack accepts up to 12,000 characters in markdown_text."""
+    if ctx.markdown and len(body) <= 12000:
         return {"markdown_text": body, "unfurl_links": ctx.unfurl_links, "unfurl_media": ctx.unfurl_media}
     return {"text": body, **slack_delivery_kwargs(ctx.unfurl_links, ctx.unfurl_media, False)}

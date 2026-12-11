@@ -7,7 +7,7 @@ from agno.os.interfaces.slack.company import _WorkDelivery
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key
 from agno.os.interfaces.slack.helpers import slack_run_id
-from agno.os.interfaces.slack.results import result_body
+from agno.os.interfaces.slack.results import result_body, result_text
 from agno.os.job_queue import QueueWorker
 from agno.os.manager.linked_work import RUN_STATUS_MEANING, aget_stored_run, run_entry, stored_run
 from agno.run.background import _requester_listeners
@@ -140,12 +140,16 @@ class BackgroundDelivery(_WorkDelivery):
         status = str(getattr(result["status"], "value", result["status"]))
         if status not in _TERMINAL.values():
             return time.time() - updated > _RECEIPT_WAIT_SECONDS
+        text = result_text(
+            self.ctx,
+            f"{entry['component_id']} {RUN_STATUS_MEANING[status]}",
+            result["run_data"].get("content"),
+            "Full result in the AgentOS run.",
+        )
         await client.chat_postMessage(
             channel=channel,
             thread_ts=thread_ts,
             metadata={"event_type": self.event_type, "event_payload": mark},
-            **result_body(
-                self.ctx, f"{entry['component_id']} {RUN_STATUS_MEANING[status]}", result["run_data"].get("content")
-            ),
+            **result_body(self.ctx, text),
         )
         return True

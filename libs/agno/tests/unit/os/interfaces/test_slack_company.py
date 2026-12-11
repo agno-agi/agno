@@ -15,14 +15,17 @@ from agno.db.json import JsonDb
 from agno.db.schemas import tasks as tasks_schema
 from agno.db.schemas.tasks import task_run_id
 from agno.db.sqlite import SqliteDb
+from agno.models.response import ToolExecution
 from agno.os import AgentOS, CompanyConfig
 from agno.os.authz import Authorization
 from agno.os.interfaces.slack import delivery as delivery_module
 from agno.os.interfaces.slack.company import _RESULT_EVENT, CompanyBridge, TaskDelivery
 from agno.os.interfaces.slack.helpers import LookupCache
 from agno.registry import Registry
+from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunOutput
+from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
 from agno.team import Team
 
@@ -32,6 +35,7 @@ SECRET = "slack-company-tests-secret-at-least-32-bytes"
 ENTITY_ID = "superagent"
 THREAD = "1708123456.000100"
 SESSION_ID = f"{ENTITY_ID}:C123:{THREAD}"
+BOT = "U0SUPERAGENT"
 
 
 class FakeSlack:
@@ -46,9 +50,8 @@ class FakeSlack:
         self.users_info = AsyncMock(side_effect=self._users_info)
 
     async def _post(self, **kwargs: Any) -> Dict[str, Any]:
-        self.thread.append(
-            {"bot_id": "B1", "text": kwargs.get("markdown_text") or kwargs["text"], "metadata": kwargs.get("metadata")}
-        )
+        text = kwargs.get("markdown_text") or kwargs.get("text")
+        self.thread.append({"bot_id": "B1", "text": text, "metadata": kwargs.get("metadata")})
         return {"ok": True}
 
     async def _replies(self, channel: str, ts: str, cursor: Optional[str] = None, **kwargs: Any):
@@ -181,11 +184,14 @@ def _delivery(
     resolve_user_identity: bool = False,
     default_role: Optional[str] = None,
     authorize_senders: bool = False,
+    markdown: bool = True,
 ):
     ctx = SimpleNamespace(
         company=CompanyBridge(agent_os),
         entity=Team(id=ENTITY_ID, members=[], db=db),
         entity_id=ENTITY_ID,
+        bot_user_id=BOT,
+        token="xoxb-company-tests",
         users=users,
         default_role=default_role,
         authorize_senders=authorize_senders,
@@ -194,7 +200,7 @@ def _delivery(
         lookup_cache=LookupCache(),
         runs=SimpleNamespace(spawn=asyncio.ensure_future),
         failing=set(),
-        markdown=True,
+        markdown=markdown,
         unfurl_links=True,
         unfurl_media=True,
     )
@@ -227,38 +233,6 @@ def _paged_tasks(
 # ---------------------------------------------------------------------------
 # What is posted
 # ---------------------------------------------------------------------------
-def test_task_preview_preserves_the_conclusion_and_pr_link(company):
-    db, agent_os, task = company
-    delivery = _delivery(agent_os, db, FakeSlack())
-    row = db.get_task(task["id"])
-    summary = "The patch fixes only the first case. The remaining cases are fixed locally. Nothing has been pushed."
-    link = "https://github.com/example/site/pull/42"
-    row["result"]["content"] = summary + "\n\n## Checks\n- **Tests** passed.\n\n" + "Details " * 150 + link
-    body = delivery._message(row)["markdown_text"]
-    assert (
-        body
-        == f"**Ready for review · Investigate**\n\n{summary}\n\n[PR #42]({link})\n\nFull result on the Task in AgentOS."
-    )
-    assert row["id"] not in body
-
-
-def test_task_outcome_uses_only_the_current_attempt_and_respects_plain_text(company):
-    db, agent_os, task = company
-    delivery = _delivery(agent_os, db, FakeSlack())
-    row = db.get_task(task["id"])
-    row["result"]["needs_input"] = "Which branch?"
-    assert delivery._message(row)["markdown_text"] == "**Needs your input · Investigate**\n\nWhich branch?"
-    row["result"]["run_id"] = "older"
-    assert delivery._message(row)["markdown_text"] == "**Ready for review · Investigate**"
-    row["status"] = "in_progress"
-    row["result"] = {"run_id": row["job_id"], "status": "ERROR", "content": "Access denied. <!channel> <@U123> @here"}
-    delivery.ctx.markdown = False
-    post = delivery._message(row)
-    assert post["text"].startswith("Failed · Investigate\n\nAccess denied.")
-    assert "<" not in post["text"] and "@here" not in post["text"]
-    assert post["mrkdwn"] is False and "markdown_text" not in post
-
-
 @pytest.mark.asyncio
 async def test_sweep_posts_result_once_to_thread(company):
     db, agent_os, task = company
@@ -271,12 +245,160 @@ async def test_sweep_posts_result_once_to_thread(company):
     [post] = slack.posted()
     assert post["channel"] == "C123" and post["thread_ts"] == THREAD
     assert post["metadata"] == {"event_type": _RESULT_EVENT, "event_payload": {"task_id": task["id"], "attempt": 1}}
-    assert post["markdown_text"] == "**Ready for review · Investigate**\n\nFound it: the old IAM role."
-    assert "text" not in post
+    # The outcome and how to respond. The Task and attempt stay in the Slack marker.
+    assert post["markdown_text"] == (
+        "**Ready for review · Investigate**\n\n"
+        "Found it: the old IAM role.\n\n"
+        f"Reply in this thread with <@{BOT}> to accept or request changes."
+    )
+    assert "text" not in post and (post["unfurl_links"], post["unfurl_media"]) == (True, True)
     # The marker read starts at the attempt, so a long thread does not hide it.
     attempt_start = [t for t in db.get_task(task["id"])["transitions"] if t.get("attempt")][-1]["created_at"]
     assert slack.marker_reads()[0]["oldest"] == str(attempt_start)
     assert db.get_session(SESSION_ID, None, deserialize=False)["session_data"] == before
+
+
+def _result_text(db: SqliteDb, agent_os: AgentOS, task: Dict[str, Any], channel: str = "C123", **ctx: Any) -> str:
+    """The result as the sweep would post it for the Task as it is stored now."""
+    row = db.get_task(task["id"])
+    return asyncio.run(_delivery(agent_os, db, FakeSlack(), **ctx)._message(row, channel))
+
+
+def _set_task(db: SqliteDb, task: Dict[str, Any], **fields: Any) -> None:
+    """Write a Task's stored fields as a run or a move leaves them."""
+    table = db._get_table(table_type="tasks")
+    with db.Session() as session, session.begin():
+        session.execute(table.update().where(table.c.id == task["id"]).values(**fields))
+
+
+@pytest.mark.parametrize(
+    "status, result, became, reply",
+    [
+        (
+            "in_review",
+            {"status": "COMPLETED", "content": "Which region?", "needs_input": "Which region?"},
+            "Needs your input",
+            "answer it",
+        ),
+        (
+            "in_review",
+            {"status": "ERROR", "content": "The sandbox could not start."},
+            "Failed",
+            "retry it or ask what went wrong",
+        ),
+        (
+            "in_progress",
+            {"status": "ERROR", "content": "The sandbox could not start."},
+            "Failed",
+            "retry it or ask what went wrong",
+        ),
+        (
+            "in_progress",
+            {"status": "CANCELLED", "content": "Stopped."},
+            "Stopped",
+            "start it again",
+        ),
+        ("done", {"status": "COMPLETED", "content": "Found it."}, "Done", None),
+        ("cancelled", {"status": "COMPLETED", "content": "Found it."}, "Cancelled", None),
+    ],
+    ids=["question", "failed-in-review", "failed-in-progress", "stopped", "done", "cancelled"],
+)
+def test_the_result_says_what_became_of_the_task_and_what_a_reply_can_ask_for(company, status, result, became, reply):
+    db, agent_os, task = company
+    _set_task(db, task, status=status, result={"run_id": task_run_id(task["id"], 1), **result})
+    text = _result_text(db, agent_os, task)
+    lines = text.split("\n\n")
+    assert lines[0] == f"**{became} · Investigate**" and lines[1] == result["content"]
+    assert task["id"] not in text
+    # A closed Task asks for no reply, and a question the worker's reply already holds is shown once.
+    asked = [f"Reply in this thread with <@{BOT}> to {reply}."] if reply else []
+    assert lines[2:] == asked
+
+
+def test_a_question_at_the_end_of_a_long_report_is_shown_once(company):
+    db, agent_os, task = company
+    result = {"status": "COMPLETED", "content": "Progress. " * 200 + "Which region?", "needs_input": "Which region?"}
+    _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), **result})
+    text = _result_text(db, agent_os, task)
+    assert text.count("Which region?") == 1 and "Progress." not in text
+
+
+def test_a_direct_message_needs_no_mention_and_plain_text_has_no_markup(company):
+    db, agent_os, task = company
+    said = "Reply in this thread to accept or request changes."
+    assert said in _result_text(db, agent_os, task, channel="D123")
+    plain = _result_text(db, agent_os, task, markdown=False)
+    assert plain.startswith("Ready for review · Investigate\n\n")
+    assert task["id"] not in plain and "**" not in plain
+
+
+@pytest.mark.asyncio
+async def test_a_plain_text_interface_posts_the_result_as_text(company):
+    db, agent_os, task = company
+    slack = FakeSlack()
+    await _delivery(agent_os, db, slack, markdown=False).sweep()
+    [post] = slack.posted()
+    assert post["text"].startswith("Ready for review · Investigate") and "markdown_text" not in post
+    assert (post["mrkdwn"], post["parse"]) == (False, "none")
+
+
+def test_a_long_reply_is_cut_and_says_where_the_rest_is(company):
+    db, agent_os, task = company
+    _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "x" * 2000})
+    lines = _result_text(db, agent_os, task).split("\n\n")
+    assert lines[1] == "x" * 700 + "…" and lines[2] == "Full result on the Task in AgentOS."
+
+
+def test_task_preview_preserves_the_conclusion_and_pr_link(company):
+    db, agent_os, task = company
+    summary = "The patch fixes only the first case. The remaining cases are fixed locally. Nothing has been pushed."
+    link = "https://github.com/example/site/pull/42"
+    content = summary + "\n\n## Checks\n- **Tests** passed.\n\n" + "Details " * 150 + link
+    _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": content})
+    body = _result_text(db, agent_os, task)
+    assert body.split("\n\n")[1:4] == [summary, f"[PR #42]({link})", "Full result on the Task in AgentOS."]
+    assert task["id"] not in body
+
+
+def test_worker_output_cannot_notify_the_channel(company):
+    db, agent_os, task = company
+    result = {
+        "run_id": task_run_id(task["id"], 1),
+        "status": "ERROR",
+        "content": "Access denied. <!channel> <@U123> @here",
+    }
+    _set_task(db, task, result=result)
+    body = _result_text(db, agent_os, task, markdown=False)
+    assert "Access denied." in body and "<!" not in body and "<@U123>" not in body and "@here" not in body
+
+
+def _save_task_run(db: SqliteDb, task: Dict[str, Any], tools: Optional[List[ToolExecution]] = None) -> None:
+    """The run of the Task's attempt as the worker's session stores it."""
+    row = db.get_task(task["id"])
+    run = RunOutput(
+        run_id=row["job_id"], session_id=row["session_id"], agent_id="writer", status=RunStatus.completed, tools=tools
+    )
+    db.upsert_session(AgentSession(session_id=row["session_id"], agent_id="writer", session_data={}))
+    db.upsert_run(run, session_id=row["session_id"], user_id=None)
+
+
+def test_a_run_that_recorded_nothing_says_so_and_one_that_recorded_work_adds_no_line(company):
+    db, agent_os, task = company
+    nothing = "The run recorded no commands, tool calls or files."
+    # The run is not stored yet: nothing is known about what it recorded, so nothing is said.
+    assert nothing not in _result_text(db, agent_os, task)
+    _save_task_run(db, task)
+    lines = _result_text(db, agent_os, task).split("\n\n")
+    assert lines[1:3] == ["Found it: the old IAM role.", nothing] and lines[3].startswith("Reply in this thread")
+    _save_task_run(db, task, tools=[ToolExecution(tool_name="run_shell_command", tool_args={"command": "ls"})])
+    text = _result_text(db, agent_os, task)
+    assert nothing not in text and "evidence" not in text.lower()
+
+
+def test_a_result_of_an_earlier_run_is_not_shown_for_this_attempt(company):
+    db, agent_os, task = company
+    _set_task(db, task, result={"run_id": "an-earlier-run", "status": "COMPLETED", "content": "Old words."})
+    assert "Old words." not in _result_text(db, agent_os, task)
 
 
 @pytest.mark.parametrize(
