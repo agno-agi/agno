@@ -255,6 +255,24 @@ async def test_a_steer_outlives_the_fallback_model_that_took_it_in(
     scene.assert_steered()
 
 
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.asyncio
+async def test_a_steer_two_fallback_models_took_in_is_reported_once(component_type: str, is_async: bool):
+    # The first fallback takes the steer in and fails; the second takes the same steer in again.
+    scene = _Scene(component_type, on_fallback=True, failing_fallback=True)
+    kwargs: Dict[str, Any] = dict(run_id=RUN_ID, session_id=SESSION_ID, stream=True, stream_events=True)
+
+    if is_async:
+        events = [event async for event in scene.component.arun("go", **kwargs)]
+    else:
+        events = list(scene.component.run("go", **kwargs))
+
+    prefix = "Team" if component_type == "team" else ""
+    assert [e.steer_id for e in events if e.event == f"{prefix}RunSteered"] == [scene.steer.id]
+    scene.assert_steered()
+
+
 def _assert_steered_event(scene: _Scene, events: List[Any], component_type: str) -> None:
     prefix = "Team" if component_type == "team" else ""
     names = [e.event for e in events]

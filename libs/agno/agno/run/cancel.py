@@ -1,6 +1,7 @@
 """Run cancellation management."""
 
 import asyncio
+from time import monotonic
 from typing import Dict, Optional, Set
 
 from agno.run.cancellation_management.base import BaseRunCancellationManager, RunOwner
@@ -56,8 +57,30 @@ def cancellation_manager_explicitly_set() -> bool:
     return _cancellation_manager_explicitly_set
 
 
+# The runs that registered in this process, and when. A cancellation manager shared between
+# processes lists the runs of all of them, so it cannot say a run executes here.
+_local_runs: Dict[str, float] = {}
+# A run whose cleanup was missed is forgotten after the in-memory manager's default TTL.
+_LOCAL_RUN_TTL_SECONDS = 86400.0
+
+
+def _note_local_run(run_id: str) -> None:
+    now = monotonic()
+    if len(_local_runs) >= 1024:
+        for stale in [known for known, at in list(_local_runs.items()) if now - at > _LOCAL_RUN_TTL_SECONDS]:
+            _local_runs.pop(stale, None)
+    _local_runs[run_id] = now
+
+
+def is_run_registered_here(run_id: str) -> bool:
+    """Whether the run registered as executing in this process and has not been cleaned up."""
+    at = _local_runs.get(run_id)
+    return at is not None and monotonic() - at <= _LOCAL_RUN_TTL_SECONDS
+
+
 def register_run(run_id: str, owner: Optional[RunOwner] = None) -> None:
     """Register a new run for cancellation tracking. ``owner`` is kept for as long as the run executes."""
+    _note_local_run(run_id)
     _cancellation_manager.register_run(run_id)
     if owner is not None:
         _cancellation_manager.set_run_owner(run_id, owner)
@@ -65,6 +88,7 @@ def register_run(run_id: str, owner: Optional[RunOwner] = None) -> None:
 
 async def aregister_run(run_id: str, owner: Optional[RunOwner] = None) -> None:
     """Register a new run for cancellation tracking (async version)."""
+    _note_local_run(run_id)
     await _cancellation_manager.aregister_run(run_id)
     if owner is not None:
         await _cancellation_manager.aset_run_owner(run_id, owner)
@@ -102,11 +126,13 @@ async def ais_cancelled(run_id: str) -> bool:
 
 def cleanup_run(run_id: str) -> None:
     """Clean up cancellation tracking for a completed run."""
+    _local_runs.pop(run_id, None)
     _cancellation_manager.cleanup_run(run_id)
 
 
 async def acleanup_run(run_id: str) -> None:
     """Clean up cancellation tracking for a completed run (async version)."""
+    _local_runs.pop(run_id, None)
     await _cancellation_manager.acleanup_run(run_id)
 
 

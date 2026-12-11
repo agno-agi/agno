@@ -15,7 +15,7 @@ from agno.os.middleware.user_scope import (
     verify_run_in_session_via_db,
 )
 from agno.run.base import RunStatus
-from agno.run.cancel import aget_run_owner, ais_run_executing, get_cancellation_manager
+from agno.run.cancel import aget_run_owner, ais_run_executing, get_cancellation_manager, is_run_registered_here
 from agno.run.cancellation_management.base import RunOwner
 from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
 from agno.run.steer import asteer_run, get_steering_manager
@@ -35,16 +35,19 @@ _CONTINUED_FROM = (RunStatus.paused.value, RunStatus.error.value)
 
 
 async def _ais_executing(run_id: str) -> bool:
-    """Whether the run is registered as executing, in a process the cancellation manager can ask.
+    """Whether the run is registered as executing, in a process a steer held here reaches.
 
     A run registers itself for cancellation for as long as it executes, whatever its stored row
     says: a foreground run stores nothing before its first checkpoint, and a foreground continue
-    keeps the row it stopped with.
+    keeps the row it stopped with. A cancellation manager shared between processes lists the runs
+    of all of them, so when steers stay in this process the run must have registered in it too.
     """
     try:
-        return await ais_run_executing(run_id)
+        if not await ais_run_executing(run_id):
+            return False
     except Exception:
         return False
+    return get_steering_manager().reaches_other_processes or is_run_registered_here(run_id)
 
 
 def _unregistered_run_is_out_of_reach() -> bool:

@@ -129,6 +129,16 @@ def executing():
     cleanup_run(RUN_ID)
 
 
+@pytest.fixture
+def executing_elsewhere():
+    """A cancellation manager shared between processes lists the run, which another process registered."""
+    from agno.run.cancel import get_cancellation_manager
+
+    get_cancellation_manager().register_run(RUN_ID)
+    yield
+    get_cancellation_manager().cleanup_run(RUN_ID)
+
+
 def _pending(manager: InMemoryRunSteeringManager, run_id: str = RUN_ID) -> List[RunSteer]:
     return manager.get_pending_steers(run_id)
 
@@ -141,6 +151,25 @@ def test_steer_is_accepted_and_held_for_the_run(app: _App, manager, executing, c
     body = response.json()
     assert body["run_id"] == RUN_ID
     assert [(s.id, s.content) for s in _pending(manager)] == [(body["steer_id"], STEER)]
+
+
+def test_a_steer_held_in_this_process_needs_a_run_that_executes_in_it(app: _App, manager, executing_elsewhere):
+    # The in-memory steering manager is read by this process only: the run would never take the steer in.
+    response = app.steer("agents/agent-1", RUN_ID)
+
+    assert response.status_code == 404
+    assert _pending(manager) == []
+
+
+def test_a_shared_manager_steers_a_run_that_executes_elsewhere(app: _App, monkeypatch, executing_elsewhere):
+    class _Shared(InMemoryRunSteeringManager):
+        reaches_other_processes = True
+
+    shared = _Shared()
+    monkeypatch.setattr(steer_module, "_steering_manager", shared)
+
+    assert app.steer("agents/agent-1", RUN_ID).status_code == 202
+    assert len(shared.get_pending_steers(RUN_ID)) == 1
 
 
 def test_a_run_steered_over_http_takes_the_message_in(app: _App, manager):
