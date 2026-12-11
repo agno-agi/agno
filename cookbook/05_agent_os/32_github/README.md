@@ -6,6 +6,12 @@ interfaces, it doesn't run an agent itself: the handler decides what an event
 becomes, for example a Company Task. AgentOS still needs an agent, team,
 workflow, knowledge base or database to start; `basic.py` passes a database.
 
+With no handler, and Company on AgentOS, the events go to the Goals whose
+GitHub Sources subscribe to them: `interfaces=[GitHub()]` and
+`Source(type="github", reference="owner/name", subscribe=["issues.opened"])`.
+No repository list is needed then. See
+`cookbook/05_agent_os/30_company/23_github_subscription.py`.
+
 What the interface does before calling the handler:
 
 - Refuses deliveries without a valid `X-Hub-Signature-256` signature for the

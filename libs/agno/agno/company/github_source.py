@@ -42,6 +42,9 @@ MAX_DAYS = 36500
 # GitHub returns at most 100 items a page.
 PAGE_SIZE = 100
 MAX_PAGES = 3
+# The events a Source can subscribe to: GitHub sends them as they happen, through the GitHub interface.
+# The first two can propose a Task for an issue the Goal does not track yet; the others only update one.
+SUBSCRIBE_EVENTS = ("issues.opened", "issues.reopened", "issue_comment.created", "issues.closed")
 
 _REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 _PATH = re.compile(r"(issues|pull)/([1-9][0-9]*)")
@@ -55,8 +58,11 @@ def validate_github_source(fields: Dict[str, Any]) -> None:
     config = fields.get("config")
     if config is None:
         return
-    if not isinstance(config, dict) or set(config) - {"kinds", "state", "labels", "days"}:
-        raise ValueError("GitHub Source config supports kinds, state, labels and days")
+    if not isinstance(config, dict) or set(config) - {"kinds", "state", "labels", "days", "subscribe"}:
+        raise ValueError("GitHub Source config supports kinds, state, labels, days and subscribe")
+    subscribe = config.get("subscribe", [])
+    if not isinstance(subscribe, list) or not all(event in SUBSCRIBE_EVENTS for event in subscribe):
+        raise ValueError("subscribe must list events from: " + ", ".join(SUBSCRIBE_EVENTS))
     kinds = config.get("kinds", list(KINDS))
     if not isinstance(kinds, list) or not kinds or not all(kind in KINDS for kind in kinds):
         raise ValueError("kinds must list issues, pull_requests or both")
@@ -139,6 +145,7 @@ def filters(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "state": config.get("state", "open"),
         "labels": sorted(set(config.get("labels") or [])),
         "days": config.get("days", DEFAULT_DAYS),
+        "subscribe": [event for event in SUBSCRIBE_EVENTS if event in (config.get("subscribe") or [])],
     }
 
 
@@ -297,6 +304,39 @@ def read_items(source: Dict[str, Any], paths: Optional[List[str]], run_id: Optio
             metadata["matches_filters"] = _matches_filters(item, _config(source))
         documents.append(Document(name=_path(item), content=content, meta_data=metadata))
     return documents
+
+
+def subscribed_events(source: Dict[str, Any]) -> List[str]:
+    """The events this Source receives as they happen. Empty for a Source only a Routine reads."""
+    return list(_config(source).get("subscribe") or [])
+
+
+def item_path(item: Dict[str, Any]) -> str:
+    """The index path of an issue or pull request as GitHub sends it: issues/<number> or pull/<number>."""
+    return _path(item)
+
+
+def matches_source(source: Dict[str, Any], item: Dict[str, Any]) -> Optional[str]:
+    """Why an item GitHub sent is outside what this Source lists, or None when the Source lists it."""
+    config = _config(source)
+    if _kind(item) not in config.get("kinds", list(KINDS)):
+        return "this Source does not include " + _kind(item).replace("_", " ")
+    if not _matches_filters(item, config):
+        return "outside this Source's filters: " + describe(source)
+    return None
+
+
+def remember_item(source: Dict[str, Any], run_id: str, item: Dict[str, Any]) -> str:
+    """Keep an item GitHub already sent, so the run that proposes from it asks GitHub for nothing.
+
+    A webhook delivery carries the issue as the REST API returns it. run_id is the run that will
+    read the Source. Returns the item's path.
+    """
+    revision = source_revision(source)
+    reader_run = f"{run_id}:{revision}" if revision else run_id
+    path = _path(item)
+    _fetched(reader_run, source["reference"], source.get("credential_ref"))[path] = _kept(item)
+    return path
 
 
 def proposal_identity(source: Dict[str, Any], links: List[str]) -> List[Any]:

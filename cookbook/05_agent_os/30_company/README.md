@@ -779,6 +779,9 @@ retaining a known old ID explicitly is necessary for those references.
 | `19_ask_and_start_in_one_message.py` | A person asks Super Agent for work in one message. The Task is created accepted with that person recorded, and started, with no confirmation. A second message adds a Task that stays Ready. Live model; PostgreSQL. |
 | `15_policy_source_to_done.py` | One line in a Routine declaration, `auto_accept=True`. The Routine reads a Source and proposes work, the automation tick approves the Routine's Project and accepts its Task, Mini Agent does the Task, and the result waits In review. Every automatic step is on the record. Live model; PostgreSQL; serves on a free local port. |
 | `22_slack_channel_source.py` | A Slack channel as a Source: `Source(type="slack", reference="#bugs")`. A Routine reads the threads started within the window and proposes a Task whose evidence link is the thread's permalink. The Task waits in Backlog for a person, and a second scan adds no duplicate. Live model; PostgreSQL; a Slack bot that is a member of the channel. |
+| `23_github_subscription.py` | A GitHub Source that subscribes: `Source(type="github", reference="agno-agi/agno", subscribe=["issues.opened", ...])` with `GitHub()` in `interfaces`. A new issue is proposed as a Backlog Task the moment GitHub sends it, a comment is recorded in the Task's folder and attached to the Task, closing cancels a Task nobody accepted and reopening returns it. `--check` sends signed deliveries in process: no GitHub, no model, SQLite. |
+| `24_github_subscription_triage.py` | The subscription served for a real repository and the AgentOS UI, with no Routine. A new issue is proposed in the Default Project's Backlog; a person moves it to To do with the Issue Triager agent as its executor and then to In progress, and the agent reads the issue and posts one triage comment. Later comments, a close and a reopen are recorded in the Task's `github.md`. Live model; PostgreSQL; a repository webhook and a token for a repository you own. |
+| `25_github_subscription_auto_accept.py` | The same repository with no person in between: a Routine's policy names the Source, `AutoAccept(default_executor="issue-triager", source_ids=["repository"])`, so a Task the webhook proposes is placed under that Routine in a Project for the Source, and the policy accepts and runs it. About a minute after an issue is opened its Task is In review and the issue has a triage comment. The Routine has no schedule. With authorization on, a person turns the policy on once in chat. Live model; PostgreSQL; a repository webhook and a token for a repository you own. |
 | `17_continue_tasks_from_chat.py` | A worker stops at a decision; what it ran is read from its run. The person's answer from chat sends the Task back after they confirm, and Super Agent starts it again on the same worker session. `--serve` adds the UI demo. Live model; PostgreSQL. |
 
 `06_execute_tasks.py` starts an accepted workflow Task through its ordinary run
@@ -1399,6 +1402,156 @@ Task responses expose `origin`, `routine_id` and `dedupe_key`. Human-created Tas
 have origin `human`, agent proposals, including Super Agent's, have `product_manager`, and Routine
 proposals have `routine` with the trusted Routine id.
 Automatic acceptance is opt-in as described below.
+
+### GitHub subscriptions
+
+A Routine reads a GitHub Source on a schedule. A Source that subscribes also receives the
+repository's events as they happen, through the `GitHub` interface:
+
+```python
+AgentOS(
+    interfaces=[GitHub()],  # the connection; secret from GITHUB_WEBHOOK_SECRET
+    company=CompanyConfig(goals=[
+        Goal(name="SDK bugs", sources=[
+            Source(type="github", reference="owner/name",
+                   subscribe=["issues.opened", "issues.reopened", "issue_comment.created", "issues.closed"]),
+        ]),
+    ]),
+)
+```
+
+`GitHub()` is declared once and takes no handler or repository list: the subscribed Sources decide
+what is acted on. `subscribe=True` means every event in the table.
+
+| Event | What it does |
+|---|---|
+| `issues.opened` | Proposes a Task in Backlog, with the issue as its evidence and origin `subscription`. |
+| `issues.reopened` | Proposes a Task for an issue the Goal does not track. Returns a Task that a close cancelled to Backlog. |
+| `issue_comment.created` | Recorded in `tasks/<task-id>/github.md`, which is attached to the Task. Ignored when no Task tracks the issue. |
+| `issues.closed` | Recorded. A Task still in Backlog is cancelled. Accepted work is left for a person. |
+
+An issue is one Task for a Goal, whether a Routine read it or GitHub sent it. The Source's filters
+(`kinds`, `labels`, `state`, `days`) apply to what is proposed. Receiving an event runs no model
+and asks GitHub for nothing.
+
+**Who accepts the Task.** With no Routine it waits in the Default Project's Backlog for a person
+(`24_github_subscription_triage.py`). When a Routine of the Goal names the Source in its
+auto-accept policy, `AutoAccept(default_executor="issue-triager", source_ids=["<source id>"])`,
+the Task is proposed under that Routine, in a Project named "Issues on owner/name", and the policy
+accepts and runs it on its next check (`25_github_subscription_auto_accept.py`). Give the Source
+an `id` so the policy can name it. `CompanyConfig(cron="* * * * *")` makes that check run every
+minute; the default is hourly. Naming a Source in a policy lets anyone who can open an issue start
+an agent run.
+
+#### Set up a repository webhook
+
+These steps serve `24_github_subscription_triage.py` or `25_github_subscription_auto_accept.py`
+for a repository you administer. `23_github_subscription.py --check` needs none of them.
+
+1. **Choose a webhook secret.** GitHub does not issue one: you make it up and give the same
+   value to GitHub and to AgentOS.
+
+   ```bash
+   export GITHUB_WEBHOOK_SECRET=$(openssl rand -hex 32)
+   echo $GITHUB_WEBHOOK_SECRET   # paste this into the webhook form in step 5
+   ```
+
+2. **Create a token** for the example's agent, which reads the issue and comments on it:
+   GitHub, **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained
+   tokens**, **Generate new token**. Limit it to the repository and give it **Issues: Read and
+   write**. Receiving events needs no token.
+
+   ```bash
+   export GITHUB_ACCESS_TOKEN=<the token>
+   export GITHUB_REPOSITORY=owner/name
+   export OPENAI_API_KEY=<your key>
+   ```
+
+3. **Start PostgreSQL and the example**, in the terminal that has those variables:
+
+   ```bash
+   ./cookbook/scripts/run_pgvector.sh
+   .venvs/demo/bin/python cookbook/05_agent_os/30_company/24_github_subscription_triage.py
+   ```
+
+4. **Expose it.** In another terminal, start ngrok and copy the `https://` forwarding URL:
+
+   ```bash
+   ngrok http 7777
+   ```
+
+5. **Add the webhook.** On the repository: **Settings**, **Webhooks**, **Add webhook**.
+
+   | Field | Value |
+   |---|---|
+   | Payload URL | `<ngrok URL>/github/events` |
+   | Content type | `application/json` |
+   | Secret | The value from step 1 |
+   | Which events would you like to trigger this webhook? | **Let me select individual events**, then **Issues** and **Issue comments**. Untick **Pushes**. |
+   | Active | Checked |
+
+   Or from the command line:
+
+   ```bash
+   gh api repos/$GITHUB_REPOSITORY/hooks \
+     -f name=web -F active=true \
+     -f 'events[]=issues' -f 'events[]=issue_comment' \
+     -f "config[url]=<ngrok URL>/github/events" \
+     -f 'config[content_type]=json' \
+     -f "config[secret]=$GITHUB_WEBHOOK_SECRET"
+   ```
+
+6. **Check the connection.** GitHub sends a `ping` when the webhook is saved. Open the webhook,
+   then **Recent Deliveries**: the ping shows a 200. "Hook already exists on this repository"
+   when saving means an earlier attempt already created it.
+
+7. **Connect the UI** at os.agno.com to `http://localhost:7777` and open **Company**.
+
+#### Try it
+
+Each delivery's answer is under the webhook's **Recent Deliveries**, in the **Response** tab.
+
+| Do this on GitHub | Response | In the UI |
+|---|---|---|
+| Open an issue | 202, `"action":"proposed"` | A Task in Backlog, in the Default Project (24) or in "Issues on owner/name" (25) |
+| Comment on it | 202, `"action":"recorded"` | `github.md` in the Task's **Files** tab |
+| Close it | 202, `"action":"cancelled"` for a Task still in Backlog, else `recorded` | The Task moves to Cancelled |
+| Reopen it | 202, `"action":"reopened"` | The Task returns to Backlog |
+
+The board reads again when the window regains focus or the page is refreshed, not when the
+delivery arrives.
+
+With `24_github_subscription_triage.py`, open the Task, move it to **To do** and pick **Issue
+Triager** as the executor, then move it to **In progress**: that starts the run. The agent
+comments on the issue and the Task ends in **Reviewing**.
+
+With `25_github_subscription_auto_accept.py` nobody moves anything: about a minute after the
+issue is opened its Task is in **Reviewing** and the issue has the comment. The first issue also
+proposes the Project, which the policy approves with the Task; the **Approve** button shown until
+that check runs needs no click. Where AgentOS verifies JWTs (`JWT_VERIFICATION_KEY` is set),
+authorization is on and a declared policy waits for a person. Send Super Agent this once, in
+**Chat**, and confirm when it asks:
+
+```
+Turn on auto-accept for the issue-intake Routine.
+```
+
+#### When something looks wrong
+
+| What you see | Why | What to do |
+|---|---|---|
+| `403 Invalid signature` in the terminal | A delivery signed with another secret. Either the webhook's secret differs from `GITHUB_WEBHOOK_SECRET`, or a second sender (often a GitHub App installed on the repository) posts to the same URL. | Compare the delivery under **Recent Deliveries**: a 202 there means your webhook is fine and the 403 is the other sender. Set the secret again on the webhook, or turn the App's webhook off. |
+| Delivery answered `"status":"ignored"` | No Source subscribes to that event for that repository, or the event is not one of the four. GitHub also sends `issues.status_changed` and others beside them. | Expected for events outside `subscribe`. For one inside it, check the Source's `reference` matches `owner/name`. |
+| Delivery answered `"action":"skipped"` | The issue is outside the Source's filters, such as its labels or its `days` window, or no Task tracks the issue a comment is on. | Expected. Issues that existed before the webhook have no Task unless a Routine read them. |
+| The UI says "Company is not enabled" | The UI reads the SDK version AgentOS reports. An editable install whose metadata is older than 3.3.0 is shown the earlier API. | `uv pip install --no-deps -e libs/agno`, restart, refresh. |
+| An agent or a change to the Goal is missing in the UI | The UI lists what it fetched before the restart. A declared Goal, Source or Routine is stored when first seen and not rewritten after. | Refresh the page. For a changed declaration, use another database schema or set `sync_on_deploy` on the Goal. |
+| A Task of `25_...` stays in Backlog | The policy has not been turned on by a person (authorization on), `max_open` Tasks are already open, or the issue changed since it was proposed. | Turn the policy on in chat, finish a Task in **Reviewing**, or open a new issue. |
+| The agent's comment appears as you, and comes back as a recorded comment | It is posted with your token, so GitHub sends it like any person's comment. | Post through a GitHub App: its comments carry a bot identity, and the interface ignores events from bots. |
+
+A GitHub App is the better sender beyond one repository: one webhook covers every repository it
+is installed on, and it signs deliveries the same way. `cookbook/05_agent_os/32_github/README.md`
+has the steps to create one. Use the App's webhook or the repository's, not both, or each event
+arrives twice.
 
 
 ## Automation

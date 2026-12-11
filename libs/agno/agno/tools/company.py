@@ -49,6 +49,15 @@ def _source_reads(source: Dict[str, Any]) -> Dict[str, Any]:
     else:
         return {}
 
+    if source.get("type") == "github":
+        from agno.company.github_source import subscribed_events
+
+        events = subscribed_events(source)
+        if events:
+            return {
+                "reads": describe(source),
+                "subscribes": f"Receives {', '.join(events)} as they happen, when AgentOS has a GitHub interface.",
+            }
     return {"reads": describe(source)}
 
 
@@ -1891,7 +1900,12 @@ class CompanyTools(Toolkit):
             config: Optional reader settings; null uses the default configuration. A GitHub Source
                 takes kinds (a list of "issues" and "pull_requests"; default both), state ("open",
                 "closed" or "all"; default "open"), labels (a list of label names an item must
-                carry) and days (items updated in the last N days; default 7). A Slack channel
+                carry) and days (items updated in the last N days; default 7). It also takes
+                subscribe, a list of the events GitHub sends as they happen, when the person wants
+                work tracked the moment it appears and not only when a Routine runs:
+                "issues.opened" and "issues.reopened" propose a Task for the issue,
+                "issue_comment.created" and "issues.closed" are recorded on that Task. Tell the
+                person what arrives from subscribes in the result. A Slack channel
                 takes {"lookback_hours": N}: a thread is read while its first message is at most N
                 hours old, so replies that come later are seen. Leave it out for the default, 24,
                 unless the person asks for another window; it is not how often a Routine runs.
@@ -2162,7 +2176,12 @@ class CompanyTools(Toolkit):
             config: Optional reader settings; null uses the default configuration. A GitHub Source
                 takes kinds (a list of "issues" and "pull_requests"; default both), state ("open",
                 "closed" or "all"; default "open"), labels (a list of label names an item must
-                carry) and days (items updated in the last N days; default 7). A Slack channel
+                carry) and days (items updated in the last N days; default 7). It also takes
+                subscribe, a list of the events GitHub sends as they happen, when the person wants
+                work tracked the moment it appears and not only when a Routine runs:
+                "issues.opened" and "issues.reopened" propose a Task for the issue,
+                "issue_comment.created" and "issues.closed" are recorded on that Task. Tell the
+                person what arrives from subscribes in the result. A Slack channel
                 takes {"lookback_hours": N}: a thread is read while its first message is at most N
                 hours old, so replies that come later are seen. Leave it out for the default, 24,
                 unless the person asks for another window; it is not how often a Routine runs.

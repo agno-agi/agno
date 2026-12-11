@@ -64,6 +64,19 @@ def validate_source_fields(fields: Dict[str, Any]) -> None:
             Repository("https://github.com/validation/repository", branch)
 
 
+def subscribe_config(type: str, config: Dict[str, Any], subscribe: Any) -> Dict[str, Any]:
+    """A Source's config with the events it subscribes to; True means every event the type supports."""
+    if type != "github":
+        raise ValueError(
+            f"A {type} Source cannot subscribe to events; a Routine reads it. Only GitHub Sources subscribe"
+        )
+    from agno.company.github_source import SUBSCRIBE_EVENTS
+
+    if "subscribe" in config:
+        raise ValueError("Give subscribe once: on the Source or in its config")
+    return {**config, "subscribe": list(SUBSCRIBE_EVENTS) if subscribe is True else subscribe}
+
+
 class SourceChanged(ValueError):
     """A concurrent edit or a duplicate Source prevents the requested edit."""
 
