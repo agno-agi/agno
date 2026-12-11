@@ -34,6 +34,7 @@ def is_openai_reasoning_model(reasoning_model: Model) -> bool:
             or "deepseek-v3.1" in reasoning_model.id.lower()
             or "deepseek-v3.2" in reasoning_model.id.lower()
             or "deepseek-v4" in reasoning_model.id.lower()
+            or "deepseek-flash" in reasoning_model.id.lower()
             or "minimax-m2" in reasoning_model.id.lower()
             or "minimax-m3" in reasoning_model.id.lower()
         )
