@@ -3531,6 +3531,12 @@ class AgentOS:
                 tables=[db.goals_table_name, db.projects_table_name, db.tasks_table_name, db.sources_table_name],
             )
         ]
+        from agno.company.routines import routine_skill_choices
+        from agno.os.config import RoutineSkillConfig
+
+        company_config.routine_skills = [
+            RoutineSkillConfig(name=name, description=description) for name, description in routine_skill_choices()
+        ]
         return company_config
 
     def _get_learning_config(self) -> LearningConfig:
