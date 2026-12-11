@@ -1231,6 +1231,8 @@ RUNTIME_ONLY_FIELDS = (
     "skip_entrypoint_processing",
     "show_result",
     "stop_after_tool_call",
+    # Decides whether the other calls of the same model response run, so it comes back with the tool
+    "skip_other_tool_calls",
     "prepare_confirmation",
     "pre_hook",
     "post_hook",
