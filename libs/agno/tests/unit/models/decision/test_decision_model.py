@@ -116,6 +116,22 @@ def test_request_encodes_each_question_type():
     }
 
 
+def test_request_params_are_sent_but_cannot_replace_the_question_fields():
+    model, recorder = make_model(
+        [ok()], factory=PerplexityDecisions, request_params={"mode": "web_grounding", "model": "other", "state": "x"}
+    )
+    model.decide("ticket text", TRIAGE_QUESTIONS)
+    assert recorder.body["mode"] == "web_grounding"
+    assert (recorder.body["model"], recorder.body["state"]) == ("pplx-decider-latest", "ticket text")
+
+
+@pytest.mark.asyncio
+async def test_request_params_are_sent_on_adecide():
+    model, recorder = make_model([ok()], async_client=True, request_params={"mode": "web_grounding"})
+    await model.adecide("ticket text", TRIAGE_QUESTIONS)
+    assert recorder.body["mode"] == "web_grounding"
+
+
 def test_noul_without_criteria_omits_criteria():
     model, recorder = make_model([ok({"answers": {"q": {"type": "noul", "noul": 0.2}}})])
     model.decide({"ticket": "hi"}, {"q": Noul(instructions="Is it spam")})

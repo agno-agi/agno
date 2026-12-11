@@ -64,6 +64,12 @@ def body(requests: List[httpx.Request]) -> Dict[str, Any]:
     return json.loads(requests[-1].content)
 
 
+def test_request_params_are_passed_to_the_sdk():
+    model, requests = make_model([httpx.Response(200, json=RESPONSE)], request_params={"prompt_cache_key": "tenant-1"})
+    model.decide("x", QUESTIONS)
+    assert body(requests)["prompt_cache_key"] == "tenant-1"
+
+
 def test_request_translates_to_openai_format():
     model, requests = make_model([httpx.Response(200, json=RESPONSE)])
     model.decide({"order": 42}, QUESTIONS)

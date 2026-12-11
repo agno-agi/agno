@@ -107,6 +107,17 @@ def test_safety_block_is_a_provider_error():
         model.decide("x", QUESTIONS)
 
 
+def test_blocked_prompt_is_reported_and_not_retried():
+    blocked = {"answers": {}, "prompt_feedback": {"block_reason": "safety", "block_reason_message": "Unsafe input"}}
+    model, requests = make_model(httpx.Response(200, json=blocked))
+    model.retries = 2
+    model.delay_between_retries = 0
+    with pytest.raises(ModelProviderError, match=r"blocked the prompt \(safety\): Unsafe input") as raised:
+        model.decide("x", QUESTIONS)
+    assert raised.value.status_code == 400
+    assert len(requests) == 1
+
+
 def test_to_dict_has_no_secrets():
     model = GeminiDecisions(api_key="k")
     assert model.to_dict() == {"name": "GeminiDecisions", "id": "gemini-decision-1", "provider": "Google"}

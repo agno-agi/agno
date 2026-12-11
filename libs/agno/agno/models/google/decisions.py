@@ -4,7 +4,7 @@ from typing import Any, ClassVar, Dict, Optional, Union
 
 from agno.metrics import MessageMetrics
 from agno.models.decision.base import DecisionModel
-from agno.models.decision.types import BinaryQuestion, Choice, Score, State
+from agno.models.decision.types import BinaryQuestion, Choice, DecisionResult, Score, State
 
 
 @dataclass
@@ -50,6 +50,18 @@ class GeminiDecisions(DecisionModel):
         elif isinstance(question, Choice):
             wire["criteria"] = {option: description or "" for option, description in (question.options or {}).items()}
         return wire
+
+    def _parse_response(
+        self, raw: Dict[str, Any], questions: Dict[str, Union[BinaryQuestion, Choice, Score]]
+    ) -> DecisionResult:
+        feedback = raw.get("prompt_feedback") or {}
+        reason = feedback.get("block_reason")
+        if reason:
+            detail = feedback.get("block_reason_message")
+            message = f"Gemini blocked the prompt ({reason})" + (f": {detail}" if detail else "")
+            # 400 so the retry policy does not resend a prompt that is blocked every time
+            raise self._provider_error(message, status_code=400)
+        return super()._parse_response(raw, questions)
 
     def _usage_to_metrics(self, usage: Optional[Dict[str, Any]]) -> MessageMetrics:
         metrics = MessageMetrics()
