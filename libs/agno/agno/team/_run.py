@@ -5097,6 +5097,7 @@ def _sync_team_run_response_with_model_response(
     run_response: TeamRunOutput,
     run_messages: "RunMessages",  # noqa: F821
     model_response: "ModelResponse",  # noqa: F821
+    messages: Optional[List[Message]] = None,
 ) -> None:
     """Mirror the in-flight model_response state onto run_response for a team.
 
@@ -5106,7 +5107,9 @@ def _sync_team_run_response_with_model_response(
     """
     if model_response.tool_executions is not None:
         run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
-    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+    # ``messages`` is the list the executing model reads, when that is not the run's own (a fallback model).
+    live = run_messages.messages if messages is None else messages
+    run_response.messages = [m for m in live if m.add_to_agent_memory]
     store_media_util(run_response, model_response)
 
 
@@ -5197,6 +5200,7 @@ def build_team_after_tool_results_callback(
     run_messages: "RunMessages",  # noqa: F821
     run_context: Optional[RunContext] = None,
     steered: Optional[List[RunSteer]] = None,
+    messages: Optional[List[Message]] = None,
 ) -> Any:
     """Build the sync ``after_tool_results`` callback the team's model calls after each tool batch.
 
@@ -5207,19 +5211,44 @@ def build_team_after_tool_results_callback(
     With ``team.checkpoint='tool-batch'`` it then syncs run_response with the in-flight
     model_response and writes a checkpoint to the session, steers included. A steer is
     acknowledged only once the stored run is read back and holds it.
+
+    ``messages`` is the list the executing model reads, when that is not ``run_messages.messages``:
+    a fallback model runs on a copy, and gets the callback of that copy from ``for_messages``.
+    A copy is kept only when its attempt succeeds, so the steers taken into it are acknowledged
+    by ``messages_kept`` and a failed attempt leaves them for the next one.
     """
     checkpointing = team.checkpoint == "tool-batch"
+    live = run_messages.messages if messages is None else messages
+    # A fallback attempt's messages are kept only when the attempt succeeds: its steers are acknowledged then.
+    held: List[str] = []
 
     def _callback(model_response):
-        taken = take_steers(run_response, run_messages.messages, delivered=steered)
+        taken = take_steers(run_response, live, delivered=steered)
         if checkpointing:
-            _sync_team_run_response_with_model_response(run_response, run_messages, model_response)
+            _sync_team_run_response_with_model_response(run_response, run_messages, model_response, live)
             checkpoint_team_run(team, run_response, session, run_context)
             if team.db is not None:
                 # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
                 taken = stored_steers(team.db, run_response.run_id, session.session_id, taken)
-        ack_steers(run_response.run_id, taken)
+        if messages is None:
+            ack_steers(run_response.run_id, taken)
+        else:
+            held.extend(taken)
 
+    def _kept() -> None:
+        ack_steers(run_response.run_id, held)
+
+    if messages is None:
+        # A fallback model runs its loop on its own copy of the messages, and asks for the callback of that copy.
+        setattr(
+            _callback,
+            "for_messages",
+            lambda copy: build_team_after_tool_results_callback(
+                team, run_response, session, run_messages, run_context, steered, copy
+            ),
+        )
+    else:
+        setattr(_callback, "messages_kept", _kept)
     return _callback
 
 
@@ -5230,20 +5259,41 @@ def abuild_team_after_tool_results_callback(
     run_messages: "RunMessages",  # noqa: F821
     run_context: Optional[RunContext] = None,
     steered: Optional[List[RunSteer]] = None,
+    messages: Optional[List[Message]] = None,
 ) -> Any:
     """Async variant of :func:`build_team_after_tool_results_callback`."""
     checkpointing = team.checkpoint == "tool-batch"
+    live = run_messages.messages if messages is None else messages
+    # A fallback attempt's messages are kept only when the attempt succeeds: its steers are acknowledged then.
+    held: List[str] = []
 
     async def _callback(model_response):
-        taken = await atake_steers(run_response, run_messages.messages, delivered=steered)
+        taken = await atake_steers(run_response, live, delivered=steered)
         if checkpointing:
-            _sync_team_run_response_with_model_response(run_response, run_messages, model_response)
+            _sync_team_run_response_with_model_response(run_response, run_messages, model_response, live)
             await acheckpoint_team_run(team, run_response, session, run_context)
             if team.db is not None:
                 # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
                 taken = await astored_steers(team.db, run_response.run_id, session.session_id, taken)
-        await aack_steers(run_response.run_id, taken)
+        if messages is None:
+            await aack_steers(run_response.run_id, taken)
+        else:
+            held.extend(taken)
 
+    async def _kept() -> None:
+        await aack_steers(run_response.run_id, held)
+
+    if messages is None:
+        # A fallback model runs its loop on its own copy of the messages, and asks for the callback of that copy.
+        setattr(
+            _callback,
+            "for_messages",
+            lambda copy: abuild_team_after_tool_results_callback(
+                team, run_response, session, run_messages, run_context, steered, copy
+            ),
+        )
+    else:
+        setattr(_callback, "messages_kept", _kept)
     return _callback
 
 

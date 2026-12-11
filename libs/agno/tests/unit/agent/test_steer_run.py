@@ -13,6 +13,7 @@ import pytest
 from agno.agent import _run as agent_run
 from agno.agent.agent import Agent
 from agno.db.in_memory import InMemoryDb
+from agno.exceptions import ModelProviderError
 from agno.models.base import Model
 from agno.models.response import ModelResponse, ModelResponseEvent
 from agno.run import RunStatus
@@ -89,19 +90,52 @@ def manager(monkeypatch) -> InMemoryRunSteeringManager:
     return fresh
 
 
+class _UnavailableModel(_ScriptedModel):
+    """A model whose provider is down."""
+
+    def _next(self, args: tuple, kwargs: Dict[str, Any]) -> ModelResponse:
+        raise ModelProviderError("service unavailable", status_code=503, model_name="primary", model_id="primary")
+
+
+class _FallbackModel(_ScriptedModel):
+    """A scripted model that stays one object when a component copies its fallback models."""
+
+    def __deepcopy__(self, memo: Dict[int, Any]) -> "_FallbackModel":
+        return self
+
+
+class _FailsAfterItsBatch(_ScriptedModel):
+    """A fallback model that runs its tool batch and then loses its provider."""
+
+    def _next(self, args: tuple, kwargs: Dict[str, Any]) -> ModelResponse:
+        messages = kwargs.get("messages") or (args[0] if args else [])
+        if any(m.role == "tool" and not m.from_history for m in messages):
+            raise ModelProviderError("service unavailable", status_code=503, model_name="first", model_id="first")
+        return super()._next(args, kwargs)
+
+
 class _Scene:
     """One component whose first tool steers the run and whose second tool looks at what is stored."""
 
-    def __init__(self, component_type: str = "agent", checkpoint: Optional[str] = None, plan: Any = None):
+    def __init__(
+        self,
+        component_type: str = "agent",
+        checkpoint: Optional[str] = None,
+        plan: Any = None,
+        on_fallback: bool = False,
+        failing_fallback: bool = False,
+    ):
         self.steers: List[RunSteer] = []
         self.stored_at_second: Any = None
         self.pending_at_second: List[RunSteer] = []
-        self.model = _ScriptedModel(PLAN if plan is None else plan)
+        self.model = (_FallbackModel if on_fallback else _ScriptedModel)(PLAN if plan is None else plan)
 
         @tool
         def first() -> str:
             """The batch that is running when the steer arrives."""
-            self.steers.append(Agent.steer_run(RUN_ID, STEER))
+            # Every fallback model that gets this far runs the batch. The steer is sent once.
+            if not (failing_fallback and self.steers):
+                self.steers.append(Agent.steer_run(RUN_ID, STEER))
             return "first done"
 
         @tool
@@ -124,6 +158,10 @@ class _Scene:
             checkpoint=checkpoint,
             telemetry=False,
         )
+        if on_fallback:
+            # The primary model is down, so the scripted model runs the whole loop as its fallback.
+            fallbacks: List[Any] = [_FailsAfterItsBatch(PLAN)] if failing_fallback else []
+            common.update(model=_UnavailableModel([]), fallback_models=[*fallbacks, self.model])
         if component_type == "team":
             member = Agent(id="member", name="Member", model=_ScriptedModel([]), telemetry=False)
             self.component: Any = Team(members=[member], **common)
@@ -146,6 +184,9 @@ class _Scene:
         assert [m.id for m in stored.messages].count(self.steer.id) == 1
         steer_message = next(m for m in stored.messages if m.id == self.steer.id)
         assert (steer_message.role, steer_message.content) == ("user", STEER)
+        # It is stored where the model saw it: after the result of the batch it arrived in.
+        kept = [(m.role, m.content) for m in stored.messages if m.role in ("tool", "user")]
+        assert kept[kept.index(("tool", "first done")) + 1] == ("user", STEER)
         assert steer_module.get_steering_manager().get_pending_steers(RUN_ID) == []
 
 
@@ -169,6 +210,47 @@ async def test_async_run_takes_a_steer_in_after_the_tool_batch(component_type: s
     scene = _Scene(component_type, checkpoint)
 
     await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    scene.assert_steered()
+
+
+async def _run_in(scene: "_Scene", mode: str) -> None:
+    if mode == "run":
+        scene.component.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+    elif mode == "arun":
+        await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+    elif mode == "stream":
+        list(scene.component.run("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True))
+    else:
+        async for _ in scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True):
+            pass
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("checkpoint", [None, "tool-batch"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_fallback_model_takes_the_steer_in(component_type: str, checkpoint: Optional[str], mode: str):
+    # A fallback model runs its loop on its own copy of the messages. The steer has to land in that copy.
+    scene = _Scene(component_type, checkpoint, on_fallback=True)
+
+    await _run_in(scene, mode)
+
+    scene.assert_steered()
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("checkpoint", [None, "tool-batch"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_steer_outlives_the_fallback_model_that_took_it_in(
+    component_type: str, checkpoint: Optional[str], mode: str
+):
+    # The first fallback takes the steer in after its batch and then fails: its messages are dropped.
+    # The next fallback starts over, and has to find the steer again.
+    scene = _Scene(component_type, checkpoint, on_fallback=True, failing_fallback=True)
+
+    await _run_in(scene, mode)
 
     scene.assert_steered()
 
