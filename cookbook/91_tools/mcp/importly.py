@@ -2,14 +2,11 @@
 
 Connect an Agno agent to Importly's hosted MCP server. Importly turns a link from
 YouTube, TikTok, X, podcasts and 1000+ other sites into a downloadable file, a
-timestamped transcript, or full metadata, through one API. It runs from servers and
-agent sandboxes that normally get blocked, so the agent doesn't maintain any of that
-itself.
+timestamped transcript, or full metadata, through one API.
 
 Setup:
 1. Install dependencies: `uv pip install "agno[mcp,openai]"`
 2. Create an Importly API key in the dashboard at https://www.importly.io
-   (a new account gets $3 of free credit, no card)
 3. Set `IMPORTLY_API_KEY` and `OPENAI_API_KEY` in your environment
 
 Run: `python cookbook/91_tools/mcp/importly.py`
@@ -50,9 +47,9 @@ async def run_agent(task: str) -> None:
                 You turn video and audio links into files, transcripts and metadata
                 with Importly's tools.
 
-                - Call get_metadata first to see the duration, download options and
-                  whether the link is a single item or a collection; don't guess from
-                  the URL
+                - Every lookup is a paid job, so call only the tools the task needs;
+                  use get_basic_metadata for title and duration, and get_metadata
+                  only when you need download options or full details
                 - For a playlist, channel, profile or podcast feed, use
                   list_collection_items to page through it, then act on each item
                 - Jobs are async: a submit tool returns a jobId, so poll the matching
