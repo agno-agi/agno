@@ -9,8 +9,10 @@ from agno.agent import Agent
 from agno.agents.base import BaseExternalAgent
 from agno.models.base import Model
 from agno.models.response import ModelResponse
+from agno.run import get_cancellation_manager
 from agno.run.base import RunStatus
 from agno.team import Team
+from agno.tools import Toolkit
 
 
 class _DummyModel(Model):
@@ -54,6 +56,25 @@ class _DummyExternalAgent(BaseExternalAgent):
             yield None
 
 
+class _ConnectProbeTools(Toolkit):
+    _requires_connect = True
+
+    def __init__(self) -> None:
+        self.connects = 0
+        self.closes = 0
+        super().__init__(name="probe_tools", tools=[self.ping])
+
+    def connect(self) -> None:
+        self.connects += 1
+
+    def close(self) -> None:
+        self.closes += 1
+
+    def ping(self) -> str:
+        """Return pong."""
+        return "pong"
+
+
 @pytest.mark.parametrize("bad_retries", [-1, -5])
 def test_agent_rejects_negative_retries_at_init(bad_retries: int) -> None:
     with pytest.raises(ValueError, match="retries must be non-negative"):
@@ -85,29 +106,73 @@ def test_agent_and_team_from_dict_reject_negative_retries() -> None:
         Team.from_dict({"members": [], "retries": -1})
 
 
+def _assert_agent_cleanup(
+    agent: Agent,
+    probe: _ConnectProbeTools,
+    cancellation_manager: Any,
+    initial_active_runs: dict[str, bool],
+) -> None:
+    assert cancellation_manager.get_active_runs() == initial_active_runs
+    assert probe.closes == probe.connects
+    assert agent._connectable_tools_initialized_on_run == []
+
+
 @pytest.mark.parametrize("bad_retries", [-1, -5])
 async def test_agent_run_paths_reject_mutated_negative_retries(bad_retries: int) -> None:
+    cancellation_manager = get_cancellation_manager()
+    initial_active_runs = cancellation_manager.get_active_runs()
+    probe = _ConnectProbeTools()
     model = _DummyModel()
-    agent = Agent(model=model, retries=0, telemetry=False)
+    agent = Agent(model=model, tools=[probe], retries=0, telemetry=False)
+    completed_run = agent.run("hi")
+    model.calls = 0
+    probe.connects = 0
+    probe.closes = 0
     agent.retries = bad_retries
 
     with pytest.raises(ValueError, match="retries must be non-negative"):
         agent.run("hi")
+    _assert_agent_cleanup(agent, probe, cancellation_manager, initial_active_runs)
 
     with pytest.raises(ValueError, match="retries must be non-negative"):
         await agent.arun("hi")
+    _assert_agent_cleanup(agent, probe, cancellation_manager, initial_active_runs)
 
     with pytest.raises(ValueError, match="retries must be non-negative"):
         list(agent.run("hi", stream=True))
+    _assert_agent_cleanup(agent, probe, cancellation_manager, initial_active_runs)
 
     with pytest.raises(ValueError, match="retries must be non-negative"):
         [chunk async for chunk in agent.arun("hi", stream=True)]
+    _assert_agent_cleanup(agent, probe, cancellation_manager, initial_active_runs)
+
+    connects_before_continue = probe.connects
+    with pytest.raises(ValueError, match="retries must be non-negative"):
+        agent.continue_run(run_response=completed_run, stream=False)
+    assert probe.connects > connects_before_continue
+    _assert_agent_cleanup(agent, probe, cancellation_manager, initial_active_runs)
+
+    connects_before_continue_stream = probe.connects
+    with pytest.raises(ValueError, match="retries must be non-negative"):
+        list(agent.continue_run(run_response=completed_run, stream=True))
+    assert probe.connects > connects_before_continue_stream
+    _assert_agent_cleanup(agent, probe, cancellation_manager, initial_active_runs)
+
+    with pytest.raises(ValueError, match="retries must be non-negative"):
+        await agent.acontinue_run(run_response=completed_run, stream=False)
+    _assert_agent_cleanup(agent, probe, cancellation_manager, initial_active_runs)
+
+    with pytest.raises(ValueError, match="retries must be non-negative"):
+        [chunk async for chunk in agent.acontinue_run(run_response=completed_run, stream=True)]
+    _assert_agent_cleanup(agent, probe, cancellation_manager, initial_active_runs)
 
     assert model.calls == 0
 
 
 @pytest.mark.parametrize("bad_retries", [-1, -5])
 async def test_team_run_paths_reject_mutated_negative_retries(bad_retries: int) -> None:
+    cancellation_manager = get_cancellation_manager()
+    initial_active_runs = cancellation_manager.get_active_runs()
     model = _DummyModel()
     team = Team(
         members=[Agent(model=_DummyModel(), telemetry=False)],
@@ -119,15 +184,19 @@ async def test_team_run_paths_reject_mutated_negative_retries(bad_retries: int) 
 
     with pytest.raises(ValueError, match="retries must be non-negative"):
         team.run("hi")
+    assert cancellation_manager.get_active_runs() == initial_active_runs
 
     with pytest.raises(ValueError, match="retries must be non-negative"):
         await team.arun("hi")
+    assert cancellation_manager.get_active_runs() == initial_active_runs
 
     with pytest.raises(ValueError, match="retries must be non-negative"):
         list(team.run("hi", stream=True))
+    assert cancellation_manager.get_active_runs() == initial_active_runs
 
     with pytest.raises(ValueError, match="retries must be non-negative"):
         [chunk async for chunk in team.arun("hi", stream=True)]
+    assert cancellation_manager.get_active_runs() == initial_active_runs
 
     assert model.calls == 0
 

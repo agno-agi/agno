@@ -1569,10 +1569,9 @@ async def _arun(
     learning_task = None
     agent_session: Optional[AgentSession] = None
 
-    # Set up retry logic
-    num_attempts = resolve_retry_attempts(agent.retries)
-
     try:
+        # Set up retry logic
+        num_attempts = resolve_retry_attempts(agent.retries)
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -2177,9 +2176,9 @@ async def _arun_stream(
     learning_task = None
     agent_session: Optional[AgentSession] = None
 
-    # Set up retry logic
-    num_attempts = resolve_retry_attempts(agent.retries)
     try:
+        # Set up retry logic
+        num_attempts = resolve_retry_attempts(agent.retries)
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -3952,9 +3951,9 @@ def _continue_run_stream(
     run_response.metrics = run_response.metrics or RunMetrics()
     run_response.metrics.resume_timer(run_response.created_at)
 
-    # Set up retry logic
-    num_attempts = resolve_retry_attempts(agent.retries)
     try:
+        # Set up retry logic
+        num_attempts = resolve_retry_attempts(agent.retries)
         for attempt in range(num_attempts):
             try:
                 # 1. Resolve dependencies
