@@ -164,6 +164,7 @@ def _patch_sync_dispatch(monkeypatch: pytest.MonkeyPatch, team_session: TeamSess
             dependencies=None,
             knowledge_filters=None,
             metadata=None,
+            output_schema=None,
         ),
     )
     monkeypatch.setattr(_response, "get_response_format", lambda team, run_context=None: None)

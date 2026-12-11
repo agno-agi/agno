@@ -7683,9 +7683,12 @@ def continue_run_dispatch(
         dependencies=opts.dependencies,
         knowledge_filters=opts.knowledge_filters,
         metadata=opts.metadata,
+        output_schema=opts.output_schema,
     )
     if user_id is not None and run_context.user_id is None:
         run_context.user_id = user_id
+    if run_context.output_schema is None:
+        run_context.output_schema = opts.output_schema
     if dependencies is not None:
         run_context.dependencies = opts.dependencies
     elif run_context.dependencies is None:
@@ -9435,9 +9438,12 @@ def acontinue_run_dispatch(  # type: ignore
         dependencies=opts.dependencies,
         knowledge_filters=opts.knowledge_filters,
         metadata=opts.metadata,
+        output_schema=opts.output_schema,
     )
     if user_id is not None and run_context.user_id is None:
         run_context.user_id = user_id
+    if run_context.output_schema is None:
+        run_context.output_schema = opts.output_schema
     if dependencies is not None:
         run_context.dependencies = opts.dependencies
     elif run_context.dependencies is None:
