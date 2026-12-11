@@ -3,8 +3,9 @@ Serve an Agent on Microsoft Teams
 =================================
 
 Mount one Agent on AgentOS's Microsoft Teams interface. The interface verifies
-the inbound Bot Framework token, keeps one session per personal chat (`/new`
-starts a fresh one), and posts the Agent's response back to the chat.
+the inbound Bot Framework token, keeps one session per personal chat, group
+chat, or channel thread (`/new` starts a fresh one in a personal chat), and
+posts the Agent's response back to the chat.
 
 Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md
 Run: .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/basic.py

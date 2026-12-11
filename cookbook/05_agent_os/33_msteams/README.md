@@ -1,11 +1,11 @@
 # Microsoft Teams
 
 The `MSTeams` interface connects an Agent, Team, or Workflow to Microsoft Teams
-personal chats through the Bot Framework. It verifies each inbound request, maps
-Teams users to AgentOS users and sessions, reads pasted images and uploaded
-files, and replies in the same chat. These examples focus on behavior that is
-specific to Teams rather than repeating generic Agent, Team, or Workflow
-patterns.
+personal chats, group chats, and channels through the Bot Framework. It verifies
+each inbound request, maps Teams users to AgentOS users and sessions, reads
+pasted images and uploaded files, and replies in the same chat. These examples
+focus on behavior that is specific to Teams rather than repeating generic Agent,
+Team, or Workflow patterns.
 
 ## Install
 
@@ -31,7 +31,6 @@ process environment to turn this off (python-dotenv 1.2 or newer).
 | `team.py` | Route requests to a specialist Team |
 | `workflow.py` | Run a research-then-writing Workflow |
 | `reasoning_agent.py` | Show the Agent's reasoning steps before the final reply |
-| `proactive_alert.py` | Push a message to a user's personal chat with `asend_alert` |
 | `multiple_bots.py` | Two app registrations with per-bot credentials and prefixes |
 | `authorize_senders.py` | Run each Teams sender as their own AgentOS user, under the user directory and authorization |
 
@@ -47,7 +46,6 @@ Connector can reach.
 | `MICROSOFT_APP_PASSWORD` | Client secret for the Bot Framework application |
 | `MICROSOFT_APP_TENANT_ID` | Your organization's Entra tenant ID |
 | `OPENAI_API_KEY` | Model calls in all examples |
-| `ALERT_USER_ID` | Recipient of `proactive_alert.py`'s alert |
 
 ## Configure Microsoft
 
@@ -103,16 +101,14 @@ https://teams.microsoft.com/l/chat/0/0?users=28:<your-app-id>
 
 That is the same link the channel's **Open in Teams** action produces.
 
-The bot works in personal chats only. In a group chat or channel it answers "I
-only work in personal chats for now. Please message me directly." and runs
-nothing.
-
-For file uploads, upload an app package under **Apps > Manage your apps > Upload
-an app**: a `manifest.json` with `supportsFiles: true` on the bot entry and
-`scopes` of `personal`, plus a 192x192 color icon and a 32x32 transparent
-outline icon, zipped with all three at the root. Set the bot entry's `botId` to
-the app ID and give the manifest's `id` a fresh GUID; reusing the app ID for
-both is refused with "the app's external ID is already being used".
+To use the bot in group chats and channels, or to upload files, upload an app
+package under **Apps > Manage your apps > Upload an app**: a `manifest.json`
+whose bot entry has `scopes` of `personal`, `groupChat`, and `team` and
+`supportsFiles: true`, plus a 192x192 color icon and a 32x32 transparent outline
+icon, zipped with all three at the root. Then add the app to a group chat or a
+team. Set the bot entry's `botId` to the app ID and give the manifest's `id` a
+fresh GUID; reusing the app ID for both is refused with "the app's external ID
+is already being used".
 
 To list `/new` in the chat's command menu, add a `commandLists` entry to the
 same bot entry:
@@ -149,7 +145,6 @@ AgentOS also exposes `/health`, `/config`, and its normal REST surface.
 .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/team.py
 .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/workflow.py
 .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/reasoning_agent.py
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/proactive_alert.py
 .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/multiple_bots.py
 ```
 
@@ -157,18 +152,33 @@ Only one standalone example should bind to port 7777 at a time.
 
 ## Sessions and Commands
 
-Each personal chat's session is keyed `msteams:<entity_id>:<conversation.id>`.
-Each run passes the sender's `user_id`: with app credentials, the checked
-sender's principal (`<tenant-id>:<object-id>` by default, see [Sender
+Like Slack, each conversation becomes one AgentOS session, keyed
+`msteams:<entity_id>:<conversation.id>`: a personal chat, a group chat, or a
+channel thread (Teams puts the thread's root message in a channel's
+`conversation.id`, so each thread is its own session). Each run passes the
+sender's `user_id`: with app credentials, the checked sender's principal
+(`<tenant-id>:<object-id>` by default, see [Sender
 Authorization](#sender-authorization)); without them, or with
 `authorize_senders=False`, the Entra `aadObjectId` when available, or the Teams
 user ID otherwise. The model also receives the sender's display name, Teams user
 ID (the `aadObjectId`, never the principal), and conversation ID, so it knows who
 is speaking.
 
-`/new` starts a fresh session for that chat with a suffixed key; the previous
-one is kept. An entity without a local session store answers "Starting a new
-conversation isn't available for this bot."
+Teams delivers group chat and channel messages to the bot only when they
+@mention it, so the bot answers only those.
+
+In a channel thread or group chat everyone shares one session, which belongs to
+the person who wrote first. Until Agno supports shared sessions
+([agno-agi/agno#10952](https://github.com/agno-agi/agno/issues/10952)), that
+person's runs see every earlier turn in the thread, while everyone else's runs
+see none, not even their own, as in Slack.
+
+`/new` in a personal chat starts a fresh session with a suffixed key; the
+previous one is kept. An entity without a local session store answers "Starting
+a new conversation isn't available for this bot." In a channel `/new` answers
+"Start a new thread to begin a fresh conversation.", and in a group chat
+"Starting a new conversation isn't available in group chats."; neither changes
+the session.
 
 Like Slack, a bot mention that opens or closes the message is removed, and one
 inside a sentence keeps the bot's name. A message that only mentions the bot
@@ -192,14 +202,13 @@ ten-minute stream limit, continues in a new message marked _(continued)_.
 
 ## Sender Authorization
 
-By default (`authorize_senders=True`) each personal-chat message runs as its
-sender's own user in the AgentOS user directory, under the AgentOS authorization
+By default (`authorize_senders=True`) each message, in a personal chat, a group
+chat or a channel, runs as its sender's own user in the AgentOS user directory, under the AgentOS authorization
 in effect when the message arrives. Before anything else, the interface asks Teams
-for the sender's account in that chat (`GET /v3/conversations/{id}/members/{id}`)
+for the sender's account in that conversation (`GET /v3/conversations/{id}/members/{id}`)
 and binds it to the message: the account id and object id must match the activity,
 and the account's tenant decides whether the sender is a member or an outsider. A
-sender Teams cannot vouch for is not run. Group chats and channels still get the
-"personal chats only" reply, with no check.
+sender Teams cannot vouch for is not run.
 
 - **Identity.** A sender runs as `<tenant-id>:<object-id>`. With
   `resolve_user_identity=True`, a member of your tenant runs as their user principal
@@ -216,7 +225,7 @@ sender Teams cannot vouch for is not run. Group chats and channels still get the
   authorization, a sender whose roles do not cover the agent, team or workflow is
   refused.
 - Roles and the disabled switch are read on every message, so a revoked role stops
-  the next message. The Teams account is cached for 10 minutes per chat (4,096
+  the next message. The Teams account is cached for 10 minutes per conversation (4,096
   entries per interface, in memory).
 
 What a sender meets depends on what the AgentOS has configured:
@@ -234,7 +243,8 @@ default).
 
 **Refusals** come before any typing indicator and never name an account, role or
 error: the bot replies with the reason, such as "Your account on this AgentOS is
-disabled. Ask your admin to enable it."
+disabled. Ask your admin to enable it." In a group chat or channel that reply is
+posted in the conversation, where the other participants can read it.
 
 **Without credentials** (the bypass mode under [Webhook Security](#webhook-security))
 Teams cannot be asked who a sender is: the check is skipped with one warning at
@@ -246,61 +256,6 @@ message text. The AgentOS authorization decision log (`decision_log=True`, at IN
 prints the principal of a decision made from that principal's stored roles; turn
 it off where that is not acceptable.
 
-## Proactive Alerts
-
-A prior personal-chat message and an entity with a local session store are
-required: the personal chat's conversation reference is saved on that session.
-Code with a reference to the `MSTeams` instance can then send an alert without
-an inbound message:
-
-```python
-# user_id is the run's user_id: "<tenant-id>:<object-id>" by default (see below)
-# Inside a coroutine (scheduled job, background task, another handler)
-await teams.asend_alert(
-    user_id="00000000-0000-0000-0000-000000000000", text="Analysis complete."
-)
-
-# From a synchronous script
-teams.send_alert(
-    user_id="00000000-0000-0000-0000-000000000000", text="Analysis complete."
-)
-```
-
-`user_id` is the run's `user_id`: the Entra `aadObjectId`, or the Teams user ID
-when Teams sends none (see below). Both return `True` on delivery and `False`
-when no saved personal chat is found among the user's 250 newest sessions, or
-when the entity has no session store. Other failures raise `MSTeamsAlertError`
-(from `agno.os.interfaces.msteams`); its `maybe_delivered` is `True` when the
-alert may already be in the chat and must not be sent again. Blank text raises
-`ValueError`, and `send_alert` raises `RuntimeError` inside a running event
-loop; await `asend_alert` there instead.
-
-### Finding a Recipient's `user_id`
-
-`proactive_alert.py` reads the target from `ALERT_USER_ID`. With app credentials
-it is the sender's principal (`<tenant-id>:<object-id>` by default, see [Sender
-Authorization](#sender-authorization)):
-
-1. Start `proactive_alert.py` and send the bot one personal-chat message.
-2. Read the sender's `user_id` from the example's database:
-
-   ```bash
-   sqlite3 tmp/msteams_alerts.db \
-     "SELECT user_id FROM agno_sessions
-      WHERE session_id LIKE 'msteams:%'
-      ORDER BY updated_at DESC LIMIT 1;"
-   ```
-
-3. Export it and restart the example:
-
-   ```bash
-   export ALERT_USER_ID="<user-id-from-the-query-above>"
-   .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/proactive_alert.py
-   ```
-
-Each example writes its own database, so a conversation reference saved while
-`basic.py` was running is not visible to `proactive_alert.py`.
-
 ## Media
 
 Pasted images and uploaded files are downloaded and passed to the entity, up to
@@ -309,6 +264,11 @@ large for me to read (limit: 1 GB)...", and any other unreadable file gets "I
 couldn't read that file...". If the message also had text, the entity still
 answers it, and its input starts with `[Skipped files: ...]`. Archives and HTML
 files are skipped. The model provider may impose a lower upload limit.
+
+Teams gives bots no file content in group chats and channels, so a file attached
+there gets "I can't read files attached in channels or group chats. Please
+attach the file from your device in a private chat with me, or paste the text
+here." Pasted images there are read as in a personal chat.
 
 Only HTTPS attachment URLs are downloaded, and the bot token is sent only to the
 activity's own service URL. There is no private-network filtering.
@@ -344,7 +304,7 @@ set, so it cannot weaken a configured bot. Never use that bypass in production.
 
 Remote agents, teams and workflows can reply, but their `RemoteDb` is not local
 session storage: `/new` answers "Starting a new conversation isn't available for
-this bot." and alerts return `False`.
+this bot."
 
 ## Multiple Bots
 
@@ -370,5 +330,5 @@ Each bot has its own entity ID and session history.
 ## Test Scope
 
 Unit tests under `libs/agno/tests/unit/os/interfaces/test_msteams_*.py` cover
-JWT validation, the webhook router, helper behavior, streaming, and alerts. They
-run offline. `TEST_LOG.md` records what each example was run against.
+JWT validation, the webhook router, helper behavior, and streaming. They run
+offline. `TEST_LOG.md` records what each example was run against.

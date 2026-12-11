@@ -1,6 +1,5 @@
 import asyncio
 import inspect
-import json
 import time
 from collections import OrderedDict
 from time import time_ns
@@ -12,7 +11,7 @@ from agno.os.interfaces.msteams.helpers import TeamsChannelAccount, _format_exce
 from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
 from agno.session.workflow import WorkflowSession
-from agno.utils.log import log_debug, log_warning
+from agno.utils.log import log_warning
 
 
 class _ActivityDeduplicator:
@@ -98,12 +97,9 @@ def _resolve_session_config(entity: Any, entity_type: str) -> _SessionConfig:
 
 
 def _entity_id(entity: Any, entity_type: str) -> str:
-    """The id in every session scope, which alerts look up too: the entity's id, else its name, else its type."""
+    """The id in every session scope: the entity's id, else its name, else its type."""
     name = getattr(entity, "name", None)
     return getattr(entity, "id", None) or (name if isinstance(name, str) and name else entity_type)
-
-
-_CONVERSATION_REF_KEY = "msteams_conversation_ref"
 
 
 _SESSION_PAGE_SIZE = 50
@@ -122,38 +118,10 @@ def _lookup_options(db: Any, session_prefix: str) -> Dict[str, Any]:
     return options
 
 
-def build_conversation_ref(service_url: str, conversation_id: str, bot_identity: Optional[dict]) -> dict:
-    return {
-        "service_url": service_url,
-        "conversation_id": conversation_id,
-        "bot_identity": bot_identity,
-    }
-
-
-def extract_conversation_ref(session_data: Optional[dict]) -> Optional[dict]:
-    if not session_data:
-        return None
-    ref = session_data.get(_CONVERSATION_REF_KEY)
-    if not isinstance(ref, dict):
-        return None
-    if not ref.get("service_url") or not ref.get("conversation_id"):
-        return None
-    return ref
-
-
-def merge_conversation_ref(session_data: Optional[dict], ref: dict) -> dict:
-    """Merge the ref into a copy, preserving every other key already stored."""
-    merged = dict(session_data) if session_data else {}
-    merged[_CONVERSATION_REF_KEY] = ref
-    return merged
-
-
-async def _session_pages(
-    db: Any, session_filter: Dict[str, Any], max_pages: Optional[int] = None
-) -> AsyncGenerator[List[dict], None]:
-    """A lookup's session rows, a page at a time, until they run out (or after `max_pages`); sync stores off the loop."""
+async def _session_pages(db: Any, session_filter: Dict[str, Any]) -> AsyncGenerator[List[dict], None]:
+    """A lookup's session rows, a page at a time, until they run out; sync stores off the loop."""
     page = 1
-    while max_pages is None or page <= max_pages:
+    while True:
         if isinstance(db, AsyncBaseDb):
             result = await db.get_sessions(**session_filter, limit=_SESSION_PAGE_SIZE, page=page)
         else:
@@ -204,39 +172,6 @@ async def find_chat_session(config: _SessionConfig, entity_id: str, user_id: str
         return scope
 
 
-async def find_conversation_ref(
-    db: Any, entity_type: str, entity_id: str, user_id: str, max_pages: int
-) -> Tuple[Optional[dict], bool]:
-    """The newest saved personal-chat reference among the user's sessions of this entity, and whether any were found."""
-    session_filter = dict(
-        session_type=_SESSION_DISPATCH[entity_type][0],
-        user_id=user_id,
-        component_id=entity_id,
-        deserialize=False,
-        # created_at, not updated_at: upsert rewrites updated_at on every save,
-        # which lets a write to an older session float it above the current one.
-        sort_by="created_at",
-        sort_order="desc",
-        # Only this interface's sessions can hold a chat reference, so API runs and others are skipped
-        **_lookup_options(db, f"msteams:{entity_id}:"),
-    )
-    saw_sessions = False
-    pages = _session_pages(db, session_filter, max_pages)
-    try:
-        async for rows in pages:
-            saw_sessions |= bool(rows)
-            for session in rows[:_SESSION_PAGE_SIZE]:
-                data = session.get("session_data")
-                if isinstance(data, str):
-                    data = json.loads(data)
-                ref = extract_conversation_ref(data)
-                if ref:
-                    return ref, saw_sessions
-    finally:
-        await pages.aclose()
-    return None, saw_sessions
-
-
 async def start_new_session(config: _SessionConfig, entity_id: str, user_id: str, scope: str) -> None:
     """Save a fresh session for the chat; the next message finds it as the newest."""
     clock = time_ns()
@@ -249,36 +184,3 @@ async def start_new_session(config: _SessionConfig, entity_id: str, user_id: str
         await config.db.upsert_session(session)
     else:
         await asyncio.to_thread(config.db.upsert_session, session)
-
-
-async def save_conversation_ref(entity: Any, config: _SessionConfig, session_id: str, user_id: str, ref: dict) -> None:
-    """Save the personal chat's reference on the run's session, for alerts; best effort."""
-    if not config.has_db:
-        log_debug("MSTeams: alerts require a local session store")
-        return
-    get_session = getattr(entity, "aget_session", None)
-    save_session = getattr(entity, "asave_session", None)
-    entity_store = (get_session, save_session) if callable(get_session) and callable(save_session) else None
-    db = config.db
-    lookup = dict(session_id=session_id, session_type=config.session_type, user_id=user_id)
-    try:
-        if entity_store is not None:
-            current = await entity_store[0](session_id=session_id)
-        elif config.is_async_db:
-            current = await db.get_session(**lookup)
-        else:
-            current = await asyncio.to_thread(db.get_session, **lookup)
-        if current is None or (entity_store is None and not isinstance(current, config.session_class)):
-            log_debug("MSTeams: no persisted session for alert reference")
-        elif extract_conversation_ref(current.session_data) != ref:
-            current.session_data = merge_conversation_ref(current.session_data, ref)
-            if entity_store is not None:
-                await entity_store[1](current)
-            elif config.is_async_db:
-                await db.upsert_session(current)
-            else:
-                await asyncio.to_thread(db.upsert_session, current)
-    except Exception as e:
-        log_warning(
-            f"MSTeams: could not persist conversation reference (non-fatal): {_format_exception(e)}", exc_info=False
-        )

@@ -59,7 +59,7 @@ surface.
 | [26_authorization](./26_authorization/) | Replace the built-in scope check with managed roles, a user directory, an IdP, ReBAC, or your own provider. |
 | [28_compaction](./28_compaction/) | Keep long sessions inside the context window, and fold a session on demand over the `/compact` route. |
 | [32_github](./32_github/) | Receive a GitHub App's signed deliveries for chosen repositories, hand each new issue or comment to a handler, and act with the App's installation token. |
-| [33_msteams](./33_msteams/) | Serve Microsoft Teams agents, teams, and workflows in personal chats, with inbound media and proactive alerts. |
+| [33_msteams](./33_msteams/) | Serve Microsoft Teams agents, teams, and workflows in personal chats, group chats, and channels, with inbound media. |
 
 ## Canonical ports
 

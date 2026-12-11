@@ -285,24 +285,25 @@ halves and record both observations.
 
 ### 33_msteams
 
-- Verify all seven examples expose their status and POST message routes;
+- Verify all six examples expose their status and POST message routes;
   `multiple_bots.py` uses `/basic` and `/research` with separate app
   credentials.
-- Run the five `test_msteams_*.py` unit files offline, including real-signature
+- Run the four `test_msteams_*.py` unit files offline, including real-signature
   JWT tests, Teams channel and tenant checks, conversation-scoped deduplication
-  and reset selection, personal-only alerts past 60 newer sessions, attachment
-  token/size/type rules, safe failure logs, mentions, paused runs and Connector
-  retries.
+  and reset selection, attachment token/size/type rules, safe failure logs,
+  mentions, paused runs and Connector retries.
 - With owner-provided Azure/Teams credentials and a public HTTPS callback, check
-  that `/new` starts a fresh personal-chat session, that a group chat and a
-  channel thread get the personal-chats-only reply without a run, and that an
-  alert reaches the personal chat.
+  that `/new` starts a fresh personal-chat session; that a group chat and a
+  channel thread answer an @mention, each on its own session and run as the
+  sender; that `/new` in a channel asks for a new thread and in a group chat
+  says it is unavailable; and that a file there gets the shared-file notice.
 - Use `basic.py` to test pasted and uploaded images, PDF, zip and octet-stream
   attachments; confirm skipped files preserve text. Cover the 1 GB cap with the
   unit tests or a small `max_file_size`. Verify mention-only and other-user
   mentions, reasoning output, agent/team/workflow responses, the two bots of
   `multiple_bots.py` and paused-run notices.
-- Use `authorize_senders.py` to test sender authorization in a personal chat: a
+- Use `authorize_senders.py` to test sender authorization in a personal chat,
+  a group chat and a channel thread: a
   member runs as `<tenant-id>:<object-id>` with the directory's default role (one
   roster lookup for two messages); a member whose role is removed, or whose user
   is disabled, is refused on the next message; a guest is refused until enabled,

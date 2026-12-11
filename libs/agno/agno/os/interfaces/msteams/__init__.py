@@ -1,3 +1,3 @@
-from agno.os.interfaces.msteams.msteams import MSTeams, MSTeamsAlertError
+from agno.os.interfaces.msteams.msteams import MSTeams
 
-__all__ = ["MSTeams", "MSTeamsAlertError"]
+__all__ = ["MSTeams"]

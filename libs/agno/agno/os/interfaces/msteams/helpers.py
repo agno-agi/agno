@@ -159,8 +159,8 @@ class MSTeamsConfig:
 
     _cached_token: Optional[str] = field(default=None, repr=False)
     _token_expires_at: float = field(default=0.0, repr=False)
-    # One token request at a time per event loop: an asyncio lock belongs to one loop, and send_alert runs each call in
-    # its own
+    # One token request at a time per event loop: an asyncio lock belongs to one loop, and a config can be used from
+    # more than one
     _token_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = field(
         default_factory=weakref.WeakKeyDictionary, repr=False, compare=False
     )
@@ -259,6 +259,8 @@ class ActivityContent:
     image_attachments: List[dict] = field(default_factory=list)
     file_attachments: List[dict] = field(default_factory=list)
     mention_ids: Dict[str, str] = field(default_factory=dict, repr=False)
+    # A file shared in a channel or group chat, which Teams names in the message's HTML copy but gives no content for
+    has_html_attachment: bool = False
 
 
 _HTML_TYPES = {"text/html", "application/xhtml+xml"}
@@ -267,6 +269,7 @@ _PDF_TYPE = "application/pdf"
 _TEAMS_FILE_TYPE = "application/vnd.microsoft.teams.file.download.info"
 
 _MENTION_TAG_RE = re.compile(r"<at>(.*?)</at>", flags=re.IGNORECASE | re.DOTALL)
+_HTML_ATTACHMENT_RE = re.compile(r"<attachment\s+[^>]*\bid\s*=", re.IGNORECASE)
 
 
 def _clean_mention_text(
@@ -382,6 +385,7 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
     file_atts: List[dict] = []
     attachments = activity.get("attachments")
     attachments = attachments if isinstance(attachments, list) else []
+    has_html_attachment = False
     has_other_attachment = False
     for att in attachments:
         if not isinstance(att, dict):
@@ -390,8 +394,9 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
         content_type = declared.split(";", 1)[0].strip().lower() if isinstance(declared, str) else ""
         if content_type in _HTML_TYPES:
             # Teams' HTML copy of the message text
-            continue
-        if content_type.startswith("image/"):
+            html = att.get("content")
+            has_html_attachment |= isinstance(html, str) and bool(_HTML_ATTACHMENT_RE.search(html))
+        elif content_type.startswith("image/"):
             image_atts.append(att)
         elif (
             content_type in (*_GENERIC_FILE_TYPES, _TEAMS_FILE_TYPE, _PDF_TYPE)
@@ -402,7 +407,13 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
         else:
             has_other_attachment = True
 
-    if not (text or image_atts or file_atts):
+    conversation = activity.get("conversation")
+    has_html_attachment = (
+        has_html_attachment
+        and isinstance(conversation, dict)
+        and conversation.get("conversationType") in ("channel", "groupChat")
+    )
+    if not (text or image_atts or file_atts or has_html_attachment):
         # Only stripping a bot mention can turn nonblank text into empty text.
         if has_other_attachment or not isinstance(raw_text, str) or not raw_text.strip():
             return None
@@ -412,6 +423,7 @@ def extract_activity_content(activity: dict) -> Optional[ActivityContent]:
         image_attachments=image_atts,
         file_attachments=file_atts,
         mention_ids=_mention_ids(activity),
+        has_html_attachment=has_html_attachment,
     )
 
 
@@ -738,11 +750,9 @@ def _sdk_client(config: MSTeamsConfig) -> Client:
 
 
 @asynccontextmanager
-async def _connector(
-    service_url: str, config: MSTeamsConfig, *, retry: bool, proactive: bool = False
-) -> AsyncIterator[ApiClient]:
+async def _connector(service_url: str, config: MSTeamsConfig, *, retry: bool) -> AsyncIterator[ApiClient]:
     client = _sdk_client(config)
-    statuses = ((*_RETRY_STATUSES, 502, 504) if proactive else _RETRY_STATUSES) if retry else ()
+    statuses = _RETRY_STATUSES if retry else ()
     # Even without status retries, a request that never left is sent again once
     client.use(_RetryMiddleware(statuses))
     try:
@@ -763,10 +773,9 @@ async def _post_activity(
     config: MSTeamsConfig,
     *,
     retry: bool = True,
-    proactive: bool = False,
 ) -> None:
     try:
-        async with _connector(service_url, config, retry=retry, proactive=proactive) as api:
+        async with _connector(service_url, config, retry=retry) as api:
             await api.conversations.create_activity(conversation_id, activity)
     except Exception as e:
         log_error(f"MSTeams: activity post failed: {_format_exception(e)}", exc_info=False)
@@ -811,7 +820,6 @@ async def send_teams_message_async(
     bot_identity: Optional[dict] = None,
     *,
     retry: bool = True,
-    proactive: bool = False,
     mention_ids: Optional[Dict[str, str]] = None,
 ) -> None:
     """Post a markdown message, serialising a pydantic model if given one.
@@ -820,7 +828,7 @@ async def send_teams_message_async(
     becomes the outbound ``from``, and omitting it is not a safe degradation --
     the Connector answers a proactive send with no ``from`` as
     ``400 MissingProperty: The 'Activity.From' field is required`` (measured
-    against Web Chat). This is why the conversation reference persists it.
+    against Web Chat).
     """
     if message is not None and not isinstance(message, str):
         from pydantic import BaseModel
@@ -854,4 +862,4 @@ async def send_teams_message_async(
             from_=sender,
             entities=[MentionEntity.model_validate(entity) for entity in entities] or None,
         )
-        await _post_activity(service_url, conversation_id, activity, config, retry=retry, proactive=proactive)
+        await _post_activity(service_url, conversation_id, activity, config, retry=retry)

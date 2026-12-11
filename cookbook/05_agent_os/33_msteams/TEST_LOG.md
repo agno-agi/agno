@@ -58,18 +58,6 @@ followed by the answer with a table and code blocks.
 
 ---
 
-### proactive_alert.py
-
-**Status:** PASS
-
-**Description:** Started the example with `ALERT_USER_ID` set to the sender's
-`aadObjectId` and sent "hello" in a personal chat.
-
-**Result:** The bot replied, then the scheduled "Demo alert" arrived in the same
-personal chat, and the server printed `Proactive alert delivered.`
-
----
-
 ### multiple_bots.py
 
 **Status:** PASS
