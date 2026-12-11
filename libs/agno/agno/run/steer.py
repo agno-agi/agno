@@ -128,6 +128,16 @@ class RunInterrupt:
         """The run acted on the interrupt: it can be stopped again by a steer it has not seen."""
         self.fired = False
 
+    def for_messages(self, messages: List[Message]) -> "RunInterrupt":
+        """The interrupt of a fallback attempt, which runs the model loop on its own copy of the messages.
+
+        What an attempt takes in is dropped with its messages when it fails, so the next attempt
+        cannot go by what this one has seen: it is stopped by every steer its own messages do not hold.
+        """
+        attempt = RunInterrupt(self.run_id, messages)
+        attempt.interrupted = self.interrupted
+        return attempt
+
 
 class ToolBatchInterrupt:
     """Cancels the tasks of one tool batch when the run is interrupted."""

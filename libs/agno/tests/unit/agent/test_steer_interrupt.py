@@ -14,6 +14,7 @@ import pytest
 
 from agno.agent.agent import Agent
 from agno.db.in_memory import InMemoryDb
+from agno.exceptions import ModelProviderError
 from agno.models.base import Model
 from agno.models.response import ModelResponse, ModelResponseEvent
 from agno.run import RunStatus
@@ -629,6 +630,72 @@ async def test_a_steer_already_in_the_messages_does_not_stop_the_run_again(manag
 
     assert _tool_results(run)["slow"].content == "slow done"
     assert [m.id for m in run.messages].count("taken") == 1
+
+
+class _Down(_Model):
+    """A model whose provider is down."""
+
+    def __deepcopy__(self, memo: Dict[int, Any]) -> "_Down":
+        return self  # a component copies its fallback models; the test keeps hold of this one
+
+    async def ainvoke(self, *args, **kwargs) -> ModelResponse:
+        self._record(args, kwargs)
+        raise ModelProviderError("service unavailable", status_code=503, model_name=self.id, model_id=self.id)
+
+    async def ainvoke_stream(self, *args, **kwargs) -> AsyncIterator[ModelResponse]:
+        self._record(args, kwargs)
+        raise ModelProviderError("service unavailable", status_code=503, model_name=self.id, model_id=self.id)
+        yield  # pragma: no cover
+
+
+class _DownAfterTheSteer(_Down):
+    """Waits until a steer stops its first call, takes the steer in, and loses its provider on the next call."""
+
+    async def ainvoke(self, *args, **kwargs) -> ModelResponse:
+        if not self.calls:
+            self._record(args, kwargs)
+            await self._wait_until_cancelled()
+        return await super().ainvoke(*args, **kwargs)
+
+    async def ainvoke_stream(self, *args, **kwargs) -> AsyncIterator[ModelResponse]:
+        if not self.calls:
+            self._record(args, kwargs)
+            await self._wait_until_cancelled()
+        async for response in super().ainvoke_stream(*args, **kwargs):
+            yield response
+
+
+class _Answers(_Model):
+    def __deepcopy__(self, memo: Dict[int, Any]) -> "_Answers":
+        return self
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("checkpoint", [None, "tool-batch"])
+@pytest.mark.asyncio
+async def test_an_interrupting_steer_outlives_the_fallback_model_it_stopped(
+    component_type: str, stream: bool, checkpoint: Optional[str], manager: InMemoryRunSteeringManager
+):
+    # The first fallback is stopped by the steer, takes it in, and then fails: its messages are dropped.
+    # The next fallback starts over, and the steer has to stop it and be taken in again.
+    signals = _Signals()
+    # Like a real model, the last one takes its time over a request: it answers once the steer is in it.
+    stopped, last = _DownAfterTheSteer(signals), _Answers(signals, hang=True)
+    component = _component(
+        signals, _Down(signals), component_type, checkpoint=checkpoint, fallback_models=[stopped, last]
+    )
+
+    run, steer, _ = await _steer_while_waiting(component, signals, stream=stream)
+
+    assert signals.cancelled == ["model", "model"]
+    assert stopped.calls[-1] == [("user", "go"), ("user", STEER)]
+    assert last.calls == [[("user", "go")], [("user", "go"), ("user", STEER)]]
+    assert run.status == RunStatus.completed and run.content == "answer to the steer"
+    assert [m.id for m in run.messages].count(steer.id) == 1
+    if checkpoint is None:
+        # A checkpointed run acknowledges a steer once a stored tool result lets a retry resume with it.
+        assert manager.get_pending_steers(RUN_ID) == []
 
 
 # -- With a checkpoint --------------------------------------------------------
