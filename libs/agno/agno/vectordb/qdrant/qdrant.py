@@ -887,6 +887,12 @@ class Qdrant(VectorDb):
             return scope
         return models.Filter(must=[base, scope])
 
+    @staticmethod
+    def _build_field_condition(key: str, value: Any) -> models.FieldCondition:
+        if isinstance(value, float):
+            return models.FieldCondition(key=key, range=models.Range(gte=value, lte=value))
+        return models.FieldCondition(key=key, match=models.MatchValue(value=value))
+
     def _format_filters(self, filters: Optional[Dict[str, Any]]) -> Optional[models.Filter]:
         if filters:
             filter_conditions = []
@@ -900,12 +906,10 @@ class Qdrant(VectorDb):
                 if isinstance(value, dict):
                     # Handle nested dictionaries
                     for sub_key, sub_value in value.items():
-                        filter_conditions.append(
-                            models.FieldCondition(key=f"{key}.{sub_key}", match=models.MatchValue(value=sub_value))
-                        )
+                        filter_conditions.append(self._build_field_condition(f"{key}.{sub_key}", sub_value))
                 else:
                     # Handle direct key-value pairs
-                    filter_conditions.append(models.FieldCondition(key=key, match=models.MatchValue(value=value)))
+                    filter_conditions.append(self._build_field_condition(key, value))
 
             if filter_conditions:
                 return models.Filter(must=filter_conditions)  # type: ignore
@@ -1028,9 +1032,7 @@ class Qdrant(VectorDb):
             filter_conditions = []
             for key, value in metadata.items():
                 # Use the meta_data prefix since that's how metadata is stored in the payload
-                filter_conditions.append(
-                    models.FieldCondition(key=f"meta_data.{key}", match=models.MatchValue(value=value))
-                )
+                filter_conditions.append(self._build_field_condition(f"meta_data.{key}", value))
 
             # Create a filter that requires ALL metadata conditions to match
             filter_condition = models.Filter(must=filter_conditions)  # type: ignore
