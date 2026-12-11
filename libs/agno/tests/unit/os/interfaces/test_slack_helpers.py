@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from agno.media import Audio
 from agno.os.interfaces.slack.helpers import (
     BotNameResolver,
     EventDeduplicator,
@@ -242,6 +243,66 @@ class TestUploadResponseMediaAsync:
         )
         await upload_response_media_async(client, response, "C1", "ts1")
         assert client.files_upload_v2.call_count == 4
+
+    @pytest.mark.asyncio
+    async def test_audio_without_filename_is_named_after_its_format(self):
+        client = AsyncMock()
+        wav = b"RIFF" + b"\x00" * 40
+        response = Mock(
+            images=None,
+            files=None,
+            videos=None,
+            audio=[Audio(content=wav, format="wav", mime_type="audio/wav")],
+        )
+        await upload_response_media_async(client, response, "C1", "ts1")
+
+        client.files_upload_v2.assert_awaited_once_with(
+            channel="C1", content=wav, filename="audio.wav", thread_ts="ts1"
+        )
+
+    @pytest.mark.asyncio
+    async def test_audio_without_format_is_named_after_its_mime_type(self):
+        client = AsyncMock()
+        wav = b"RIFF" + b"\x00" * 40
+        response = Mock(images=None, files=None, videos=None, audio=[Audio(content=wav, mime_type="audio/wav")])
+        await upload_response_media_async(client, response, "C1", "ts1")
+
+        client.files_upload_v2.assert_awaited_once_with(
+            channel="C1", content=wav, filename="audio.wav", thread_ts="ts1"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "mime, filename", [("audio/wav; codecs=1", "audio.wav"), ("audio/mpeg; codecs=mp3", "audio.mp3")]
+    )
+    async def test_audio_mime_parameters_are_not_part_of_filename(self, mime, filename):
+        client = AsyncMock()
+        response = Mock(images=None, files=None, videos=None, audio=[Audio(content=b"audio", mime_type=mime)])
+        await upload_response_media_async(client, response, "C1", "ts1")
+        assert client.files_upload_v2.await_args.kwargs["filename"] == filename
+
+    @pytest.mark.asyncio
+    async def test_mpeg_audio_is_named_as_mp3(self):
+        client = AsyncMock()
+        response = Mock(images=None, files=None, videos=None, audio=[Audio(content=b"mp3", mime_type="audio/mpeg")])
+        await upload_response_media_async(client, response, "C1", "ts1")
+        assert client.files_upload_v2.await_args.kwargs["filename"] == "audio.mp3"
+
+    @pytest.mark.asyncio
+    async def test_audio_fallback_is_independent_for_each_item(self):
+        client = AsyncMock()
+        response = Mock(
+            images=None,
+            files=None,
+            videos=None,
+            audio=[Audio(content=b"wav", format="wav"), Audio(content=b"unknown"), Audio(content=b"mp3", format="mp3")],
+        )
+        await upload_response_media_async(client, response, "C1", "ts1")
+        assert [call.kwargs["filename"] for call in client.files_upload_v2.await_args_list] == [
+            "audio.wav",
+            "audio.mp3",
+            "audio.mp3",
+        ]
 
     @pytest.mark.asyncio
     async def test_exception_continues(self):

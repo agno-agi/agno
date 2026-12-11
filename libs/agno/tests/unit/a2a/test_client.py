@@ -243,6 +243,35 @@ class TestParseTaskResult:
         # Structured content with no text is also given as its JSON string
         assert result.content == '{"city": "Paris"}'
 
+    @pytest.mark.parametrize("with_uri", [True, False])
+    def test_audio_artifact_keeps_its_mime_type(self, with_uri):
+        """The rebuilt audio keeps audio/wav, so an interface can tell it from an MP3 file."""
+        from agno.client.a2a.schemas import Artifact as ClientArtifact
+        from agno.client.a2a.utils import map_task_result_to_team_run_output
+
+        task_result = TaskResult(
+            task_id="task-123",
+            context_id="ctx-456",
+            status="completed",
+            content="Here is the audio",
+            artifacts=[
+                ClientArtifact(
+                    artifact_id="audio-0",
+                    name="speech.wav",
+                    mime_type="audio/wav",
+                    uri="https://example.com/speech.wav" if with_uri else None,
+                    content=None if with_uri else b"RIFF",
+                )
+            ],
+        )
+
+        output = map_task_result_to_team_run_output(task_result, team_id="team")
+
+        (audio,) = output.audio
+        assert audio.mime_type == "audio/wav"
+        assert audio.url == ("https://example.com/speech.wav" if with_uri else None)
+        assert audio.content == (None if with_uri else b"RIFF")
+
 
 class TestParseStreamEvent:
     """Test stream event parsing."""

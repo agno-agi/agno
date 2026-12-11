@@ -208,7 +208,12 @@ def _classify_artifact(
     elif mime_type.startswith("video/"):
         videos.append(Video(url=uri, name=artifact.name) if uri else Video(content=content, name=artifact.name))
     elif mime_type.startswith("audio/"):
-        audio.append(Audio(url=uri, name=artifact.name) if uri else Audio(content=content, name=artifact.name))
+        # Keep the MIME type: the senders read it to tell a WAV file from an audio file Telegram accepts.
+        audio.append(
+            Audio(url=uri, name=artifact.name, mime_type=mime_type)
+            if uri
+            else Audio(content=content, name=artifact.name, mime_type=mime_type)
+        )
     elif uri:
         files.append(File(url=uri, name=artifact.name, mime_type=mime_type or None))
     else:

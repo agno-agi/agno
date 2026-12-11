@@ -28,7 +28,7 @@ if __name__ == "__main__":
     download_file(url, local_audio_path)
 
     transcription_agent = Agent(
-        tools=[OpenAITools(transcription_model="gpt-4o-transcribe")],
+        tools=[OpenAITools(transcription_model="gpt-transcribe")],
         markdown=True,
     )
     transcription_agent.print_response(
