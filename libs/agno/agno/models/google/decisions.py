@@ -2,8 +2,11 @@ import json
 from dataclasses import dataclass
 from typing import Any, ClassVar, Dict, Optional, Union
 
+import httpx
+
+from agno.exceptions import ModelAuthenticationError
 from agno.metrics import MessageMetrics
-from agno.models.decision.base import DecisionModel
+from agno.models.decision.base import DecisionModel, token_count
 from agno.models.decision.types import BinaryQuestion, Choice, DecisionResult, Score, State
 
 
@@ -63,12 +66,22 @@ class GeminiDecisions(DecisionModel):
             raise self._provider_error(message, status_code=400)
         return super()._parse_response(raw, questions)
 
+    def _handle_response(self, response: httpx.Response) -> Dict[str, Any]:
+        # Gemini answers an invalid key with a 400, not a 401
+        if response.status_code == 400 and "API_KEY_INVALID" in response.text:
+            raise ModelAuthenticationError(
+                message="API key not valid. Please pass a valid API key.", status_code=401, model_name=self.name
+            )
+        return super()._handle_response(response)
+
     def _usage_to_metrics(self, usage: Optional[Dict[str, Any]]) -> MessageMetrics:
         metrics = MessageMetrics()
-        if usage:
-            metrics.input_tokens = usage.get("total_input_tokens") or 0
-            metrics.output_tokens = usage.get("total_output_tokens") or 0
-            metrics.total_tokens = usage.get("total_tokens") or metrics.input_tokens + metrics.output_tokens
+        if isinstance(usage, dict):
+            metrics.input_tokens = token_count(usage.get("total_input_tokens"))
+            metrics.output_tokens = token_count(usage.get("total_output_tokens"))
+            metrics.total_tokens = (
+                token_count(usage.get("total_tokens")) or metrics.input_tokens + metrics.output_tokens
+            )
         return metrics
 
 

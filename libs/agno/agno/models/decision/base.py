@@ -146,20 +146,24 @@ class DecisionModel:
         self, raw: Dict[str, Any], questions: Dict[str, Union[BinaryQuestion, Choice, Score]]
     ) -> DecisionResult:
         answers_raw = raw.get("answers") or {}
+        if not isinstance(answers_raw, dict):
+            raise self._provider_error(f"Response `answers` is not an object: {str(answers_raw)[:500]}")
         answers: Dict[str, AnswerType] = {}
         for name, question in questions.items():
             answer = answers_raw.get(name)
             if answer is None:
                 raise self._provider_error(f"Response has no answer for question '{name}'")
             answers[name] = self._parse_answer(name, question, answer)
-        return DecisionResult(answers=answers, model=raw.get("model"), metrics=self._usage_to_metrics(raw.get("usage")))
+        return DecisionResult(
+            answers=answers, model=raw.get("model") or self.id, metrics=self._usage_to_metrics(raw.get("usage"))
+        )
 
     def _parse_answer(
         self, name: str, question: Union[BinaryQuestion, Choice, Score], answer: Dict[str, Any]
     ) -> AnswerType:
-        if answer.get("type") == "refusal":
-            return RefusalAnswer()
         try:
+            if answer.get("type") == "refusal":
+                return RefusalAnswer()
             if isinstance(question, BinaryQuestion):
                 return question.answer(float(answer["noul"]), answer.get("confidence"))
             if isinstance(question, Choice):
@@ -174,10 +178,12 @@ class DecisionModel:
 
     def _usage_to_metrics(self, usage: Optional[Dict[str, Any]]) -> MessageMetrics:
         metrics = MessageMetrics()
-        if usage:
-            metrics.input_tokens = usage.get("input_tokens") or 0
-            metrics.output_tokens = usage.get("output_tokens") or 0
-            metrics.total_tokens = usage.get("total_tokens") or metrics.input_tokens + metrics.output_tokens
+        if isinstance(usage, dict):
+            metrics.input_tokens = token_count(usage.get("input_tokens"))
+            metrics.output_tokens = token_count(usage.get("output_tokens"))
+            metrics.total_tokens = (
+                token_count(usage.get("total_tokens")) or metrics.input_tokens + metrics.output_tokens
+            )
         return metrics
 
     # ------------------------------------------------------------------
@@ -203,6 +209,8 @@ class DecisionModel:
     def get_client(self) -> httpx.Client:
         if isinstance(self.http_client, httpx.Client):
             return self.http_client
+        if self.http_client is not None:
+            raise TypeError("`http_client` is an httpx.AsyncClient; decide() needs an httpx.Client")
         if not self.client_params:
             return get_default_sync_client()
         if self.client is None or self.client.is_closed:
@@ -212,6 +220,8 @@ class DecisionModel:
     def get_async_client(self) -> httpx.AsyncClient:
         if isinstance(self.http_client, httpx.AsyncClient):
             return self.http_client
+        if self.http_client is not None:
+            raise TypeError("`http_client` is an httpx.Client; adecide() needs an httpx.AsyncClient")
         if not self.client_params:
             return get_default_async_client()
         if self.async_client is None or self.async_client.is_closed:
@@ -247,9 +257,12 @@ class DecisionModel:
     def _handle_response(self, response: httpx.Response) -> Dict[str, Any]:
         if response.is_success:
             try:
-                return response.json()
+                body = response.json()
             except ValueError as e:
                 raise self._provider_error(f"Response is not JSON: {response.text[:500]}") from e
+            if not isinstance(body, dict):
+                raise self._provider_error(f"Response is not a JSON object: {response.text[:500]}")
+            return body
         message = _error_message(response)
         if response.status_code in (401, 403):
             raise ModelAuthenticationError(message=message, status_code=response.status_code, model_name=self.name)
@@ -263,6 +276,8 @@ class DecisionModel:
     def _validate(self, state: State, questions: Mapping[str, Any]) -> Dict[str, Union[BinaryQuestion, Choice, Score]]:
         if not isinstance(state, (str, dict, list)):
             raise TypeError(f"state must be a str, dict or list of str, got {type(state).__name__}")
+        if isinstance(state, list) and not all(isinstance(item, str) for item in state):
+            raise TypeError("state must be a str, dict or list of str; the list has items that are not str")
         if not questions:
             raise ValueError("decide() needs at least one question")
         validated: Dict[str, Union[BinaryQuestion, Choice, Score]] = {}
@@ -315,7 +330,17 @@ def _error_message(response: httpx.Response) -> str:
         body = response.json()
     except ValueError:
         return response.text or f"HTTP {response.status_code}"
-    error = body.get("error", body) if isinstance(body, dict) else body
+    error = body
+    if isinstance(body, dict):
+        # OpenAI-style bodies nest the error under "error", TypeSafe under "detail"
+        error = body.get("error") or body.get("detail") or body
     if isinstance(error, dict):
         return str(error.get("message") or error)
     return str(error)
+
+
+def token_count(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
