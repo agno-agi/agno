@@ -91,11 +91,14 @@ from agno.utils.agent import (
     await_for_thread_tasks_stream,
     build_offloaded_storage_copy,
     collect_background_metrics,
+    continue_field_conflict,
     isolate_media_scrub_targets,
+    resumes_stopped_run,
     scrub_history_messages_from_run_output,
     scrub_media_from_run_output,
     scrub_tool_results_from_run_output,
     store_media_util,
+    tool_call_limit_left,
     validate_input,
     validate_media_object_id,
     wait_for_open_threads,
@@ -117,6 +120,7 @@ from agno.utils.events import (
 )
 from agno.utils.hooks import (
     continue_post_hooks,
+    continue_pre_hooks,
     normalize_post_hooks,
     normalize_pre_hooks,
 )
@@ -3228,10 +3232,9 @@ def _normalize_regenerate_params(
 
     Returns: (resolved_fork, resolved_continue_index, resolved_input).
     """
-    if additional_instructions is not None and input is not None:
-        raise ValueError("Provide either `additional_instructions` or `input`, not both.")
-    if replace_original is not None and not regenerate:
-        raise ValueError("`replace_original` only makes sense with `regenerate=True`.")
+    conflict = continue_field_conflict(regenerate, replace_original, additional_instructions, input)
+    if conflict is not None:
+        raise ValueError(conflict)
 
     if not regenerate:
         return fork, continue_index, input
@@ -3427,6 +3430,8 @@ def continue_run_dispatch(
     knowledge_filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     dependencies: Optional[Dict[str, Any]] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    add_history_to_context: Optional[bool] = None,
+    output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None,
     debug_mode: Optional[bool] = None,
     yield_run_output: bool = False,
     **kwargs,
@@ -3533,6 +3538,8 @@ def continue_run_dispatch(
         knowledge_filters=knowledge_filters,
         metadata=metadata,
         session_metadata=session_metadata,
+        add_history_to_context=add_history_to_context,
+        output_schema=output_schema,
     )
 
     # Initialize run context
@@ -3544,6 +3551,7 @@ def continue_run_dispatch(
         dependencies=opts.dependencies,
         knowledge_filters=opts.knowledge_filters,
         metadata=opts.metadata,
+        output_schema=opts.output_schema,
     )
     # Apply options with precedence: explicit args > existing run_context > resolved defaults.
     opts.apply_to_context(
@@ -3730,10 +3738,12 @@ def continue_run_dispatch(
         agent,
         input=input_messages,
         session=agent_session,
-        add_history_to_context=agent.add_history_to_context,
+        add_history_to_context=opts.add_history_to_context,
         run_context=run_context,
         run_response=run_response,
     )
+
+    rerun_pre_hooks = resumes_stopped_run(run_response.status, fork)
 
     # Reset the run state
     run_response.status = RunStatus.running
@@ -3752,6 +3762,7 @@ def continue_run_dispatch(
             yield_run_output=opts.yield_run_output,
             debug_mode=debug_mode,
             background_tasks=background_tasks,
+            rerun_pre_hooks=rerun_pre_hooks,
             **kwargs,
         )
         return response_iterator
@@ -3767,6 +3778,7 @@ def continue_run_dispatch(
             response_format=response_format,
             debug_mode=debug_mode,
             background_tasks=background_tasks,
+            rerun_pre_hooks=rerun_pre_hooks,
             **kwargs,
         )
         return response
@@ -3783,6 +3795,7 @@ def _continue_run(
     response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
+    rerun_pre_hooks: bool = False,
     **kwargs,
 ) -> RunOutput:
     """Continue a previous run.
@@ -3798,7 +3811,7 @@ def _continue_run(
     8. Cleanup and store (scrub, stop timer, save to file, add to session, calculate metrics, save session)
     """
     # Register run for cancellation tracking
-    from agno.agent._hooks import execute_post_hooks
+    from agno.agent._hooks import execute_post_hooks, execute_pre_hooks
     from agno.agent._init import disconnect_connectable_tools
     from agno.agent._messages import _recompact_after_overflow
     from agno.agent._response import (
@@ -3823,6 +3836,21 @@ def _continue_run(
         num_attempts = agent.retries + 1
         for attempt in range(num_attempts):
             try:
+                if rerun_pre_hooks and agent.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = execute_pre_hooks(
+                        agent,
+                        hooks=continue_pre_hooks(agent.pre_hooks),
+                        run_response=run_response,
+                        run_input=run_response.input,
+                        run_context=run_context,
+                        session=session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    deque(pre_hook_iterator, maxlen=0)
+
                 # 1. Handle the updated tools
                 messages_before = len(run_messages.messages)
                 handle_tool_call_updates(agent, run_response=run_response, run_messages=run_messages, tools=tools)
@@ -3843,7 +3871,7 @@ def _continue_run(
                     response_format=response_format,
                     tools=tools,
                     tool_choice=agent.tool_choice,
-                    tool_call_limit=agent.tool_call_limit,
+                    tool_call_limit=tool_call_limit_left(agent.tool_call_limit, run_messages.messages, run_response),
                     run_response=run_response,
                     send_media_to_model=agent.send_media_to_model,
                     compression_manager=agent.compression_manager if agent.compress_tool_results else None,
@@ -4020,6 +4048,7 @@ def _continue_run_stream(
     debug_mode: Optional[bool] = None,
     yield_run_output: bool = False,
     background_tasks: Optional[Any] = None,
+    rerun_pre_hooks: bool = False,
     **kwargs,
 ) -> Iterator[Union[RunOutputEvent, RunOutput]]:
     """Continue a previous run.
@@ -4033,7 +4062,7 @@ def _continue_run_stream(
     6. Cleanup and store the run response and session
     """
 
-    from agno.agent._hooks import execute_post_hooks
+    from agno.agent._hooks import execute_post_hooks, execute_pre_hooks
     from agno.agent._init import disconnect_connectable_tools
     from agno.agent._response import (
         generate_followups_stream,
@@ -4069,6 +4098,22 @@ def _continue_run_stream(
                         store_events=agent.store_events,
                     )
 
+                if rerun_pre_hooks and agent.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = execute_pre_hooks(
+                        agent,
+                        hooks=continue_pre_hooks(agent.pre_hooks),
+                        run_response=run_response,
+                        run_input=run_response.input,
+                        run_context=run_context,
+                        session=session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        stream_events=stream_events,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    yield from pre_hook_iterator
+
                 # 2. Handle the updated tools
                 messages_before = len(run_messages.messages)
                 for event in handle_tool_call_updates_stream(
@@ -4094,6 +4139,7 @@ def _continue_run_stream(
                     stream_events=stream_events,
                     session_state=run_context.session_state,
                     run_context=run_context,
+                    continued=True,
                 ):
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
@@ -4345,6 +4391,8 @@ def acontinue_run_dispatch(  # type: ignore
     knowledge_filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     dependencies: Optional[Dict[str, Any]] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    add_history_to_context: Optional[bool] = None,
+    output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None,
     debug_mode: Optional[bool] = None,
     yield_run_output: bool = False,
     background: bool = False,
@@ -4438,6 +4486,8 @@ def acontinue_run_dispatch(  # type: ignore
         knowledge_filters=knowledge_filters,
         metadata=metadata,
         session_metadata=_session_metadata,
+        add_history_to_context=add_history_to_context,
+        output_schema=output_schema,
     )
 
     # Prepare arguments for the model
@@ -4452,6 +4502,7 @@ def acontinue_run_dispatch(  # type: ignore
         dependencies=opts.dependencies,
         knowledge_filters=opts.knowledge_filters,
         metadata=opts.metadata,
+        output_schema=opts.output_schema,
     )
     # Apply options with precedence: explicit args > existing run_context > resolved defaults.
     opts.apply_to_context(
@@ -4485,6 +4536,7 @@ def acontinue_run_dispatch(  # type: ignore
                 user_id=user_id,
                 session_id=session_id,
                 response_format=response_format,
+                add_history_to_context=opts.add_history_to_context,
                 stream_events=opts.stream_events,
                 yield_run_output=opts.yield_run_output,
                 debug_mode=debug_mode,
@@ -4508,6 +4560,7 @@ def acontinue_run_dispatch(  # type: ignore
             user_id=user_id,
             session_id=session_id,
             response_format=response_format,
+            add_history_to_context=opts.add_history_to_context,
             stream_events=opts.stream_events,
             yield_run_output=opts.yield_run_output,
             debug_mode=debug_mode,
@@ -4530,6 +4583,7 @@ def acontinue_run_dispatch(  # type: ignore
             run_id=run_id,
             user_id=user_id,
             response_format=response_format,
+            add_history_to_context=opts.add_history_to_context,
             debug_mode=debug_mode,
             background_tasks=background_tasks,
             **kwargs,
@@ -4810,6 +4864,7 @@ async def _acontinue_run(
     session_id: str,
     run_context: RunContext,
     run_response: Optional[RunOutput] = None,
+    add_history_to_context: Optional[bool] = None,
     requirements: Optional[List[RunRequirement]] = None,
     input: Optional[str] = None,
     continue_from: Union[int, Literal["end", "last_user"]] = "end",
@@ -4842,7 +4897,7 @@ async def _acontinue_run(
     13. Create session summary
     14. Cleanup and store (scrub, stop timer, save to file, add to session, calculate metrics, save session)
     """
-    from agno.agent._hooks import aexecute_post_hooks
+    from agno.agent._hooks import aexecute_post_hooks, aexecute_pre_hooks
     from agno.agent._init import disconnect_connectable_tools, disconnect_mcp_tools
     from agno.agent._messages import _arecompact_after_overflow, aget_continue_run_messages
     from agno.agent._response import (
@@ -4858,6 +4913,9 @@ async def _acontinue_run(
 
     log_debug(f"Agent Run Continue: {run_response.run_id if run_response else run_id}", center=True)  # type: ignore
     agent_session: Optional[AgentSession] = None
+
+    # Decided once: an earlier attempt of this continue leaves the run reading as stopped.
+    rerun_pre_hooks: Optional[bool] = None
 
     # Resolve retry parameters
     try:
@@ -5044,6 +5102,24 @@ async def _acontinue_run(
 
                 run_response = cast(RunOutput, run_response)
 
+                if rerun_pre_hooks is None:
+                    rerun_pre_hooks = resumes_stopped_run(run_response.status, fork)
+                if rerun_pre_hooks and agent.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = aexecute_pre_hooks(
+                        agent,
+                        hooks=continue_pre_hooks(agent.pre_hooks, async_mode=True),
+                        run_response=run_response,
+                        run_context=run_context,
+                        run_input=run_response.input,
+                        session=agent_session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    async for _ in pre_hook_iterator:
+                        pass
+
                 # 5. Determine tools for model
                 agent.model = cast(Model, agent.model)
                 processed_tools = await agent.aget_tools(
@@ -5068,7 +5144,9 @@ async def _acontinue_run(
                     agent,
                     input=input_messages,
                     session=agent_session,
-                    add_history_to_context=agent.add_history_to_context,
+                    add_history_to_context=(
+                        add_history_to_context if add_history_to_context is not None else agent.add_history_to_context
+                    ),
                     run_response=run_response,
                 )
 
@@ -5113,7 +5191,7 @@ async def _acontinue_run(
                     response_format=response_format,
                     tools=_tools,
                     tool_choice=agent.tool_choice,
-                    tool_call_limit=agent.tool_call_limit,
+                    tool_call_limit=tool_call_limit_left(agent.tool_call_limit, run_messages.messages, run_response),
                     run_response=run_response,
                     send_media_to_model=agent.send_media_to_model,
                     compression_manager=agent.compression_manager if agent.compress_tool_results else None,
@@ -5361,6 +5439,7 @@ async def _acontinue_run_stream(
     run_id: Optional[str] = None,
     user_id: Optional[str] = None,
     response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
+    add_history_to_context: Optional[bool] = None,
     stream_events: bool = False,
     yield_run_output: bool = False,
     debug_mode: Optional[bool] = None,
@@ -5382,7 +5461,7 @@ async def _acontinue_run_stream(
     10. Execute post-hooks
     11. Cleanup and store the run response and session
     """
-    from agno.agent._hooks import aexecute_post_hooks
+    from agno.agent._hooks import aexecute_post_hooks, aexecute_pre_hooks
     from agno.agent._init import disconnect_connectable_tools, disconnect_mcp_tools
     from agno.agent._messages import aget_continue_run_messages
     from agno.agent._response import (
@@ -5398,6 +5477,9 @@ async def _acontinue_run_stream(
     log_debug(f"Agent Run Continue: {run_response.run_id if run_response else run_id}", center=True)  # type: ignore
 
     agent_session: Optional[AgentSession] = None
+
+    # Decided once: an earlier attempt of this continue leaves the run reading as stopped.
+    rerun_pre_hooks: Optional[bool] = None
 
     # Resolve retry parameters
     try:
@@ -5582,6 +5664,25 @@ async def _acontinue_run_stream(
 
                 run_response = cast(RunOutput, run_response)
 
+                if rerun_pre_hooks is None:
+                    rerun_pre_hooks = resumes_stopped_run(run_response.status, fork)
+                if rerun_pre_hooks and agent.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = aexecute_pre_hooks(
+                        agent,
+                        hooks=continue_pre_hooks(agent.pre_hooks, async_mode=True),
+                        run_response=run_response,
+                        run_context=run_context,
+                        run_input=run_response.input,
+                        session=agent_session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        stream_events=stream_events,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    async for event in pre_hook_iterator:
+                        yield event
+
                 # 5. Determine tools for model
                 agent.model = cast(Model, agent.model)
                 processed_tools = await agent.aget_tools(
@@ -5606,7 +5707,9 @@ async def _acontinue_run_stream(
                     agent,
                     input=input_messages,
                     session=agent_session,
-                    add_history_to_context=agent.add_history_to_context,
+                    add_history_to_context=(
+                        add_history_to_context if add_history_to_context is not None else agent.add_history_to_context
+                    ),
                     run_response=run_response,
                 )
 
@@ -5670,6 +5773,7 @@ async def _acontinue_run_stream(
                         response_format=response_format,
                         stream_events=stream_events,
                         run_context=run_context,
+                        continued=True,
                     ):
                         if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                             await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -5689,6 +5793,7 @@ async def _acontinue_run_stream(
                         response_format=response_format,
                         stream_events=stream_events,
                         run_context=run_context,
+                        continued=True,
                     ):
                         if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                             await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -6469,6 +6574,7 @@ def _sync_run_response_with_model_response(
     if model_response.tool_executions is not None:
         run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
     run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+    store_media_util(run_response, model_response)
 
 
 def _mark_checkpoint_message(run_response: RunOutput) -> None:

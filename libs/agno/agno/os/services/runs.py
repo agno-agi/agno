@@ -12,6 +12,7 @@ from agno.agent.agent import Agent
 from agno.agents.base import BaseExternalAgent
 from agno.remote.base import BaseRemote
 from agno.run.agent import RunOutput
+from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowRunOutput
@@ -70,11 +71,38 @@ async def continue_paused_run(
     # this service backs the MCP continue_run tool, which must not execute a
     # ticketed run inline while an HTTP durable continue CASes the ticket
     # (the cross-door double-execution race). 409/503 HTTPException raises.
-    from agno.os.job_queue import araise_if_ticket_owns_continue, get_active_queue_worker
+    from agno.os.job_queue import (
+        acontinue_after_failure,
+        araise_if_ticket_owns_continue,
+        await_continued_leg,
+        get_active_queue_worker,
+    )
 
     component_type = (
         "workflow" if isinstance(component, Workflow) else ("team" if isinstance(component, Team) else "agent")
     )
+    if not isinstance(component, Workflow) and not requirements:
+        # A run that rode the queue and stopped mid-flight is continued by a worker, on its ticket.
+        accepted = await acontinue_after_failure(
+            get_active_queue_worker(),
+            component,
+            component_type,
+            getattr(component, "id", None),
+            run_id,
+            session_id,
+            user_id,
+            {"continue_from": "end", "kwargs": {}},
+        )
+        if accepted is not None:
+            left_queue = await await_continued_leg(get_active_queue_worker(), component, run_id, session_id, user_id)
+            continued = await component.aget_run_output(run_id, session_id=session_id, user_id=user_id)
+            if continued is None:
+                raise ValueError(f"Run {run_id} not found")
+            if not left_queue:
+                # No worker has started the leg: the row still holds the failed attempt's words.
+                continued.status = RunStatus.pending
+                continued.content = "The continue of this run is queued and has not started. Read the run again later."
+            return continued
     await araise_if_ticket_owns_continue(
         get_active_queue_worker(), run_id, component_type=component_type, component_id=getattr(component, "id", None)
     )
