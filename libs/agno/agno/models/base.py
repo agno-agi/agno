@@ -66,6 +66,17 @@ from agno.utils.tools import get_function_call_for_tool_call, get_function_call_
 # these isinstance checks run per streamed item on the hot path.
 _ALL_RUN_OUTPUT_EVENT_TYPES = RUN_OUTPUT_EVENT_TYPES + TEAM_RUN_OUTPUT_EVENT_TYPES + WORKFLOW_RUN_OUTPUT_EVENT_TYPES
 
+# What one model call answers into the response of a non-streaming loop.
+_ANSWER_FIELDS = (
+    "content",
+    "reasoning_content",
+    "redacted_reasoning_content",
+    "citations",
+    "audio",
+    "images",
+    "videos",
+)
+
 
 @dataclass
 class MessageData:
@@ -974,6 +985,10 @@ class Model(ABC):
             assistant_message = Message(role=self.assistant_message_role)
             # Initialize message metrics and start timer before model call
             self._ensure_message_metrics_initialized(assistant_message)
+            # What the response holds before this call answers into it (see _drop_superseded_answer)
+            _answered_before = (
+                {name: getattr(model_response, name) for name in _ANSWER_FIELDS} if interrupt is not None else {}
+            )
             try:
                 _model_call = self._aprocess_model_response(
                     messages=messages,
@@ -1173,6 +1188,7 @@ class Model(ABC):
             # run takes it in and the model answers it, instead of ending without it.
             if interrupt is not None and await interrupt.acheck():
                 if await self._atake_interrupt(interrupt, after_tool_results, model_response, messages):
+                    self._drop_superseded_answer(model_response, _answered_before)
                     continue
 
             # No tool calls or finished processing them
@@ -2053,6 +2069,19 @@ class Model(ABC):
             # run takes it in and the model answers it, instead of ending without it.
             if interrupt is not None and await interrupt.acheck():
                 if await self._atake_interrupt(interrupt, after_tool_results, model_response, messages):
+                    # The answer to the steer replaces the one this call gave. That one stays in the
+                    # messages; say what it was, so whoever adds the stream up can take it out again.
+                    _answered = stream_data.response_content if stream_model_response else model_response.content
+                    _reasoned = (
+                        stream_data.response_reasoning_content
+                        if stream_model_response
+                        else model_response.reasoning_content
+                    )
+                    yield ModelResponse(
+                        event=ModelResponseEvent.model_request_interrupted.value,
+                        content=_answered if isinstance(_answered, str) else None,
+                        reasoning_content=_reasoned if isinstance(_reasoned, str) else None,
+                    )
                     continue
 
             # No tool calls or finished processing them
@@ -2414,6 +2443,14 @@ class Model(ABC):
             tool_args=function_call.arguments,
             tool_call_error=True,
         )
+
+    @staticmethod
+    def _drop_superseded_answer(model_response: ModelResponse, answered_before: Dict[str, Any]) -> None:
+        """A steer arrived as a model call answered, and the model is asked again: that call's answer
+        is not part of the response. What the response held before the call (earlier tool output)
+        is put back; the call's assistant message stays in the messages."""
+        for name, value in answered_before.items():
+            setattr(model_response, name, value)
 
     async def _atake_interrupt(
         self,

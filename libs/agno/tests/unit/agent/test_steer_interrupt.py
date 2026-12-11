@@ -632,6 +632,42 @@ async def test_a_steer_already_in_the_messages_does_not_stop_the_run_again(manag
     assert [m.id for m in run.messages].count("taken") == 1
 
 
+class _SteeredAsItAnswers(_Model):
+    """Its first call returns its answer in the same step the steer arrives in: too late to be stopped."""
+
+    async def ainvoke(self, *args, **kwargs) -> ModelResponse:
+        messages = self._record(args, kwargs)
+        if len(self.calls) == 1:
+            Agent.steer_run(RUN_ID, STEER, interrupt=True)
+        return self._answer(messages)
+
+    async def ainvoke_stream(self, *args, **kwargs) -> AsyncIterator[ModelResponse]:
+        messages = self._record(args, kwargs)
+        if len(self.calls) == 1:
+            Agent.steer_run(RUN_ID, STEER, interrupt=True)
+        yield self._answer(messages)
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_steer_that_arrives_as_the_model_answers_replaces_that_answer(component_type: str, stream: bool):
+    signals = _Signals()
+    model = _SteeredAsItAnswers(signals)
+    component = _component(signals, model, component_type)
+
+    if stream:
+        async for _ in component.arun("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True, stream_events=True):
+            pass
+        run = component.get_run_output(RUN_ID, SESSION_ID)
+    else:
+        run = await component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    # The model reads what it had answered; the run's answer is the one to the steer alone.
+    assert model.calls[1] == [("user", "go"), ("assistant", "answer"), ("user", STEER)]
+    assert run.status == RunStatus.completed and run.content == "answer to the steer"
+
+
 class _Down(_Model):
     """A model whose provider is down."""
 
