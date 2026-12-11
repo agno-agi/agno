@@ -250,7 +250,9 @@ def test_acceptance_freezes_scope_and_backlog_clears_it(client):
     assert client.patch(path, json={"title": "Renamed"}).json()["executor_id"] == "writer"
     assert transition(client, path, "backlog").status_code == 200
     backlog = client.get(path).json()
-    assert all(backlog[key] is None for key in ["executor_type", "executor_id", "accepted_by", "accepted_at"])
+    # The return withdraws the acceptance. The executor stays, as the one the Task suggests.
+    assert (backlog["executor_type"], backlog["executor_id"]) == ("agent", "writer")
+    assert backlog["accepted_by"] is None and backlog["accepted_at"] is None
     assert client.patch(path, json={"brief": "Changed"}).status_code == 200
     assert transition(client, path, "ready").status_code == 200
     assert transition(client, path, "in_progress").status_code == 409
