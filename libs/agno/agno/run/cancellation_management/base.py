@@ -5,12 +5,16 @@ from typing import Dict, Optional, Set
 
 @dataclass(frozen=True)
 class RunOwner:
-    """Who a run belongs to while it executes: its agent or team, its session and its user."""
+    """Who a run belongs to while it executes: its agent or team, its session and its user.
+
+    ``execution_id`` tells one execution of the run from another under the same run id.
+    """
 
     component_type: str
     component_id: Optional[str] = None
     session_id: Optional[str] = None
     user_id: Optional[str] = None
+    execution_id: Optional[str] = None
 
 
 class BaseRunCancellationManager(ABC):

@@ -691,6 +691,44 @@ def test_a_factory_run_is_steered_through_its_factory(manager, authorized: bool)
     assert STEER in [m.content for m in done.messages]
 
 
+@pytest.mark.parametrize("duplicate", ["of another agent", "of the same agent, session and user"])
+def test_a_duplicate_run_that_ends_first_leaves_the_run_id_in_use(manager, duplicate: str):
+    # A duplicate started in process is not refused. When it ends, the first run must still hold the
+    # id: otherwise the next run under it becomes the owner, and its caller steers the first run.
+    from agno.run.cancel import get_run_owner, is_run_executing
+
+    app = _App(authorized=True, steer_in="never")
+    if duplicate == "of another agent":
+        short, session_id = Agent(id="agent-3", model=_ScriptedModel([]), db=app.agent.db, telemetry=False), "another"
+    else:
+        short, session_id = Agent(id="agent-1", model=_ScriptedModel([]), db=app.agent.db, telemetry=False), SESSION_ID
+    app.other.model = _SteersWhileItAnswers(app, "agents/agent-2")
+    app.other.checkpoint = "tool-batch"
+    started: List[Any] = []
+    held: List[Any] = []
+
+    @tool
+    def third() -> str:
+        """A duplicate of this run ends, then another caller starts a run under the id over HTTP."""
+        short.run("go", run_id=RUN_ID, session_id=session_id)
+        held.append((is_run_executing(RUN_ID), getattr(get_run_owner(RUN_ID), "component_id", None)))
+        started.append(
+            app.client.post("/agents/agent-2/runs", data={"message": "go", "run_id": RUN_ID, "stream": "false"})
+        )
+        return "third done"
+
+    app.agent.tools = [third]
+    app.model._plan = [[("third", {})]]
+
+    done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert held == [(True, "agent-1")]
+    assert [r.status_code for r in started] == [409]
+    assert [r.status_code for r in app.responses] == []
+    assert STEER not in [m.content for m in done.messages]
+    assert is_run_executing(RUN_ID) is False and get_run_owner(RUN_ID) is None
+
+
 def test_steer_routes_are_documented(app: _App):
     paths = app.client.get("/openapi.json").json()["paths"]
 

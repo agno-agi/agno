@@ -6,6 +6,7 @@ so the steer arrives while a tool batch is running, in every execution mode.
 
 import json
 import uuid
+import asyncio
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 import pytest
@@ -531,6 +532,63 @@ async def test_a_continue_takes_in_the_steer_sent_while_the_run_was_paused(
         assert names.count(steered) == 1
         assert events[names.index(steered)].steer_id == steer.id
         assert names.index(steered) < names.index(requested)
+
+
+async def _ended(run_id: str = RUN_ID) -> bool:
+    """Whether the run has given its run id back. A background run does so some time after it is started."""
+    from agno.run import cancel
+
+    for _ in range(200):
+        if not cancel.is_run_executing(run_id):
+            break
+        await asyncio.sleep(0.01)
+    return not cancel.is_run_executing(run_id) and cancel.get_run_owner(run_id) is None
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream", "background", "background stream"])
+@pytest.mark.asyncio
+async def test_a_run_holds_its_run_id_only_while_it_executes(component_type: str, mode: str, monkeypatch):
+    # However often one execution registers, its one cleanup gives the run id back.
+    from agno.run import cancel
+
+    monkeypatch.setattr(cancel, "_duplicate_executions", {})
+    scene = _Scene(component_type, plan=[[("first", {})]])
+    held: List[Any] = []
+    scene.component.tools[0].entrypoint = lambda: held.append(cancel.get_run_owner(RUN_ID)) or "first done"
+
+    if mode == "background":
+        await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID, background=True)
+    elif mode == "background stream":
+        async for _ in scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID, background=True, stream=True):
+            pass
+    else:
+        await _run_in(scene, mode)
+
+    assert await _ended()
+    assert [owner.component_id for owner in held] == [scene.component.id]
+    assert cancel._duplicate_executions == {}
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_continued_run_holds_its_run_id_only_while_it_executes(component_type: str, mode: str, monkeypatch):
+    from agno.run import cancel
+
+    monkeypatch.setattr(cancel, "_duplicate_executions", {})
+    scene = _Scene(component_type, plan=[[("send_email", {})]])
+    paused = await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+    assert paused.status == RunStatus.paused and await _ended()
+    requirements = paused.active_requirements
+    for requirement in requirements:
+        requirement.confirm()
+
+    await _continue_in(scene, mode, requirements)
+
+    assert scene.stored().status == RunStatus.completed
+    assert await _ended()
+    assert cancel._duplicate_executions == {}
 
 
 @pytest.mark.parametrize("component_type", ["agent", "team"])

@@ -285,6 +285,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
             component_id=data.get("component_id"),
             session_id=data.get("session_id"),
             user_id=data.get("user_id"),
+            execution_id=data.get("execution_id"),
         )
 
     def get_run_owner(self, run_id: str) -> Optional[RunOwner]:
