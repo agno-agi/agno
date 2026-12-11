@@ -890,6 +890,71 @@ def test_no_decision_is_recorded_without_a_confirmation(chat, decision, answer):
     )
 
 
+@pytest.mark.parametrize("case", ["unsandboxed", "multiple", "invalid_repo", "missing_scope", "changed"])
+def test_pr_approval_refuses_out_of_scope_starts(system, monkeypatch, case):
+    from tests.unit.os.test_company_sandboxed_task_goal import writer_pushes_code
+
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    if case != "unsandboxed":
+        writer_pushes_code(monkeypatch, client, agent_os, task["goal_id"])
+    named = {"title": task["title"], "task_id": task["id"], "updated_at": task.get("updated_at")}
+    if case == "changed":
+        named["updated_at"] = 1
+    scopes = [scope for scope in SCOPES if case != "missing_scope" or scope != "wiki:read"]
+    result = call(
+        agent_os,
+        "accept_company_task",
+        context(scopes),
+        tasks=[named, named] if case == "multiple" else [named],
+        executor_type="agent",
+        executor_id="writer",
+        start_and_open_pr_in="example/sdk\nother" if case == "invalid_repo" else "example/sdk",
+    )
+    assert result.startswith("Not done"), result
+    assert db.get_task(task["id"])["status"] == "backlog"
+    assert asyncio.run(queue.store.get_job(task_run_id(task["id"], 1))) is None
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_one_confirmation_starts_only_the_named_pr_task(chat, monkeypatch, approve):
+    from tests.unit.os.test_company_sandboxed_task_goal import writer_pushes_code
+
+    task = chat.proposal(brief="Fix the parser in example/sdk.")
+    writer_pushes_code(monkeypatch, chat.client, chat.os, task["goal_id"])
+    args = {
+        "tasks": [{"title": task["title"], "task_id": task["id"], "updated_at": task["updated_at"]}],
+        "executor_type": "agent",
+        "executor_id": "writer",
+        "start_and_open_pr_in": "example/sdk",
+    }
+    paused = ask(chat, "accept_company_task", args)
+    assert paused.is_paused and len(paused.requirements) == 1
+    assert paused.requirements[0].tool_execution.tool_args == args
+    assert chat.db.get_task(task["id"])["status"] == "backlog"
+    if approve:
+        paused.requirements[0].confirm()
+    else:
+        paused.requirements[0].reject("Keep it in the backlog")
+    with authorization_scope(person):
+        result = asyncio.run(chat.os.manager.acontinue_run(run_response=paused, user_id="alice"))
+    assert not result.is_paused
+    saved = chat.db.get_task(task["id"])
+    job = asyncio.run(chat.queue.store.get_job(task_run_id(task["id"], 1)))
+    if not approve:
+        assert saved["status"] == "backlog" and job is None
+        return
+    assert saved["status"] == "in_progress", result.content
+    assert saved["accepted_by"] == job["user_id"] == "alice"
+    payload = json.loads(job["payload"]["input"])
+    assert payload["brief"] == task["brief"]
+    instructions = payload["execution_context"]["instructions"]
+    assert "example/sdk" in instructions and "PR URL" in instructions and "Never merge or deploy" in instructions
+    # A later ordinary start cannot infer publication permission from the brief or the audit trail.
+    ordinary = json.loads(asyncio.run(_task_input(None, dict(saved, goal_id=None), accepted_execution=True)))
+    assert "example/sdk" not in ordinary["execution_context"]["instructions"]
+
+
 def test_one_confirmation_covers_several_tasks(chat):
     from tests.unit.os.test_mini_agent_tasks import headers as chat_headers
 

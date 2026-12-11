@@ -258,6 +258,7 @@ def test_work_for_an_executor_that_pushes_code_is_a_proposal_the_person_confirms
     reply = add(agent_os, context(), start=True, executor_type="agent", executor_id="writer")
     task = only_task(db)
     assert reply.startswith("Recorded") and "runs in a sandbox and can push code" in reply, reply
+    assert "start_and_open_pr_in" in reply
     assert (task["status"], task["accepted_by"], task["executor_id"], task["job_id"], task["goal_id"]) == (
         "backlog",
         None,
