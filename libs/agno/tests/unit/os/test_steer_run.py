@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from agno.agent.agent import Agent
 from agno.db.in_memory import InMemoryDb
@@ -35,22 +36,44 @@ def manager(monkeypatch) -> InMemoryRunSteeringManager:
 # -- Endpoints ----------------------------------------------------------------
 
 
-class _App:
-    """An agent and a team behind an AgentOS app. The agent's first tool steers its run over HTTP."""
+class _Authorized(BaseHTTPMiddleware):
+    """What the JWT middleware leaves on a request: a caller who may run every component, with no user isolation."""
 
-    def __init__(self) -> None:
+    async def dispatch(self, request: Any, call_next: Any) -> Any:
+        request.state.user_id = "caller"
+        request.state.scopes = ["agents:agent-1:run", "agents:agent-2:run", "teams:team-1:run"]
+        request.state.user_isolation_enabled = False
+        request.state.authorization_enabled = True
+        return await call_next(request)
+
+
+class _App:
+    """Two agents and a team behind an AgentOS app. One tool of the first agent steers its run over HTTP."""
+
+    def __init__(
+        self,
+        authorized: bool = False,
+        steer_through: str = "agents/agent-1",
+        steer_in: str = "first",
+        checkpoint: Optional[str] = None,
+    ) -> None:
         self.responses: List[Any] = []
         self.model = _ScriptedModel([[("first", {})], [("second", {})]])
 
+        def _steer_in(batch: str) -> None:
+            if batch == steer_in:
+                self.responses.append(self.steer(steer_through, RUN_ID, session_id=SESSION_ID))
+
         @tool
         def first() -> str:
-            """The batch that is running when the steer arrives."""
-            self.responses.append(self.steer("agents/agent-1", RUN_ID, session_id=SESSION_ID))
+            """The first batch."""
+            _steer_in("first")
             return "first done"
 
         @tool
         def second() -> str:
-            """The batch after the steer."""
+            """The second batch."""
+            _steer_in("second")
             return "second done"
 
         @tool(requires_confirmation=True)
@@ -58,12 +81,21 @@ class _App:
             """Needs a person's approval."""
             return "email sent"
 
+        db = InMemoryDb()
         self.agent = Agent(
-            id="agent-1", model=self.model, tools=[first, second, send_email], db=InMemoryDb(), telemetry=False
+            id="agent-1",
+            model=self.model,
+            tools=[first, second, send_email],
+            db=db,
+            checkpoint=checkpoint,
+            telemetry=False,
         )
+        other = Agent(id="agent-2", model=_ScriptedModel([]), db=db, telemetry=False)
         member = Agent(id="member", name="Member", model=_ScriptedModel([]), telemetry=False)
-        self.team = Team(id="team-1", model=_ScriptedModel([]), members=[member], db=InMemoryDb(), telemetry=False)
-        app = AgentOS(agents=[self.agent], teams=[self.team], telemetry=False).get_app()
+        self.team = Team(id="team-1", model=_ScriptedModel([]), members=[member], db=db, telemetry=False)
+        app = AgentOS(agents=[self.agent, other], teams=[self.team], telemetry=False).get_app()
+        if authorized:
+            app.add_middleware(_Authorized)
         self.client = TestClient(app, raise_server_exceptions=False)
 
     def steer(self, component: str, run_id: str, input: Optional[str] = STEER, session_id: Optional[str] = None) -> Any:
@@ -270,6 +302,69 @@ def test_a_scoped_caller_must_own_the_run(app: _App, manager, monkeypatch):
     # The owner gets past the ownership check; the run has finished, which is what they are told.
     monkeypatch.setattr(os_steering, "get_scoped_user_id", lambda request: "owner")
     assert app.steer("agents/agent-1", RUN_ID, session_id=SESSION_ID).status_code == 409
+
+
+# With authorization on, the caller was let through for the component in the path. The run they name
+# has to be a run of that component: a steer puts a message in front of the run's model.
+
+
+@pytest.mark.parametrize("route", ["agents/agent-2", "teams/team-1"])
+def test_an_authorized_caller_cannot_steer_a_run_through_another_component(manager, route: str):
+    # The run of agent-1 has stored nothing yet when the steer names it through another component.
+    app = _App(authorized=True, steer_through=route)
+
+    done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert [r.status_code for r in app.responses] == [404]
+    assert STEER not in [m.content for m in done.messages]
+    assert _pending(manager) == []
+
+
+@pytest.mark.parametrize("route, expected", [("agents/agent-1", 202), ("agents/agent-2", 404), ("teams/team-1", 404)])
+def test_an_authorized_caller_steers_a_stored_run_of_the_component(manager, route: str, expected: int):
+    # The checkpoint after the first batch stored the run, so the second batch can be tied to agent-1.
+    app = _App(authorized=True, steer_through=route, steer_in="second", checkpoint="tool-batch")
+
+    done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert [r.status_code for r in app.responses] == [expected]
+    assert (STEER in [m.content for m in done.messages]) == (expected == 202)
+    assert _pending(manager) == []
+
+
+@pytest.mark.parametrize(
+    "component_type, component_id, expected",
+    [("agent", "agent-1", 202), ("agent", "agent-2", 404), ("team", "agent-1", 404)],
+)
+def test_an_authorized_caller_steers_a_queued_run_of_the_component(
+    manager, component_type: str, component_id: str, expected: int
+):
+    # A run the queue holds has a ticket that names its component before anything is stored.
+    app = _App(authorized=True)
+
+    class _Store:
+        async def get_job(self, job_id: str) -> Dict[str, Any]:
+            return {"id": job_id, "status": "queued", "component_type": component_type, "component_id": component_id}
+
+    class _Worker:
+        store = _Store()
+
+    app.client.app.state.queue_worker = _Worker()  # type: ignore[attr-defined]
+
+    assert app.steer("agents/agent-1", RUN_ID).status_code == expected
+    assert len(_pending(manager)) == (1 if expected == 202 else 0)
+
+
+def test_an_authorized_caller_cannot_steer_a_run_nothing_ties_to_the_component(manager):
+    # A foreground run stores nothing until its first checkpoint, or until it ends without one.
+    # Until then nothing says whose run it is, and the steer is refused rather than taken on trust.
+    app = _App(authorized=True)
+
+    done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert [r.status_code for r in app.responses] == [404]
+    assert STEER not in [m.content for m in done.messages]
+    assert _pending(manager) == []
 
 
 def test_steer_routes_are_documented(app: _App):

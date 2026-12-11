@@ -6563,6 +6563,7 @@ def _sync_run_response_with_model_response(
     run_response: RunOutput,
     run_messages: RunMessages,
     model_response: ModelResponse,
+    messages: Optional[List[Message]] = None,
 ) -> None:
     """Mirror the in-flight model_response/run_messages state onto run_response.
 
@@ -6573,7 +6574,9 @@ def _sync_run_response_with_model_response(
     """
     if model_response.tool_executions is not None:
         run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
-    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+    # ``messages`` is the list the executing model reads, when that is not the run's own (a fallback model).
+    live = run_messages.messages if messages is None else messages
+    run_response.messages = [m for m in live if m.add_to_agent_memory]
     store_media_util(run_response, model_response)
 
 
@@ -6734,6 +6737,7 @@ def build_after_tool_results_callback(
     run_messages: RunMessages,
     run_context: Optional[RunContext] = None,
     steered: Optional[List[RunSteer]] = None,
+    messages: Optional[List[Message]] = None,
 ) -> Any:
     """Build the sync ``after_tool_results`` callback the model calls after each tool batch.
 
@@ -6745,19 +6749,32 @@ def build_after_tool_results_callback(
     messages/tools and writes a checkpoint, steers included. A steer is acknowledged
     only once the stored run is read back and holds it, so a run that stops before
     that, or whose write failed, finds the steer again when it is resumed.
+
+    ``messages`` is the list the executing model reads, when that is not ``run_messages.messages``:
+    a fallback model runs on a copy, and gets the callback of that copy from ``for_messages``.
     """
     checkpointing = agent.checkpoint == "tool-batch"
+    live = run_messages.messages if messages is None else messages
 
     def _callback(model_response: ModelResponse) -> None:
-        taken = take_steers(run_response, run_messages.messages, role=agent.user_message_role, delivered=steered)
+        taken = take_steers(run_response, live, role=agent.user_message_role, delivered=steered)
         if checkpointing:
-            _sync_run_response_with_model_response(run_response, run_messages, model_response)
+            _sync_run_response_with_model_response(run_response, run_messages, model_response, live)
             checkpoint_run(agent, run_response, session, run_context)
             if agent.db is not None:
                 # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
                 taken = stored_steers(agent.db, run_response.run_id, session.session_id, taken)
         ack_steers(run_response.run_id, taken)
 
+    if messages is None:
+        # A fallback model runs its loop on its own copy of the messages, and asks for the callback of that copy.
+        setattr(
+            _callback,
+            "for_messages",
+            lambda copy: build_after_tool_results_callback(
+                agent, run_response, session, run_messages, run_context, steered, copy
+            ),
+        )
     return _callback
 
 
@@ -6768,20 +6785,31 @@ def abuild_after_tool_results_callback(
     run_messages: RunMessages,
     run_context: Optional[RunContext] = None,
     steered: Optional[List[RunSteer]] = None,
+    messages: Optional[List[Message]] = None,
 ) -> Any:
     """Async variant of :func:`build_after_tool_results_callback`."""
     checkpointing = agent.checkpoint == "tool-batch"
+    live = run_messages.messages if messages is None else messages
 
     async def _callback(model_response: ModelResponse) -> None:
-        taken = await atake_steers(run_response, run_messages.messages, role=agent.user_message_role, delivered=steered)
+        taken = await atake_steers(run_response, live, role=agent.user_message_role, delivered=steered)
         if checkpointing:
-            _sync_run_response_with_model_response(run_response, run_messages, model_response)
+            _sync_run_response_with_model_response(run_response, run_messages, model_response, live)
             await acheckpoint_run(agent, run_response, session, run_context)
             if agent.db is not None:
                 # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
                 taken = await astored_steers(agent.db, run_response.run_id, session.session_id, taken)
         await aack_steers(run_response.run_id, taken)
 
+    if messages is None:
+        # A fallback model runs its loop on its own copy of the messages, and asks for the callback of that copy.
+        setattr(
+            _callback,
+            "for_messages",
+            lambda copy: abuild_after_tool_results_callback(
+                agent, run_response, session, run_messages, run_context, steered, copy
+            ),
+        )
     return _callback
 
 

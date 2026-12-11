@@ -80,6 +80,19 @@ def _held_by_another_process(request: Request, ticket: Optional[Dict[str, Any]])
     return ticket.get("locked_by") != getattr(queue_worker, "worker_id", None)
 
 
+# The ticket's name for the component type of each steer route.
+_TICKET_COMPONENT_TYPE = {"agents": "agent", "teams": "team"}
+
+
+def _ticket_binds(
+    ticket: Optional[Dict[str, Any]], component: Any, component_type: ComponentType, component_id: str
+) -> bool:
+    """Whether the run's queue ticket says it is a run of the path component."""
+    if ticket is None or ticket.get("component_type") != _TICKET_COMPONENT_TYPE.get(component_type):
+        return False
+    return ticket.get("component_id") in (component_id, getattr(component, "id", None) or component_id)
+
+
 async def asteer_component_run(
     request: Request,
     component: Any,
@@ -98,6 +111,7 @@ async def asteer_component_run(
     run_id alone, so the run must be tied to the caller and the path component first.
     ``component`` is the resolved agent or team, or its factory with ``is_factory``.
     """
+    ticket = await _aread_ticket(request, run_id)
     scoped_user_id = get_scoped_user_id(request)
     if scoped_user_id is not None:
         # Non-admin JWT callers must supply a session_id and the run must live in a session they own.
@@ -112,13 +126,20 @@ async def asteer_component_run(
                 component, session_id, run_id, scoped_user_id, component_type=component_type, component_id=component_id
             )
     else:
-        # RBAC without isolation: the run must still belong to the gated component.
+        # RBAC without isolation: the run must belong to the gated component. A run with neither a
+        # stored row nor a queue ticket cannot be tied to it, and a steer is not accepted on the
+        # run_id alone: it would reach the model of a run of any other component.
         await verify_run_belongs_to_component(
-            request, db, component_type=component_type, component_id=component_id, run_id=run_id, session_id=session_id
+            request,
+            db,
+            component_type=component_type,
+            component_id=component_id,
+            run_id=run_id,
+            session_id=session_id,
+            require_run=not _ticket_binds(ticket, component, component_type, component_id),
         )
 
     status = await _aread_run_status(db, run_id)
-    ticket = await _aread_ticket(request, run_id)
     # The queue still has work to do on a run whose ticket waits for a worker (a retry, a continue) or
     # is held by one. The row of such a run can read ERROR or PAUSED.
     queue_has_work = ticket is not None and ticket.get("status") in ("queued", "running")

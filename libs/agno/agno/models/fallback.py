@@ -183,6 +183,11 @@ def _copy_kwargs_with_fresh_messages(kwargs: dict) -> dict:
     attempt = dict(kwargs)
     if "messages" in attempt:
         attempt["messages"] = list(attempt["messages"])
+        # The callback run after each tool batch adds to the messages the model reads next (a steer)
+        # and stores them (a checkpoint). It has to act on this attempt's list, not the caller's.
+        for_messages = getattr(attempt.get("after_tool_results"), "for_messages", None)
+        if for_messages is not None:
+            attempt["after_tool_results"] = for_messages(attempt["messages"])
     return attempt
 
 
