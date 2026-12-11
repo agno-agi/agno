@@ -11,8 +11,10 @@ from agno.os.interfaces.msteams.helpers import (
     _SESSION_PAGE_SIZE,
     MSTeamsConfig,
     _format_exception,
+    _format_markdown,
     _lookup_options,
     _maybe_delivered,
+    _split_message,
     extract_conversation_ref,
     send_teams_message_async,
 )
@@ -115,7 +117,8 @@ class MSTeams(BaseInterface):
 
         Returns False when no saved chat is found: logs distinguish no sessions (wrong ID or no history) from sessions
         without a reference. Any other failure raises `MSTeamsAlertError`; send again only when its `maybe_delivered` is
-        False, since Teams cannot say whether an alert that timed out or met a server error arrived.
+        False, since Teams cannot say whether an alert that timed out or met a server error arrived. An alert long
+        enough to be sent in parts reports any failure as maybe delivered, as an earlier part may be in the chat.
         """
         if not text.strip():
             raise ValueError("text must not be blank")
@@ -180,7 +183,8 @@ class MSTeams(BaseInterface):
                 proactive=True,
             )
         except Exception as e:
-            if _maybe_delivered(e):
+            # An alert long enough to go out in parts may have some of them in the chat whichever part failed
+            if _maybe_delivered(e) or len(_split_message(_format_markdown(text, reasoning=False))) > 1:
                 raise MSTeamsAlertError("Teams alert may have been delivered", maybe_delivered=True) from e
             raise MSTeamsAlertError("Teams alert not delivered", maybe_delivered=False) from e
         return True

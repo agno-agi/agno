@@ -291,6 +291,17 @@ async def test_a_failed_alert_raises_one_error_that_says_whether_it_may_have_arr
     assert "SECRET123" not in str(raised.value)
 
 
+@pytest.mark.asyncio
+async def test_a_long_alert_refused_after_its_first_part_may_have_arrived():
+    # Sent in two parts: the first arrives, Teams refuses the second
+    with teams_credentials(), teams_http(201, 403) as http:
+        with pytest.raises(MSTeamsAlertError) as raised:
+            await MSTeams(agent=_stub()).asend_alert("user-1", "a" * 45_000)
+    assert len(http.requests) == 2
+    # Part of it is in the chat, so sending it again would repeat that part
+    assert raised.value.maybe_delivered is True
+
+
 def test_an_interface_requires_an_entity():
     with pytest.raises(ValueError, match="requires an agent, team, or workflow"):
         MSTeams()
@@ -345,29 +356,6 @@ def test_two_alerts_reuse_one_bot_token(sync):
 
 
 @pytest.mark.asyncio
-async def test_alert_finds_the_personal_chat_past_hundreds_of_newer_sessions_in_one_read(tmp_path):
-    db = SqliteDb(db_file=str(tmp_path / "many.db"))
-    _write_session(db, "msteams:agent-1:personal", 100, conv_id="personal")
-    # API runs and other sessions of the same user and agent, all newer than the chat
-    for i in range(262):
-        _write_session(db, f"api-session-{i}", 200 + i)
-    with (
-        patch.object(db, "get_sessions", wraps=db.get_sessions) as lookup,
-        patch(_SEND, new_callable=AsyncMock) as send,
-    ):
-        interface = MSTeams(agent=SimpleNamespace(id="agent-1", db=db))
-        interface._config = SimpleNamespace()
-        assert await interface.asend_alert("user-1", "hello") is True
-    assert send.call_args.kwargs["conversation_id"] == "personal"
-    assert lookup.call_count == 1
-    assert lookup.call_args.kwargs["filter_expr"] == {
-        "op": "STARTSWITH",
-        "key": "session_id",
-        "value": "msteams:agent-1:",
-    }
-
-
-@pytest.mark.asyncio
 async def test_alert_lookup_works_on_a_store_without_the_include_runs_option():
     # MySQL's get_sessions takes no include_runs; autospec raises TypeError if the lookup passes it anyway
     db = create_autospec(MySQLDb, instance=True)
@@ -379,11 +367,14 @@ async def test_alert_lookup_works_on_a_store_without_the_include_runs_option():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("json_data", [False, True])
-async def test_alert_finds_personal_ref_beyond_sixty_newer_sessions_off_the_event_loop(tmp_path, json_data):
+async def test_alert_reads_only_its_own_sessions_and_pages_to_the_chat_off_the_event_loop(tmp_path, json_data):
     db = SqliteDb(db_file=str(tmp_path / "paged.db"))
     _write_session(db, "msteams:agent-1:personal", 100, conv_id="personal")
+    # Newer sessions of the same user and agent: API runs the prefix filter skips, and 60 Teams ones to page past
+    for i in range(262):
+        _write_session(db, f"api-session-{i}", 200 + i)
     for i in range(60):
-        _write_session(db, f"msteams:agent-1:channel-{i}", 200 + i)
+        _write_session(db, f"msteams:agent-1:channel-{i}", 500 + i)
     original_get = db.get_sessions
     db_threads = []
 
@@ -392,6 +383,7 @@ async def test_alert_finds_personal_ref_beyond_sixty_newer_sessions_off_the_even
         assert kwargs["limit"] == 50
         assert kwargs["deserialize"] is False
         assert kwargs["include_runs"] is False
+        assert kwargs["filter_expr"] == {"op": "STARTSWITH", "key": "session_id", "value": "msteams:agent-1:"}
         rows, total = original_get(**kwargs)
         if json_data:
             for row in rows:

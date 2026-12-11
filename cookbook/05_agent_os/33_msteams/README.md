@@ -218,7 +218,9 @@ same) from sessions found without a usable reference. Every other failure raises
 its `maybe_delivered` is `True` after a timeout or a Teams server error, when the
 alert may already be in the chat and must not be sent again, and `False` when it
 surely did not arrive (a failed session lookup, a refused or never-connected
-request, a failed bot token), so sending again is safe. Blank text raises
+request, a failed bot token), so sending again is safe. An alert long enough to be
+sent in parts reports any failure as maybe delivered, since an earlier part may
+already be in the chat. Blank text raises
 `ValueError("text must not be blank")` before any session lookup. Conversation-reference saving is best effort: a failed save does not
 prevent the reply, and a later personal message tries to save the reference again.
 Call it from scheduled jobs, background tasks, or other request handlers.
@@ -283,8 +285,9 @@ debug level. Enable debug logging only where that is acceptable. Teams failure
 logs (all starting `MSTeams:`) use safe diagnostics only: the exception type, HTTP
 method and status, Teams' error code when it is a plain code (for example
 `code=ContentStreamNotAllowed`), and for an unexpected error the file and line
-where it was raised. A run that did not complete logs its Agno run id, status and
-error type; the run id leads to the run's record and names no person or chat.
+where it was raised. A run that did not complete logs its Agno run id and status,
+and for a streamed agent or team run its error type; the run id leads to the run's
+record and names no person or chat.
 URLs, user and conversation IDs, response bodies and exception messages are never
 logged. From the first Teams call on, the interface also silences the `httpx`,
 `httpx2` and Teams SDK loggers while it talks to Teams, since their debug and error

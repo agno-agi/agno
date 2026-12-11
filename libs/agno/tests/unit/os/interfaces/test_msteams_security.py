@@ -80,10 +80,44 @@ def jwks(signing_key, monkeypatch):
         yield key, fetch
 
 
+_OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def _header(kind, signing_key, claims):
+    if kind == "unsigned-kid":
+        return f"Bearer {jwt.encode(claims, signing_key, algorithm='RS256')}"
+    if kind == "other-key":
+        return f"Bearer {_token(_OTHER_KEY, claims)}"
+    if kind in ("HS256", "none"):
+        key = "a-shared-secret-of-at-least-32-bytes" if kind == "HS256" else None
+        return f"Bearer {jwt.encode(claims, key, algorithm=kind, headers={'kid': 'test-kid'})}"
+    return kind
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("header", [None, "", "Basic abc", "Bearer malformed", "Bearer x.y.z"])
-async def test_invalid_header_rejected(header):
+@pytest.mark.parametrize(
+    "kind",
+    [
+        None,
+        "",
+        "Basic abc",
+        "Bearer malformed",
+        "Bearer x.y.z",
+        "unsigned-kid",
+        "other-key",
+        "HS256",
+        "none",
+        "no-jwks",
+    ],
+)
+async def test_a_token_that_is_not_a_bot_framework_token_is_rejected(signing_key, claims, jwks, kind):
+    if kind == "no-jwks":
+        # Microsoft's metadata without a keys URL
+        security._fetch_openid_metadata.return_value = {}
+    header = _header(kind, signing_key, claims) if kind != "no-jwks" else f"Bearer {_token(signing_key, claims)}"
     assert await _validate(header, APP_ID, SERVICE_URL, "msteams") is None
+    if kind in ("unsigned-kid", "no-jwks"):
+        jwks[1].assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -115,41 +149,12 @@ async def test_invalid_or_missing_claims_rejected(signing_key, claims, jwks, cha
 
 
 @pytest.mark.asyncio
-async def test_missing_kid_rejected(signing_key, claims, jwks):
-    token = jwt.encode(claims, signing_key, algorithm="RS256")
-    assert await _validate(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams") is None
-    jwks[1].assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_metadata_without_uri_is_not_accepted(signing_key, claims, jwks):
-    security._fetch_openid_metadata.return_value = {}
-    assert await _validate(f"Bearer {_token(signing_key, claims)}", APP_ID, SERVICE_URL, "msteams") is None
-    jwks[1].assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_bad_signature_rejected(claims, jwks):
-    other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    token = _token(other_key, claims)
-    assert await _validate(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams") is None
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("expired_for,accepted", [(240, True), (360, False)])
 async def test_expiry_is_accepted_only_within_five_minutes_of_leeway(signing_key, claims, jwks, expired_for, accepted):
     claims["exp"] = int(time.time()) - expired_for
     token = _token(signing_key, claims)
     result = await _validate(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams")
     assert result == (claims if accepted else None)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("algorithm", ["HS256", "none"])
-async def test_only_rs256_tokens_are_accepted(claims, jwks, algorithm):
-    key = "a-shared-secret-of-at-least-32-bytes" if algorithm == "HS256" else None
-    token = jwt.encode(claims, key, algorithm=algorithm, headers={"kid": "test-kid"})
-    assert await _validate(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams") is None
 
 
 @pytest.mark.asyncio
