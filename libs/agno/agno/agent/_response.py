@@ -11,6 +11,7 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Set,
     Type,
     Union,
     cast,
@@ -1056,6 +1057,8 @@ def handle_model_response_stream(
     from agno.agent._run import build_after_tool_results_callback
 
     steered: List[RunSteer] = []
+    # A steer a failed fallback model had taken in is taken in again by the next one: it is reported once.
+    reported: Set[str] = set()
     for model_response_event in call_model_stream_with_fallback(
         agent.model,
         agent.fallback_config,
@@ -1082,6 +1085,9 @@ def handle_model_response_stream(
         # A steer the run took in after the last tool batch, reported before the model call it steers.
         while steered:
             steer = steered.pop(0)
+            if steer.id in reported:
+                continue
+            reported.add(steer.id)
             if stream_events:
                 yield handle_event(  # type: ignore
                     create_run_steered_event(run_response, steer),
@@ -1237,6 +1243,8 @@ async def ahandle_model_response_stream(
     from agno.agent._run import abuild_after_tool_results_callback
 
     steered: List[RunSteer] = []
+    # A steer a failed fallback model had taken in is taken in again by the next one: it is reported once.
+    reported: Set[str] = set()
     model_response_stream = acall_model_stream_with_fallback(
         agent.model,
         agent.fallback_config,
@@ -1266,6 +1274,9 @@ async def ahandle_model_response_stream(
         # A steer the run took in after the last tool batch, reported before the model call it steers.
         while steered:
             steer = steered.pop(0)
+            if steer.id in reported:
+                continue
+            reported.add(steer.id)
             if stream_events:
                 yield handle_event(  # type: ignore
                     create_run_steered_event(run_response, steer),

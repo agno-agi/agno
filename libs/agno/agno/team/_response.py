@@ -11,6 +11,7 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Set,
     Type,
     Union,
     cast,
@@ -1010,6 +1011,8 @@ def _handle_model_response_stream(
 
     full_model_response = ModelResponse()
     steered: List[RunSteer] = []
+    # A steer a failed fallback model had taken in is taken in again by the next one: it is reported once.
+    reported: Set[str] = set()
     for model_response_event in call_model_stream_with_fallback(
         team.model,
         team.fallback_config,
@@ -1033,6 +1036,9 @@ def _handle_model_response_stream(
         # A steer the leader took in after the last tool batch, reported before the model call it steers.
         while steered:
             steer = steered.pop(0)
+            if steer.id in reported:
+                continue
+            reported.add(steer.id)
             if stream_events:
                 yield handle_event(  # type: ignore
                     create_team_run_steered_event(run_response, steer),
@@ -1192,6 +1198,8 @@ async def _ahandle_model_response_stream(
 
     full_model_response = ModelResponse()
     steered: List[RunSteer] = []
+    # A steer a failed fallback model had taken in is taken in again by the next one: it is reported once.
+    reported: Set[str] = set()
     model_stream = acall_model_stream_with_fallback(
         team.model,
         team.fallback_config,
@@ -1217,6 +1225,9 @@ async def _ahandle_model_response_stream(
         # A steer the leader took in after the last tool batch, reported before the model call it steers.
         while steered:
             steer = steered.pop(0)
+            if steer.id in reported:
+                continue
+            reported.add(steer.id)
             if stream_events:
                 yield handle_event(  # type: ignore
                     create_team_run_steered_event(run_response, steer),

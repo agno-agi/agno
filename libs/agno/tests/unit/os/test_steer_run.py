@@ -13,6 +13,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from agno.agent.agent import Agent
 from agno.db.in_memory import InMemoryDb
+from agno.job_queue.store import InMemoryQueueStore
 from agno.os import AgentOS
 from agno.os import steering as os_steering
 from agno.run import RunStatus
@@ -128,6 +129,16 @@ def executing():
     cleanup_run(RUN_ID)
 
 
+@pytest.fixture
+def executing_elsewhere():
+    """A cancellation manager shared between processes lists the run, which another process registered."""
+    from agno.run.cancel import get_cancellation_manager
+
+    get_cancellation_manager().register_run(RUN_ID)
+    yield
+    get_cancellation_manager().cleanup_run(RUN_ID)
+
+
 def _pending(manager: InMemoryRunSteeringManager, run_id: str = RUN_ID) -> List[RunSteer]:
     return manager.get_pending_steers(run_id)
 
@@ -153,6 +164,25 @@ def test_steer_carries_whether_it_interrupts(
 
     assert response.status_code == 202
     assert [steer.interrupt for steer in _pending(manager)] == [held]
+
+
+def test_a_steer_held_in_this_process_needs_a_run_that_executes_in_it(app: _App, manager, executing_elsewhere):
+    # The in-memory steering manager is read by this process only: the run would never take the steer in.
+    response = app.steer("agents/agent-1", RUN_ID)
+
+    assert response.status_code == 404
+    assert _pending(manager) == []
+
+
+def test_a_shared_manager_steers_a_run_that_executes_elsewhere(app: _App, monkeypatch, executing_elsewhere):
+    class _Shared(InMemoryRunSteeringManager):
+        reaches_other_processes = True
+
+    shared = _Shared()
+    monkeypatch.setattr(steer_module, "_steering_manager", shared)
+
+    assert app.steer("agents/agent-1", RUN_ID).status_code == 202
+    assert len(shared.get_pending_steers(RUN_ID)) == 1
 
 
 def test_a_run_steered_over_http_takes_the_message_in(app: _App, manager):
@@ -275,17 +305,46 @@ def test_a_run_the_queue_still_has_work_on_can_be_steered(
     app.model._plan = [[("send_email", {})]]
     app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
 
-    class _Store:
-        async def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
-            return {"id": job_id, "status": ticket_status} if ticket_status else None
+    _queue_with(app, {"status": ticket_status} if ticket_status else None)
+
+    assert app.steer("agents/agent-1", RUN_ID).status_code == expected
+    assert len(_pending(manager)) == (1 if expected == 202 else 0)
+
+
+def _queue_with(app: _App, ticket: Optional[Dict[str, Any]], shared: bool = False) -> None:
+    """A queue whose ticket for the run is ``ticket``. ``shared``: other processes claim from it too."""
+
+    class _Store(object if shared else InMemoryQueueStore):  # type: ignore[misc]
+        async def get_job(self, job_id: str, strict: bool = False) -> Optional[Dict[str, Any]]:
+            return {"id": job_id, **ticket} if ticket else None
 
     class _Worker:
         store = _Store()
 
     app.client.app.state.queue_worker = _Worker()  # type: ignore[attr-defined]
 
-    assert app.steer("agents/agent-1", RUN_ID).status_code == expected
-    assert len(_pending(manager)) == (1 if expected == 202 else 0)
+
+def test_a_steer_for_a_run_that_waits_in_a_shared_queue_is_refused(app: _App, manager):
+    # A worker of any process may claim the run, and the in-memory manager is read by this process only.
+    _queue_with(app, {"status": "queued"}, shared=True)
+
+    response = app.steer("agents/agent-1", RUN_ID)
+
+    assert response.status_code == 409
+    assert "another process" in response.json()["detail"]
+    assert _pending(manager) == []
+
+
+def test_a_shared_manager_steers_a_run_that_waits_in_a_shared_queue(app: _App, monkeypatch):
+    class _Shared(InMemoryRunSteeringManager):
+        reaches_other_processes = True
+
+    shared = _Shared()
+    monkeypatch.setattr(steer_module, "_steering_manager", shared)
+    _queue_with(app, {"status": "queued"}, shared=True)
+
+    assert app.steer("agents/agent-1", RUN_ID).status_code == 202
+    assert len(shared.get_pending_steers(RUN_ID)) == 1
 
 
 def _hold_run_with(app: _App, locked_by: str, worker_id: str) -> None:
@@ -433,14 +492,7 @@ def test_an_authorized_caller_steers_a_queued_run_of_the_component(
     # A run the queue holds has a ticket that names its component before anything is stored.
     app = _App(authorized=True)
 
-    class _Store:
-        async def get_job(self, job_id: str) -> Dict[str, Any]:
-            return {"id": job_id, "status": "queued", "component_type": component_type, "component_id": component_id}
-
-    class _Worker:
-        store = _Store()
-
-    app.client.app.state.queue_worker = _Worker()  # type: ignore[attr-defined]
+    _queue_with(app, {"status": "queued", "component_type": component_type, "component_id": component_id})
 
     assert app.steer("agents/agent-1", RUN_ID).status_code == expected
     assert len(_pending(manager)) == (1 if expected == 202 else 0)
