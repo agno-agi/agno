@@ -5,12 +5,16 @@ from typing import Dict, Optional, Set
 
 @dataclass(frozen=True)
 class RunOwner:
-    """Who a run belongs to while it executes: its agent or team, its session and its user."""
+    """Who a run belongs to while it executes: its agent or team, its session and its user.
+
+    ``execution_id`` tells one execution of the run from another under the same run id.
+    """
 
     component_type: str
     component_id: Optional[str] = None
     session_id: Optional[str] = None
     user_id: Optional[str] = None
+    execution_id: Optional[str] = None
 
 
 class BaseRunCancellationManager(ABC):
@@ -112,7 +116,10 @@ class BaseRunCancellationManager(ABC):
     # Who an executing run belongs to. Default no-ops so existing custom managers stay
     # instantiable; a run whose owner is not kept is known by its stored row only.
     def set_run_owner(self, run_id: str, owner: RunOwner) -> None:
-        """Keep who a registered run belongs to, until the run is cleaned up."""
+        """Keep who a registered run belongs to, until the run is cleaned up.
+
+        The first owner stays: a second run registering under the same id must not take the run over.
+        """
         pass
 
     async def aset_run_owner(self, run_id: str, owner: RunOwner) -> None:

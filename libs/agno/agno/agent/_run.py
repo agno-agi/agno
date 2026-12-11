@@ -71,6 +71,7 @@ from agno.run.cancel import (
     araise_if_cancelled,
     aregister_run,
     cleanup_run,
+    execution_id_of,
     keep_stopped_run,
     raise_if_cancelled,
     register_run,
@@ -161,7 +162,7 @@ _CANCEL_BYPASS_EVENT_TYPES = (
 
 def _owner_of(agent: Agent, run_response: RunOutput) -> RunOwner:
     """Who a run belongs to, kept while it executes."""
-    return RunOwner("agent", agent.id, run_response.session_id, run_response.user_id)
+    return RunOwner("agent", agent.id, run_response.session_id, run_response.user_id, execution_id_of(run_response))
 
 
 def resolve_run_dependencies(

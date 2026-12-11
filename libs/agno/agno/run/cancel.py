@@ -1,8 +1,11 @@
 """Run cancellation management."""
 
 import asyncio
+from dataclasses import replace
+from threading import Lock
 from time import monotonic
 from typing import Any, Dict, Optional, Set
+from uuid import uuid4
 
 from agno.run.cancellation_management.base import BaseRunCancellationManager, RunOwner
 from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
@@ -64,12 +67,55 @@ _local_runs: Dict[str, float] = {}
 _LOCAL_RUN_TTL_SECONDS = 86400.0
 
 
+# The executions that registered in this process under a run id another execution held. Each one's
+# cleanup leaves the registration in place: the run id is in use until the last of them has ended.
+_duplicate_executions: Dict[str, Set[Optional[str]]] = {}
+_duplicate_executions_lock = Lock()
+
+
 def _note_local_run(run_id: str) -> None:
     now = monotonic()
     if len(_local_runs) >= 1024:
         for stale in [known for known, at in list(_local_runs.items()) if now - at > _LOCAL_RUN_TTL_SECONDS]:
             _local_runs.pop(stale, None)
+            _duplicate_executions.pop(stale, None)
     _local_runs[run_id] = now
+
+
+def execution_id_of(run_response: Any) -> str:
+    """An id for this execution of a run: the same each time it is asked of the same run output."""
+    execution_id = getattr(run_response, "_execution_id", None)
+    if execution_id is None:
+        execution_id = uuid4().hex
+        setattr(run_response, "_execution_id", execution_id)
+    return execution_id
+
+
+def _note_duplicate_execution(run_id: str, owner: RunOwner, held_by: Optional[RunOwner], was_here: bool) -> None:
+    """Note an execution that registered under a run id another execution holds.
+
+    ``held_by`` is the owner the manager kept, the first one. An owner that differs in its execution
+    alone is another execution only when the run was registered in this process already: the manager
+    of another process can still hold the owner of an execution that died there, which a retry replaces.
+    """
+    if held_by is None or held_by == owner:
+        return
+    if not was_here and replace(held_by, execution_id=owner.execution_id) == owner:
+        return
+    with _duplicate_executions_lock:
+        _duplicate_executions.setdefault(run_id, set()).add(owner.execution_id)
+
+
+def _a_duplicate_execution_ended(run_id: str) -> bool:
+    """Whether this cleanup is one of two executions under the run id: the other still holds the registration."""
+    with _duplicate_executions_lock:
+        duplicates = _duplicate_executions.get(run_id)
+        if not duplicates:
+            return False
+        duplicates.pop()
+        if not duplicates:
+            del _duplicate_executions[run_id]
+        return True
 
 
 def is_run_registered_here(run_id: str) -> bool:
@@ -78,20 +124,33 @@ def is_run_registered_here(run_id: str) -> bool:
     return at is not None and monotonic() - at <= _LOCAL_RUN_TTL_SECONDS
 
 
+async def ais_run_registered_here(run_id: str) -> bool:
+    """Whether the run registered as executing in this process (async version)."""
+    return is_run_registered_here(run_id)
+
+
 def register_run(run_id: str, owner: Optional[RunOwner] = None) -> None:
-    """Register a new run for cancellation tracking. ``owner`` is kept for as long as the run executes."""
+    """Register a new run for cancellation tracking. ``owner`` is kept for as long as the run executes.
+
+    The first owner of a run id stays. A second execution that registers under the id while the first
+    holds it does not take the registration down when it ends.
+    """
+    was_here = is_run_registered_here(run_id)
     _note_local_run(run_id)
     _cancellation_manager.register_run(run_id)
     if owner is not None:
         _cancellation_manager.set_run_owner(run_id, owner)
+        _note_duplicate_execution(run_id, owner, _cancellation_manager.get_run_owner(run_id), was_here)
 
 
 async def aregister_run(run_id: str, owner: Optional[RunOwner] = None) -> None:
     """Register a new run for cancellation tracking (async version)."""
+    was_here = is_run_registered_here(run_id)
     _note_local_run(run_id)
     await _cancellation_manager.aregister_run(run_id)
     if owner is not None:
         await _cancellation_manager.aset_run_owner(run_id, owner)
+        _note_duplicate_execution(run_id, owner, await _cancellation_manager.aget_run_owner(run_id), was_here)
 
 
 def get_run_owner(run_id: str) -> Optional[RunOwner]:
@@ -126,12 +185,16 @@ async def ais_cancelled(run_id: str) -> bool:
 
 def cleanup_run(run_id: str) -> None:
     """Clean up cancellation tracking for a completed run."""
+    if _a_duplicate_execution_ended(run_id):
+        return
     _local_runs.pop(run_id, None)
     _cancellation_manager.cleanup_run(run_id)
 
 
 async def acleanup_run(run_id: str) -> None:
     """Clean up cancellation tracking for a completed run (async version)."""
+    if _a_duplicate_execution_ended(run_id):
+        return
     _local_runs.pop(run_id, None)
     await _cancellation_manager.acleanup_run(run_id)
 

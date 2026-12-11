@@ -259,7 +259,10 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
     def set_run_owner(self, run_id: str, owner: RunOwner) -> None:
         """Keep who a registered run belongs to, until the run is cleaned up. Fail-open like register_run."""
         try:
-            self._ensure_sync_client().set(self._get_owner_key(run_id), json.dumps(asdict(owner)), ex=self.ttl_seconds)
+            # NX: the first owner stays, so a second run under the same id cannot take the run over.
+            self._ensure_sync_client().set(
+                self._get_owner_key(run_id), json.dumps(asdict(owner)), ex=self.ttl_seconds, nx=True
+            )
         except Exception as e:
             log_warning(f"Could not keep the owner of run {run_id} (Redis fault, failing open): {e}")
 
@@ -267,7 +270,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
         """Keep who a registered run belongs to (async version)."""
         try:
             await self._ensure_async_client().set(
-                self._get_owner_key(run_id), json.dumps(asdict(owner)), ex=self.ttl_seconds
+                self._get_owner_key(run_id), json.dumps(asdict(owner)), ex=self.ttl_seconds, nx=True
             )
         except Exception as e:
             log_warning(f"Could not keep the owner of run {run_id} (Redis fault, failing open): {e}")
@@ -282,6 +285,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
             component_id=data.get("component_id"),
             session_id=data.get("session_id"),
             user_id=data.get("user_id"),
+            execution_id=data.get("execution_id"),
         )
 
     def get_run_owner(self, run_id: str) -> Optional[RunOwner]:

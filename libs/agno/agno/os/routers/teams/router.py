@@ -90,6 +90,7 @@ from agno.os.utils import (
     factory_row_handle,
     find_factory_by_id,
     format_sse_event,
+    arefuse_run_id_in_use,
     get_request_kwargs,
     get_team_by_id,
     is_form_field_omitted,
@@ -632,6 +633,7 @@ def get_team_router(
         ),
     ):
         kwargs = await get_request_kwargs(request, create_team_run)
+        await arefuse_run_id_in_use(request, kwargs.get("run_id"))
         if await is_form_field_omitted(request, "stream"):
             stream = True
         if await is_form_field_omitted(request, "monitor"):

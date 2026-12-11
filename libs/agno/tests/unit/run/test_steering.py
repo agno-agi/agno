@@ -436,6 +436,137 @@ def test_the_module_asks_the_installed_manager_whether_a_run_is_executing():
     assert is_run_executing("r-module") is False
 
 
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.asyncio
+async def test_a_run_is_registered_here_from_its_registration_to_its_cleanup(mode: str):
+    from agno.run import cancel
+
+    async def _here() -> bool:
+        here = cancel.is_run_registered_here("r-here")
+        assert await cancel.ais_run_registered_here("r-here") is here
+        return here
+
+    assert await _here() is False
+    if mode == "sync":
+        cancel.register_run("r-here")
+    else:
+        await cancel.aregister_run("r-here")
+    try:
+        assert await _here() is True
+    finally:
+        if mode == "sync":
+            cancel.cleanup_run("r-here")
+        else:
+            await cancel.acleanup_run("r-here")
+    assert await _here() is False
+
+
+# -- Two executions under one run id ------------------------------------------
+# A second execution that registers under a run id cannot take the first one's registration down.
+
+
+@pytest.fixture(params=_cancellation_managers(), ids=lambda m: type(m).__name__)
+def installed(request, monkeypatch) -> Any:
+    """A cancellation manager installed for the module's functions, with no run registered."""
+    from agno.run import cancel
+
+    monkeypatch.setattr(cancel, "_cancellation_manager", request.param)
+    monkeypatch.setattr(cancel, "_local_runs", {})
+    monkeypatch.setattr(cancel, "_duplicate_executions", {})
+    return request.param
+
+
+async def _register(mode: str, run_id: str, owner: Any) -> None:
+    from agno.run import cancel
+
+    if mode == "sync":
+        cancel.register_run(run_id, owner)
+    else:
+        await cancel.aregister_run(run_id, owner)
+
+
+async def _cleanup(mode: str, run_id: str) -> None:
+    from agno.run import cancel
+
+    if mode == "sync":
+        cancel.cleanup_run(run_id)
+    else:
+        await cancel.acleanup_run(run_id)
+
+
+@pytest.mark.parametrize("duplicate", ["of another owner", "of the same owner"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.asyncio
+async def test_a_run_id_stays_in_use_until_the_last_execution_under_it_has_ended(installed, mode: str, duplicate: str):
+    from dataclasses import replace
+
+    from agno.run import cancel
+    from agno.run.cancellation_management.base import RunOwner
+
+    first = RunOwner("agent", "agent-1", "session-1", "user-1", "execution-1")
+    second = (
+        RunOwner("agent", "agent-2", "session-2", "user-2", "execution-2")
+        if duplicate == "of another owner"
+        else replace(first, execution_id="execution-2")
+    )
+    await _register(mode, "r1", first)
+    await _register(mode, "r1", second)
+    assert cancel.get_run_owner("r1") == first
+
+    # Whichever execution ends first, the other still executes under the id, and the first owner stays.
+    await _cleanup(mode, "r1")
+    assert cancel.is_run_executing("r1") is True and cancel.is_run_registered_here("r1") is True
+    assert cancel.get_run_owner("r1") == first
+
+    await _cleanup(mode, "r1")
+    assert cancel.is_run_executing("r1") is False and cancel.is_run_registered_here("r1") is False
+    assert cancel.get_run_owner("r1") is None
+    assert cancel._duplicate_executions == {}
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.asyncio
+async def test_an_execution_that_registers_twice_is_cleaned_up_once(installed, mode: str):
+    # A background run registers before it spawns its task, and again when the task starts.
+    from agno.run import cancel
+    from agno.run.cancellation_management.base import RunOwner
+
+    owner = RunOwner("agent", "agent-1", "session-1", "user-1", "execution-1")
+    await _register(mode, "r1", owner)
+    await _register(mode, "r1", owner)
+
+    await _cleanup(mode, "r1")
+
+    assert cancel.is_run_executing("r1") is False and cancel.get_run_owner("r1") is None
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.asyncio
+async def test_a_retry_cleans_up_after_an_execution_that_died_in_another_process(installed, mode: str):
+    # The manager still holds the owner the dead execution registered with. Nothing executes here.
+    from agno.run import cancel
+    from agno.run.cancellation_management.base import RunOwner
+
+    installed.register_run("r1")
+    installed.set_run_owner("r1", RunOwner("agent", "agent-1", "session-1", "user-1", "the-dead-execution"))
+
+    await _register(mode, "r1", RunOwner("agent", "agent-1", "session-1", "user-1", "the-retry"))
+    await _cleanup(mode, "r1")
+
+    assert cancel.is_run_executing("r1") is False and cancel.get_run_owner("r1") is None
+
+
+def test_an_execution_keeps_its_id():
+    from agno.run.agent import RunOutput
+    from agno.run.cancel import execution_id_of
+
+    run, another = RunOutput(run_id="r1"), RunOutput(run_id="r1")
+
+    assert execution_id_of(run) == execution_id_of(run)
+    assert execution_id_of(run) != execution_id_of(another)
+    assert "_execution_id" not in run.to_dict()
+
+
 # -- Who an executing run belongs to ------------------------------------------
 
 
@@ -457,6 +588,13 @@ async def test_a_run_keeps_its_owner_from_its_registration_to_its_cleanup(cancel
     cancellation.set_run_owner("r1", owner)
     await cancellation.aregister_run("r2")
     await cancellation.aset_run_owner("r2", RunOwner("team", "team-1"))
+    assert await _owner("r1") == owner
+    assert await _owner("r2") == RunOwner("team", "team-1", None, None)
+
+    # A second run registering under the same id does not take the run over.
+    cancellation.register_run("r1")
+    cancellation.set_run_owner("r1", RunOwner("agent", "agent-2", "session-2", "user-2"))
+    await cancellation.aset_run_owner("r2", RunOwner("agent", "agent-2"))
     assert await _owner("r1") == owner
     assert await _owner("r2") == RunOwner("team", "team-1", None, None)
 
