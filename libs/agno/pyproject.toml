@@ -153,7 +153,7 @@ crawl4ai = ["crawl4ai>=0.6.3"]
 # Pinned below 1.0: Daytona SDK 2.0 moved CodeLanguage, Sandbox and
 # CreateSandboxFromSnapshotParams to daytona.v0, so DaytonaTools fails to import.
 # Lift once the tools are ported to daytona.v0.
-daytona = ["daytona<1"]
+daytona = ["daytona>=0.224.0,<1; python_version >= '3.10'"]
 ddg = ["ddgs"]
 docling = ["docling"]
 duckdb = ["duckdb"]

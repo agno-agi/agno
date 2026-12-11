@@ -345,6 +345,7 @@ class PostgresDb(BaseDb):
         self.create_schema: bool = create_schema
         # The bindings table has a foreign key to one session table, so each gets its own.
         self.sandbox_table_name: str = sandbox_table or default_sandbox_table_name(self.session_table_name)
+        self.sandbox_create_table_name: str = default_sandbox_table_name(self.sandbox_table_name, suffix="_creates")
 
         # Initialize database session
         self.Session: scoped_session = scoped_session(sessionmaker(bind=self.db_engine, expire_on_commit=False))
@@ -930,6 +931,13 @@ class PostgresDb(BaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
             return self.sandbox_table
+
+        if table_type == "sandbox_creates":
+            return self._get_or_create_table(
+                table_name=self.sandbox_create_table_name,
+                table_type="sandbox_creates",
+                create_table_if_not_found=create_table_if_not_found,
+            )
 
         if table_type == "tool_results":
             self.tool_results_table = self._get_or_create_table(
@@ -1593,6 +1601,7 @@ class PostgresDb(BaseDb):
             compactions_table = self._get_table(table_type="compactions")
 
             with self.Session() as sess, sess.begin():
+                self._preserve_sandbox_creates(sess, [session_id], user_id)
                 sandbox_leftovers = self._collect_sandbox_leftovers(sess, [session_id])
                 delete_stmt = table.delete().where(table.c.session_id == session_id)
                 if user_id is not None:
@@ -1661,6 +1670,7 @@ class PostgresDb(BaseDb):
                 # to protect, so it also cleans up after a session whose row
                 # is already gone.
                 cascade_ids = session_ids if user_id is None else deletable_ids
+                self._preserve_sandbox_creates(sess, deletable_ids, user_id)
                 sandbox_leftovers = self._collect_sandbox_leftovers(sess, deletable_ids)
 
                 delete_stmt = table.delete().where(table.c.session_id.in_(deletable_ids))
@@ -1694,6 +1704,18 @@ class PostgresDb(BaseDb):
         except Exception as e:
             log_error(f"Error deleting sessions: {str(e)}")
             raise e
+
+    def _preserve_sandbox_creates(self, sess: Any, session_ids: List[str], user_id: Optional[str]) -> None:
+        """Keep the reference of any unconfirmed sandbox create these sessions own, or raise to roll the delete back.
+
+        Unlike _collect_sandbox_leftovers, no savepoint or exception handler: a refusal must propagate and roll the delete back.
+        """
+        coordinators = list(getattr(self, "sandbox_coordinators", None) or [])
+        for coordinator in coordinators:
+            coordinator.preserve_deleted_sessions(sess.connection(), session_ids, user_id=user_id)
+        from agno.sandbox.postgres import preserve_deleted_creates
+
+        preserve_deleted_creates(self, sess.connection(), session_ids, user_id)
 
     def _collect_sandbox_leftovers(self, sess: Any, session_ids: List[str]) -> List[Any]:
         """Read what deleting these sessions would orphan in a sandbox, before the cascade drops their bindings.

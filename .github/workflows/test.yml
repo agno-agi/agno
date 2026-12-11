@@ -304,3 +304,81 @@ jobs:
           source .venv/bin/activate
           uv pip install "psycopg[binary]" --quiet
           python -m pytest -rs libs/agno/tests/integration/db/test_queue_store_parity.py
+
+  sandbox-create-tracking:
+    runs-on: ubuntu-latest
+    # Skip push events if there's an open PR from the same branch
+    if: github.event_name != 'push' || !github.event.pull_request
+    name: sandbox create tracking
+
+    # The tracking table's transaction, locking and deletion guarantees only exist on a real
+    # PostgreSQL; these suites skip themselves when AGNO_TEST_SANDBOX_DB_URL is unset.
+    services:
+      postgres:
+        image: agnohq/pgvector:18
+        env:
+          POSTGRES_DB: ai
+          POSTGRES_USER: ai
+          POSTGRES_PASSWORD: ai
+        ports:
+          - "5532:5432"
+        options: >-
+          --health-cmd "pg_isready -U ai -d ai"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v3
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.12"
+      - name: Set up uv with cache
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "libs/agno/pyproject.toml"
+      - name: Run test setup
+        working-directory: .
+        run: |
+          set -e
+          ./scripts/test_setup.sh
+      - name: Run sandbox create tracking tests
+        working-directory: libs/agno/tests/integration/sandbox
+        env:
+          AGNO_TELEMETRY: false
+          AGNO_TEST_SANDBOX_DB_URL: postgresql+psycopg://ai:ai@localhost:5532/ai
+        run: |
+          source ../../../../../.venv/bin/activate
+          uv pip install "psycopg[binary]" asyncpg --quiet
+          SUITES="test_create_tracking.py test_create_recovery.py test_create_deletion.py test_create_deletion_fresh_process.py test_create_crash.py test_create_fencing.py test_create_pool.py test_create_daytona.py"
+          # AsyncPostgresDb over psycopg, then over asyncpg; PostgresDb is psycopg in both runs.
+          python -m pytest -rs $SUITES
+          AGNO_TEST_SANDBOX_ASYNC_DB_URL=postgresql+asyncpg://ai:ai@localhost:5532/ai python -m pytest -rs $SUITES
+
+  daytona-minimum-sdk:
+    runs-on: ubuntu-latest
+    # Skip push events if there's an open PR from the same branch
+    if: github.event_name != 'push' || !github.event.pull_request
+    name: daytona minimum sdk
+
+    steps:
+      - uses: actions/checkout@v3
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.10"
+      - name: Set up uv with cache
+        uses: astral-sh/setup-uv@v6
+      - name: Install the lowest supported Daytona SDK
+        run: |
+          uv venv .venv
+          source .venv/bin/activate
+          uv pip install -e libs/agno "daytona==0.224.0" pytest pytest-asyncio --quiet
+      - name: Run the offline provider and SDK contract tests
+        env:
+          AGNO_TELEMETRY: false
+        run: |
+          source .venv/bin/activate
+          python -m pytest -rs libs/agno/tests/unit/sandbox/test_daytona.py libs/agno/tests/unit/sandbox/test_daytona_tracking.py libs/agno/tests/unit/sandbox/test_daytona_sdk_contract.py

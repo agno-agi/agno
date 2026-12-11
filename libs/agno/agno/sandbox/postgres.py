@@ -12,11 +12,12 @@ import math
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, Union
 from uuid import uuid4
 
 from agno.db.postgres import AsyncPostgresDb, PostgresDb
-from agno.exceptions import SchemaMismatchError, SessionBusyError
+from agno.exceptions import SandboxDeletionRefused, SchemaMismatchError, SessionBusyError
 from agno.sandbox.base import SandboxError, SandboxHandle, _sync
 from agno.sandbox.checkpoint import CheckpointRef
 from agno.sandbox.protocol import NATIVE_SESSION_KEYS
@@ -24,10 +25,11 @@ from agno.utils.log import log_warning
 from agno.utils.string import sanitize_postgres_strings
 
 try:
-    from sqlalchemy import Float, Table, func, select, text, update
-    from sqlalchemy.dialects.postgresql import insert
+    from sqlalchemy import BigInteger, Float, Numeric, String, Table, delete, func, select, text, update
+    from sqlalchemy.dialects.postgresql import JSONB, insert
     from sqlalchemy.engine import Connection
-    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.engine.interfaces import Dialect
+    from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm import Session
 except ImportError:
@@ -167,8 +169,32 @@ async def _settled(awaitable: Awaitable[_T], undo: Optional[Callable[[_T], Await
         raise
 
 
+def preserve_deleted_creates(
+    db: Union[PostgresDb, AsyncPostgresDb], connection: Connection, session_ids: List[str], user_id: Optional[str]
+) -> None:
+    """Inside a session delete, preserve tracked references independently of coordinator registration.
+
+    A process that only deletes sessions has no coordinator, yet the bindings it cascades away hold the only
+    copy of a returned computer's reference. The database alone says whether any exist.
+    """
+    # Discover marked bindings before checking connection support: another process may have created them.
+    store = _SandboxStore(db)
+    refused = store.preserve_creates(connection, session_ids, None, user_id, only_tracked=True)
+    if refused:
+        ids = sorted(refused)
+        raise SandboxDeletionRefused(ids, refused[ids[0]])
+
+
 class SandboxLeaseLost(SandboxError):
     """The caller no longer owns this session or queue attempt."""
+
+
+class SandboxCreateBusy(SandboxError):
+    """A create attempt is locked by another operation or still owned by a live session."""
+
+    def __init__(self, message: str, *, reason: str = "busy") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class SandboxSessionBusy(SessionBusyError, SandboxError):
@@ -215,13 +241,62 @@ class _SandboxStore:
     sessions: Table
     runs: Table
     bindings: Table
+    creates: Table
 
-    def __init__(self, db: Union[PostgresDb, AsyncPostgresDb]) -> None:
+    def __init__(self, db: Union[PostgresDb, AsyncPostgresDb], *, track_unconfirmed_create: bool = False) -> None:
         if not isinstance(db, (PostgresDb, AsyncPostgresDb)):
             raise TypeError("Sandbox coordination requires PostgresDb or AsyncPostgresDb")
         self.db = db
         self.namespace = db.db_schema + "." + db.session_table_name
         self._tables_ready = False
+        self.track_unconfirmed_create = track_unconfirmed_create
+        if track_unconfirmed_create:
+            dialect = db.db_engine.dialect
+            if dialect.name != "postgresql" or dialect.driver not in ("psycopg", "asyncpg"):
+                raise SandboxError("Create tracking requires PostgreSQL with psycopg 3 or asyncpg")
+            if not hasattr(Dialect, "detect_autocommit_setting"):
+                raise SandboxError("Create tracking requires SQLAlchemy 2.0.43 or newer")
+
+    @staticmethod
+    def _check_tracking_connection(connection: Connection) -> None:
+        if connection.dialect.driver not in ("psycopg", "asyncpg") or not hasattr(Dialect, "detect_autocommit_setting"):
+            raise SandboxError("Create tracking requires SQLAlchemy 2.0.43+ with psycopg 3 or asyncpg")
+        dbapi_connection = connection.connection.dbapi_connection
+        if dbapi_connection is None:
+            raise SandboxError("Create tracking requires an active database connection")
+        try:
+            autocommit = connection.dialect.detect_autocommit_setting(dbapi_connection)
+        except NotImplementedError as exc:
+            raise SandboxError("Create tracking cannot determine connection autocommit") from exc
+        if autocommit:
+            raise SandboxError("Create tracking does not support autocommit connections")
+        if connection.execute(text("SHOW transaction_isolation")).scalar_one().lower() != "read committed":
+            raise SandboxError("Create tracking requires a READ COMMITTED transaction")
+
+    def _validate_create_table(self) -> None:
+        table = self.creates
+        if table.foreign_keys:
+            raise SandboxError("Create tracking table must have no foreign keys")
+        if {column.name for column in table.primary_key.columns} != {"namespace", "session_id"}:
+            raise SandboxError("Create tracking table must have primary key (namespace, session_id)")
+        types = {
+            "namespace": String,
+            "session_id": String,
+            "agent_id": String,
+            "generation": Numeric,
+            "epoch": BigInteger,
+            "token": String,
+            "scope": JSONB,
+            "found": String,
+        }
+        for name, expected in types.items():
+            if name not in table.c or not isinstance(table.c[name].type, expected):
+                raise SandboxError(f"Create tracking table has an incompatible {name} column")
+            if table.c[name].nullable != (name == "found"):
+                raise SandboxError(f"Create tracking table has incompatible nullability for {name}")
+        generation = table.c.generation.type
+        if not isinstance(generation, Numeric) or generation.precision != 39 or generation.scale != 0:
+            raise SandboxError("Create tracking generation must be NUMERIC(39, 0)")
 
     def _sync(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         if isinstance(self.db, AsyncPostgresDb):
@@ -311,6 +386,12 @@ class _SandboxStore:
         # The claim's ON CONFLICT relies on this key; without it two first claims could both own a session.
         if {column.name for column in self.bindings.primary_key.columns} != {"namespace", "session_id"}:
             refuse("must have the primary key (namespace, session_id)")
+        if self.track_unconfirmed_create:
+            creates = await self._table("sandbox_creates", self.db.sandbox_create_table_name, create)
+            if creates is None:
+                return
+            self.creates = creates
+            self._validate_create_table()
         self._tables_ready = True
 
     async def _transaction(
@@ -323,6 +404,8 @@ class _SandboxStore:
 
             async def transact_async() -> _T:
                 async with db.db_engine.begin() as connection:
+                    if self.track_unconfirmed_create:
+                        await connection.run_sync(self._check_tracking_connection)
                     try:
                         result = await connection.run_sync(operation)
                         created_ats = connection.info.get(_METRICS_CREATED_ATS)
@@ -338,6 +421,8 @@ class _SandboxStore:
 
         def transact() -> _T:
             with db.db_engine.begin() as connection:
+                if self.track_unconfirmed_create:
+                    self._check_tracking_connection(connection)
                 try:
                     result = operation(connection)
                     created_ats = connection.info.get(_METRICS_CREATED_ATS)
@@ -365,6 +450,157 @@ class _SandboxStore:
 
     def _key(self, session_id: str) -> Any:
         return (self.bindings.c.namespace == self.namespace) & (self.bindings.c.session_id == session_id)
+
+    def _create_key(self, session_id: str) -> Any:
+        return (self.creates.c.namespace == self.namespace) & (self.creates.c.session_id == session_id)
+
+    @staticmethod
+    def _validate_create_attempt(value: Dict[str, Any]) -> None:
+        def string(item: Any) -> bool:
+            return isinstance(item, str) and bool(item) and "\x00" not in item
+
+        if not isinstance(value, dict) or set(value) != {"agent_id", "generation", "epoch", "token", "scope", "found"}:
+            raise SandboxError("Create tracking record is malformed")
+        if any(not string(value[key]) for key in ("agent_id", "token")):
+            raise SandboxError("Create tracking identity is malformed")
+        if any(type(value[key]) is not int or value[key] < 1 for key in ("generation", "epoch")):
+            raise SandboxError("Create tracking generation or epoch is malformed")
+        if value["found"] is not None and not string(value["found"]):
+            raise SandboxError("Create tracking reference is malformed")
+        scope = value["scope"]
+        if not isinstance(scope, dict) or set(scope) != {"namespace", "endpoint", "organization", "target"}:
+            raise SandboxError("Create tracking scope is malformed")
+        if not all(string(item) for item in scope.values()):
+            raise SandboxError("Create tracking scope is malformed")
+
+    def _load_create_attempt(self, connection: Connection, session_id: str) -> Optional[Dict[str, Any]]:
+        row = (
+            connection.execute(select(self.creates).where(self._create_key(session_id)).with_for_update())
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            return None
+        value = self._create_value(row)
+        self._validate_create_attempt(value)
+        return value
+
+    @staticmethod
+    def _create_value(row: Any) -> Dict[str, Any]:
+        value = {key: row[key] for key in ("agent_id", "generation", "epoch", "token", "scope", "found")}
+        if isinstance(value["generation"], Decimal) and value["generation"] == value["generation"].to_integral_value():
+            value["generation"] = int(value["generation"])
+        return value
+
+    def _write_create_attempt(self, connection: Connection, lease: SandboxLease, record: Dict[str, Any]) -> None:
+        """Apply virtual recovery state on the binding's connection; never serialize it into the binding."""
+        supplied = "create_attempt" in record
+        desired = record.pop("create_attempt", None)
+        resolution = record.pop("create_resolution", None)
+        current = self._load_create_attempt(connection, lease.session_id)
+        if not supplied:
+            desired = current
+        if desired is not None:
+            self._validate_create_attempt(desired)
+            if current is None:
+                if desired["found"] is not None or resolution is not None:
+                    raise SandboxError("A new sandbox create intent must first be committed unresolved")
+                if (desired["agent_id"], desired["generation"], desired["epoch"]) != (
+                    lease.agent_id,
+                    record["generation"],
+                    lease.epoch,
+                ):
+                    raise SandboxError("Create intent identity does not match the lease")
+                connection.execute(
+                    self.creates.insert().values(namespace=self.namespace, session_id=lease.session_id, **desired)
+                )
+                current = dict(desired)
+            else:
+                if any(desired[key] != current[key] for key in ("agent_id", "generation", "epoch", "token", "scope")):
+                    raise SandboxError("Create attempt identity cannot be replaced")
+                if current["found"] is not None and desired["found"] != current["found"]:
+                    raise SandboxError("Create attempt reference cannot be replaced")
+                if desired["found"] != current["found"]:
+                    connection.execute(
+                        update(self.creates).where(self._create_key(lease.session_id)).values(found=desired["found"])
+                    )
+                    current = dict(desired)
+        if current is None:
+            if resolution is not None:
+                raise SandboxError("Create resolution has no matching attempt")
+            return
+        computer = record.get("computer") or {}
+        matches = (computer.get("agent_id"), computer.get("session_id"), computer.get("generation")) == (
+            current["agent_id"],
+            lease.session_id,
+            current["generation"],
+        )
+        if resolution is not None:
+            if not isinstance(resolution, dict) or resolution.get("token") != current["token"]:
+                raise SandboxError("Create resolution identity does not match")
+            kind = resolution.get("kind")
+            owned = (current["agent_id"], current["generation"], current["epoch"]) == (
+                lease.agent_id,
+                record.get("generation"),
+                lease.epoch,
+            )
+            if kind == "bound":
+                valid = (
+                    owned
+                    and matches
+                    and bool(computer.get("provider_ref"))
+                    and resolution.get("found") == computer["provider_ref"]
+                )
+                valid = valid and current["found"] in (None, computer["provider_ref"])
+            elif kind == "unsent":
+                valid = owned and current["found"] is None and not computer
+            elif kind == "stop_confirmed":
+                valid = (
+                    current["found"] in (None, resolution.get("found"))
+                    and bool(resolution.get("found"))
+                    and record.get("stopped_ref") == resolution["found"]
+                    and not computer
+                )
+            elif kind == "tied_removal":
+                valid = current["found"] is not None and resolution.get("found") == current["found"]
+                if computer:
+                    valid = (
+                        valid
+                        and record.get("computer_stopped") is True
+                        and record.get("stopped_ref") == current["found"]
+                    )
+            else:
+                valid = False
+            if not valid:
+                raise SandboxError("Create resolution does not establish the required transition")
+            connection.execute(
+                delete(self.creates).where(
+                    self._create_key(lease.session_id) & (self.creates.c.token == current["token"])
+                )
+            )
+            return
+        if desired is None:
+            raise SandboxError("Removing a create attempt requires a resolution")
+        if matches and current["found"] is None and computer.get("provider_ref"):
+            try:
+                with connection.begin_nested():
+                    connection.execute(
+                        update(self.creates)
+                        .where(self._create_key(lease.session_id))
+                        .values(found=computer["provider_ref"])
+                    )
+            except SQLAlchemyError:
+                transaction = connection.get_transaction()
+                if (
+                    not connection.in_transaction()
+                    or transaction is None
+                    or not transaction.is_active
+                    or connection.invalidated
+                ):
+                    raise
+                log_warning(
+                    "Could not preserve the create reference early; deletion must preserve it before proceeding"
+                )
 
     def _service_run(self, connection: Connection, lease: SandboxLease, *, lock: bool = True) -> Any:
         query = select(self.runs).where(self.runs.c.run_id == lease.run_id)
@@ -444,6 +680,10 @@ class _SandboxStore:
     def _write_record(
         self, connection: Connection, lease: SandboxLease, record: Dict[str, Any], *, extend: bool = False
     ) -> SandboxState:
+        record = dict(record)
+        if self.track_unconfirmed_create:
+            record["create_tracking"] = True
+            self._write_create_attempt(connection, lease, record)
         values: Dict[str, Any] = {"record": self._json(record)}
         if extend:
             # Only for a writer that held the binding row lock throughout, so nobody else could own it.
@@ -821,8 +1061,14 @@ class _SandboxStore:
     ) -> SandboxState:
         return self._sync(self.astage_checkpoint, lease, checkpoint, identity=identity)
 
-    async def aconfirm_stopped(self, lease: SandboxLease, provider_ref: str) -> SandboxState:
-        """Record provider-confirmed shutdown, never a caller's assumption after a timeout."""
+    async def aconfirm_stopped(
+        self, lease: SandboxLease, provider_ref: str, *, scope: Optional[Dict[str, str]] = None
+    ) -> SandboxState:
+        """Record provider-confirmed shutdown, never a caller's assumption after a timeout.
+
+        With create tracking, ``scope`` is the account and region the provider just verified.
+        A tracked allocation is only discharged from the scope it was created in.
+        """
 
         def stopped(connection: Connection) -> SandboxState:
             row = self._locked(connection, lease)
@@ -837,12 +1083,29 @@ class _SandboxStore:
             if record["phase"] == "finalizing" and record.get("staged_checkpoint") is None:
                 raise SandboxError("Persist a recovery checkpoint before retiring finalized execution")
             record.update(computer=None, computer_stopped=True, stopped_ref=provider_ref)
+            if self.track_unconfirmed_create:
+                attempt = self._load_create_attempt(connection, lease.session_id)
+                # Removal of the very allocation the row tracks; a row that holds another reference stays.
+                if (
+                    attempt is not None
+                    and (computer["agent_id"], computer["generation"]) == (attempt["agent_id"], attempt["generation"])
+                    and attempt["found"] in (None, provider_ref)
+                ):
+                    if attempt["scope"] != scope:
+                        # A lookup in another account or region finds nothing even when the allocation exists.
+                        raise SandboxError("Removal cannot be confirmed from another account or region")
+                    record["create_attempt"] = attempt
+                    record["create_resolution"] = dict(
+                        kind="stop_confirmed", token=attempt["token"], found=provider_ref
+                    )
             return self._write_record(connection, lease, record)
 
         return await self._transaction(stopped)
 
-    def confirm_stopped(self, lease: SandboxLease, provider_ref: str) -> SandboxState:
-        return self._sync(self.aconfirm_stopped, lease, provider_ref)
+    def confirm_stopped(
+        self, lease: SandboxLease, provider_ref: str, *, scope: Optional[Dict[str, str]] = None
+    ) -> SandboxState:
+        return self._sync(self.aconfirm_stopped, lease, provider_ref, scope=scope)
 
     async def acommit(
         self,
@@ -1454,15 +1717,29 @@ class _SandboxStore:
             await self._ensure_tables()
             if isinstance(self.db, AsyncPostgresDb):
                 async with self.db.db_engine.begin() as connection:
+                    if self.track_unconfirmed_create:
+                        await connection.run_sync(self._check_tracking_connection)
                     row = await connection.run_sync(lambda c: self._locked(c, lease))
-                    record = await operation(self._json(row["record"]))
+                    record = self._json(row["record"])
+                    if self.track_unconfirmed_create:
+                        record["create_attempt"] = await connection.run_sync(
+                            lambda c: self._load_create_attempt(c, lease.session_id)
+                        )
+                    record = await operation(record)
                     # Extend the lease with the commit: the heartbeat could not renew it during the call.
                     return await connection.run_sync(lambda c: self._write_record(c, lease, record, extend=True))
             sync_connection = await asyncio.to_thread(self.db.db_engine.connect)
             sync_transaction = await asyncio.to_thread(sync_connection.begin)
             try:
+                if self.track_unconfirmed_create:
+                    await asyncio.to_thread(self._check_tracking_connection, sync_connection)
                 row = await asyncio.to_thread(self._locked, sync_connection, lease)
-                record = await operation(self._json(row["record"]))
+                record = self._json(row["record"])
+                if self.track_unconfirmed_create:
+                    record["create_attempt"] = await asyncio.to_thread(
+                        self._load_create_attempt, sync_connection, lease.session_id
+                    )
+                record = await operation(record)
                 state = await asyncio.to_thread(lambda: self._write_record(sync_connection, lease, record, extend=True))
                 await asyncio.to_thread(sync_transaction.commit)
                 return state
@@ -1533,6 +1810,207 @@ class _SandboxStore:
             return [tuple(row) for row in connection.execute(query).all()]
 
         return await self._transaction(expired)
+
+    async def alist_creates(self) -> List[Dict[str, Any]]:
+        """Unresolved create attempts of this namespace; identifiers only, no conversation content."""
+
+        def read(connection: Connection) -> List[Dict[str, Any]]:
+            rows = connection.execute(
+                select(self.creates)
+                .where(self.creates.c.namespace == self.namespace)
+                .order_by(self.creates.c.session_id)
+            ).mappings()
+            listed: List[Dict[str, Any]] = []
+            for row in rows:
+                value = self._create_value(row)
+                try:
+                    self._validate_create_attempt(value)
+                except SandboxError:
+                    listed.append({"session_id": row["session_id"], "malformed": True})
+                    continue
+                value.pop("epoch")
+                listed.append({"session_id": row["session_id"], **value})
+            return listed
+
+        return await self._transaction(read)
+
+    async def aget_create(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """The unresolved attempt of a session id, with whether a live binding of its generation exists."""
+
+        def read(connection: Connection) -> Optional[Dict[str, Any]]:
+            row = connection.execute(select(self.creates).where(self._create_key(session_id))).mappings().one_or_none()
+            if row is None:
+                return None
+            value = self._create_value(row)
+            self._validate_create_attempt(value)
+            return {**value, "active": self._binding_holds(connection, session_id, value["generation"])}
+
+        return await self._transaction(read)
+
+    def _binding_holds(self, connection: Connection, session_id: str, generation: int) -> bool:
+        """Whether a binding could still own this generation: only a missing row or a provably other generation says no."""
+        row = connection.execute(select(self.bindings.c.record).where(self._key(session_id))).first()
+        if row is None:
+            return False
+        record = row[0]
+        found = record.get("generation") if isinstance(record, dict) else None
+        return type(found) is not int or found == generation
+
+    def _lock_create_nowait(self, connection: Connection, session_id: str, token: str) -> Optional[Dict[str, Any]]:
+        """Lock the attempt row without waiting; None when it is gone or belongs to another attempt."""
+        try:
+            row = (
+                connection.execute(
+                    select(self.creates).where(self._create_key(session_id)).with_for_update(nowait=True)
+                )
+                .mappings()
+                .one_or_none()
+            )
+        except DBAPIError as error:
+            # asyncpg reports a lock timeout as the DBAPI base error, not OperationalError.
+            if "55P03" in (getattr(error.orig, "sqlstate", None), getattr(error.orig, "pgcode", None)):
+                raise SandboxCreateBusy("Another operation holds this create attempt") from error
+            raise
+        if row is None or row["token"] != token:
+            return None
+        value = self._create_value(row)
+        self._validate_create_attempt(value)
+        if self._binding_holds(connection, session_id, value["generation"]):
+            raise SandboxCreateBusy(
+                "The session still has a live binding for this create attempt", reason="session_active"
+            )
+        return value
+
+    async def arecord_create_found(self, session_id: str, token: str, found: str) -> None:
+        """Remember the reference an ownership lookup observed for this attempt; never replaces another one."""
+
+        def record(connection: Connection) -> None:
+            value = self._lock_create_nowait(connection, session_id, token)
+            if value is None:
+                raise SandboxError("The create attempt was resolved or replaced")
+            if value["found"] not in (None, found):
+                raise SandboxError("The create attempt already holds a different reference")
+            connection.execute(update(self.creates).where(self._create_key(session_id)).values(found=found))
+
+        await self._transaction(record)
+
+    async def aclear_create(self, session_id: str, token: str, found: str) -> None:
+        """Discharge an attempt whose recorded reference the provider confirmed removed; idempotent."""
+
+        def clear(connection: Connection) -> None:
+            value = self._lock_create_nowait(connection, session_id, token)
+            if value is None:
+                return
+            if value["found"] != found:
+                raise SandboxError("Removal evidence does not match the recorded reference")
+            connection.execute(
+                delete(self.creates).where(self._create_key(session_id) & (self.creates.c.token == token))
+            )
+
+        await self._transaction(clear)
+
+    def preserve_creates(
+        self,
+        connection: Connection,
+        session_ids: List[str],
+        agent_ids: Optional[List[str]],
+        user_id: Optional[str] = None,
+        *,
+        only_tracked: bool = False,
+    ) -> Dict[str, str]:
+        """Make sure deleting these sessions cannot lose the reference of an unconfirmed create.
+
+        Returns the refused session ids with the reason; ``agent_ids=None`` covers every agent. Works
+        from the database alone, so a process that has not prepared its tables yet still protects the
+        reference. Runs in the delete's transaction; a refusal rolls the whole delete back.
+        """
+        if (not self.track_unconfirmed_create and not only_tracked) or not session_ids or agent_ids == []:
+            return {}
+        quote = connection.dialect.identifier_preparer.quote
+        schema = quote(self.db.db_schema)
+        sessions = f"{schema}.{quote(self.db.session_table_name)}"
+        bindings = f"{schema}.{quote(self.db.sandbox_table_name)}"
+        creates = f"{schema}.{quote(self.db.sandbox_create_table_name)}"
+        refused: Dict[str, str] = {}
+
+        def exists(name: str) -> bool:
+            return connection.execute(text("SELECT to_regclass(:name)"), {"name": name}).scalar() is not None
+
+        try:
+            with connection.begin_nested():
+                if not exists(bindings):
+                    return {}
+                locked = text(
+                    f"SELECT session_id FROM {sessions} WHERE session_id = ANY(:ids)"
+                    + (" AND user_id = :user_id" if user_id is not None else "")
+                    + " ORDER BY session_id FOR UPDATE"
+                )
+                params: Dict[str, Any] = {"ids": list(session_ids)}
+                if user_id is not None:
+                    params["user_id"] = user_id
+                ids = [row[0] for row in connection.execute(locked, params)]
+                binding_params: Dict[str, Any] = {"namespace": self.namespace, "ids": ids}
+                if agent_ids is not None:
+                    binding_params["agents"] = list(agent_ids)
+                rows = connection.execute(
+                    text(
+                        f"SELECT session_id, record FROM {bindings} WHERE namespace = :namespace "
+                        "AND session_id = ANY(:ids)"
+                        + (" AND agent_id = ANY(:agents)" if agent_ids is not None else "")
+                        + (" AND record @> '{\"create_tracking\": true}'::jsonb" if only_tracked else "")
+                        + " ORDER BY session_id"
+                    ),
+                    binding_params,
+                ).all()
+                # A binding that is not a mapping is as unreadable as a malformed computer.
+                bound = [
+                    (str(row[0]), row[1])
+                    for row in rows
+                    if not isinstance(row[1], dict) or (row[1].get("computer") and not row[1].get("computer_stopped"))
+                ]
+                if not bound:
+                    return {}
+                try:
+                    self._check_tracking_connection(connection)
+                except SandboxError:
+                    return {session_id: "unsupported_connection" for session_id, _ in bound}
+                if not exists(creates):
+                    return {session_id: "preservation_unavailable" for session_id, _ in bound}
+                for session_id, record in bound:
+                    reason = self._preserve_create(connection, creates, session_id, record)
+                    if reason:
+                        refused[session_id] = reason
+        except SQLAlchemyError:
+            return {session_id: "preservation_unavailable" for session_id in session_ids}
+        return refused
+
+    def _preserve_create(self, connection: Connection, creates: str, session_id: str, record: Any) -> Optional[str]:
+        computer = record.get("computer") if isinstance(record, dict) else None
+        if (
+            not isinstance(computer, dict)
+            or not isinstance(computer.get("provider_ref"), str)
+            or not computer["provider_ref"]
+            or not isinstance(computer.get("agent_id"), str)
+            or type(computer.get("generation")) is not int
+        ):
+            return "record_malformed"
+        row = connection.execute(
+            text(
+                f"SELECT agent_id, generation, found FROM {creates} "
+                "WHERE namespace = :namespace AND session_id = :session_id FOR UPDATE"
+            ),
+            {"namespace": self.namespace, "session_id": session_id},
+        ).first()
+        if row is None or (row[0], int(row[1])) != (computer["agent_id"], computer["generation"]):
+            return None
+        if row[2] is None:
+            connection.execute(
+                text(f"UPDATE {creates} SET found = :found WHERE namespace = :namespace AND session_id = :session_id"),
+                {"found": computer["provider_ref"], "namespace": self.namespace, "session_id": session_id},
+            )
+        elif row[2] != computer["provider_ref"]:
+            return "reference_conflict"
+        return None
 
     def leftovers(self, connection: Connection, session_ids: List[str], agent_ids: List[str]) -> List[Dict[str, Any]]:
         """The computer and checkpoints each of these sessions leaves behind once it is deleted.

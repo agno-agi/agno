@@ -99,6 +99,7 @@ from agno.db.utils import (
     table_schema_mismatch_error,
     validate_pagination,
 )
+from agno.exceptions import SandboxDeletionRefused
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunOutput
@@ -306,6 +307,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         self.create_schema: bool = create_schema
         # The bindings table has a foreign key to one session table, so each gets its own.
         self.sandbox_table_name: str = sandbox_table or default_sandbox_table_name(self.session_table_name)
+        self.sandbox_create_table_name: str = default_sandbox_table_name(self.sandbox_table_name, suffix="_creates")
 
         # Initialize database session factory
         self.async_session_factory = async_sessionmaker(
@@ -787,6 +789,13 @@ class AsyncPostgresDb(AsyncBaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
             return self.sandbox_table
+
+        if table_type == "sandbox_creates":
+            return await self._get_or_create_table(
+                table_name=self.sandbox_create_table_name,
+                table_type="sandbox_creates",
+                create_table_if_not_found=create_table_if_not_found,
+            )
 
         if table_type == "tool_results":
             self.tool_results_table = await self._get_or_create_table(
@@ -1436,6 +1445,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             transcripts_table = await self._get_table(table_type="transcripts")
 
             async with self.async_session_factory() as sess, sess.begin():
+                await self._preserve_sandbox_creates(sess, [session_id], user_id)
                 sandbox_leftovers = await self._collect_sandbox_leftovers(sess, [session_id])
                 delete_stmt = table.delete().where(table.c.session_id == session_id)
                 if user_id is not None:
@@ -1464,6 +1474,8 @@ class AsyncPostgresDb(AsyncBaseDb):
             self._run_object_cache.drop_session(session_id)
             return True
 
+        except SandboxDeletionRefused:
+            raise
         except Exception as e:
             log_error(f"Error deleting session: {str(e)}")
             return False
@@ -1500,6 +1512,7 @@ class AsyncPostgresDb(AsyncBaseDb):
                 # to protect, so it also cleans up after a session whose row
                 # is already gone.
                 cascade_ids = session_ids if user_id is None else deletable_ids
+                await self._preserve_sandbox_creates(sess, deletable_ids, user_id)
                 sandbox_leftovers = await self._collect_sandbox_leftovers(sess, deletable_ids)
 
                 delete_stmt = table.delete().where(table.c.session_id.in_(deletable_ids))
@@ -1525,8 +1538,24 @@ class AsyncPostgresDb(AsyncBaseDb):
             for deleted_id in cascade_ids:
                 self._run_object_cache.drop_session(deleted_id)
 
+        except SandboxDeletionRefused:
+            raise
         except Exception as e:
             log_error(f"Error deleting sessions: {str(e)}")
+
+    async def _preserve_sandbox_creates(self, sess: Any, session_ids: List[str], user_id: Optional[str]) -> None:
+        """Keep the reference of any unconfirmed sandbox create these sessions own, or raise to roll the delete back.
+
+        Unlike _collect_sandbox_leftovers, no savepoint or exception handler: a refusal must propagate and roll the delete back.
+        """
+        coordinators = list(getattr(self, "sandbox_coordinators", None) or [])
+        for coordinator in coordinators:
+            await sess.run_sync(
+                lambda sync, c=coordinator: c.preserve_deleted_sessions(sync.connection(), session_ids, user_id=user_id)
+            )
+        from agno.sandbox.postgres import preserve_deleted_creates
+
+        await sess.run_sync(lambda sync: preserve_deleted_creates(self, sync.connection(), session_ids, user_id))
 
     async def _collect_sandbox_leftovers(self, sess: Any, session_ids: List[str]) -> List[Any]:
         """Read what deleting these sessions would orphan in a sandbox, before the cascade drops their bindings.
