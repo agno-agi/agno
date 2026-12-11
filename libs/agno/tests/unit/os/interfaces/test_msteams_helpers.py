@@ -142,6 +142,19 @@ def sent(http: TeamsHttp) -> List[Tuple[str, Optional[str]]]:
     return kinds
 
 
+@contextmanager
+def debug_logs(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
+    """Capture Agno's logger and every propagating one at DEBUG, so a test sees every line a run could log."""
+    from agno.utils import log
+
+    with (
+        patch.object(log, "debug_on", True),
+        caplog.at_level(logging.DEBUG),
+        caplog.at_level(logging.DEBUG, logger=log.logger.name),
+    ):
+        yield
+
+
 @pytest.mark.asyncio
 async def test_a_token_response_without_a_token_fails_the_post_with_a_fixed_reason(caplog):
     async def fake_post(self, url, data=None):

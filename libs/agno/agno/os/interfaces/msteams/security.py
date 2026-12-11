@@ -4,7 +4,16 @@ from typing import Any, Dict, List, NamedTuple, Optional
 import httpx
 from fastapi import HTTPException
 
+from agno.os.auth import (
+    _ais_role_slug,
+    _aroles_of,
+    _astore_default_role,
+    _authorization_enforced,
+    resolve_authorization_provider,
+)
+from agno.os.authz.provider import AuthorizationContext
 from agno.os.interfaces.msteams.helpers import _format_exception, dev_bypass_enabled
+from agno.run.authorization import RunAuthorization
 from agno.utils.log import log_warning
 
 try:
@@ -100,3 +109,94 @@ def token_matches_activity(token: _VerifiedToken, service_url: Optional[str], ch
     if not service_url or token.claims["serviceurl"] != service_url:
         return False
     return not (channel_id and token.endorsements and channel_id not in token.endorsements)
+
+
+# Teams-local copies of the Slack interface's sender helpers; their logs carry the error type, never the principal
+class UserDisabledError(PermissionError):
+    pass
+
+
+class UserDirectoryUnavailableError(PermissionError):
+    pass
+
+
+def principal_authorization(app: Any, principal_id: str, roles: Optional[List[str]] = None) -> RunAuthorization:
+    """An authority that checks principal_id's roles, or the given roles when set."""
+    return RunAuthorization(
+        resolve_authorization_provider(app),
+        AuthorizationContext(principal_id=principal_id, claims={"sub": principal_id}, roles=roles),
+        enforce_tools=False,
+    )
+
+
+async def resolve_principal_authorization(
+    app: Any, principal_id: str, resource: str, resource_id: str, roles: Optional[List[str]] = None
+) -> Optional[RunAuthorization]:
+    """A principal's authority, None with authorization off. Raises if disabled or denied."""
+    state = app.state
+    user_store = getattr(state, "user_store", None)
+    if user_store is not None:
+        try:
+            disabled = await user_store.ais_disabled(principal_id)
+        except Exception as e:
+            log_warning(f"MSTeams: user directory check failed: {_format_exception(e)}", exc_info=False)
+            if getattr(state, "user_directory_fail_closed", False):
+                raise UserDirectoryUnavailableError from e
+        else:
+            if disabled:
+                raise UserDisabledError
+    # The user directory applies on its own; roles only under AgentOS authorization
+    if not _authorization_enforced(app):
+        return None
+    # Roles are read on every check, so a revoked grant applies to the next message
+    authority = principal_authorization(app, principal_id, roles)
+    await authority.arequire(resource, "run", resource_id)
+    return authority
+
+
+async def sender_roles(app: Any, default_role: Optional[str], principal: str) -> Optional[List[str]]:
+    """None lets the role the sender holds decide; default_role is the role of a sender who holds none."""
+    if default_role is None:
+        return None
+    role_store = getattr(app.state, "role_store", None)
+    if role_store is not None and await _aroles_of(role_store, principal):
+        return None
+    return [default_role]
+
+
+async def get_or_provision_sender(
+    app: Any, principal: str, *, email: Optional[str], name: Optional[str], outsider: bool
+) -> Optional[dict]:
+    """A sender's row in the user directory, created on their first message; None when there is none."""
+    state = app.state
+    users = getattr(state, "user_store", None)
+    if users is None:
+        return None
+    existing = await users.aget(principal)
+    if existing is not None or not getattr(state, "user_auto_provision", False):
+        return existing
+    if outsider:
+        # A guest or another tenant's user starts disabled, for an admin to enable
+        await users.aset_disabled(principal, True, actor="system:jit")
+        return await users.aupsert(principal, email=email, name=name, actor="system:jit")
+
+    role_store = getattr(state, "role_store", None)
+    if await _ais_role_slug(role_store, principal):
+        log_warning("MSTeams: sender not provisioned: the id is a role name")
+        return None
+    # Not os.auth.aprovision_user_with_default_role: it logs the principal
+    user, created = await users.aprovision_from_claims(principal, {"email": email, "name": name})
+    if created and role_store is not None and not await _aroles_of(role_store, principal):
+        role = await _astore_default_role(role_store)
+        if role:
+            try:
+                aassign = getattr(role_store, "aassign", None)
+                if callable(aassign):
+                    await aassign(principal, role, actor="system:jit")
+                else:
+                    await asyncio.to_thread(role_store.assign, principal, role, actor="system:jit")
+            except Exception as e:
+                log_warning(
+                    f"MSTeams: could not grant the default role to a sender: {_format_exception(e)}", exc_info=False
+                )
+    return user
