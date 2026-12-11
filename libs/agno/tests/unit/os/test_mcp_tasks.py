@@ -676,3 +676,16 @@ async def test_a_task_whose_continuation_stopped_is_recovered_as_its_message_say
         await _send_update(client.session, task.task_id, {key: {"action": "accept", "content": {"confirm": True}}})
         await _wait_for(task, "completed")
     assert DELETED == ["a.txt"]
+
+
+async def test_polling_an_unchanged_task_keeps_its_last_update_time(db):
+    worker = _hitl_worker(db)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+        first = await _wait_for(task, "input_required")
+        await asyncio.sleep(1.1)
+        again = await task.status()
+    # Nothing changed between the two reads, so neither does the time
+    assert again.status == "input_required"
+    assert again.last_updated_at == first.last_updated_at
+

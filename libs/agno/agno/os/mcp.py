@@ -1721,6 +1721,20 @@ def _call_tool_result(tool_result: Any) -> Dict[str, Any]:
     return call_result.model_dump(by_alias=True, mode="json", exclude_none=True)
 
 
+async def _task_last_updated(component: Any, handle: "mcp_tasks.TaskHandle", run: Any) -> str:
+    """When the run last changed, from its stored row: a poll that finds nothing new reports the same time."""
+    from agno.agents._hitl import db_call
+
+    row = None
+    if callable(getattr(getattr(component, "db", None), "get_run", None)):
+        try:
+            row = await db_call(component.db, "get_run", handle.run_id, deserialize=False)
+        except Exception:
+            row = None
+    stamp = row.get("updated_at") if isinstance(row, dict) else None
+    return mcp_tasks.iso_time(stamp or getattr(run, "created_at", None))
+
+
 async def _stopped_continuation_message(component: Any, handle: "mcp_tasks.TaskHandle") -> Optional[str]:
     """How to resume a running task whose continuation stopped renewing its claim (its worker likely died)."""
     from agno.agents import _hitl
@@ -1818,7 +1832,7 @@ def _make_task_methods(os: "AgentOS", result_mode: str, verify_run_ownership: An
         fields: Dict[str, Any] = {
             "task_id": params.task_id,
             "created_at": mcp_tasks.iso_time(getattr(run, "created_at", None)),
-            "last_updated_at": mcp_tasks.iso_time(None),
+            "last_updated_at": await _task_last_updated(component, handle, run),
             "ttl_ms": None,
         }
         if status in (RunStatus.pending, RunStatus.running):

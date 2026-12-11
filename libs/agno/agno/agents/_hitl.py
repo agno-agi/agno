@@ -467,7 +467,9 @@ async def reopen_stale_claim(agent: Any, data: Dict[str, Any], owner: Optional[s
         f"{CLAIM_KEY}.at": held.get("at"),
         "requirements": data.get("requirements"),
     }
-    return await _update_claimed_run(agent, data, owner, expected, {"status": RunStatus.paused.value, CLAIM_KEY: None})
+    # The revoked claim stays named, so its holder can tell this from a continuation that saved the run
+    revoked = {"id": None, "revoked": held["id"]}
+    return await _update_claimed_run(agent, data, owner, expected, {"status": RunStatus.paused.value, CLAIM_KEY: revoked})
 
 
 async def release_claim(agent: Any, data: Dict[str, Any], owner: Optional[str], claim: Dict[str, Any]) -> None:
@@ -485,12 +487,12 @@ async def hold_claim(
         await asyncio.sleep(CLAIM_LEASE_SECONDS / 4)
         if await _update_claimed_run(agent, data, owner, expected, {CLAIM_KEY: {"id": claim["id"], "at": time.time()}}):
             continue
-        # The run no longer holds this claim. Saved by the continuation: nothing left to renew. Taken over
-        # after the lease ran out: two workers must not both run it, so this one stops.
+        # The run no longer holds this claim. Saved by the continuation: nothing left to renew. Taken over,
+        # or revoked by a recovery that reopened the pause: the run is someone else's, so this one stops.
         row = await db_call(agent.db, "get_run", data["run_id"], deserialize=False)
         stored = row.get("run_data") if isinstance(row, dict) else None
         held = stored.get(CLAIM_KEY) if isinstance(stored, dict) else None
-        if isinstance(held, dict) and held.get("id") not in (None, claim["id"]):
+        if isinstance(held, dict) and (held.get("revoked") == claim["id"] or held.get("id") not in (None, claim["id"])):
             holder.cancel()
         return
 
