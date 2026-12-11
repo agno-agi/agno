@@ -9,6 +9,8 @@ Answer an MCP server's request for user input, mid tool call, with `elicitation_
 - `pause_server.py` — a local MCP server whose `plan_trip` tool asks two questions in turn, on the 2026-07-28 protocol.
 - `pause_run.py` — an agent whose run pauses on each question and continues with the answer.
 - `pause_agentos.py` — the same agent served by AgentOS, so each question shows as a form in the AgentOS UI.
+- `link_server.py` — a local MCP server whose `connect_calendar` tool asks the user to sign in on a web page (URL elicitation). It serves that page itself on `http://127.0.0.1:8765` and reports the calendar connected only once the page was submitted.
+- `link_run.py` — an agent whose run pauses on the link and continues once the user chooses Continue or Decline.
 
 ## How it works
 
@@ -74,9 +76,28 @@ while response.is_paused:
 - The call's arguments and the server's request state are stored with the run. A continue request cannot change them, and any process with the same database can continue the run.
 - The server's request state expires (10 minutes by default in FastMCP). A late answer fails the tool call, and the model sees the error.
 - The server must ask through `InputRequiredResult`; `ctx.elicit()` needs the open call of `protocol_mode="legacy"`, which cannot pause.
-- The client tells servers it can answer their questions (the `elicitation` capability), so a server that checks before asking, as AgentOS's MCP server does, still asks. If `"auto"` falls back to the older protocol and the server pushes a question over the open call, it is cancelled with a warning.
-- Works for an agent's own run with `acontinue_run`. In a team, a workflow, or with a question that is not a form of strings, numbers and booleans, the tool call returns an error instead.
+- The client tells servers it can answer forms and links (the `elicitation` capability), so a server that checks before asking, as AgentOS's MCP server does, still asks. If `"auto"` falls back to the older protocol and the server pushes a question over the open call, it is cancelled with a warning.
+- Works for an agent's own run with `acontinue_run`. In a team, a workflow, or with a question that is neither a form of strings, numbers and booleans nor a link (see below), the tool call returns an error instead.
 - Not supported with `elicitation_handler`, `enable_tasks` or `session`.
+
+### A link instead of a form
+
+A tool can ask the user to open a link instead, to finish a step on the server's own page such as a sign-in or a payment (URL elicitation). The run pauses with a `url_action` requirement:
+
+```python
+for requirement in response.active_requirements:
+    if requirement.needs_url_action:
+        for link in requirement.tool_execution.url_requests:
+            print(link["message"], link["url"])
+        requirement.continue_url_action()  # or requirement.reject()
+```
+
+- `continue_url_action()` asks the tool to retry. The server, not Agno, decides whether the step is complete, and may ask again: in `link_run.py`, continuing before pressing Connect on the page asks for the same link again.
+- `reject()` declines the links, as it declines a form (a REST client sends `"confirmation": false`); the server is told. Leaving the requirement unanswered (closing the prompt) keeps the run paused.
+- All the links of one round come in one requirement. A round that asks for a link and a form together, or for a link that is not `http(s)`, returns an error to the model instead. A link, then a form in the next round, works.
+- Agno shows the link and never opens it: the user opens it.
+- The AgentOS chat UI and Slack do not show links yet: Slack labels the pause and points the user to AgentOS, and the UI needs an "Open link" action.
+- Only on the 2026-07-28 protocol. A server on the older protocol that answers with the `-32042` URL-elicitation-required error is not handled yet.
 
 ## Run
 
@@ -86,6 +107,10 @@ while response.is_paused:
 
 ```bash
 .venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/pause_run.py
+```
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/link_run.py
 ```
 
 ```bash
