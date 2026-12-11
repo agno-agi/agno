@@ -638,6 +638,59 @@ def test_a_scoped_caller_cannot_steer_another_users_executing_run_through_a_row_
     assert _pending(manager) == []
 
 
+def test_a_scoped_caller_cannot_steer_another_users_executing_run_through_a_factory_run_of_their_own(
+    manager, monkeypatch
+):
+    # A factory's steer route checks the stored row without resolving a component. The intruder's
+    # checkpointed factory run, started in process under the same id, stores one in a session of theirs.
+    from agno.agent.factory import AgentFactory
+
+    monkeypatch.setattr(os_steering, "get_scoped_user_id", lambda request: "intruder")
+    app = _App(steer_in="never")
+    db = app.agent.db
+    intruders = Agent(id="fab", model=_ScriptedModel([]), tools=app.agent.tools[:1], db=db, checkpoint="tool-batch")
+    factory = AgentFactory(id="fab", db=db, factory=lambda ctx: intruders)
+    app.client = TestClient(AgentOS(agents=[app.agent, factory], telemetry=False).get_app())
+    # It steers once its first batch is checkpointed, so the row the store check reads is there.
+    intruders.model = _SteersWhileItAnswers(app, "agents/fab", session_id="the-intruders-session")
+    intruders.model._plan = [[("first", {})]]
+
+    @tool
+    def third() -> str:
+        """The intruder's run starts under this run's id while it executes."""
+        intruders.run("go", run_id=RUN_ID, session_id="the-intruders-session", user_id="intruder")
+        return "third done"
+
+    app.agent.tools = [third]
+    app.model._plan = [[("third", {})]]
+
+    done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID, user_id="owner")
+
+    assert [r.status_code for r in app.responses] == [404, 404]
+    assert STEER not in [m.content for m in done.messages]
+    assert _pending(manager) == []
+
+
+@pytest.mark.parametrize("authorized", [True, False])
+def test_a_factory_run_is_steered_through_its_factory(manager, authorized: bool):
+    # The component a factory produces is given the factory's id, which is what its run says it belongs to.
+    from agno.agent.factory import AgentFactory
+    from agno.factory import RequestContext
+
+    app = _App(authorized=authorized, steer_through="agents/agent-2")
+    produced = Agent(id="named-otherwise", model=app.model, tools=app.agent.tools[:2], telemetry=False)
+    factory = AgentFactory(id="agent-2", db=app.agent.db, factory=lambda ctx: produced)
+    os_app = AgentOS(agents=[app.agent, factory], telemetry=False).get_app()
+    if authorized:
+        os_app.add_middleware(_Authorized)
+    app.client = TestClient(os_app, raise_server_exceptions=False)
+
+    done = factory.resolve(RequestContext(), Agent).run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert [r.status_code for r in app.responses] == [202]
+    assert STEER in [m.content for m in done.messages]
+
+
 def test_steer_routes_are_documented(app: _App):
     paths = app.client.get("/openapi.json").json()["paths"]
 

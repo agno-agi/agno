@@ -429,6 +429,31 @@ def test_the_module_asks_the_installed_manager_whether_a_run_is_executing():
     assert is_run_executing("r-module") is False
 
 
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.asyncio
+async def test_a_run_is_registered_here_from_its_registration_to_its_cleanup(mode: str):
+    from agno.run import cancel
+
+    async def _here() -> bool:
+        here = cancel.is_run_registered_here("r-here")
+        assert await cancel.ais_run_registered_here("r-here") is here
+        return here
+
+    assert await _here() is False
+    if mode == "sync":
+        cancel.register_run("r-here")
+    else:
+        await cancel.aregister_run("r-here")
+    try:
+        assert await _here() is True
+    finally:
+        if mode == "sync":
+            cancel.cleanup_run("r-here")
+        else:
+            await cancel.acleanup_run("r-here")
+    assert await _here() is False
+
+
 # -- Who an executing run belongs to ------------------------------------------
 
 

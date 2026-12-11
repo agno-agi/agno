@@ -78,6 +78,11 @@ def is_run_registered_here(run_id: str) -> bool:
     return at is not None and monotonic() - at <= _LOCAL_RUN_TTL_SECONDS
 
 
+async def ais_run_registered_here(run_id: str) -> bool:
+    """Whether the run registered as executing in this process (async version)."""
+    return is_run_registered_here(run_id)
+
+
 def register_run(run_id: str, owner: Optional[RunOwner] = None) -> None:
     """Register a new run for cancellation tracking. ``owner`` is kept for as long as the run executes."""
     _note_local_run(run_id)

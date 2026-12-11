@@ -15,7 +15,7 @@ from agno.os.middleware.user_scope import (
     verify_run_in_session_via_db,
 )
 from agno.run.base import RunStatus
-from agno.run.cancel import aget_run_owner, ais_run_executing, get_cancellation_manager, is_run_registered_here
+from agno.run.cancel import aget_run_owner, ais_run_executing, ais_run_registered_here, get_cancellation_manager
 from agno.run.cancellation_management.base import RunOwner
 from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
 from agno.run.steer import asteer_run, get_steering_manager
@@ -47,7 +47,7 @@ async def _ais_executing(run_id: str) -> bool:
             return False
     except Exception:
         return False
-    return get_steering_manager().reaches_other_processes or is_run_registered_here(run_id)
+    return get_steering_manager().reaches_other_processes or await ais_run_registered_here(run_id)
 
 
 def _unregistered_run_is_out_of_reach() -> bool:
@@ -169,9 +169,10 @@ async def asteer_component_run(
         owner.component_type, owner.component_id, component, component_type, component_id
     )
     scoped_user_id = get_scoped_user_id(request)
-    if owner is not None and not is_factory:
+    if owner is not None:
         # What an executing run says of itself is not overruled by a stored row or a queue ticket:
         # a second run started under the same id can write those, and cannot replace the owner.
+        # A factory's run says so too: the component a factory produces carries the factory's id.
         of_another_user = scoped_user_id is not None and owner.user_id not in (None, scoped_user_id)
         if not executes_as_component or of_another_user:
             raise HTTPException(status_code=404, detail="Run not found")
